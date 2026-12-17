@@ -94,26 +94,26 @@ class YesNo:
         return np.array(reads)
 
 
+def compared(seed: int, level: float) -> tuple[float, ...]:
+    """Of a yes/no trait under two laws: how far apart the verdict's scores are and those of new people, then the genetic variance that each law expects of a person, the verdict's and new people's."""
+    sizes, trait = (4.0, 0.5), YesNo(seed, 2.0, level)
+    reads, explained = [trait.chains(size) for size in sizes], OnLogOdds(trait.labels, np.ones((PEOPLE, 1)), np.ones(PEOPLE, dtype=bool), 2, CHAINS)
+    for read in zip(*reads):
+        explained.add(np.concatenate(read))
+    scores, genetic = explained.unseen()
+    new = [(own - level) @ trait.further.T for own in reads]
+    # A new person's effects beyond what the people of the fit span have the law's own variance.
+    rest = 1.0 - np.mean(np.sum(np.square(trait.further @ trait.root), axis=1))
+    means = [own.mean(axis=0) for own in new]
+    return _apart(*scores)[0] / PEOPLE, _apart(*means)[0] / means[0].shape[1], *(genetic / PEOPLE), *(np.mean(np.square(own)) + size * rest for own, size in zip(new, sizes))
+
+
 @pytest.mark.parametrize("level", [0.0, -2.5])
 def test_a_yes_no_trait_s_scores_without_a_person_s_own_label_are_those_of_new_people(level: float) -> None:
-    """In how far two laws are apart, and in the genetic variance that each expects."""
-    sizes, found = (4.0, 0.5), []
-    for seed in range(8):
-        trait = YesNo(seed, 2.0, level)
-        reads, explained = [trait.chains(size) for size in sizes], OnLogOdds(trait.labels, np.ones((PEOPLE, 1)), np.ones(PEOPLE, dtype=bool), 2, CHAINS)
-        for read in zip(*reads):
-            explained.add(np.concatenate(read))
-        scores, genetic = explained.unseen()
-        new = [(own - level) @ trait.further.T for own in reads]
-        # A new person's effects beyond what the people of the fit span have the law's own variance.
-        rest = 1.0 - np.mean(np.sum(np.square(trait.further @ trait.root), axis=1))
-        expected = [np.mean(np.square(own)) + size * rest for own, size in zip(new, sizes)]
-        means = [own.mean(axis=0) for own in new]
-        found.append((_apart(*scores)[0] / PEOPLE, _apart(*means)[0] / means[0].shape[1], *(genetic / PEOPLE), *expected))
-    apart, lost, *found_sizes = np.array(found).T
-    print("apart", apart.round(3), "new people", lost.round(3), "genetic", np.mean(found_sizes, axis=1).round(3))
-    assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.std(apart - lost) / np.sqrt(len(found))
-    assert np.allclose(np.mean(found_sizes[:2], axis=1), np.mean(found_sizes[2:], axis=1), rtol=0.05)
+    apart, lost, *sizes = np.array([compared(seed, level) for seed in range(8)]).T
+    print("apart", apart.round(3), "new people", lost.round(3), "genetic", np.mean(sizes, axis=1).round(3))
+    assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.std(apart - lost) / np.sqrt(len(apart))
+    assert np.allclose(np.mean(sizes[:2], axis=1), np.mean(sizes[2:], axis=1), rtol=0.05)
 
 
 def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how_much() -> None:
@@ -178,7 +178,7 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
     with learn_on_genotypes.opened(folder, folder / "store", trait) as problem:
 
         def work(engine: learn_on_genotypes.Engine) -> None:
-            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
             labels = engine.values[0] if learn_on_genotypes.yes_or_no(engine.values[0]) else None
             told.append(learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=seed, rounds=rounds, share=share).verdict)
 

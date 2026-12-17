@@ -36,8 +36,8 @@ MATTERS = WIDTHS[1:] * np.exp(-0.5 * np.square(WIDTHS[1:]))
 MATTERS /= MATTERS.sum()
 """Half-normal beforehand, on the even steps of the logarithm."""
 FREQUENCY_SLOPE = (-0.5, 0.15)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log(Var(genotype) +
-``annotation_design.RARE_VARIANCE``), so over log Var(genotype) among common variants. Published means there are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype), which the
+search for a prior bends among rare variants (``annotation_design.RARE_VARIANCE``). Published means are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08 between traits, and none of these traits lies near 0: the width holds
 the methods' difference and the traits'."""
 STRUCTURAL_SPREAD = 1.5
@@ -72,6 +72,12 @@ def nodes_of(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Node
     odds, none = numbers[0] + columns @ numbers[4 : 4 + own], np.zeros(acts.size)
     return Nodes(np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), base + columns @ numbers[4 + own :], acts, np.log(np.concatenate([[1.0], SHARES])), np.where(acts, numbers[1], numbers[3]) + along,
                  np.stack([acts, none, none, none]), np.stack([none, acts, along, ~acts]))
+
+
+def second_moment(law: Nodes) -> np.ndarray:
+    """What a law expects of an effect's square, per standard deviation that the covariates leave [records]."""
+    acting, other = (float(np.exp(law.log_weight + law.log_variance)[nodes].sum()) for nodes in (law.acts, ~law.acts))
+    return np.exp(law.log_scale) * (law.acting * acting + (1.0 - law.acting) * other)
 
 
 def pieces_of(stretches: int) -> int:
@@ -277,6 +283,27 @@ class Update:
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
         return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
                 "near": int(near.sum()), "drops": self.drops}
+
+
+@dataclass(frozen=True)
+class SavedLaw:
+    """What a fit keeps of its learned law, by start. ``numbers`` [starts, numbers] are ``TRAIT`` and then what each of the ``columns``, by name, adds to the log odds of acting and to the log
+    variance; ``matters`` [starts, columns] is each column's chance to matter, and ``factors`` [starts, columns, 3] what it does to the log of the expected variance per unit, with the ends of its
+    95 % interval. They hold for columns less these ``means`` over these ``spreads``, and for scales less this ``level`` (``annotation_design.LawColumns``)."""
+
+    starts: np.ndarray
+    columns: np.ndarray
+    means: np.ndarray
+    spreads: np.ndarray
+    level: np.ndarray
+    numbers: np.ndarray
+    matters: np.ndarray
+    factors: np.ndarray
+
+    @classmethod
+    def none(cls) -> SavedLaw:
+        """Of a fit whose law was given: no start."""
+        return cls(np.zeros(0, dtype="U1"), np.zeros(0, dtype="U1"), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros((0, len(TRAIT))), np.zeros((0, 0)), np.zeros((0, 0, 0)))
 
 
 def factors(found: dict) -> np.ndarray:

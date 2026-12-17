@@ -88,7 +88,7 @@ def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Pat
     done = []
 
     def work(engine: learn_on_genotypes.Engine) -> None:
-        _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
         starts, beside = (Starts(Trait.of(engine.main, engine.noises[0]), columns, base, 2, 4, 10, 3) for _own in range(2))
         moved, parts = range(0, len(engine.stretches), 2), effect_law.pieces_of(len(engine.stretches))
         for own in (starts, beside):
@@ -115,7 +115,7 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_o
     found = []
 
     def work(engine: learn_on_genotypes.Engine) -> None:
-        _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
         labels, others = engine.values[0] if trait == "ill" else None, np.arange(engine.rows.size) % 3 == 1
         for unread in (np.nan, 50.0):
             learnt = learn(
@@ -138,7 +138,7 @@ def test_a_learner_that_is_stopped_after_every_round_ends_as_one_that_never_was(
     done, rounds = [], 6
 
     def work(engine: learn_on_genotypes.Engine) -> None:
-        _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
         labels = engine.values[0] if trait == "ill" else None
 
         def found() -> tuple:
@@ -165,7 +165,7 @@ def test_a_card_learns_two_traits_at_once(cohort: Path, trait: str) -> None:
         traits, of_law = np.stack([problem.values, problem.values[::-1]]), np.array([0, 0, 1, 1])
 
         def work(engine: learn_on_genotypes.Engine) -> None:
-            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
             starts = CardStarts(engine, traits[:, problem.training][of_law], engine.noises[of_law], columns, base, chains=4, inner=10, seed=3, beside=2)
             assert np.array_equal(np.sort(np.concatenate(starts.stretches)), np.arange(engine.rows.size))
             laws, late = learned(starts, ["few", "wide", "few", "wide"], engine.levels[of_law].tolist(), columns.shape[1], 25, 2, 3)

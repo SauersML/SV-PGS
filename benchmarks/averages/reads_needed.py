@@ -1,6 +1,6 @@
 """How many reads of the genotypes the package's sampler (``posterior_chains``) needs when its chains start from the fit's own solution.
 
-    python -m benchmarks.averages.reads_needed COHORT TRAIT=LAW... [--chains 8] [--inner 10] [--reads 60] [--ways fitted moving] [--seed 0]
+    python -m benchmarks.averages.reads_needed COHORT TRAIT=LAW... [--chains 8] [--inner 10] [--reads 60] [--ways fitted moving] [--seed 0] [--keep FOLDER]
 
 COHORT is a folder of ``law_test``'s with its products. LAW is a law's file, PLACE@WIDTH, a log-normal placed as the package's prior, or @WIDTH, one that expects the trait's true genetic variance. Quantitative traits only; the noise is the trait's own.
 
@@ -9,6 +9,7 @@ is exact at every read, here from the records' products with each other in place
 
 - ``fitted``: every chain from that solution. ``nothing``: from no effects.
 - ``moving``: from that solution, the borders of the pieces half a piece further at every other read, so that linked records on two sides of a border can exchange their effects too.
+- ``nothing_moving``: from no effects, with borders that move in the same way.
 - ``shifted``: from that solution, all borders half a piece further at every read. Where only one of ``fitted`` and ``shifted`` has a border, the other says what is right there.
 - ``long``: from that solution, four times the sweeps at each read and a quarter of the reads.
 
@@ -16,7 +17,11 @@ is exact at every read, here from the records' products with each other in place
 over those reads falls short of it, and ``start`` the part of it that more chains wouldn't mend. ``spread``: the variance of a person's score from chain to chain at each read, as a share of that
 in the second half. ``left`` is how far the chains' expected score still is from the limit's after so many reads, as a share of the solution's own squared distance: chance is
 taken out of it, because it comes from products of different chains. ``apart``: the squared distance of two runs' effects, per standard deviation and over their second halves, as a share of the
-effects' own square, without chance too; for all records, and for those with a near copy (a correlation above .9) on the other side of a border, or of a shifted one."""
+effects' own square, without chance too; for all records, and for those with a near copy (a correlation above .9) on the other side of a border, or of a shifted one.
+
+``PLAN``, chains x (reads left out + kept): with that many chains, one group after the other of all there are, the loss in r2 and how good the 90 % interval of a person's score is that
+``STATES`` states of the chains give. ``truth``: the share of people whose true genetic value is in it, .87 for so many free states if the law is right too. ``draws``: the share in it of the states that all runs have in their
+second half, also .87, which asks only whether the interval is the posterior's. ``--keep``: a file for each run with every read's scores of means and states [reads, chains, people]."""
 from __future__ import annotations
 
 import argparse
@@ -41,7 +46,9 @@ from sv_pgs.piece_chains import Law as EffectLaw
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
 
 NEAR_COPY = 0.9
-WAYS = ("fitted", "nothing", "moving", "shifted", "long")
+WAYS = ("fitted", "nothing", "moving", "shifted", "long", "nothing_moving")
+STATES = 64
+PLANS = ((8, 2, 8), (16, 2, 4), (32, 2, 2), (8, 4, 8), (16, 4, 4), (32, 4, 2), (32, 2, 8), (8, 9, 8), (16, 9, 4), (32, 9, 2))
 LOWEST = -60.0
 """The least log variance per code: such an effect is nothing."""
 
@@ -117,7 +124,7 @@ def settled(gram: np.ndarray, scores: np.ndarray, law: Numbers, pieces: list[Pie
 
 
 def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[list[Piece]], start: np.ndarray, chains: int, inner: int, reads: int, seed: int):
-    """Read after read, every chain's conditional means over its ``inner`` sweeps [chains, records], and the seconds in them. The boards take turns."""
+    """Read after read, every chain's conditional means over its ``inner`` sweeps [chains, records], its effects as they then are, and the seconds in the sweeps. The boards take turns."""
     effect, rng = np.tile(start.astype(np.float32), (chains, 1)), np.random.default_rng([seed, 3])
     single, signs, shared = np.ascontiguousarray(effect.T), np.ones(start.size), laid([EffectLaw(law.log_density, law.grid, law.log_scale)])
     owner, size, noise = np.zeros(chains, dtype=np.int64), np.zeros(chains), np.full(chains, law.noise)
@@ -137,7 +144,7 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             )
             drawing += time.perf_counter() - began
             effect[:, here], single[here], means[:, here] = own, own.T, sums[:, SUMS.index("mean")] / inner
-        yield means, drawing
+        yield means, effect, drawing
 
 
 def left_of(chains: np.ndarray, one: np.ndarray, other: np.ndarray) -> float:
@@ -178,7 +185,7 @@ def told(name: str, runs: dict[str, np.ndarray], first: np.ndarray, truth: np.nd
     print("LIMIT", name, json.dumps({"limit": round(limit, 5), **{way: round(noiseless(own, truth), 5) for way, own in late.items()}, "solution": round(r2_of(first[None], truth), 5)}), flush=True)
     for way, scores in runs.items():
         lost, start = {}, {}
-        for burn in (0, 1, 2, 3, 4, 6, 8, 16):
+        for burn in (0, 1, 2, 3, 4, 6, 8, 9, 10, 16):
             for kept in (1, 2, 4, 8, 16, 32):
                 if burn + kept <= len(scores):
                     lost[f"{burn}+{kept}"] = round(limit - r2_of(scores[burn : burn + kept].mean(axis=0), truth), 5)
@@ -192,6 +199,28 @@ def told(name: str, runs: dict[str, np.ndarray], first: np.ndarray, truth: np.nd
         print("LEFT", name, way, json.dumps(far), flush=True)
 
 
+def planned(name: str, runs: dict[str, np.ndarray], states: dict[str, np.ndarray], truth: np.ndarray) -> None:
+    """``states``: [reads, chains, people], the scores of the effects as each read left them; ``runs`` those of the conditional means."""
+    pooled = [way for way in runs if way != "long"]
+    limit = noiseless(np.concatenate([runs[way][len(runs[way]) // 2 :].mean(axis=0) for way in pooled]), truth)
+    late = np.concatenate([states[way][len(states[way]) // 2 :].reshape(-1, truth.size) for way in pooled])
+    for way in pooled:
+        found = {}
+        for chains, burn, kept in PLANS:
+            each = STATES // chains
+            if burn + kept > len(runs[way]) or runs[way].shape[1] % chains or each > kept:
+                continue
+            reads, told = burn - 1 + kept * np.arange(1, each + 1) // each, []
+            for first in range(0, runs[way].shape[1], chains):
+                group = slice(first, first + chains)
+                low, high = np.quantile(states[way][reads, group].reshape(-1, truth.size), (0.05, 0.95), axis=0)
+                told.append((
+                    limit - r2_of(runs[way][burn : burn + kept, group].mean(axis=0), truth), np.mean((truth >= low) & (truth <= high)), np.mean((late >= low) & (late <= high)),
+                ))
+            found[f"{chains} x ({burn}+{kept})"] = dict(zip(("loss", "truth", "draws"), np.round(np.mean(told, axis=0), 4).tolist()))
+        print("PLAN", name, way, json.dumps(found), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
@@ -201,6 +230,7 @@ def main() -> None:
     parser.add_argument("--reads", type=int, default=60)
     parser.add_argument("--ways", nargs="+", choices=WAYS, default=WAYS)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--keep", type=Path)
     given = parser.parse_args()
     began, clock = time.perf_counter(), lambda: f"[{time.perf_counter() - began:.0f} s]"
     cases = [case.split("=", 1) for case in given.cases]
@@ -223,20 +253,25 @@ def main() -> None:
         print("SOLUTION", label, json.dumps({"r2": round(r2_of(first[None], trait.truth), 5), "reads": took}), clock(), flush=True)
         ways = {
             "fitted": (solution, [stay], given.inner, given.reads), "nothing": (np.zeros(count), [stay], given.inner, given.reads), "moving": (solution, [stay, move], given.inner, given.reads),
-            "shifted": (solution, [move], given.inner, given.reads), "long": (solution, [stay], 4 * given.inner, given.reads // 4),
+            "nothing_moving": (np.zeros(count), [stay, move], given.inner, given.reads), "shifted": (solution, [move], given.inner, given.reads), "long": (solution, [stay], 4 * given.inner, given.reads // 4),
         }
-        runs, effects = {}, {}
+        runs, states, effects = {}, {}, {}
         for way in given.ways:
             (start, boards, inner, reads), seed = ways[way], 1000 * given.seed + 10 * case + WAYS.index(way)
-            here, drawing, kept, effects[way] = time.perf_counter(), [], [], np.zeros((2, count))
-            for turn, (means, seconds) in enumerate(sampled(gram, scores, law, boards, start, given.chains, inner, reads, seed)):
+            here, drawing, kept, stood, effects[way] = time.perf_counter(), [], [], [], np.zeros((2, count))
+            for turn, (means, state, seconds) in enumerate(sampled(gram, scores, law, boards, start, given.chains, inner, reads, seed)):
                 kept.append(scored(means, held, trait.covariates))
+                stood.append(scored(state, held, trait.covariates))
                 if turn >= reads // 2:
                     effects[way] += np.stack([half.mean(axis=0) for half in np.array_split(means, 2)]) * np.sqrt(plain)
                 drawing.append(seconds)
-            runs[way] = np.stack(kept)
+            runs[way], states[way] = np.stack(kept), np.stack(stood)
+            if given.keep:
+                given.keep.mkdir(parents=True, exist_ok=True)
+                np.savez(given.keep / f"{label.replace(' ', '_')}-{way}-{given.seed}.npz", means=runs[way].astype(np.float32), states=states[way].astype(np.float32), effects=effects[way].astype(np.float32))
             print("RUN", label, way, json.dumps({"seconds": round(time.perf_counter() - here), "drawing, us a record, sweep and chain's turn": round(1e6 * float(np.median(drawing)) / (inner * count), 3)}), clock(), flush=True)
         told(label, runs, first, trait.truth)
+        planned(label, runs, states, trait.truth)
         whose = {"all": np.ones(count, dtype=bool), "near copy across": linked, "near copy across a shifted one": others}
         for one, other in combinations([way for way in given.ways if way != "long"], 2):
             print("APART", label, one, other, json.dumps({which: round(apart(effects[one], effects[other], records), 4) for which, records in whose.items()}), flush=True)

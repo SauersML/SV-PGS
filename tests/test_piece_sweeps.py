@@ -139,7 +139,7 @@ TABLES = {
 def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_table(monkeypatch: pytest.MonkeyPatch, table: str, collinear: float, model: int) -> None:
     """``collinear``: a covariate is nearly one of the records, whose correlations in the table are then far from those beside the covariates."""
     made_of, shortened = piece_sweeps.correlations, []
-    monkeypatch.setattr(piece_sweeps, "correlations", lambda codes: TABLES[table](made_of(codes)))
+    monkeypatch.setattr(piece_sweeps, "correlations", lambda *arguments: TABLES[table](made_of(*arguments)))
     launched = piece_sweeps.launch
     monkeypatch.setattr(piece_sweeps, "launch", lambda kernel, *arguments: (shortened.append(kernel is piece_sweeps._shorten), launched(kernel, *arguments))[1])
     problem = made(5, collinear=collinear)
@@ -168,7 +168,7 @@ def test_a_first_sweep_makes_no_model_worse_than_its_start(monkeypatch: pytest.M
             (residual,), (totals,) = swept(sweeps, problem, (model,))
         before = objective(problem, model, residual, totals)
         with monkeypatch.context() as patched:
-            patched.setattr(piece_sweeps, "correlations", lambda codes: TABLES["opposite"](made_of(codes)))
+            patched.setattr(piece_sweeps, "correlations", lambda *arguments: TABLES["opposite"](made_of(*arguments)))
             advance = PieceSweeps._advance
             patched.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
             again = sweeps_of(problem, [part_of(problem, model, pieces, mean=sweeps.moments()["mean"][:, 0], residual=residual)])
@@ -215,7 +215,7 @@ def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding
     design = ((codes - means[:, None]) / scales[:, None]).T
     own = float(design[:, 0] @ design[:, 1]) / samples
     foreseen = own - 0.015
-    monkeypatch.setattr(piece_sweeps, "correlations", lambda _codes: np.rint(np.array([[1.0, foreseen], [foreseen, 1.0]]) / piece_sweeps._UNIT).astype(np.int16))
+    monkeypatch.setattr(piece_sweeps, "correlations", lambda *_arguments: np.rint(np.array([[1.0, foreseen], [foreseen, 1.0]]) / piece_sweeps._UNIT).astype(np.int16))
     odds, share = np.linspace(0.0, 4.0, 9), wide / (1.0 + wide)  # a model each: the log odds of the wide node when the table's turn comes to a member
     shift = np.sqrt(2.0 * (odds - rare + 0.5 * np.log1p(wide)) / share)
     products = np.stack([shift, shift + foreseen * shift * share / (1.0 + np.exp(-odds))])
@@ -558,17 +558,23 @@ def test_the_table_has_every_record_s_correlation() -> None:
         numba.set_num_threads(workers)
 
 
-def test_a_table_can_be_that_of_some_people() -> None:
-    """Also for a record that doesn't vary among them: it has none, whatever it has over everybody."""
+def test_people_count_in_a_table_by_their_weights() -> None:
+    """Some not at all, also for a record that doesn't vary among the others: it has no correlation, whatever it has over everybody."""
     generator, samples = np.random.default_rng(15), 2_500
     codes, some = generator.integers(-127, 128, (6, samples)).astype(np.int8), generator.random(samples) < 0.3
     codes[2, some], codes[4, some] = codes[1, some], 90
     rows = CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes
-    table, varies = piece_sweeps.correlations(rows, some), np.array([0, 1, 2, 3, 5])
+    table, varies = piece_sweeps.correlations(rows, piece_sweeps.shares_of(some.astype(np.float64))), np.array([0, 1, 2, 3, 5])
     expected = np.corrcoef(codes[varies][:, some].astype(np.float64))
     np.testing.assert_allclose(table[np.ix_(varies, varies)] * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
     assert table[1, 2] == round(1.0 / piece_sweeps._UNIT) and not table[4, varies].any() and not table[varies, 4].any()
-    np.testing.assert_array_equal(piece_sweeps.correlations(rows, np.ones(samples, dtype=bool)), piece_sweeps.correlations(rows))
+    assert piece_sweeps.shares_of(np.full(samples, 0.3)) is None
+    weights = np.where(some, 0.2, 0.002) * generator.uniform(0.5, 1.0, samples)
+    covariance = np.cov(codes, aweights=weights)
+    expected = covariance / np.sqrt(np.outer(np.diagonal(covariance), np.diagonal(covariance)))
+    table = piece_sweeps.correlations(rows, piece_sweeps.shares_of(weights)) * piece_sweeps._UNIT
+    np.testing.assert_allclose(table, expected, atol=0.01)
+    np.testing.assert_array_equal(table, table.T)
 
 
 def test_a_record_that_does_not_vary_has_no_correlation_whatever_its_value() -> None:

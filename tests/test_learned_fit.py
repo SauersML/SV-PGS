@@ -1,0 +1,84 @@
+"""A measured trait's fit whose law of effects is learned from samples, or given."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sv_pgs import law_learning
+from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
+from sv_pgs.effect_law import SavedLaw, nodes_of
+from sv_pgs.fit_model import fit
+from sv_pgs.learned_fit import GivenLaw
+from tests.stores import trait_request, trait_store
+from tests.test_stage2_wiring import _fit
+
+
+def _r2(first: np.ndarray, second: np.ndarray) -> float:
+    return float(np.corrcoef(first, second)[0, 1] ** 2)
+
+
+def _scores(store, scoring) -> np.ndarray:
+    """Everybody's score, from the store's codes."""
+    codes = np.stack([store.read_codes(int(row), int(row) + 1)[0] for row in scoring.store_rows]).astype(np.float64)
+    return ((codes - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]).T @ scoring.coefficients
+
+
+def _half_acting(variance: float) -> GivenLaw:
+    """Half of the records act, with this variance per standard deviation, and the others' is a thousandth of it."""
+    numbers = np.log([1.0, variance, 0.5, variance / 1e3])
+    return lambda rows, _scales, _left: nodes_of(numbers, np.zeros((rows.size, 0)), np.zeros(rows.size))
+
+
+def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_verdict(tmp_path: Path) -> None:
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
+    training = np.arange(store.n_samples) < store.n_samples * 4 // 5
+    fitted = fit(trait_request(store, covariate, trait, training, tmp_path / "work"))
+    law, terms = fitted.hyperparameters[0], fitted.certificate
+    assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
+    assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
+    assert np.all((law.factors[:, :, 1] <= law.factors[:, :, 0]) & (law.factors[:, :, 0] <= law.factors[:, :, 2]))
+    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_drift", "chains_error")) and terms["sampled"][0]
+    # A trait that hasn't settled says why, and only such a one isn't called converged.
+    assert fitted.converged[0] == terms["prior_settled"][0] and (fitted.converged[0] or fitted.refusals)
+    assert _r2(_scores(store, fitted.scoring[0])[~training], genetic[~training]) > 0.2
+    save_model(tmp_path / "model", fitted)
+    loaded = load_model(tmp_path / "model")
+    for name in ("starts", "columns", "means", "spreads", "level", "numbers", "matters", "factors"):
+        np.testing.assert_array_equal(getattr(loaded.hyperparameters[0], name), getattr(law, name))
+    assert isinstance(model_subset(loaded, loaded.model_names), FittedModel)
+
+
+def test_a_given_law_is_sampled_and_nothing_is_learned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(law_learning, "learn", lambda *_arguments, **_options: pytest.fail("a law that was given was learned"))
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
+    training = np.arange(store.n_samples) < store.n_samples * 4 // 5
+    fitted = _fit(store, covariate, trait[:, None], training[:, None], tmp_path / "work", 3, laws=[_half_acting(2.0 * np.var(genetic) / store.n_variants)])
+    law, scoring = fitted.hyperparameters[0], fitted.scoring[0]
+    assert law.starts.size == 0 and fitted.certificate.outer_criterion_met[0] and np.isnan(fitted.certificate.law_apart[0])
+    # The law's variances are per standard deviation that the covariates leave, the score's per standard deviation of the codes.
+    codes = (np.asarray(store.read_codes(0, store.n_variants))[scoring.store_rows][:, training] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
+    design = np.column_stack([np.ones(np.count_nonzero(training)), covariate[training]])
+    left = np.mean(np.square(codes.T - design @ np.linalg.lstsq(design, codes.T, rcond=None)[0]), axis=0)
+    size = scoring.posterior_draws.prior_variance * left
+    assert np.min(left) < 0.99
+    np.testing.assert_allclose(size, size[0], rtol=1e-5)
+    assert _r2(_scores(store, scoring)[~training], genetic[~training]) > 0.2
+
+
+def test_a_trait_with_missing_people_gets_a_score_and_no_effect_where_its_people_don_t_vary(tmp_path: Path) -> None:
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
+    fitted_people = np.arange(store.n_samples) < store.n_samples * 4 // 5
+    codes = np.asarray(store.read_codes(0, store.n_variants))
+    # The second trait is known of those people alone who carry none of the rarest record that the group has.
+    carried = (codes[:, fitted_people] > 0).sum(axis=1)
+    rarest = int(np.argmin(np.where(carried > 0, carried, np.iinfo(np.int64).max)))
+    own = fitted_people & (codes[rarest] == 0)
+    assert 0 < np.count_nonzero(own) < np.count_nonzero(fitted_people)
+    targets = np.column_stack([trait, np.where(own | ~fitted_people, trait, np.nan)])
+    fitted = _fit(store, covariate, targets, np.column_stack([fitted_people, own]), tmp_path / "work", 3)
+    for scoring, people in zip(fitted.scoring, (fitted_people, own)):
+        assert _r2(_scores(store, scoring)[~fitted_people], genetic[~fitted_people]) > 0.1
+        assert np.isfinite(scoring.coefficients).all()
+    assert rarest in fitted.scoring[0].store_rows and rarest not in fitted.scoring[1].store_rows

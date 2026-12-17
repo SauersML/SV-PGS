@@ -113,6 +113,58 @@ def test_a_records_own_term_is_the_sum_over_its_people():
             assert abs(yes_no.lost(bend[record], far) - exact) < 0.01 * max(exact, 0.1)
 
 
+def _read(folder, codes, values, covariates):
+    np.save(folder / "codes.npy", (codes * 127).astype(np.uint8))
+    np.savez(folder / "people.npz", covariates=covariates, training=np.ones(values.size, dtype=bool))
+    np.savez(folder / "traits.npz", ill=values, genetic_ill=np.zeros(values.size), slope_ill=1.0)
+    law_test.shared(folder)
+    with ThreadPoolExecutor(1) as pool:
+        return yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), np.load(folder / "gram.npy"), 1, pool)
+
+
+def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_none_is(tmp_path):
+    """Three records of one ancestry: 5 carriers who are all cases, 20 without a case, and a common one. Against the people's likelihood with the covariates fitted anew."""
+    rng, people = np.random.default_rng(8), 3000
+    covariates = np.column_stack([np.arange(people) < 300, rng.random(people)]).astype(float)
+    values, codes = (rng.random(people) < 0.012 + 0.02 * covariates[:, 0]).astype(float), np.zeros((3, people))
+    codes[0, :5], codes[1, 5:25], codes[2] = 1.0, 1.0, rng.random(people) < 0.3
+    values[:5], values[5:25] = 1.0, 0.0
+    products = _read(tmp_path, codes, values, covariates)
+    information = products.noise(np.zeros(1)) * np.square(products.weight) * np.diag(products.gram)
+    scale = yes_no.units(information) / 127.0
+
+    def gained(score):
+        chance = yes_no.chances(values, covariates, score)[0]
+        return float(np.log(np.where(values > 0.0, chance, 1.0 - chance)).sum())
+
+    for record, odds in ((0, (-2.0, 1.0, 5.0, 20.0, 900.0)), (1, (-900.0, -20.0, -5.0, -1.0, 1.0)), (2, (-1.0, -0.3, 0.3, 1.0))):
+        for effect in odds:
+            own = effect * products.own[record] * products.weight[record] * 127.0 - yes_no.lost(products.bend[record], effect * scale[record])
+            assert abs(own - gained(effect * codes[record]) + gained(np.zeros(people))) < 0.5
+    counted = products.most / scale
+    assert 6.0 < counted[0] < 11.0
+    assert 3.0 <= counted[1] < 5.0
+    assert counted[2] * scale[2] > 1000.0
+
+
+def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path):
+    """40 cases, 200 records with 1 to 5 carriers, half of them copies of others, and 20 common ones, under the law that the start "wide" begins with."""
+    rng, people = np.random.default_rng(9), 2000
+    covariates, values = np.column_stack([np.arange(people) < 100, rng.standard_normal(people)]).astype(float), np.zeros(people)
+    values[rng.choice(people, 40, replace=False)] = 1.0
+    codes = np.zeros((220, people))
+    for record in range(0, 200, 2):
+        codes[record, rng.choice(np.flatnonzero(values) if record < 20 else people, 1 + record % 5, replace=False)] = 1.0
+        codes[record + 1] = codes[record]
+    codes[200:] = rng.random((20, people)) < 0.2
+    products, mean = _read(tmp_path, codes, values, covariates), 1e-4
+    law = np.full(220, 0.95), np.full(220, np.log(mean / 0.95) - 0.5 * 4.2**2), 4.2, np.full(220, np.log(0.05 * mean))
+    with ThreadPoolExecutor(1) as pool:
+        odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0
+    assert np.isfinite(odds).all()
+    assert np.abs(odds).max() < 20.0
+
+
 def test_an_own_term_stays_right_where_all_carriers_would_be_cases():
     """200 and 100 cases in 100,000 people and a record at .5 %: far out nearly nobody but its carriers can be a case, and a plain Newton step for the constant would run away."""
     share, people = np.array([200, 100]) / 100_000, np.array([99_002.5, 995.0, 2.5])
@@ -140,7 +192,7 @@ def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_t
     products[:2], small[1] = 3.0 * np.sqrt(1000.0), -24.0
     prior = yes_no.laid(np.full(count, 1000.0), np.full(count, np.sqrt(1000.0)), 20.0, *yes_no.parts_of(np.full(count, 0.1), np.full(count, np.log(0.009)), 0.5, small))
     bend = np.ones((count, 2 * yes_no.HALF + 1), dtype=np.float32)
-    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, *prior, np.zeros(count), 41_000, 1_000, 5)
+    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, np.full(count, np.inf), *prior, np.zeros(count), 41_000, 1_000, 5)
     acting = 0.1 + slopes[:, 0, :2].mean(axis=0)
     assert acting.min() > 0.2
     assert abs(acting[0] - acting[1]) < 0.05
@@ -167,14 +219,15 @@ def _own_table(share, people, carriers):
 
 
 def test_strong_and_very_rare_records_keep_their_likelihood_under_a_wide_law():
-    """A common record 45 standard errors from zero, one that keeps its carriers from the disease, and rare ones, down to 5 carriers where one case in 2,000 is expected."""
-    share, carriers, cases, wide = (np.array(values) for values in ((0.5, 0.01, 0.0005, 0.0005, 0.001, 0.05), (40_000.0, 40_000.0, 5.0, 5.0, 100.0, 20.0), (23_486.0, 100.0, 2.0, 2.0, 3.0, 0.0), (0.26, 1.3, 1.0, 3.0, 1.0, 20.0)))
+    """A common record 45 standard errors from zero, one that keeps its carriers from the disease, and rare ones, down to 5 carriers where one case in 2,000 is expected. Another common one, at 60, has
+    a law of three quarters of a standard error, which gives its likelihood's best place no weight that a number could hold."""
+    share, carriers, cases, wide = (np.array(values) for values in ((0.5, 0.01, 0.0005, 0.0005, 0.001, 0.05, 0.5), (40_000.0, 40_000.0, 5.0, 5.0, 100.0, 20.0, 40_000.0), (23_486.0, 100.0, 2.0, 2.0, 3.0, 0.0, 24_650.0), (0.26, 1.3, 1.0, 3.0, 1.0, 20.0, 0.01)))
     information, bend = _own_table(share, 100_000.0, carriers)
     count, scores, scale = carriers.size, 127.0 * (cases - share * carriers), yes_no.units(information)
     prior = yes_no.laid(information, scale, 60.0, np.square(wide / 127.0)[:, None], np.ones((count, 1)), np.zeros(1))
-    _slopes, _field, means = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, *prior, np.zeros(count), 20, 0, 5)
+    _slopes, _field, means = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, np.full(count, np.inf), *prior, np.zeros(count), 20, 0, 5)
     for record in range(count):
-        odds = np.linspace(-9.0, 9.0, 40_001) * wide[record]
+        odds = np.linspace(-35.0, 35.0, 100_001) * wide[record]
         height = odds * scores[record] / 127.0 - _own_term(share[record], 100_000.0, carriers[record], odds) - 0.5 * np.square(odds / wide[record])
         weight = np.exp(height - height.max())
         mean = weight @ odds / weight.sum()
@@ -204,7 +257,7 @@ def test_means_and_slopes_are_right_for_small_effects_and_for_a_law_much_wider_t
     for place, little in ((-13.0, 1e-9), (-5.0, 1e-5), (1.0, 1e-3)):
         middle, small = place - np.log(omega), np.log(little) - np.log(omega)
         prior = yes_no.laid(omega, yes_no.units(information) / noise, 20.0, *yes_no.parts_of(chance, middle, width, small))
-        slopes, _field, means = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, *prior, np.zeros(count), 20, 0, 5)
+        slopes, _field, means = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, np.full(count, np.inf), *prior, np.zeros(count), 20, 0, 5)
         even = np.arange(-9.0, 9.0001, 0.01)
         for record in range(count):
             shares, total, centre, turned = np.concatenate([[0.7], 0.3 * effect_law.SHARES]), 0.0, 0.0, np.zeros(2)

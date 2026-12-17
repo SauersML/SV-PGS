@@ -2,33 +2,53 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_crosses import crosses
+from sv_pgs.shared_crosses import WHOLE, covariances
 from tests.test_shared_rows import VARIANTS, _both, _cohort
+
+
+def of_codes(codes: np.ndarray) -> np.ndarray:
+    """n S S' - s s' of the codes S [records, people]."""
+    whole = codes.astype(np.int64)
+    return whole.shape[1] * (whole @ whole.T) - np.outer(whole.sum(axis=1), whole.sum(axis=1))
 
 
 @pytest.mark.parametrize("people", [3_000, 700])
 @pytest.mark.parametrize("chosen", [1, 40, 900, VARIANTS])
-def test_the_products_of_records_are_those_of_their_codes(people: int, chosen: int) -> None:
-    """Some of the records are in runs, with people between whole genotypes, some in lists alone, and some are held as their codes."""
+def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen: int) -> None:
+    """Some of the records are in runs, with people between whole genotypes, some in lists alone, and some are held as their codes. Where people count by shares of their own, the lines are
+    rounded: what that adds is as small as chance makes it and the same both ways, also where nobody's share is a 254th of the largest, half of what a code can say."""
     codes = _cohort(0.02, True)[:, :people]
     codes[::7] = _cohort(0.6, True)[::7, :people]
     _dense, rows = _both(codes, np.sort(np.random.default_rng(4).choice(VARIANTS, chosen, replace=False)))
     form = rows.packed.arrays
     assert (form.line >= 0).any() and (form.seat >= 0).any() and ((form.line < 0) & (form.seat < 0)).any()
-    whole = codes[rows.place].astype(np.int64)
-    np.testing.assert_array_equal(crosses(rows), whole @ whole.T)
-    some = np.random.default_rng(5).random(people) < 0.3
-    np.testing.assert_array_equal(crosses(rows, some), whole[:, some] @ whole[:, some].T)
-    workers = numba.get_num_threads()
-    try:
-        numba.set_num_threads(1)
-        np.testing.assert_array_equal(crosses(rows), whole @ whole.T)
-    finally:
-        numba.set_num_threads(workers)
+    here, rng = codes[rows.place], np.random.default_rng(5)
+    some = rng.random(people) < 0.3
+    for own, shares in ((here, None), (here[:, some], np.where(some, WHOLE, 0).astype(np.int32))):
+        found, count = covariances(rows, shares)
+        assert count == own.shape[1]
+        np.testing.assert_array_equal(found, of_codes(own))
+    for largest in (1.0, 1.0 / 300.0):
+        shares = np.rint(WHOLE * largest * rng.uniform(0.2, 1.0, people)).astype(np.int32)
+        shares[0] = WHOLE
+        found, count = covariances(rows, shares)
+        by_share, values = shares / WHOLE, here.astype(np.float64)
+        assert count == by_share.sum()
+        centred = values - (values @ by_share / count)[:, None]
+        apart = found - count**2 * ((centred * by_share) @ centred.T / count)
+        # Each person's rounding is below one code, times how far the other record's code is from its mean.
+        chance = count * np.sqrt(np.square(centred).sum(axis=1))
+        assert np.max(np.abs(apart) / np.maximum(np.maximum.outer(chance, chance), 1.0)) < 5.0
+        np.testing.assert_array_equal(found, found.T)
+        workers = numba.get_num_threads()
+        try:
+            numba.set_num_threads(1)
+            np.testing.assert_array_equal(covariances(rows, shares)[0], found)
+        finally:
+            numba.set_num_threads(workers)
 
 
 @pytest.mark.parametrize("exceptions", [0.0, 0.9])
 def test_records_of_one_kind_alone_have_their_products_too(exceptions: float) -> None:
     codes = _cohort(exceptions, True)
-    whole = codes.astype(np.int64)
-    np.testing.assert_array_equal(crosses(_both(codes)[1]), whole @ whole.T)
+    np.testing.assert_array_equal(covariances(_both(codes)[1])[0], of_codes(codes))

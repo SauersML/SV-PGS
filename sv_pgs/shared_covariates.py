@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.column_space import covariate_basis
+from sv_pgs.column_space import column_space, covariate_basis
 from sv_pgs.memory_broker import to_host
 
 
@@ -27,12 +27,15 @@ class Adjusted:
 
     @cached_property
     def directions(self) -> F64Array:
-        """``directions_among`` everybody."""
-        return self.directions_among(np.ones(self.everybody.shape[0], dtype=bool))
+        """``directions_among`` everybody alike."""
+        return self.directions_among(np.ones(self.everybody.shape[0]))
 
-    def directions_among(self, people: BoolArray) -> F64Array:
-        """An orthonormal basis [n, directions] of how the covariates vary among ``people`` [n], each direction with mean 0 over them, and 0 for everybody else."""
-        basis = covariate_basis(np.asarray(to_host(self.everybody), dtype=np.float64)[people]).columns[:, 1:] / np.sqrt(np.count_nonzero(people))
+    def directions_among(self, weights: F64Array) -> F64Array:
+        """An orthonormal basis [n, directions] of how the covariates vary between people who count by their ``weights`` [n]: each person's row has the root of theirs in it, and what the
+        covariates are on average, by these weights, is taken off before. People without a weight have 0."""
+        people = weights > 0.0
+        columns, share = covariate_basis(np.asarray(to_host(self.everybody), dtype=np.float64)[people]).columns[:, 1:], weights[people] / weights.sum()
+        basis = column_space(np.sqrt(share)[:, None] * (columns - share @ columns))[0]
         directions = np.zeros((people.shape[0], basis.shape[1]))
         directions[people] = basis
         return directions

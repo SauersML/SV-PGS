@@ -1,8 +1,9 @@
 """A trait's posterior given the shape of its learned prior, by sampling: the average of its effects and states of its chains.
 
 Between linked records the posterior has many far modes, and any solution of a mean-field ascent is one of them. A Gibbs chain (``piece_chains``) goes from one to the next. What is averaged are the
-means that each effect has given the others, which vary less than the effects drawn. The chains start at the fit's fixed point, so a few reads of the genotypes bring them away from it (``BURN``),
-and each has a noise variance of its own, drawn given its residual after every read. A yes/no trait has the metric of its fit, where the noise is 1.
+means that each effect has given the others, which vary less than the effects drawn. The chains start where those stand that learned the trait's law (``sample_further``), or at the fixed point of a
+fit that searched for its prior (``sample_posterior``). So a few reads of the genotypes bring them away from there (``BURN``), and each has a noise variance of its own, drawn given its residual
+after every read. A yes/no trait has the metric of its fit, where the noise is 1.
 
 After every read a chain also draws the overall size of its effects (``_factor``), for with few cases the data can hardly tell it. All effects times c and all their variances times c^2 leave the
 prior's density of the effects as it was. What changes is the likelihood, a parabola in c, and the prior of the heritability that these variances expect (``prior_average.size_prior``).
@@ -19,11 +20,12 @@ import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
+from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
-from sv_pgs.prior_average import size_prior
+from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 
@@ -69,10 +71,10 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 
 def rescaled(
-    moving: PieceChains, targets: Sequence[Any], whole: float, noise: F64Array, beside: F64Array, prior: Callable[[float], float], random: np.random.Generator,
+    moving: PieceChains, targets: Sequence[Any], whole: float, noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
 ) -> None:
     """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it, ``whole`` its square. ``beside``: the variances that the
-    heritability is held against."""
+    heritability is held against. ``priors``: each chain's of its size (``size_prior``)."""
     left, both = moving.measured(targets)
     scores, products = whole - 2.0 * both + left, whole - both
 
@@ -80,7 +82,7 @@ def rescaled(
         def at(log_factor: float) -> float:
             # The likelihood less that of the size as it is: with little noise both are so high that their difference would be lost in their last digits.
             grown = np.expm1(log_factor)
-            return grown * (products[chain] - (1.0 + 0.5 * grown) * scores[chain]) / noise[chain] + prior(moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
+            return grown * (products[chain] - (1.0 + 0.5 * grown) * scores[chain]) / noise[chain] + priors[chain](moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
 
         return at
 
@@ -104,12 +106,41 @@ class Posterior(Apart):
 def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int, own: OwnPlaces | None = None) -> Posterior:
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
-    sampling = _Sampling(main, model, draws, seed)
-    posterior = once("posterior", lambda: sampling.posterior(hyperparameters, own), owner=sampling, keeps=True)
-    if posterior.draws is draws:
-        return posterior
-    draws[:] = posterior.draws  # which a stopped fit's journal gave back in memory
-    return replace(posterior, draws=draws)
+
+    def begun() -> _Beginning:
+        part = main._part({model: hyperparameters})
+        return _Beginning(
+            chains=lambda: chains_from(main, part, CHAINS, _HALVES, PASSES, seed), nodes=part.grid.shape[-1], noise=np.full(CHAINS, float(main.noise[model])),
+            priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS, expected=prior_second_moment(main.prior, hyperparameters)[None],
+        )
+
+    return _Sampling(main, model, draws, seed, BURN).posterior(begun)
+
+
+def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) -> Posterior:
+    """The posterior of a measured trait under the laws that the chains of ``starts`` hold (``law_learning.Starts``), each law with the same number of chains and with any overall size. They go on from
+    where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``."""
+
+    def begun() -> _Beginning:
+        trait, count = starts.trait, len(starts.laws)
+        priors, of_law = [size_prior(law_heritability(law, trait.own)) for law in starts.laws], np.repeat(np.arange(count), CHAINS // count)
+        return _Beginning(
+            chains=lambda: starts.copied(CHAINS, PASSES), nodes=starts.laws[0].log_weight.size, noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
+            expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in starts.laws]),
+        )
+
+    return _Sampling(starts.trait.main, 0, draws, seed, burn).posterior(begun)
+
+
+class _Beginning(NamedTuple):
+    """What a walk begins with: how its ``chains`` are made and how many ``nodes`` their laws have, each chain's ``noise`` variance and prior of its size, and each effect's variance ``expected`` at
+    a size of 0 under each law that as many of the chains have, one after the other [laws, members]."""
+
+    chains: Callable[[], PieceChains]
+    nodes: int
+    noise: F64Array
+    priors: Sequence[Callable[[float], float]]
+    expected: F64Array
 
 
 class _Walk(NamedTuple):
@@ -122,58 +153,63 @@ class _Walk(NamedTuple):
 
 
 class _Sampling:
-    """The chains of ``model``, which leave their states in ``draws``. In a fit that was stopped between two of their reads they go on from there, to the bit (``fit_journal``)."""
+    """The chains of ``model``, which leave their states in ``draws``; their first ``burn`` reads don't count. In a fit that was stopped between two reads they go on from there, to the bit
+    (``fit_journal``)."""
 
-    def __init__(self, main: Any, model: int, draws: F32Array, seed: int) -> None:
-        self._main, self._model, self._draws, self._seed = main, model, draws, seed
+    def __init__(self, main: Any, model: int, draws: F32Array, seed: int, burn: int) -> None:
+        self._main, self._model, self._draws, self._burn = main, model, draws, burn
         self._moving: PieceChains | None = None
-        self._random, self._noise = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model]))
+        self._random, self._noise = np.random.default_rng([seed, model]), np.empty(0)
         self._noises: list[F64Array] = []
         self._sizes: list[F64Array] = []
         self._above, self._drawn = np.zeros(len(draws), dtype=np.int64), 0
 
-    def posterior(self, hyperparameters: Any, own: OwnPlaces | None) -> Posterior:
-        main, model, draws = self._main, self._model, self._draws
-        part, broker = main._part({model: hyperparameters}), current_broker()
-        prior, expected = size_prior(main.prior, hyperparameters.coefficients, own), prior_second_moment(main.prior, hyperparameters)
-        nbytes = sampling_bytes(CHAINS, draws.shape[0], main.sample_count, part.grid.shape[-1])
+    def posterior(self, begun: Callable[[], _Beginning]) -> Posterior:
+        found = once("posterior", lambda: self._sampled(begun()), owner=self, keeps=True)
+        if found.draws is self._draws:
+            return found
+        self._draws[:] = found.draws  # which a stopped fit's journal gave back in memory
+        return replace(found, draws=self._draws)
+
+    def _sampled(self, beginning: _Beginning) -> Posterior:
+        main, model, draws, broker = self._main, self._model, self._draws, current_broker()
+        nbytes = sampling_bytes(CHAINS, draws.shape[0], main.sample_count, beginning.nodes)
         with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
-            targets = [np.asarray(main.projected_targets[model], dtype=np.float64)]
-            self._moving = chains_from(main, part, CHAINS, _HALVES, PASSES, self._seed)
-            self._walk(self._moving, targets, prior)
+            self._noise, self._moving = beginning.noise, beginning.chains()
+            self._walk(self._moving, [np.asarray(main.projected_targets[model], dtype=np.float64)] * len(beginning.expected), beginning.priors)
             # The chains are most of what this holds, and they go with the walk.
             averages, self._moving = self._moving.averages(), None
-            return _ended(main, model, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), expected, draws)
+            return _ended(main, model, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), beginning.expected, draws)
 
-    def _walk(self, moving: PieceChains, targets: Sequence[Any], prior: Callable[[float], float]) -> None:
-        """All reads of the ``moving`` chains. ``targets``: the model's target as they take it."""
-        main, model, draws, random = self._main, self._model, self._draws, self._random
-        draw_count, degrees = draws.shape[1], float(main.residual_dimension[model])
+    def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]]) -> None:
+        """All reads of the ``moving`` chains. ``targets``: the model's target as they take it. ``priors``: each chain's prior of its size."""
+        main, model, draws, random, burn = self._main, self._model, self._draws, self._random, self._burn
+        draw_count, chains, degrees = draws.shape[1], moving.model_count, float(main.residual_dimension[model])
         whole, measured = float(np.sum(np.square(main.projected_targets[model], dtype=np.float64))), main.sites[model] is None
-        states = -(-draw_count // CHAINS)
+        states = -(-draw_count // chains)
         # The states kept lie evenly over the reads that count, the last one among them.
-        keeping = {BURN + READS * (number + 1) // states - 1: number for number in range(states)}
+        keeping = {burn + READS * (number + 1) // states - 1: number for number in range(states)}
 
         def turn(read: int) -> None:
-            if read == BURN:
+            if read == burn:
                 moving.restart()
             moving.read(self._noise)
-            rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(CHAINS, LOGISTIC_VARIANCE), prior, random)
+            rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
-                drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=CHAINS)
-                gain = [prior(size - np.log(new)) - prior(size - np.log(old)) for size, new, old in zip(moving.sizes, drawn, self._noise)]
-                self._noise = np.where(np.log(random.random(CHAINS)) < gain, drawn, self._noise)
-            if read >= BURN:
+                drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)
+                gain = [prior(size - np.log(new)) - prior(size - np.log(old)) for prior, size, new, old in zip(priors, moving.sizes, drawn, self._noise)]
+                self._noise = np.where(np.log(random.random(chains)) < gain, drawn, self._noise)
+            if read >= burn:
                 self._noises.append(self._noise)
                 self._sizes.append(moving.sizes.copy())
                 self._above += moving.above()
             if (number := keeping.get(read)) is not None:
-                first = number * CHAINS
-                draws[:, first : first + CHAINS] = moving.states()[: draw_count - first].T
-                self._drawn = first + CHAINS
+                first = number * chains
+                draws[:, first : first + chains] = moving.states()[: draw_count - first].T
+                self._drawn = first + chains
 
-        for read in range(BURN + READS):
+        for read in range(burn + READS):
             self._go_on(moving, arrived())
             pause()
             once("read", partial(turn, read), whole=True)
@@ -184,7 +220,7 @@ class _Sampling:
             return
         moving.go_on(**standing["chains"])
         self._random.bit_generator.state = standing["random"]
-        self._noise, self._noises, self._sizes = np.array(standing["noise"]), list(np.array(standing["noises"])), list(np.array(standing["sizes"]))
+        self._noise, self._noises, self._sizes = (np.array(standing["noise"]), *([np.array(one) for one in standing[name]] for name in ("noises", "sizes")))
         self._above[:], self._drawn = standing["above"], standing["draws"].shape[1]
         self._draws[:, : self._drawn] = standing["draws"]
 
@@ -202,19 +238,20 @@ class _Sampling:
 
 
 def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
-    """The posterior that the chains' ``walk`` found. ``expected``: each effect's variance under the prior at a size of 0."""
-    averages, noises, sizes = walk.averages, walk.noises, walk.sizes
+    """The posterior that the chains' ``walk`` found. ``expected`` [laws, members]: each effect's variance at a size of 0 under each law that as many of the chains had, one after the other."""
+    averages, noises, sizes, chains = walk.averages, walk.noises, walk.sizes, walk.sizes.shape[1]
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
-    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * CHAINS)
+    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * chains)
     wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart[:, None], mean[:, None]))
     error = wrong / whole if whole else 0.0
     log(
-        f"posterior: model {model}: {CHAINS} chains, {BURN} + {READS} reads of {PASSES} passes; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at the fixed point; "
+        f"posterior: model {model}: {chains} chains, {READS} reads of {PASSES} passes that count; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at first; "
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "
         f"the chains' error is {error:.3g} of the score's variance"
     )
+    of_law = np.exp(sizes).mean(axis=0).reshape(len(expected), -1).mean(axis=1)
     return Posterior(
-        mean=mean, variance=spread, positive=positive, prior_variance=expected * float(np.mean(np.exp(sizes))), draws=draws, noise=float(np.mean(noises)),
+        mean=mean, variance=spread, positive=positive, prior_variance=of_law @ expected / len(expected), draws=draws, noise=float(np.mean(noises)),
         error=error,
     )

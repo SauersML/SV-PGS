@@ -34,7 +34,7 @@ from benchmarks import law_test
 from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
-from sv_pgs.annotation_design import RARE_VARIANCE, LawColumns
+from sv_pgs.annotation_design import LawColumns
 from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, Update, factors, level_of, nodes_of, slopes_of
 
@@ -228,6 +228,8 @@ def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray,
     for turn in range(turns):
         group = moving[turn::turns]
         found.update(zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))))
+    if not np.isfinite(means).all():
+        raise ValueError(f"the effects' means aren't numbers in {np.count_nonzero(~np.isfinite(means))} records")
     return [found[at] for at in moving], means
 
 
@@ -379,12 +381,12 @@ def told(found: dict, names: Sequence[str]) -> dict:
     return row
 
 
-def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, bend: float) -> tuple[LawColumns, np.ndarray, np.ndarray]:
+def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawColumns, np.ndarray, np.ndarray]:
     """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
     variance = np.maximum(spread, 1e-12)
-    design = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {}, bend)
+    design = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {})
     return design, *design.at(slice(None), variance)
 
 
@@ -432,7 +434,6 @@ def main() -> None:
     parser.add_argument("--last", type=int, default=100)
     parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains")
     parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the true law, a yes/no trait's of any parts")
-    parser.add_argument("--bend", type=float, default=RARE_VARIANCE, help="the genotype's variance below which an effect's size hardly depends on frequency; 0: a straight line in the logarithms")
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
     parser.add_argument("--known", type=Path, help="priors from other traits, for each trait (``known_of``)")
     parser.add_argument("--first", type=Path, help="a folder of laws that this program wrote for the same traits and starts: go on from their numbers")
@@ -441,7 +442,7 @@ def main() -> None:
     given = parser.parse_args()
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
-    gram, (design, columns, base) = np.load(given.cohort / "gram.npy"), columns_of(records, spread, given.bend)
+    gram, (design, columns, base) = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
     offset = offsets(gram, spread, np.load(given.cohort / "spreads.npz")["left"])
     diagonal = np.diag(gram).astype(np.float64)
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
@@ -509,7 +510,7 @@ def main() -> None:
                 lasted = round(time.perf_counter() - middle, 1)
                 np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted,
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
-                write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
+                write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
                 print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
                                                           **told(found, design.names), "way": found["way"], "promised": found["promised"], "near": found["near"], "drops": found["drops"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 

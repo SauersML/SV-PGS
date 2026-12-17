@@ -1,6 +1,6 @@
 """``learn_law``'s laws for many traits at once, learned from the genotypes on one card, and what the effects under them predict.
 
-    python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--beside 4] [--columns in_exon] [--bend 0] [--yes_no]
+    python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--beside 4] [--columns in_exon] [--yes_no]
 
 COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``, or with ``--yes_no`` its yes/no traits, whose effects are on the log odds. The rounds are ``law_learning.learned`` with every start of every trait as a law
 of its own: all laws' chains are columns of the same reads, and what has an entry for each record stays on the card.
@@ -26,7 +26,6 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
-from sv_pgs.annotation_design import RARE_VARIANCE
 from sv_pgs.law_learning import averaged, learned
 
 
@@ -40,7 +39,6 @@ def main() -> None:
     for name, number in (("traits", 100), ("chains", 4), ("inner", 10), ("burn", 2), ("kept", 8), ("beside", 4), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--columns", nargs="*", default=[])
-    parser.add_argument("--bend", type=float, default=RARE_VARIANCE, help="``learn_law``'s")
     parser.add_argument("--yes_no", action="store_true")
     given = parser.parse_args()
     if given.chains < 2 or given.chains % 2:
@@ -52,7 +50,7 @@ def main() -> None:
     laws = [(trait, start) for trait in range(given.traits) for start in given.starts]
 
     def work(engine: Engine) -> None:
-        ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
+        ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns)
         cupy, of_law = engine.main.gaussian.source.array_module, np.array([trait for trait, _start in laws])
         starts = CardStarts(engine, values[:, problem.training][of_law], engine.noises[of_law], columns, base, given.chains, given.inner, given.seed, given.beside)
         free, whole = cupy.cuda.runtime.memGetInfo()

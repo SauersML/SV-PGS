@@ -1,0 +1,71 @@
+"""A measured trait's fit from samples of its effects: the law they follow, learned or given, and the posterior under it.
+
+Nothing is solved or searched. Stage 0's moments say how large the noise and the effects are at first. The chains of two starts that lie far from each other read the genotypes together and learn a law
+each (``law_learning``), and ``settled`` says whether they agree. The same chains go on under these laws for the means, the draws and the intervals (``posterior_chains``)."""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+from sv_pgs import law_learning
+from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.annotation_design import LawColumns
+from sv_pgs.dual_solve import DualGaussian
+from sv_pgs.effect_law import TRAIT, Nodes, SavedLaw, factors
+from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, _FullDataMeanField, moment_starts, state_digest
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
+from sv_pgs.phase_timer import timing
+from sv_pgs.posterior_chains import sample_further
+from sv_pgs.progress import log
+
+GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
+"""A law from outside for the records of a fit, given their rows in the store, their standard deviations in codes and the shares of their variances that the covariates leave among the trait's people."""
+
+
+def fit_from_samples(
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: F64Array, scale: F64Array, *,
+    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None,
+) -> FullDataFit:
+    """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
+    group's. ``columns`` [records of the group, columns] and the log ``scale`` are what the law is learned over (``law.at``), 0 for a record that isn't the trait's. With a ``given`` law nothing is
+    learned, and there is no verdict on it."""
+    moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
+    main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([moment.noise]))
+    began, before = time.perf_counter(), gaussian.count.passes
+    if given is None:
+        learned = law_learning.learn(main, moment, columns, scale, places=places, seed=seed)
+        saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
+        chains.hold_at(saved.numbers)
+        settled, notes = verdict.settled, (*verdict.reasons, *([verdict.remark] if verdict.remark else []))
+        timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
+    else:
+        left = main.member_squares[:, 0] / float(main.training_counts[0])
+        held = given(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), left)
+        chains = law_learning.under(main, moment, held, places, seed=seed)
+        saved, verdict, settled, notes = SavedLaw.none(), None, True, ("its law of effects was given, not learned",)
+    began, before = time.perf_counter(), gaussian.count.passes
+    draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
+    posterior = sample_further(chains, draws, seed)
+    timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
+    alpha = main.covariate_coefficients(0, posterior.mean)
+    return FullDataFit(
+        gaussian=gaussian, prior=None, hyperparameters=(saved,), noise_variance=np.array([posterior.noise]), member_mean=posterior.mean[:, None], covariate_coefficients=alpha[:, None],
+        working_bytes=working_bytes, binary_components=(None,), posteriors=(posterior,),
+        certificate=FitCertificate.without_search(
+            draw_count, settled, notes, state_digest([posterior.mean, saved.numbers, np.array([posterior.noise]), alpha, posterior.variance, posterior.draws]), verdict, posterior.error,
+        ),
+    )
+
+
+def _saved(law: LawColumns, learned: law_learning.Learned) -> SavedLaw:
+    for start, own in zip(law_learning.STARTS, learned.laws, strict=True):
+        log(f"the effects' law from the start {start}: {', '.join(f'{name} {number:.3g}' for name, number in zip(TRAIT, own['numbers']))}; "
+            f"columns that matter: {', '.join(f'{name} ({chance:.0%})' for name, chance in zip(law.names, own['matters']) if chance > 0.5) or 'none'}")
+    log(f"the effects' law {'has settled' if learned.verdict.settled else 'has not settled: ' + '; '.join(learned.verdict.reasons)}")
+    return SavedLaw(
+        starts=np.array(law_learning.STARTS), columns=np.array(law.names), means=law.means, spreads=law.spreads, level=np.array([law.level]),
+        numbers=np.stack([own["numbers"] for own in learned.laws]), matters=np.stack([own["matters"] for own in learned.laws]), factors=np.stack([factors(own).T for own in learned.laws]),
+    )

@@ -111,7 +111,8 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
         for trait_type, target in ((TraitType.QUANTITATIVE, targets), (TraitType.BINARY, (targets > np.median(targets)).astype(np.float64)))
     }
     with store, pytest.MonkeyPatch.context() as patch:
-        patch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
+        for engine in ("fit_from_samples", "fit_empirical_bayes"):
+            patch.setattr(stage2_wiring, engine, lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
         for request in requests.values():
             with pytest.raises(InterruptedError):
                 fit(request)
