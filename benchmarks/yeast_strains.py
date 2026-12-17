@@ -39,7 +39,7 @@ SOURCES = {
 }
 DEPTH, QUALITY, MISSING = 10, 20, 0.01  # the authors' filter of the SNPs and short indels
 FREQUENCY, COMMON = 0.01, 0.05
-CENTIMORGANS = 4_500 / 12_071_326  # a base's share of the genetic map, taken as even: the crosses' map over the reference's length
+CENTIMORGANS = 5_981 / 12_071_326  # a base's share of the genetic map, taken as even: the crosses' map over the reference's length
 RELATED = 0.1  # percent of the bases that differ between two strains that must not be split
 FIFTHS, COMPONENTS, SEED = 5, 10, 1086
 KINDS = {"CONTR": "DEL", "TRA": "BND"}  # a contraction of a repeat is a deletion
