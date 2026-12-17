@@ -1952,13 +1952,19 @@ class _FullDataMeanField:
                 # On the host its solve holds its columns for every record, more than anything else in the fit, so one fit at a time has one and
                 # asks for the room where it takes it. Beside a card as many fits as have room prepare theirs, and as many as have room there solve.
                 source, columns = self.gaussian.source, min(count, RANK + self.prior.scale_size) + 1
-                with source.turn(0 if self.card_codes(source) is None else turn_bytes(self.prior.variant_count, columns)):
+                on_card = self.card_codes(source) is not None
+
+                def room(nbytes: int) -> contextlib.AbstractContextManager[Any]:
+                    held = on_card or self._broker is None  # beside a card its turn has them
+                    return contextlib.nullcontext() if held else self._broker.reserve(HOST, nbytes, "a curvature's columns while they are formed")
+
+                with source.turn(turn_bytes(self.prior.variant_count, columns) if on_card else 0):
                     noise_response = None if known_noise else (
                         float(self.residual_dimension[model]), *self._higher_moments(hyperparameters.coefficients, omega, moments.shift),
                     )
                     return mean_field_curvature(
                         moves, count, omega, (moments.mean, moments.variance, moments.shift), noise_response,
-                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance),
+                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance), room,
                     )
 
             try:
