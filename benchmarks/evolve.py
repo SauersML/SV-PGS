@@ -226,8 +226,32 @@ def power_of(effects: np.ndarray, frequency: np.ndarray) -> float:
     return float(brentq(tilt, -3, 3)) if np.count_nonzero(effects) > 1 and tilt(-3) * tilt(3) < 0 else float("nan")
 
 
+SHAPE_EDGES = (0.0007, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
+"""Classes of the minor allele frequency, from the least one of Schoech et al. on."""
+
+
+def shape(regions: list[dict[str, np.ndarray]], trait: str, structural: bool) -> np.ndarray:
+    """The power of the frequency (``power_of``), and behind it the mean squared effect in each class of ``SHAPE_EDGES`` over that of all of them,
+    in Europeans. Each has its value and its standard error from leaving out one region at a time: [1 + classes, 2]."""
+    parts = []
+    for region in regions:
+        frequency = region["copies"][:, GROUPS.index("European")] / (2 * SAMPLE["European"])
+        used = (np.minimum(frequency, 1 - frequency) >= SHAPE_EDGES[0]) & ((region["kind"] >= 4) == structural)
+        parts.append((region[trait][used], frequency[used]))
+
+    def values(kept: list[tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
+        effects, frequency = (np.concatenate(part) for part in zip(*kept))
+        place = np.digitize(np.minimum(frequency, 1 - frequency), SHAPE_EDGES[1:-1])
+        size = len(SHAPE_EDGES) - 1
+        means = np.bincount(place, np.square(effects), size) / np.maximum(np.bincount(place, minlength=size), 1)
+        return np.append(power_of(effects, frequency), means / np.square(effects).mean())
+
+    left_out = np.array([values(parts[:index] + parts[index + 1 :]) for index in range(len(parts))])
+    return np.column_stack([values(parts), np.sqrt((len(parts) - 1) * left_out.var(axis=0))])
+
+
 def census(arguments: argparse.Namespace) -> None:
-    """What evolved, in Europeans, beside what is published: one line for each region and one for all of them."""
+    """What evolved, in Europeans, beside what is published: one line for each region, one for all of them, and the shape of each trait's relation."""
     from scipy.stats import hypergeom
 
     regions = [dict(np.load(path)) for path in sorted(arguments.out.glob(f"{arguments.strength}_*/sites.npz"))]
@@ -265,6 +289,10 @@ def census(arguments: argparse.Namespace) -> None:
     for number, region in enumerate(regions):
         print(arguments.strength, number, told([region]), flush=True)
     print(arguments.strength, "all", len(regions), told(regions), flush=True)
+    for trait in TRAITS:
+        for structural in (False, True):
+            power, *classes = shape(regions, trait, structural)
+            print(arguments.strength, trait, "SVs" if structural else "small", "power {:.2f} ({:.2f})".format(*power), *(f"from {low:g}: {value:.3g} ({error:.2g})" for low, (value, error) in zip(SHAPE_EDGES, classes)), sep="; ", flush=True)
 
 
 def main() -> None:

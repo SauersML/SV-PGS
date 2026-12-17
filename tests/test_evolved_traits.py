@@ -4,7 +4,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from benchmarks.evolve import power_of
+from benchmarks.evolve import GROUPS, power_of, shape
 from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, by_type, law_of
 
 
@@ -54,3 +54,15 @@ def test_squared_effects_are_added_up_by_type_and_frequency():
     assert set(found) == {"records", "true", "square", "true_variance", "square_variance"}
     assert (found["records"][bins - 1], found["true"][bins - 1], found["true_variance"][bins - 1]) == (2, 5, pytest.approx(5 * 0.48))
     assert (found["true"][bins], found["square"][2 * bins + 3], sum(found["records"])) == (9, 1, 4)
+
+
+def test_the_shape_is_flat_where_effects_do_not_depend_on_the_frequency():
+    rng = np.random.default_rng(3)
+    regions = []
+    for _ in range(6):
+        copies = np.zeros((40_000, len(GROUPS)), dtype=int)
+        copies[:, GROUPS.index("European")] = np.exp(rng.uniform(np.log(60), np.log(35_000), 40_000)).astype(int)
+        regions.append({"copies": copies, "kind": np.zeros(40_000, dtype=int), "some": rng.standard_normal(40_000)})
+    (power, _), *classes = shape(regions, "some", structural=False)
+    assert abs(power) < 0.03
+    assert all(abs(value - 1) < max(5 * error, 0.05) for value, error in classes)
