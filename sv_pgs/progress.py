@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import faulthandler
+import re
 import sys
+import tempfile
 import threading
 import time
-import traceback
 from pathlib import Path
 
 _QUIET_SECONDS = 60.0
 """A step that runs longer than this without a progress line is named in one (``_name_long_steps``)."""
 _PACKAGE = Path(__file__).resolve().parent
+_FRAME = re.compile(r'^  File "(.*)", line (\S+) in (.*)$', re.MULTILINE)
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
 _watch: threading.Thread | None = None
@@ -53,18 +56,22 @@ def log(message: str) -> None:
 
 def _places_at_work() -> list[str]:
     """Where each other thread at work in this package is: its frames here, innermost first, and the innermost frame wherever it is.
-    Only text leaves this function: a frame that the sleeping watch kept would keep the arrays and open files of a step that has ended."""
-    frames = sys._current_frames()
-    del frames[threading.get_ident()]
+    The interpreter writes them down itself. A frame in this thread's hands, however briefly, would keep the arrays and open files of a
+    step that has ended, and the genotypes that are being read could not grow in place (``shared_codes``)."""
+    package = Path(str(_PACKAGE).encode("ascii", "backslashreplace").decode())  # as the interpreter writes a name
+    with tempfile.TemporaryFile() as written:
+        faulthandler.dump_traceback(written)
+        written.seek(0)
+        threads = written.read().decode().split("\n\n")
     places = []
-    for frame in frames.values():
-        stack = traceback.extract_stack(frame)
-        shown = [entry for entry in stack if Path(entry.filename).resolve().is_relative_to(_PACKAGE)]
-        if not shown:
+    for thread in threads:
+        stack = [(Path(file), line, name) for file, line, name in _FRAME.findall(thread)]
+        shown = [entry for entry in stack if entry[0].resolve().is_relative_to(package)]
+        if thread.startswith("Current thread") or not shown:
             continue
-        if shown[-1] is not stack[-1]:
-            shown.append(stack[-1])
-        places.append(" < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
+        if shown[0] is not stack[0]:
+            shown.insert(0, stack[0])
+        places.append(" < ".join(f"{file.name}:{line} {name}" for file, line, name in shown))
     return places
 
 

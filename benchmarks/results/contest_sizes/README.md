@@ -28,10 +28,13 @@ One version and one setting each, for all sizes and traits. No setting is chosen
 | LDpred2-auto | bigsnpr 1.12.21 | its tutorial's: 3 cM windows, 30 chains, the chain filter; records from 1% frequency; yes/no traits on the log odds with the effective number of people |
 | BayesR | GMRM f561d2c4 | one group, two chains of 5,000 iterations, the last 2,000 averaged, records pruned at r2 0.8 |
 | Elastic net | LDAK 7.01 | defaults, all records |
-| MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated |
+| MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated, records from 0.5% frequency; with more than 10,000 people correlations from 5,000 random ones, as LDAK advises |
 | Lasso | bigstatsr 1.6.2 | defaults, all records; logistic for yes/no traits |
 | gVAMP | 44117e98 | its README's, 23 Gaussians, 2 inner steps, the same pruned records as BayesR |
-| Ridge, logistic ridge | this repository | variance by restricted likelihood, all records |
+| Ridge, logistic ridge | this repository | one prior variance per allele, by restricted likelihood, all records |
+| GBLUP | this repository | ridge regression with one prior variance per standard deviation, records from 1% frequency |
+
+GBLUP was added on 17 December, when the first fits of the others had ended and before it had run on any of these traits, so that both kinds of ridge regression are in the table. It counts in the bar like the others.
 
 Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 
@@ -39,6 +42,16 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
   the highest mean `r2`. 0.1% cases take the tool of 0.5%, and 50% that of 5%, because those shares were not drawn there. The elastic net and gVAMP did not run on those seeds. In the
   working table (seeds 0 to 4), where they did, the same tools lead for the two measured traits: ridge regression and LDpred2.
 - **Best run per trait, picked afterwards:** on each single trait whichever tool came out best. That favours the tools, because luck picks the winner.
+
+## The versions of SV-PGS
+
+| Commit | Why | Seeds were new to it |
+|---|---|---|
+| `0c139f4c` | `main` when the design was written | yes |
+
+`0c139f4c` holds a change to how the first statistics are summed (`b5d6f555`) that may cost accuracy; accuracy against the version before it is being checked. It is also from before the repair of the evidence, which can come out far too high and stop the search in a wrong place, in this and every earlier version.
+
+With more than 10,000 people MegaPRS failed on every trait until `307f6956`; its fits there are from that version on.
 
 ## The bar
 

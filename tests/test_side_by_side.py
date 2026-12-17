@@ -1,6 +1,7 @@
 """Fits side by side on one source (``side_by_side``): what they ask for runs together, and each gets its own answer."""
 from __future__ import annotations
 
+import contextlib
 import threading
 from pathlib import Path
 
@@ -49,6 +50,91 @@ def test_what_the_fits_ask_for_runs_together_and_each_has_its_own_answer() -> No
         assert source.reads == [4] * 4 + [3] * 2 + [1] * 2
         for job in range(3):
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
+    """Fit 0 leaves the work on its prior only when the others are done. In step it is waited for: every read is then for all three."""
+    source, answers, others = _Counted(), {}, threading.Semaphore(0)
+
+    def run(job: int, source) -> None:
+        values = np.ones((30, 1))
+        if job == 0:
+            with source.apart():
+                assert others.acquire(timeout=60) and others.acquire(timeout=60)
+                with source.in_step():
+                    answers[job] = _times(source, values)
+            return
+        for _step in range(5):
+            values = _transposed_times(source, _times(source, values)) / 40.0
+        answers[job] = values
+        others.release()
+
+    side_by_side(source, range(3), 3, run)
+    assert sum(source.reads) == 21 and max(source.reads) == 2
+    np.testing.assert_allclose(answers[1], answers[2], rtol=1e-12, atol=1e-12)
+
+
+def test_a_fit_apart_shares_a_read_when_it_asks_in_time() -> None:
+    source, asked = _Counted(), threading.Event()
+
+    def run(job: int, seat) -> None:
+        with seat.apart() if job == 0 else contextlib.nullcontext():
+            if job == 0:
+                asked.wait(60)
+                _times(seat, np.ones((30, 1)))
+            else:
+                seat.meeting._read_seconds = 60.0
+                asked.set()
+                _times(seat, np.ones((30, 1)))
+
+    side_by_side(source, range(2), 2, run)
+    assert source.reads == [2]
+
+
+def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
+    source, alone, together, within = _Counted(), {}, {}, []
+
+    def run(answers: dict):
+        def fit(job: int, source) -> None:
+            values = np.random.default_rng([3, job]).normal(size=(30, 1))
+            for step in range(4 if job < 3 else 9):
+                with source.turn() if job < 3 and step == 1 else contextlib.nullcontext():
+                    within.append((job, step == 1))
+                    values = _transposed_times(source, _times(source, values)) / 40.0
+                    within.append((job, False))
+            answers[job] = values
+
+        return fit
+
+    side_by_side(source, range(4), 1, run(alone))
+    for _repeat in range(2):
+        source.reads.clear()
+        within.clear()
+        side_by_side(source, range(4), 4, run(together))
+        inside, most = set(), 0
+        for job, enters in within:
+            (inside.add if enters and job < 3 else inside.discard)(job)
+            most = max(most, len(inside))
+        assert most == 1 and sum(source.reads) == 42
+        for job in range(4):
+            np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
+    ended = []
+
+    def fit(job: int, source) -> None:
+        try:
+            with source.turn():
+                _times(source, np.ones((30, 1)))
+                if job == 0:
+                    raise FloatingPointError("this one")
+        except FloatingPointError:
+            pass
+        ended.append(job)
+
+    side_by_side(_Counted(), range(3), 3, fit)
+    assert sorted(ended) == [0, 1, 2]
 
 
 def test_a_free_seat_takes_the_next_job() -> None:
@@ -132,7 +218,7 @@ def _parts(answer) -> list[np.ndarray]:
 
 def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), fits=3)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
@@ -166,8 +252,8 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
-    batched = full_data_fit.PanelSweeps
-    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
+    batched = full_data_fit.PieceSweeps
+    monkeypatch.setattr(full_data_fit, "PieceSweeps", lambda *arguments: sweeps.append(len(arguments[-1])) or batched(*arguments))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:
