@@ -15,6 +15,7 @@ if not Path(engine.__file__).resolve().is_relative_to(Path.cwd().resolve()):
     raise SystemExit(f"the package came from {engine.__file__}")
 
 from benchmarks import correctness  # noqa: E402
+from benchmarks.prior_study import arms  # noqa: E402
 
 
 class Counted:
@@ -38,6 +39,16 @@ def too_long(_signal, _frame):
     raise TimeoutError("the time of this run was over")
 
 
+told, inner_arm = {}, arms.fit_arm
+
+
+def fit_arm(*given, **named):
+    results = inner_arm(*given, **named)
+    told.update({name: results[0]["meta"].get(name) for name in ("untried", "unresolved", "stages", "weights")})
+    return results
+
+
+arms.fit_arm = fit_arm
 seed, seconds = int(sys.argv[1]), int(sys.argv[2])
 counted = engine._PASSES_LEFT = Counted(engine._PASSES_LEFT)
 draw = correctness.drawn(correctness.SETTINGS["strong_ld_1_causal_h0.2"], seed)
@@ -52,5 +63,5 @@ signal.alarm(0)
 passes = [asked - max(left[0], 0) for asked, left in counted.plans]
 print(json.dumps({
     "seed": seed, "seconds": round(time.time() - began), "plans": len(passes), "passes": sum(passes), "most": sorted(passes)[-6:],
-    **{name: found.get(name) for name in ("r2", "slope", "converged", "open_gain", "learned_variance", "note")},
+    **{name: found.get(name) for name in ("r2", "slope", "converged", "open_gain", "learned_variance", "note")}, **told,
 }))
