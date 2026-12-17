@@ -1172,12 +1172,17 @@ class _FullDataMeanField:
 
         codes = self.card_codes(source)
         if codes is not None:
-            # The solve's blocks stay on the card, beside the genotypes that the sweeps have there: more at once would take more memory and no less time.
+            # The solve's blocks stay on the card, beside the genotypes that the sweeps have there. Opening these is most of a product's time, so the solves that
+            # have their turn go in step from their first products on.
             own = codes, np.square(root[:, model]), noise
-            with source.turn(on_card=True):
+            with source.turn(on_card=True), contextlib.ExitStack() as solving:
+                def onto(*parts: Any) -> Any:
+                    columns = asked(card_columns, *own, grouped, *parts)
+                    solving.enter_context(source.in_step())
+                    return columns
+
                 return said(inverse_form(
-                    lambda *parts: asked(card_columns, *own, grouped, *parts), lambda weights, people: asked(card_back_and_there, *own, weights, people),
-                    grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
+                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
                 ))
         weight, scale = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise)
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
@@ -1820,7 +1825,7 @@ class _FullDataMeanField:
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
                 # On the host its solve holds its columns for every record, more than anything else in the fit, so one fit at a time has one and
-                # asks for the room where it takes it. Beside a card as many fits as have room prepare theirs, and there they take turns.
+                # asks for the room where it takes it. Beside a card as many fits as have room prepare theirs, and as many as have room there solve.
                 source, columns = self.gaussian.source, min(count, RANK + self.prior.scale_size) + 1
                 with source.turn(0 if self.card_codes(source) is None else turn_bytes(self.prior.variant_count, columns)):
                     noise_response = None if known_noise else (

@@ -142,8 +142,8 @@ class DualTileSource(Protocol):
 
     def turn(self, nbytes: int = 0, on_card: bool = False) -> contextlib.AbstractContextManager[Any]:
         """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
-        it says how many ``nbytes`` of the host's that are, as many as have room there. Who takes turns ``on_card`` waits for those alone, also
-        within a turn on the host. Here it is alone, and MemoryError says that it has none."""
+        it says how many ``nbytes`` of the host's that are, as many as have room there. ``on_card`` there are as many turns as ``side_by_side`` was told,
+        also within one on the host. Here it is alone, and MemoryError says that it has none."""
         broker = current_broker()
         return contextlib.nullcontext() if broker is None or not nbytes else broker.reserve(HOST, nbytes, "what a fit holds in its turn")
 

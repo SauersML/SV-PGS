@@ -163,7 +163,7 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
                 else:
                     found[number] = form - split.conditional_form(right.copy()), error
 
-            side_by_side(oracle.gaussian.source, range(requests), requests, solve)
+            side_by_side(oracle.gaussian.source, range(requests), requests, solve, requests)
             return [found[number] for number in range(requests)]
 
         *solved, undone, wrong = forms(device, 1e-4, 4)

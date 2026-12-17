@@ -7,8 +7,9 @@ fiftieth of the people. Its records' effects are drawn from a mixture prior of h
 gives it, as if no other were near. The columns are those that ``mean_field_curvature`` asks for there: the directions of the prior's coefficients that
 move the records most, and the noise's. So the sizes are those of a fit, while the state isn't one that a fit has reached.
 
-A row is one trait's solve: the records that their data tell more of than the prior does, the products back and there, the error it found, its seconds and those
-in the products, and the most memory on the card beside the genotypes and what the sweeps keep there."""
+A row is one trait's solve, with so many others ``--beside`` it as share the products: the records that their data tell more of than the prior does, the products
+back and there, the error it found, its seconds and those it waited for products, and the most memory on the card, of all that are solved together, beside the
+genotypes and what the sweeps keep there. The last row of each number is all traits' time from the first one's start to the last one's end."""
 from __future__ import annotations
 
 import argparse
@@ -23,10 +24,11 @@ from benchmarks.card_sweeps import BLOCK, CLASSES, COVARIATES, NODES, Source, ge
 from sv_pgs import wide_sweeps
 from sv_pgs.band_solve import RANK, inverse_form, strong_records
 from sv_pgs.compute_budget import _cupy, detect_compute_budget
-from sv_pgs.dual_solve import one_read
+from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.side_by_side import side_by_side
 
 HERITABILITY = 0.5
 CASES = None, 0.5, 0.1, 0.02
@@ -46,7 +48,15 @@ class Trait(NamedTuple):
     omega: np.ndarray
 
 
-def cohort(cupy: Any, broker: Any, people: int, records: int, different: int, fractions: float) -> Source:
+class Cohort(Source, DualTileSource):
+    """``card_sweeps``' source, which several solves can share."""
+
+    def __init__(self, cupy: Any, codes: SharedCodes, records: int, means: np.ndarray, scales: np.ndarray, ledger: Any) -> None:
+        super().__init__(cupy, codes, records, means, scales, ledger)
+        self.sample_count, self.variant_count, self.block_bounds = codes.people, records, self.bounds
+
+
+def cohort(cupy: Any, broker: Any, people: int, records: int, different: int, fractions: float) -> Cohort:
     """The records on the card as far as the ledger has room for them."""
     rng, codes, means, scales = cupy.random.default_rng(2), SharedCodes(different, people), np.empty(different), np.empty(different)
     for first in range(0, different, BLOCK):
@@ -55,9 +65,7 @@ def cohort(cupy: Any, broker: Any, people: int, records: int, different: int, fr
             part, here = made[start : start + PIECE].astype(cupy.float32), slice(first + start, first + start + PIECE)
             means[here], scales[here] = part.mean(axis=1, dtype=np.float64).get(), part.std(axis=1, dtype=np.float64).get()
         codes.put(first, (made.view(cupy.uint8) + cupy.uint8(127)).get(), np.arange(people))
-    source = Source(cupy, codes, records, means, scales, broker)
-    source.variant_count = records
-    return source
+    return Cohort(cupy, codes, records, means, scales, broker)
 
 
 def state(rng: np.random.Generator, omega: np.ndarray, classes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -96,7 +104,7 @@ def state(rng: np.random.Generator, omega: np.ndarray, classes: np.ndarray) -> t
     return right, precision
 
 
-def traits(source: Source, codes: Any, covariates: np.ndarray, count: int) -> Iterator[Trait]:
+def traits(source: Cohort, codes: Any, covariates: np.ndarray, count: int) -> Iterator[Trait]:
     host = np.random.default_rng(1)
     classes = host.integers(0, CLASSES, source.variant_count)
     for number in range(count):
@@ -105,19 +113,12 @@ def traits(source: Source, codes: Any, covariates: np.ndarray, count: int) -> It
             chance = 1.0 / (1.0 + np.exp(-(np.log(cases / (1.0 - cases)) + 0.5 * covariates[:, 1])))
             weights, noise = chance * (1.0 - chance), 1.0
         factor = np.linalg.inv(np.linalg.cholesky(covariates.T @ (weights[:, None] * covariates))).T
-        omega = answered(source, wide_sweeps.card_squares, codes, weights, factor)[0] / noise
+        omega = source.together(wide_sweeps.card_squares, (codes, weights, factor))[0] / noise
         yield Trait(cases, weights, noise, *state(host, omega, classes), omega)
 
 
-def answered(source: Source, work: Any, *request: Any) -> Any:
-    found = one_read(source, [(work, [request])])[0]
-    if isinstance(found, Exception):
-        raise found
-    return found[0]
-
-
 def most_of(cupy: Any) -> Any:
-    """What notes the most bytes that arrays on the card have together while it is entered, in ``most``."""
+    """What notes the most bytes that arrays on the card have together where the thread that has entered it takes more, in ``most``."""
     pool = cupy.get_default_memory_pool()
 
     class Most(cupy.cuda.MemoryHook):
@@ -136,11 +137,12 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--different", type=int, default=16 * BLOCK)
     parser.add_argument("--fractions", type=float, default=0.02)
     parser.add_argument("--traits", type=int, default=8)
+    parser.add_argument("--beside", type=int, nargs="+", default=[1, 4], help="traits that are solved together")
     parser.add_argument("--asked", type=float, default=ASKED)
     return parser.parse_args()
 
 
-def prepared(cupy: Any, broker: Any, given: argparse.Namespace) -> tuple[Source, Any, np.ndarray]:
+def prepared(cupy: Any, broker: Any, given: argparse.Namespace) -> tuple[Cohort, Any, np.ndarray]:
     """The source, its codes with their genotypes on the card, and the covariates."""
     began, host = time.perf_counter(), np.random.default_rng(3)
     source = cohort(cupy, broker, given.people, given.records, given.different, given.fractions)
@@ -159,31 +161,42 @@ def main() -> None:
     given = arguments()
     with memory_scope(detect_compute_budget()) as broker:
         source, codes, covariates = prepared(cupy, broker, given)
-        pool, spent = cupy.get_default_memory_pool(), [0.0]
+        pool, wanted = cupy.get_default_memory_pool(), list(traits(source, codes, covariates, given.traits))
 
-        def solved(trait: Trait, tolerance: float) -> Any:
+        def solve(trait: Trait, seat: Any, tolerance: float) -> tuple[Any, float]:
+            """The form, and the seconds that its products took with the wait for the others."""
+            spent = 0.0
+
             def asked(work: Any, *request: Any) -> Any:
+                nonlocal spent
                 began = time.perf_counter()
-                image = answered(source, work, codes, trait.weights, trait.noise, *request)
-                cupy.cuda.get_current_stream().synchronize()
-                spent[0] += time.perf_counter() - began
+                image = seat.together(work, (codes, trait.weights, trait.noise, *request))
+                spent += time.perf_counter() - began
                 return image
 
-            return inverse_form(
-                lambda *parts: asked(wide_sweeps.card_columns, trait.right, *parts), lambda weights, people: asked(wide_sweeps.card_back_and_there, weights, people),
-                trait.right, trait.precision, trait.omega, tolerance, cupy, wide_sweeps.WHOLE,
-            )
+            with seat.turn(on_card=True), seat.in_step():
+                found = inverse_form(
+                    lambda *parts: asked(wide_sweeps.card_columns, trait.right, *parts), lambda weights, people: asked(wide_sweeps.card_back_and_there, weights, people),
+                    trait.right, trait.precision, trait.omega, tolerance, cupy, wide_sweeps.WHOLE,
+                )
+            return found, spent
 
-        print("cases\tcolumns\tstrong\tproducts\terror\tseconds\tproducts_seconds\tgigabytes", flush=True)
-        for number, trait in enumerate(traits(source, codes, covariates, given.traits)):
-            if not number:
-                solved(trait, 1.0)  # the kernels are compiled in this one
+        solve(wanted[0], source, 1.0)  # the kernels are compiled in this one
+        print("beside\tcases\tcolumns\tstrong\tproducts\terror\tseconds\tproducts_seconds\tgigabytes", flush=True)
+        for beside in given.beside:
             pool.free_all_blocks()
-            before, began, spent[0] = pool.used_bytes(), time.perf_counter(), 0.0
-            with most_of(cupy) as held:
-                found = solved(trait, given.asked)
-            print(f"{trait.cases or 'quantitative'}\t{trait.right.shape[1]}\t{strong_records(trait.precision, trait.omega).size}\t{found.products}\t{found.error:.2e}\t"
-                  f"{time.perf_counter() - began:.2f}\t{spent[0]:.2f}\t{(held.most - before) / 1e9:.2f}", flush=True)
+            before = pool.used_bytes()
+
+            def run(number: int, seat: Any) -> None:
+                trait, began = wanted[number], time.perf_counter()
+                with most_of(cupy) as held:
+                    found, spent = solve(trait, seat, given.asked)
+                print(f"{beside}\t{trait.cases or 'quantitative'}\t{trait.right.shape[1]}\t{strong_records(trait.precision, trait.omega).size}\t{found.products}\t{found.error:.2e}\t"
+                      f"{time.perf_counter() - began:.2f}\t{spent:.2f}\t{(held.most - before) / 1e9:.2f}", flush=True)
+
+            began = time.perf_counter()
+            side_by_side(source, range(len(wanted)), beside, run, beside)
+            print(f"{beside}\tall {len(wanted)}\t\t\t\t\t{time.perf_counter() - began:.2f}\t\t", flush=True)
 
 
 if __name__ == "__main__":

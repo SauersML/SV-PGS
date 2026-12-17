@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -145,6 +146,24 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
         side_by_side(_Counted(), range(6), 6, fit)
         assert broker.held(HOST) == 0 and broker.peak(HOST) == 900
     assert max(most) == 3 and sorted(refused) == list(range(6))
+
+
+def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_reads() -> None:
+    """Four fits and two turns. Who stands in line for one asks for nothing, so no read waits for it."""
+    source, inside, most, began = _Counted(), set(), [], time.monotonic()
+
+    def fit(job: int, seat) -> None:
+        with seat.turn(on_card=True), seat.in_step():
+            inside.add(job)
+            most.append(len(inside))
+            seat.meeting._read_seconds = 60.0
+            for _step in range(3):
+                _times(seat, np.ones((30, 1)))
+            inside.discard(job)
+
+    side_by_side(source, range(4), 4, fit, 2)
+    assert max(most) == 2 and source.reads[:3] == [2, 2, 2] and sum(source.reads) == 12
+    assert time.monotonic() - began < 30.0
 
 
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:

@@ -1034,10 +1034,10 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
         for fits in (1, 3, 100):
             for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
                 host = host_memory(share, members, samples, covariates, orders)
-                seats, room, beside = fit_places([host], fits, orders)
-                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders) == (seats, room, beside)
+                seats, room, beside, _turns = fit_places([host], fits, orders)
+                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)[:3] == (seats, room, beside)
                 for card in (2 * on_card, 5 * on_card, 40 * on_card):
-                    few, work, orders_beside = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
+                    few, work, orders_beside, _turns = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
                     assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
                     assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
                 assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
@@ -1049,16 +1049,25 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
 
 
 @pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
-def test_fits_on_a_card_leave_a_turn_its_room_on_the_host(records: int) -> None:
-    """Whatever the fits side by side hold and work with, the host has room for one curvature in its turn."""
+def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int) -> None:
+    """Whatever the fits side by side hold and work with, the host has room for as many curvatures as share their products."""
     size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64
-    several = 0
+    several = shared = 0
     for models in (2, 19, 100):
         for free in (10**11, 10**12, 10**13):
             host = host_beside_card(size, orders, free)
-            seats, room, beside = fit_places([host], models, orders)
+            seats, room, beside, turns = fit_places([host], models, orders)
+            assert 1 <= turns <= seats and (turns == 1 or 4 * turns * host.turn <= host.share)
             if seats > 1:
-                several += 1
+                several, shared = several + 1, shared + (turns > 1)
                 fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
-                assert unasked_bytes(size) + fits + curvature_bytes(size, on_card=True) <= free
-    assert several
+                assert unasked_bytes(size) + fits + turns * curvature_bytes(size, on_card=True) <= free
+    assert several and shared
+
+
+def test_the_card_with_less_room_says_how_many_curvatures_share_their_products() -> None:
+    host = Memory(100 << 30, HOST_PIECE_BYTES, 1 << 30, 1 << 30, 1 << 30)
+    for card, turns in ((9, 1), (17, 2), (70, 8), (1_000, 25)):
+        memories = [host, Memory(card << 30, DEVICE_PIECE_BYTES, 1 << 28, 1 << 28, 2 << 30)]
+        assert fit_places(memories, 40, 1)[3] == turns
+        assert fit_places(memories, 3, 1)[3] == min(3, turns)
