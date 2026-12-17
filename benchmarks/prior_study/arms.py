@@ -298,7 +298,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
 
 
 @contextlib.contextmanager
-def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | None = None) -> Iterator[None]:
+def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, near: float | None = None) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one. ``near``: the summed prior variance of ``full_near_start``."""
     if arm == "full":
         yield
@@ -360,7 +360,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             start = density_hyperparameters(prior, members["weights"])
         else:
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-        return production_fit(**{"starts": [start] * arguments["gaussian"].model_count, **arguments})
+        return production_fit(**{"starts": [start] * models, **arguments})
 
     def keep_moments(*arguments):
         found = production_moments(*arguments)
@@ -633,7 +633,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        with store, arm_prior(arm, truth, cohort.quality, near), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
+        with store, arm_prior(arm, truth, cohort.quality, len(folders), near), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,

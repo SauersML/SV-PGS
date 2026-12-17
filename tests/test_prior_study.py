@@ -902,7 +902,7 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     assert np.isclose(prior_second_moment(prior, near).sum(), 2e-4, rtol=1e-6) and np.all(near.log_smoothing == np.inf)
     assert np.all(np.exp(class_log_density(prior, near.coefficients))[:, np.abs(nodes - np.log(1e-6)) > 3.0].sum(axis=1) < 1e-3)
     first_stage = full_data_fit.fit_place
-    with arm_prior("full_sparse_start", None, np.zeros(0)):
+    with arm_prior("full_sparse_start", None, np.zeros(0), 1):
         begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
         own = full_data_fit.initial_hyperparameters(prior, 1e-6)
     assert full_data_fit.fit_place is first_stage
