@@ -6,6 +6,7 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.integrate import trapezoid
 from scipy.optimize import minimize
 from scipy.special import expit, logit
 
@@ -531,9 +532,9 @@ def test_the_evidence_of_a_classs_effects_is_the_integral_over_its_share_and_var
 
     share, variance = np.linspace(0.0, 1.0, 20_001)[1:-1], np.exp(np.linspace(-14.0, 25.0, 40_001))
     for members, effects, squares in ((11.0, 0.0, 0.0), (11.0, 3.0, 5.0), (200.0, 7.0, 0.3)):
-        over_share = np.trapezoid(share**effects * (1.0 - share) ** (members - effects), share)
+        over_share = trapezoid(share**effects * (1.0 - share) ** (members - effects), share)
         # The variance's prior is a scaled inverse chi-square with 2 degrees of freedom at 1: exp(-1 / v) / v^2.
-        over_variance = np.trapezoid(np.exp(-1.0 / variance - 0.5 * squares / variance) / variance**2 * (2.0 * np.pi * variance) ** (-0.5 * effects) * variance, np.log(variance))
+        over_variance = trapezoid(np.exp(-1.0 / variance - 0.5 * squares / variance) / variance**2 * (2.0 * np.pi * variance) ** (-0.5 * effects) * variance, np.log(variance))
         assert log_evidence(members, effects, squares) == pytest.approx(np.log(over_share * over_variance), abs=2e-3)
 
 
