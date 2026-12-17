@@ -19,31 +19,43 @@ def quantitative(seed, counts):
     numbers.trait_store = lambda root, _seed, **_: store_of(root, counts, seed)
     oracle_of, _starts, statistics, prior = numbers._two_trait_oracle(Path(tempfile.mkdtemp())); first = moment_starts(statistics, prior)
     for model in (0, 1): yield oracle_of([model]), [initial_hyperparameters(prior, first[model].mean_variance * share) for share in (1.0, 0.5, 0.7)]
+def noise_row(one, live, inverse, omega):
+    """The log noise as one more direction: (the ELBO's slope along it, its own curvature, what ties it to the means less the fields); nothing where the noise is known."""
+    noise, variance, third, fourth, residual = float(one.noise[0]), one.variance[:, 0], one.third[:, 0], one.fourth[:, 0], one.residual[0]
+    spread = float(residual @ residual) / noise + float(omega @ variance)
+    own = 0.5 * (spread - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse))))
+    return 0.5 * (spread - float(one.residual_dimension[0])), own, np.where(live, -0.5 * omega * third * inverse, 0.0)
+def stepped(form, pull, size):
+    """(what is left, the least curvature, Newton's step) in the span whose Gram in the laws' metric is ``size``."""
+    root = np.sqrt(np.maximum(np.diag(size), 1e-300)); lengths, axes = np.linalg.eigh(size / np.outer(root, root)); seen = lengths > 1e-9 * lengths[-1]
+    basis = (axes[:, seen] / np.sqrt(lengths[seen])) / root[:, None]
+    values, vectors = np.linalg.eigh(basis.T @ form @ basis); parts = vectors.T @ (basis.T @ pull); magnitude = np.maximum(np.abs(values), 1e-6)
+    return 0.5 * float(np.sum(parts**2 / magnitude)), float(values[0]), basis @ (vectors @ (parts / magnitude))
 def span(one, points, most):
-    """(what is left within the span of the last moves, the least curvature there, the step there, its residual's move)."""
+    """(what is left within the span of the last moves and the noise, the least curvature there, the step there, its residual's move, the log noise's)."""
     noise = float(one.noise[0]); omega, tau, live = one._sites(0); mean, variance, residual = one.mean[:, 0], one.variance[:, 0], one.residual[0]
     moves = [(b[0] - a[0], a[1] - b[1]) for a, b in zip(points, points[1:])][-most:]
     d, f = (np.stack(part, axis=1) for part in zip(*moves)); d = np.where(live[:, None], d, 0.0); inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)
     pull = f.T @ residual / noise + d.T @ np.where(live, omega * mean - one.shift[:, 0], 0.0)
     form = f.T @ f / noise + d.T @ ((inverse - np.where(live, omega, 0.0))[:, None] * d); size = d.T @ (inverse[:, None] * d)
-    root = np.sqrt(np.maximum(np.diag(size), 1e-300)); lengths, axes = np.linalg.eigh(size / np.outer(root, root)); seen = lengths > 1e-9 * lengths[-1]
-    if not seen.any() or not np.isfinite(lengths).all(): return 0.0, 1.0, np.zeros_like(mean), np.zeros_like(residual)
-    basis = (axes[:, seen] / np.sqrt(lengths[seen])) / root[:, None]
-    values, vectors = np.linalg.eigh(basis.T @ form @ basis); parts = vectors.T @ (basis.T @ pull); magnitude = np.maximum(np.abs(values), 1e-6)
-    c = basis @ (vectors @ (parts / magnitude)); return 0.5 * float(np.sum(parts**2 / magnitude)), float(values[0]), d @ c, f @ c
-def matrix(one, image):
-    """(what is left by the whole matrix, its least curvature, that direction)."""
-    noise = float(one.noise[0]); omega, _tau, live = one._sites(0); root = np.sqrt(np.where(live, one.variance[:, 0], 0.0))
-    gradient = np.where(live, image.T @ one.residual[0] / noise + omega * one.mean[:, 0] - one.shift[:, 0], 0.0)
-    scaled = root[:, None] * (image.T @ image / noise) * root[None, :]; scaled[np.diag_indices_from(scaled)] += 1.0 - omega * root**2
-    values, vectors = np.linalg.eigh(scaled); parts = vectors.T @ (root * gradient); return 0.5 * float(np.sum(parts**2 / np.maximum(np.abs(values), 1e-9))), float(values[0]), root * vectors[:, 0]
+    if one.sites[0] is None:
+        slope, own, tie = noise_row(one, live, inverse, omega); across = f.T @ residual / noise + d.T @ tie
+        form = np.block([[form, across[:, None]], [across[None, :], np.array([[own]])]]); pull = np.append(pull, slope)
+        size = np.block([[size, np.zeros((size.shape[0], 1))], [np.zeros((1, size.shape[0])), np.array([[0.5 * float(one.residual_dimension[0])]])]])
+    if not np.isfinite(size).all(): return 0.0, 1.0, np.zeros_like(mean), np.zeros_like(residual), 0.0
+    left, least, c = stepped(form, pull, size); k = d.shape[1]; return left, least, d @ c[:k], f @ c[:k], float(np.clip(c[k], -0.7, 0.7)) if c.size > k else 0.0
+def matrix(one, image, gram=None):
+    """(what is left by the whole matrix, its least curvature, that direction in the means, in the log noise)."""
+    noise = float(one.noise[0]); omega, _tau, live = one._sites(0); root = np.sqrt(np.where(live, one.variance[:, 0], 0.0)); inverse = np.where(live, 1.0 / np.where(live, one.variance[:, 0], 1.0), 0.0)
+    fields = np.where(live, image.T @ one.residual[0] / noise, 0.0); gradient = fields + np.where(live, omega * one.mean[:, 0] - one.shift[:, 0], 0.0)
+    scaled = root[:, None] * ((image.T @ image if gram is None else gram) / noise) * root[None, :]; scaled[np.diag_indices_from(scaled)] += 1.0 - omega * root**2; pull = root * gradient; unit = 0.0
+    if one.sites[0] is None:
+        slope, own, tie = noise_row(one, live, inverse, omega); unit = np.sqrt(0.5 * float(one.residual_dimension[0])); across = root * (fields + tie) / unit
+        scaled = np.block([[scaled, across[:, None]], [across[None, :], np.array([[own / unit**2]])]]); pull = np.append(pull, slope / unit)
+    values, vectors = np.linalg.eigh(scaled); parts = vectors.T @ pull; k = root.shape[0]
+    return 0.5 * float(np.sum(parts**2 / np.maximum(np.abs(values), 1e-9))), float(values[0]), root * vectors[:k, 0], float(vectors[k, 0] / unit) if unit else 0.0
 def whole(one, image, gram):
-    noise = float(one.noise[0]); omega, _tau, live = one._sites(0); root = np.sqrt(np.where(live, one.variance[:, 0], 0.0))
-    gradient = np.where(live, image.T @ one.residual[0] / noise + omega * one.mean[:, 0] - one.shift[:, 0], 0.0)
-    scaled = root[:, None] * (gram / noise) * root[None, :]; scaled[np.diag_indices_from(scaled)] += 1.0 - omega * root**2
-    try: factor = np.linalg.cholesky(scaled)
-    except np.linalg.LinAlgError: return -1.0
-    return 0.5 * float(np.sum(np.square(np.linalg.solve(factor, root * gradient)))) / tol
+    left, least, *_ = matrix(one, image, gram); return left / tol if least > 0 else -1.0
 def path(one, start, most, limit=3000):
     """Every sweep's (value, gain, left in the span, least curvature in the span), a step in the span before each next sweep where ``most`` is negative."""
     taken, most = most < 0, abs(most); rows, elbo, back, lost, pushed = [], None, None, 0, 0; points = [(one.mean[:, 0].copy(), one.residual[0].copy())]; image = one._image(np.eye(one.mean.shape[0]), 0); gram = image.T @ image if most <= 2 else None
@@ -53,19 +65,17 @@ def path(one, start, most, limit=3000):
             lost += 1; rows.append((elbo, 0.0, np.inf, 0.0, np.nan)); one._swept = None; one._rewind(back, 0); back = None; points = [(one.mean[:, 0].copy(), one.residual[0].copy())]; continue
         gain = np.nan if elbo is None else value - elbo; back = None
         points = (points + [(one.mean[:, 0].copy(), one.residual[0].copy())])[-(most + 1):]
-        left, least, step, image_step = span(one, points, most); rows.append((value, gain, left, least, whole(one, image, gram) if most <= 2 and len(rows) < 150 else np.nan)); elbo = value
+        left, least, step, image_step, louder = span(one, points, most); rows.append((value, gain, left, least, whole(one, image, gram) if most == 2 and len(rows) < (150 if one.mean.shape[0] < 500 else 12) else np.nan)); elbo = value
         if len(rows) > 4 and sum(row[1] for row in rows[-4:]) < 1e-6 * tol:
-            whole, lowest, direction = matrix(one, image)
+            _left, lowest, direction, noisier = matrix(one, image)
             if lowest > 0 or pushed > 5: break
             # A saddle: on along the direction in which the ELBO curves up.
-            pushed += 1; step = direction * np.sqrt(2 * tol / max(-lowest, 1e-9)); image_step = image @ step; saved = one._state(0)
-            one.mean[:, 0] += step; one.residual[0] -= image_step; one._swept = None; back = saved; continue
-        if one.sites[0] is None:
-            noise = (square + weighted) / float(one.residual_dimension[0]); elbo += noise_gain(noise, float(one.noise[0]), int(one.training_counts[0]), int(one.covariate_rank[0]))
-            if taken: back = one._state(0)
-            one.noise[0] = noise
-        elif taken: back = one._state(0)
-        if taken: one.mean[:, 0] += step; one.residual[0] -= image_step; one._swept = None
+            pushed += 1; length = np.sqrt(2 * tol / max(-lowest, 1e-9)); step = length * direction; image_step = image @ step; saved = one._state(0)
+            one.mean[:, 0] += step; one.residual[0] -= image_step; one.noise[0] *= np.exp(length * noisier); one._swept = None; back = saved; continue
+        if taken:
+            back = one._state(0); one.mean[:, 0] += step; one.residual[0] -= image_step; one.noise[0] *= np.exp(louder); one._swept = None
+        elif one.sites[0] is None:
+            noise = (square + weighted) / float(one.residual_dimension[0]); elbo += noise_gain(noise, float(one.noise[0]), int(one.training_counts[0]), int(one.covariate_rank[0])); one.noise[0] = noise
     return np.array(rows), lost, pushed, matrix(one, image)[:2]
 
 def measure(seeds, minutes=13.0):
@@ -79,7 +89,7 @@ def measure(seeds, minutes=13.0):
                     for number, start in enumerate(starts, 1):
                         if time.time() > stop: return out + ["PATHS stopped for time"]
                         entry = one._state(0)
-                        for most in (2, -1, -2, -4, -8):
+                        for most in (2, -1, -2, -4):
                             one._fetch_moments(); one._swept = None; one._rewind(entry, 0); began = time.time()
                             try: rows, lost, pushed, (_left, lowest) = path(one, start, most)
                             except Exception as error: out.append(f"FAILED {name} {sum(counts)} {seed} {number} {most} {type(error).__name__}: {str(error)[:300]}"); continue
