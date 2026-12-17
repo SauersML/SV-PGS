@@ -10,7 +10,7 @@
 //
 // In units of an effect's own precision P = x'Wx / noise: m = effect P^1/2, t = x'r / (noise P^1/2) and z = t + m, the record's estimate without its own
 // part. At a node of prior variance v the effect has the share s = v P / (1 + v P) of it: m ~ N(z s, s), and the node has the weight pi (1 - s)^1/2 exp(z^2 s / 2).
-// So a node is drawn, then m. All effects of a chain have a size of their own, a number that is added to the log variance of every node. Where records have a chance to act, a node's
+// So a node is drawn, then m. A record of which a trait's people show nothing, x'Wx = 0, is drawn from its law alone: P is LEAST there, and t is 0. All effects of a chain have a size of their own, a number that is added to the log variance of every node. Where records have a chance to act, a node's
 // weight is times that chance if the node acts, and times 1 less it if not. The sums are not of the draws but of each law's mean and variance given the others, and of z, whose averages vary less.
 //
 // The law may be made of NUMBERS numbers, which change a node's log weight by its rate and its log variance by its stretch. The slope of the log evidence in one of them
@@ -42,6 +42,7 @@
 #define LANE_NODES ((NODES + 31) / 32)
 #define UNIT (1.0f / 32767.0f)  // of the correlations, as in piece_sweeps.py
 #define WHOLE 2097152.0f  // 2^21, as in genotypes.cu
+#define LEAST 1e-12  // a precision that tells nothing beside any prior's, and whose products with one single precision still holds
 #define LAWS 4  // what is summed of an effect's law given all others
 #define SUMS (LAWS + NUMBERS)
 #if SUMS > 32
@@ -111,17 +112,15 @@ extern "C" __global__ void draw(
             stretch[number][own] = node < NODES ? stretches[at] : 0.0f;
         }
     #endif
-    for (int record = thread; record < WIDTH; record += 256) {  // odds of 0: a record that doesn't step
+    for (int record = thread; record < WIDTH; record += 256) {
         float now = 0.0f, held = 0.0f, own_root = 0.0f, ratio = 0.0f;
         if (record < count) {
             const long long number = own_members[record], at = number * traits + trait;
-            const double precision = (double)squares[at] / noise[column], root = sqrt(precision);
-            if (precision > 0.0) {
-                now = (float)(products[first_of_column + record] / (noise[column] * root));
-                held = (float)(effect[number * columns + column] * root);
-                own_root = (float)root;
-                ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision);
-            }
+            const double precision = fmax((double)squares[at] / noise[column], LEAST), root = sqrt(precision);
+            if (squares[at] > 0.0f) now = (float)(products[first_of_column + record] / (noise[column] * root));
+            held = (float)(effect[number * columns + column] * root);
+            own_root = (float)root;
+            ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision);
             #if ACTING
             chances[record] = acting[at];
             #endif
@@ -155,83 +154,78 @@ extern "C" __global__ void draw(
             if (sums_up && pass > before) coming_law = own_laws[next];
             if (warp == 0) {
                 const float ratio = odds[place], held = m[place], z = t[place] + held, a = z * z;
-                if (ratio > 0.0f) {
-                    const float* const own_density = densities + (long long)classes[own_members[place]] * NODES;
-                    float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES], upto[LANE_NODES], whole = 0.0f, one = 0.0f, two = 0.0f;
-                    float peak = 0.0f;  // the largest exponent of a node that has a weight, for one without could take all others below what a float holds
-                    #pragma unroll
-                    for (int own = 0; own < LANE_NODES; ++own) {
-                        const int node = own * 32 + lane;
-                        share[own] = left[own] = root[own] = 0.0f;
-                        if (node < NODES) {
-                            const float by = ratio * lattice[node], loss = rsqrtf(1.0f + by);
-                            left[own] = loss * loss;
-                            share[own] = by * left[own];
-                            root[own] = own_density[node] * loss;
-                            #if ACTING
-                            root[own] *= own_acts[node] > 0.0f ? chances[place] : 1.0f - chances[place];
-                            #endif
-                            if (root[own] > 0.0f) peak = fmaxf(peak, 0.5f * a * share[own]);
-                        }
-                    }
-                    #pragma unroll
-                    for (int apart = 16; apart > 0; apart /= 2) peak = fmaxf(peak, __shfl_xor_sync(0xFFFFFFFFu, peak, apart));
-                    #if NUMBERS > 0
-                    float slope[NUMBERS] = {0.0f};
-                    #endif
-                    #pragma unroll
-                    for (int own = 0; own < LANE_NODES; ++own) {
-                        const float weight = root[own] > 0.0f ? root[own] * expf(0.5f * a * share[own] - peak) : 0.0f;
-                        whole += weight;
-                        one += weight * share[own];
-                        two += weight * share[own] * share[own];
-                        upto[own] = whole;
-                        #if NUMBERS > 0
-                        #pragma unroll
-                        for (int number = 0; number < NUMBERS; ++number)
-                            slope[number] += weight * (rate[number][own] + 0.5f * stretch[number][own] * share[own] * (left[own] * a - 1.0f));
+                const float* const own_density = densities + (long long)classes[own_members[place]] * NODES;
+                float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES], upto[LANE_NODES], whole = 0.0f, one = 0.0f, two = 0.0f;
+                float peak = 0.0f;  // the largest exponent of a node that has a weight, for one without could take all others below what a float holds
+                #pragma unroll
+                for (int own = 0; own < LANE_NODES; ++own) {
+                    const int node = own * 32 + lane;
+                    share[own] = left[own] = root[own] = 0.0f;
+                    if (node < NODES) {
+                        const float by = ratio * lattice[node], loss = rsqrtf(1.0f + by);
+                        left[own] = loss * loss;
+                        share[own] = by * left[own];
+                        root[own] = own_density[node] * loss;
+                        #if ACTING
+                        root[own] *= own_acts[node] > 0.0f ? chances[place] : 1.0f - chances[place];
                         #endif
+                        if (root[own] > 0.0f) peak = fmaxf(peak, 0.5f * a * share[own]);
                     }
-                    // Lane after lane, each with its nodes in order: the running sum, in which the drawn node is the first to reach its chance.
-                    float reached = whole;
-                    #pragma unroll
-                    for (int apart = 1; apart < 32; apart *= 2) {
-                        const float lower = __shfl_up_sync(0xFFFFFFFFu, reached, apart);
-                        if (lane >= apart) reached += lower;
-                    }
-                    #pragma unroll
-                    for (int apart = 16; apart > 0; apart /= 2) {
-                        one += __shfl_xor_sync(0xFFFFFFFFu, one, apart);
-                        two += __shfl_xor_sync(0xFFFFFFFFu, two, apart);
-                    }
-                    const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place] * all, below = reached - whole;
-                    const int chosen = __ffs(__ballot_sync(0xFFFFFFFFu, reached >= target)) - 1;
-                    __syncwarp();  // every lane has read what one of them now writes
-                    if (lane == chosen) {
-                        int pick = (NODES - 1 - lane) / 32;  // the lane's last
-                        #pragma unroll
-                        for (int own = LANE_NODES - 1; own >= 0; --own)
-                            if (below + upto[own] >= target) pick = own;
-                        const float drawn = z * share[pick] + sqrtf(share[pick]) * given[place];
-                        m[place] = drawn;
-                        nodes[place] = (unsigned char)(pick * 32 + lane);
-                        step_of = drawn - held;
-                    }
-                    const float part = one / all, own_root = roots[place], mean = z * part / own_root;
-                    float found = lane == 0 ? mean : lane == 1 ? mean * mean : lane == 2 ? (part + a * (two / all - part * part)) / (own_root * own_root) : z * own_root;
+                }
+                #pragma unroll
+                for (int apart = 16; apart > 0; apart /= 2) peak = fmaxf(peak, __shfl_xor_sync(0xFFFFFFFFu, peak, apart));
+                #if NUMBERS > 0
+                float slope[NUMBERS] = {0.0f};
+                #endif
+                #pragma unroll
+                for (int own = 0; own < LANE_NODES; ++own) {
+                    const float weight = root[own] > 0.0f ? root[own] * expf(0.5f * a * share[own] - peak) : 0.0f;
+                    whole += weight;
+                    one += weight * share[own];
+                    two += weight * share[own] * share[own];
+                    upto[own] = whole;
                     #if NUMBERS > 0
                     #pragma unroll
-                    for (int number = 0; number < NUMBERS; ++number) {
-                        #pragma unroll
-                        for (int apart = 16; apart > 0; apart /= 2) slope[number] += __shfl_xor_sync(0xFFFFFFFFu, slope[number], apart);
-                        if (lane == LAWS + number) found = slope[number] / all;
-                    }
+                    for (int number = 0; number < NUMBERS; ++number)
+                        slope[number] += weight * (rate[number][own] + 0.5f * stretch[number][own] * share[own] * (left[own] * a - 1.0f));
                     #endif
-                    if (sums_up && pass >= before) own_laws[place] = law + found;
-                } else {
-                    if (lane == 0) step_of = 0.0f;
-                    if (sums_up && pass >= before) own_laws[place] = 0.0f;
                 }
+                // Lane after lane, each with its nodes in order: the running sum, in which the drawn node is the first to reach its chance.
+                float reached = whole;
+                #pragma unroll
+                for (int apart = 1; apart < 32; apart *= 2) {
+                    const float lower = __shfl_up_sync(0xFFFFFFFFu, reached, apart);
+                    if (lane >= apart) reached += lower;
+                }
+                #pragma unroll
+                for (int apart = 16; apart > 0; apart /= 2) {
+                    one += __shfl_xor_sync(0xFFFFFFFFu, one, apart);
+                    two += __shfl_xor_sync(0xFFFFFFFFu, two, apart);
+                }
+                const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place] * all, below = reached - whole;
+                const int chosen = __ffs(__ballot_sync(0xFFFFFFFFu, reached >= target)) - 1;
+                __syncwarp();  // every lane has read what one of them now writes
+                if (lane == chosen) {
+                    int pick = (NODES - 1 - lane) / 32;  // the lane's last
+                    #pragma unroll
+                    for (int own = LANE_NODES - 1; own >= 0; --own)
+                        if (below + upto[own] >= target) pick = own;
+                    const float drawn = z * share[pick] + sqrtf(share[pick]) * given[place];
+                    m[place] = drawn;
+                    nodes[place] = (unsigned char)(pick * 32 + lane);
+                    step_of = drawn - held;
+                }
+                const float part = one / all, own_root = roots[place], mean = z * part / own_root;
+                float found = lane == 0 ? mean : lane == 1 ? mean * mean : lane == 2 ? (part + a * (two / all - part * part)) / (own_root * own_root) : z * own_root;
+                #if NUMBERS > 0
+                #pragma unroll
+                for (int number = 0; number < NUMBERS; ++number) {
+                    #pragma unroll
+                    for (int apart = 16; apart > 0; apart /= 2) slope[number] += __shfl_xor_sync(0xFFFFFFFFu, slope[number], apart);
+                    if (lane == LAWS + number) found = slope[number] / all;
+                }
+                #endif
+                if (sums_up && pass >= before) own_laws[place] = law + found;
             }
             __syncthreads();
             const float step = step_of * UNIT;
@@ -258,7 +252,7 @@ extern "C" __global__ void draw(
                     const int own = proposal + lane, pair = own < count ? pairs[own] : -1, one = pair >> 16, other = pair & 0xFFFF;
                     float step = 0.0f, other_step = 0.0f;
                     bool taken = false;
-                    if (pair >= 0 && odds[one] > 0.0f && odds[other] > 0.0f) {
+                    if (pair >= 0) {
                         const float sign = given[own] > 0.0f ? 1.0f : -1.0f, held = m[one], other_held = m[other];
                         const float to = sign * other_held * (roots[one] / roots[other]), other_to = sign * held * (roots[other] / roots[one]);
                         const int node = nodes[one], other_node = nodes[other];
@@ -302,8 +296,7 @@ extern "C" __global__ void draw(
         }
     }
     for (int record = thread; record < count; record += 256) {
-        const bool still = !(odds[record] > 0.0f);
-        steps[first_of_column + record] = still ? (double)effect[(long long)own_members[record] * columns + column] : (double)m[record] / (double)roots[record];
+        steps[first_of_column + record] = (double)m[record] / (double)roots[record];
     }
 }
 
