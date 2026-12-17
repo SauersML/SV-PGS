@@ -100,6 +100,10 @@ def stage0_lattice(
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
 
 
+ORDER_RUN = 1 << 30
+"""A random order moves a member only among this many neighbours of its block."""
+
+
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
     """Each block's members in their order, for ``blocks`` that partition the groups."""
     block_of_group = np.full(ties.group_count, -1)  # a group in no block, which bincount refuses
@@ -757,7 +761,10 @@ class _FullDataMeanField:
             # A mixture component's sweep order (``_mode_mixture``): each block's members in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns.
             order = np.random.default_rng([seed, order_seed])
-            self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
+            self.member_blocks = tuple(
+                np.concatenate([order.permutation(run) for run in np.split(members, np.arange(ORDER_RUN, members.size, ORDER_RUN))])
+                for members in self.member_blocks
+            )
         # The order's name: only oracles that visit the members alike can sweep together (``_sweep_each``).
         self.visits = hashlib.blake2b(b"".join(members.tobytes() for members in self.member_blocks)).digest()
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
