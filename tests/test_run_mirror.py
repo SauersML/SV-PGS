@@ -259,6 +259,7 @@ def test_a_complete_step_of_another_key_leaves_nothing_of_the_first_on_the_mirro
         _write(run / "store" / "store" / str(shard), bytes([shard]) * 100)
     _complete(run / "store", "b")
     push(run, DirectoryRemote(mirror))
+    shutil.copytree(run / "store", run / "store.superseded-b")
     _write(run / "store" / "store" / "1", b"y" * 100)
     (run / "store" / "store" / "2").unlink()
     _complete(run / "store", "c")
