@@ -71,60 +71,13 @@ def _change(field, column, step):
 
 
 @numba.njit(cache=True, nogil=True)
-def conditional_terms(gram, noise, causal, variance, conditional, offset):
+def _terms(gram, noise, causal, variance, conditional, offset):
     """Each effect's variance given that it isn't zero and all others are known, and the log odds that it isn't, less what its score says."""
     for j in range(variance.size):
         if variance[j] > 0.0 and causal[j] > 0.0:
             ratio = variance[j] * gram[j, j] / noise
             conditional[j] = variance[j] / (1.0 + ratio)
             offset[j] = np.log(causal[j]) - np.log1p(-causal[j]) - 0.5 * np.log1p(ratio)
-
-
-@numba.njit(cache=True, nogil=True)
-def sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, here, there, mean, present, counts):
-    """One sweep in place: a new value for each effect ``beta`` given the others, then moves of effects to linked records.
-    ``field`` is the score less what the effects explain. If it ``counts``, each effect's conditional mean and probability of
-    not being zero are added to ``mean`` and ``present``. ``here`` and ``there`` have room for the most partners of a record."""
-    for j in range(beta.size):
-        if conditional[j] == 0.0:
-            continue
-        shift = (field[j] + gram[j, j] * beta[j]) / noise
-        probability = 1.0 / (1.0 + np.exp(-(offset[j] + 0.5 * shift * shift * conditional[j])))
-        if counts:
-            mean[j] += probability * conditional[j] * shift
-            present[j] += probability
-        value = 0.0
-        if np.random.random() < probability:
-            value = conditional[j] * shift + np.sqrt(conditional[j]) * np.random.standard_normal()
-        if value != beta[j]:
-            _change(field, gram[j], value - beta[j])
-            beta[j] = value
-    active = np.flatnonzero(beta)
-    for _move in range(active.size):
-        place = np.random.randint(active.size)
-        j = active[place]
-        first, last = starts[j], starts[j + 1]
-        leaving = _weigh(field, gram, noise, offset, conditional, beta, partners, first, last, j, here)
-        target, running, chosen = np.random.random(), 0.0, first
-        for at in range(first, last):
-            weight = np.exp(here[at - first] - leaving)
-            if weight > 0.0:
-                chosen = at
-                running += weight
-                if running >= target:
-                    break
-        k = partners[chosen]
-        if k != j:
-            returning = _weigh(field, gram, noise, offset, conditional, beta, partners, starts[k], starts[k + 1], j, there)
-            if np.log(np.random.random()) >= leaving - returning:
-                continue
-        shift = (field[k] + gram[j, k] * beta[j]) / noise
-        value = conditional[k] * shift + np.sqrt(conditional[k]) * np.random.standard_normal()
-        _change(field, gram[j], -beta[j])
-        _change(field, gram[k], value)
-        beta[j] = 0.0
-        beta[k] = value
-        active[place] = k
 
 
 @numba.njit(cache=True, nogil=True)
@@ -158,19 +111,58 @@ def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn,
     conditional, offset = np.zeros(records), np.full(records, -np.inf)
     level, usual, causal, variance = variance.copy(), 1.0, causal.copy(), variance.copy()
     share, size, learned = np.zeros(groups), np.zeros(groups), np.zeros((groups, 2))
-    conditional_terms(gram, noise, causal, variance, conditional, offset)
+    _terms(gram, noise, causal, variance, conditional, offset)
     room = 1
     for j in range(records):
         room = max(room, starts[j + 1] - starts[j])
     here, there = np.empty(room), np.empty(room)
     for sweep in range(burn + sweeps):
-        sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, here, there, mean, present, sweep >= burn)
+        for j in range(records):
+            if conditional[j] == 0.0:
+                continue
+            shift = (field[j] + gram[j, j] * beta[j]) / noise
+            probability = 1.0 / (1.0 + np.exp(-(offset[j] + 0.5 * shift * shift * conditional[j])))
+            if sweep >= burn:
+                mean[j] += probability * conditional[j] * shift
+                present[j] += probability
+            value = 0.0
+            if np.random.random() < probability:
+                value = conditional[j] * shift + np.sqrt(conditional[j]) * np.random.standard_normal()
+            if value != beta[j]:
+                _change(field, gram[j], value - beta[j])
+                beta[j] = value
+        active = np.flatnonzero(beta)
+        for _move in range(active.size):
+            place = np.random.randint(active.size)
+            j = active[place]
+            first, last = starts[j], starts[j + 1]
+            leaving = _weigh(field, gram, noise, offset, conditional, beta, partners, first, last, j, here)
+            target, running, chosen = np.random.random(), 0.0, first
+            for at in range(first, last):
+                weight = np.exp(here[at - first] - leaving)
+                if weight > 0.0:
+                    chosen = at
+                    running += weight
+                    if running >= target:
+                        break
+            k = partners[chosen]
+            if k != j:
+                returning = _weigh(field, gram, noise, offset, conditional, beta, partners, starts[k], starts[k + 1], j, there)
+                if np.log(np.random.random()) >= leaving - returning:
+                    continue
+            shift = (field[k] + gram[j, k] * beta[j]) / noise
+            value = conditional[k] * shift + np.sqrt(conditional[k]) * np.random.standard_normal()
+            _change(field, gram[j], -beta[j])
+            _change(field, gram[k], value)
+            beta[j] = 0.0
+            beta[k] = value
+            active[place] = k
         if groups:
             _learn(beta, group, level, share, size, usual)
             for j in range(records):
                 if level[j] > 0.0:
                     causal[j], variance[j] = share[group[j]], size[group[j]] * level[j]
-            conditional_terms(gram, noise, causal, variance, conditional, offset)
+            _terms(gram, noise, causal, variance, conditional, offset)
             if sweep >= burn:
                 learned[:, 0] += share
                 learned[:, 1] += np.log(size)

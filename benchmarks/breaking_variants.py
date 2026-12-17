@@ -13,9 +13,12 @@ from __future__ import annotations
 import argparse
 import gzip
 import os
+import re
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from functools import partial
+from dataclasses import dataclass
+from functools import cached_property, partial
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -25,12 +28,111 @@ from scipy.optimize import minimize
 from benchmarks.expression import FIFTHS, measured_people, set_aside
 from benchmarks.expression_gain import FINAL
 from benchmarks.prior_study.cohort import SV_LENGTH
-from sv_pgs.gene_changes import IN_INTRON, OTHER_PROTEIN, SAME_PROTEIN, SMALL_CHANGES, SV_CHANGES, WORKING_COPIES, Transcript, small_change, sv_change, transcripts
 
+SV_CHANGES = {"whole deletion": -1, "deletion": -1, "insertion": -1, "inversion": -1, "whole duplication": 1}
+SMALL_CHANGES = {"stop": -1, "frameshift": -1, "splice": -1}
+WORKING_COPIES = SV_CHANGES | SMALL_CHANGES
+"""What one allele adds to the working copies of its gene. Other changes are listed and not used."""
+IN_INTRON = "in an intron"
+STOPS = {"TAA", "TAG", "TGA"}
+NEAR_LAST_JUNCTION = 50
 CONTROL_FROM_EXON = 10
 DRAWS = 2000
 QUANTITIES = "QTL_results/eQTL_results/expression_quants"
 RESULTS = Path(__file__).with_name("results") / "gene_sharing_expression"
+
+
+@dataclass(frozen=True)
+class Transcript:
+    """Its exons and their coding parts, [parts, 2] in ascending order, counted from 0 with the end left out."""
+
+    gene: str
+    forward: bool
+    exons: np.ndarray
+    coding: np.ndarray
+
+    def in_reading_order(self, parts: np.ndarray) -> np.ndarray:
+        bases = np.concatenate([np.arange(*part) for part in parts])
+        return bases if self.forward else bases[::-1]
+
+    @cached_property
+    def read(self) -> np.ndarray:
+        return self.in_reading_order(self.coding)
+
+    @cached_property
+    def splice_sites(self) -> np.ndarray:
+        return np.array([site for (_, left), (right, _) in pairwise(self.coding) for site in (left, left + 1, right - 2, right - 1)], dtype=np.int64)
+
+    def destroyed(self, base: int) -> bool:
+        """Whether the cell should destroy the RNA if its reading ends near this base of an exon."""
+        lengths = self.exons[:, 1] - self.exons[:, 0]
+        last_junction = lengths.sum() - lengths[-1 if self.forward else 0]
+        return bool(np.flatnonzero(self.in_reading_order(self.exons) == base)[0] < last_junction - NEAR_LAST_JUNCTION)
+
+
+def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str) -> str | None:
+    """What a small variant does whose first reference base is ``position``; ``sequence`` is the chromosome's."""
+    same = len(os.path.commonprefix([ref, alt]))
+    ref, alt, first = ref[same:], alt[same:], position + same
+    same = len(os.path.commonprefix([ref[::-1], alt[::-1]]))
+    ref, alt = ref[: len(ref) - same], alt[: len(alt) - same]
+    removed = np.arange(first, first + len(ref))
+    sites, coding = removed[np.isin(removed, transcript.splice_sites)], removed[np.isin(removed, transcript.read)]
+    if sites.size:
+        change, base = "splice", transcript.read[np.argmin(np.abs(transcript.read - sites[0]))]
+    elif len(ref) == len(alt) == 1:
+        if not coding.size:
+            return None
+        index = np.flatnonzero(transcript.read == first)[0]
+        codon = transcript.read[index // 3 * 3 :][:3]
+        before = [sequence[place] for place in codon]
+        after = [alt if place == first else letter for place, letter in zip(codon, before)]
+        stops = STOPS if transcript.forward else {stop.translate(str.maketrans("ACGT", "TGCA")) for stop in STOPS}
+        if "".join(after) not in stops or "".join(before) in stops:
+            return None
+        change, base = "stop", first
+    else:
+        inserted = len(alt) if any(start < first < end for start, end in transcript.coding) else 0
+        if (inserted - coding.size) % 3 == 0:
+            return None
+        change, base = "frameshift", coding[0] if coding.size else first
+    return change if transcript.destroyed(base) else f"late {change}"
+
+
+def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str | None:
+    """What an SV does that takes away, doubles or turns the bases from ``first`` to ``stop``, or puts new ones before ``first``."""
+    exons, coding = transcript.exons, transcript.coding
+    if any(left < first and stop < right for (_, left), (right, _) in pairwise(exons)):
+        return IN_INTRON
+    whole = first <= exons[0, 0] and stop >= exons[-1, 1]
+    touches = bool(np.any((coding[:, 0] < stop) & (coding[:, 1] > first)))
+    if kind == "INS":
+        return "insertion" if any(start < first < end for start, end in coding) else None
+    if kind == "DEL":
+        return "whole deletion" if whole else "deletion" if touches else None
+    if kind == "DUP":
+        ends = sum(exons[0, 0] < end < exons[-1, 1] for end in (first, stop))
+        return "whole duplication" if whole else f"duplication, ends inside: {ends}" if touches else None
+    if kind == "INV":
+        ends = sum(coding[0, 0] < end < coding[-1, 1] for end in (first, stop))
+        return "inversion" if ends == 1 or ends == 2 and touches else None
+    return None
+
+
+def transcripts(gencode: Path, chrom: str) -> dict[str, Transcript]:
+    """The MANE Select transcript of each protein-coding gene."""
+    parts: dict[tuple[str, str], list[list[int]]] = {}
+    forward = {}
+    with gzip.open(gencode, "rt") as handle:
+        for line in handle:
+            if not line.startswith(f"{chrom}\t") or 'tag "MANE_Select"' not in line:
+                continue
+            fields = line.rstrip("\n").split("\t")
+            if fields[2] in ("exon", "CDS"):
+                gene = re.search(r'gene_id "([^"]+)"', fields[8])[1]
+                parts.setdefault((gene, fields[2]), []).append([int(fields[3]) - 1, int(fields[4])])
+                forward[gene] = fields[6] == "+"
+    return {gene: Transcript(gene, ahead, np.array(sorted(parts[gene, "exon"])), np.array(sorted(parts[gene, "CDS"]))) for gene, ahead in forward.items() if (gene, "CDS") in parts}
 
 
 def studied_genes(mage: Path, chrom: str) -> list[str]:
@@ -85,7 +187,7 @@ def find_in(genes: Sequence[Transcript], vcf: str, chrom: str, people: list[str]
                 change, length = small_change(gene, record.POS - 1, ref, alt, sequence), abs(longer)
             else:
                 continue
-            if change in (None, SAME_PROTEIN, OTHER_PROTEIN):
+            if change is None:
                 continue
             copies = dosage(record)
             if np.ptp(copies):

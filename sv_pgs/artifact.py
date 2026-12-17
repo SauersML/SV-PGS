@@ -221,7 +221,7 @@ class FittedModel:
 
     @property
     def failed(self) -> dict[str, str]:
-        """The models without a fit, each with the reason. Such a model has no effects and is never scored."""
+        """The models without a fit, each with the reason. Such a model is its covariates alone and is never scored."""
         return {name: reason for name, reason in zip(self.model_names, failures(self.refusals, len(self.model_names))) if reason}
 
     def warn_endings(self) -> None:
@@ -230,7 +230,7 @@ class FittedModel:
         failed = self.failed
         for index, converged in enumerate(self.converged):
             if self.model_names[index] in failed:
-                LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
+                LOGGER.error("%s FAILED: it has no genetic effects, only its covariates, and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
@@ -552,7 +552,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
+    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
     ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
     existing output is never overwritten."""
     output = Path(output_path)
@@ -560,8 +560,6 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    if 0 < len(model.failed) < len(model.model_names):
-        model = model_subset(model, [name for name in model.model_names if name not in model.failed])
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
