@@ -77,6 +77,14 @@ class Panel:
         rare = rng.choice(rare, min((wanted - svs.size) // 2, rare.size), replace=False)
         rows = np.sort(np.concatenate([svs, rare, rng.choice(common, wanted - svs.size - rare.size, replace=False)]))
 
+        alleles = self.mosaics(rows, counts, order, rng)
+        varies = np.ptp(alleles, axis=1) > 0
+        rows = rows[varies]
+        return position[rows], self.records["centimorgans"][rows], np.ascontiguousarray(alleles[varies]), {name: self.records[name][rows] for name in FIELDS}
+
+    def mosaics(self, rows: np.ndarray, counts: Mapping[str, int], order: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """The alleles [rows, 2 x people] of as many people of each population as ``counts`` says, reordered by ``order``."""
+        places = [SUPERPOPS.index(POPULATIONS[name]) for name in counts]
         donors = np.ascontiguousarray(np.unpackbits(self.haplotypes[rows], axis=1, count=self.ancestry.size).T)
         columns, centimorgans = [np.flatnonzero(self.ancestry == place) for place in range(len(SUPERPOPS))], self.records["centimorgans"][rows]
         alleles = np.zeros((2 * order.size, rows.size), dtype=np.uint8)
@@ -84,9 +92,7 @@ class Panel:
             begins, chosen, _ancestry = haplotype_path(centimorgans, np.eye(len(SUPERPOPS))[home], 0.0, columns, rng)
             for begin, stop, donor in zip(begins, np.append(begins[1:], rows.size), chosen):
                 row[begin:stop] = donors[donor, begin:stop]
-        varies = np.ptp(alleles, axis=0) > 0
-        rows = rows[varies]
-        return position[rows], centimorgans[varies], np.ascontiguousarray(alleles[:, varies].T), {name: self.records[name][rows] for name in FIELDS}
+        return alleles.T
 
 
 def main() -> None:

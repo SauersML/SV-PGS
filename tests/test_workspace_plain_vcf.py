@@ -1,6 +1,6 @@
 """The in-workspace pipeline on plain imputed VCFs: one imputation tool's standard output per chromosome per batch.
 
-The synthetic inputs are the dry run's (tests/test_workspace_pipeline.py), with every popped batch rewritten as a
+The synthetic inputs are the dry run's (tests/workspace.py), with every popped batch rewritten as a
 plain tool would write the same dosages, and no strata sidecar or bubble.split: Beagle 5 (GT:DS, DR2, IDs '.', no INFO/CM, a genetic map), GLIMPSE2 (GT:DS:GP, INFO,
 INFO/CM, SV records carrying SVTYPE/SVLEN/END) and Minimac4 (R2, which can exceed 1).
 """
@@ -23,7 +23,7 @@ from all_of_us.run import COMPLETE_FILE, STEP_NAMES, remove_own
 from all_of_us.sites import RecordSites, read_plain_sites, store_core_spans
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASS_LEGEND, encode_dosage_milli
 from sv_pgs.store_converter import plain_batch_fields
-from tests.test_workspace_pipeline import (
+from tests.workspace import (
     BUDGET,
     CHROMOSOMES,
     HALVES,

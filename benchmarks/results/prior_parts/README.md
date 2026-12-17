@@ -66,3 +66,6 @@ The people and their traits are those of `../prior_sweeps`, made by the first co
     git fetch origin tag experiment/prior_parts/77ccc7f5 && git checkout experiment/prior_parts/77ccc7f5
     export ACC_LONG=0
     uv run python benchmarks/sweeps_after_fit/ladder.py COHORT/small 10000 0.05 binary_20,binary_5 0,1,2,3,4 OUT 4 oracle,learned,parts,sparse_start
+
+Four fits run at a time, and `parts` alone reached 4.8 GB of memory; with 16 GB for all four it was killed in both traits tried. It takes 19 to 27
+minutes a trait on four processors.
