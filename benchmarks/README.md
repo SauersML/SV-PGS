@@ -13,6 +13,7 @@ checks each against the one our results were made from. `python -m benchmarks.be
 | How long does a whole fit of 100,000 people take, and where does the time go? | `speed.py`; the fits are in `results/speed_100k/` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
 | How well do the other records around a gene predict its structural variants? | `expression_tagging.py` | public 1000 Genomes genotypes |
+| On which traits does SV-PGS lose to ridge regression or LDpred2? | `hunt.py` | simulated (`drivers.py`) |
 | How accurate is SV-PGS beside LDpred2-auto where the truth is known? | `bench_sim/` | public 1000 Genomes haplotypes |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
 | How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
@@ -42,6 +43,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
+| On which traits does SV-PGS lose to ridge regression or LDpred2? | Not known yet. | [`hunt`](results/hunt) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
 | How long does a fit have to search for other solutions? | Not known yet. | [`mode_search`](results/mode_search) |
 | Is the rewritten search of the prior better than the one in main? | Not known yet. | [`prior_loops`](results/prior_loops) |

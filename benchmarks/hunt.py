@@ -1,0 +1,492 @@
+"""The hunt: on which traits does SV-PGS lose most to ridge regression or LDpred2?
+
+    uv run --with msprime python -m benchmarks.hunt search FOLDER --for loss --number 0 --minutes 110 --workers 7
+    uv run --with msprime python -m benchmarks.hunt confirm FOLDER --settings bets --seeds 0 12 --workers 7
+    uv run python -m benchmarks.hunt fits benchmarks/results/hunt FOLDER/confirm.*.jsonl
+
+A study is one of ``benchmarks/drivers.py`` with more ways to go wrong (``MORE``). Every trait gets the scores of the package, of ridge
+regression with one variance per allele and with one per standard deviation, and of LDpred2-auto (``benchmarks/methods.py``, whose R
+must be on the PATH).
+
+``search`` looks for the settings where the package does worst in one of ``AIMS``: it draws settings at random, then lets a Gaussian
+process over all rows in FOLDER say where to look next, and one in four stays random. Several can run at once on one FOLDER, each with a
+``--number`` of its own. A search over noisy results finds lucky noise, so its rows prove nothing: ``confirm`` fits settings again on
+seeds that no search uses, and only those count.
+
+``--engines NAME=CHECKOUT ...`` fits the same studies with other versions of the package as well. One JSON line per study.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import os
+import pickle
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from queue import Queue
+from statistics import NormalDist, fmean, median, stdev
+
+import numpy as np
+from scipy.linalg import cho_solve, cholesky, solve_triangular
+from scipy.optimize import minimize
+from scipy.special import ndtr
+
+from benchmarks import drivers
+from benchmarks.summarize import read_table, table_text
+
+KNOBS = drivers.KNOBS | {
+    "records": (500, 5_000, True),
+    "heritability": (0.002, 0.9, True),
+    "cases": (0.005, 0.5, True),
+}
+"""The ranges searched, wider than the map's in heritability."""
+MORE = {
+    "equal": (0.0, 1.0, False),
+    "huge": (0.0, 0.9, False),
+    "step": (1.0, 100.0, True),
+    "copies": (0.0, 1.0, False),
+    "apart": (0.0, 0.8, False),
+    "useless": (1, 20, True),
+}
+"""What the hunt adds. ``equal``: the share of the causal records whose effects all have the size that the others have on average.
+``huge``: the share of the genetic variance in one common variant. ``step``: how many times larger an effect's variance is below a minor
+allele frequency of ``STEP_AT`` than above, which no smooth curve over frequency follows. ``copies``: the share of the SVs that are near
+copies of a neighbour (r2 about .94), as most common deletions are. ``apart``: one less the correlation of effects between populations.
+``useless``: annotations that say nothing."""
+PLAIN = {"equal": 0.0, "huge": 0.0, "step": 1.0, "copies": 0.0, "apart": 0.0, "useless": 1}
+MIDDLE = {"people": 5_000, "records": 2_500, "heritability": 0.1, "causal": 0.1, "sv_variance": 0.2, "frequency_power": -0.4, "density": 500.0, "cases": 0.0,
+          "annotation": 0.5, "sv_error": 0.1, "minority": 0.2, "traits": 2, **PLAIN}
+"""The setting that the bets change."""
+SETTINGS: dict[str, dict[str, float]] = {
+    "middle": {},
+    "few_cases_polygenic": {"people": 8_000, "cases": 0.02, "causal": 1.0, "heritability": 0.4},
+    "few_cases_sparse": {"people": 8_000, "cases": 0.02, "causal": 0.01, "heritability": 0.4},
+    "all_causal": {"causal": 1.0},
+    "all_causal_weak": {"causal": 1.0, "heritability": 0.02},
+    "one_size": {"equal": 1.0},
+    "sv_copies": {"copies": 1.0, "sv_variance": 0.6, "density": 2_000.0},
+    "strong_ld_rare_large": {"density": 2_000.0, "frequency_power": -1.0, "causal": 0.5},
+    "step_at_frequency": {"step": 100.0},
+    "one_huge": {"huge": 0.7, "causal": 1.0},
+    "near_zero": {"heritability": 0.004},
+    "near_one": {"heritability": 0.9, "causal": 0.3},
+    "ancestries_apart": {"apart": 0.6, "minority": 0.6},
+    "useless_annotations": {"useless": 20, "annotation": 0.0},
+}
+"""The places where I bet that the package loses, by what each changes in ``MIDDLE``; then what the search found."""
+STEP_AT, COPY_ERROR, COPIED_FROM = 0.02, 0.03, 0.02
+SEARCH_SEEDS, CONFIRM_SEEDS = 10_000_000, 1_000_000
+"""The first seeds of the two. No study is in both."""
+RIVALS = ("ridge", "ridge_per_sd", "ldpred2")
+SILENT, FOUND = 0.01, 0.01
+"""A score is silent if it varies less than this share of the true genetic value; a rival has found something from this r2 on."""
+LIMIT, MOST = 2_400, int(drivers.KNOBS["people"][1]) + drivers.TEST
+RANDOM_FIRST, RANDOM_SHARE, TRIED = 400, 0.25, 4_000
+
+Knobs = Mapping[str, float | None]
+
+
+def simulate(knobs: Knobs, seed: int) -> drivers.Study:
+    """The study of ``drivers`` with what ``MORE`` asks for. Its traits have noise of their own, the same for every setting of a seed."""
+    base = drivers.simulate({name: knobs[name] for name in drivers.KNOBS}, seed)
+    draws = [np.random.default_rng([drivers.SEED, seed, 10 + stream]) for stream in range(6)]
+    codes, genotypes, records = base.codes.copy(), base.genotypes.copy(), dict(base.records)
+    count, people = genotypes.shape
+    structural, quality = records["kind"] >= drivers.SVS, records["quality"].copy()
+
+    sources = np.flatnonzero(~structural & (np.minimum(records["frequency"], 1 - records["frequency"]) > COPIED_FROM))
+    for row in np.flatnonzero(structural & (draws[0].random(count) < knobs["copies"])):
+        near = sources[np.abs(sources - row).argmin()]
+        whose = np.where(draws[1].random(people) < COPY_ERROR, draws[1].permutation(people), np.arange(people))
+        codes[row], genotypes[row], quality[row] = codes[near, whose], genotypes[near, whose], quality[near]
+    frequency = genotypes.mean(axis=1) / 2
+    records |= {"quality": quality, "frequency": frequency}
+    names = [f"useless_{number}" for number in range(1, int(knobs["useless"]))]
+    records |= {name: draws[2].normal(size=count) for name in names} | {"annotation_names": np.concatenate([records["annotation_names"], np.array(names, dtype=str)])}
+
+    genetic, effects, minor = base.genetic, base.effects, np.minimum(frequency, 1 - frequency)
+    if any(knobs[name] != PLAIN[name] for name in ("equal", "huge", "step", "copies", "apart")):
+        alike = np.where(draws[3].random(effects.shape) < knobs["equal"], np.sign(effects) * np.sqrt(base.variance), effects)
+        effects = alike * np.sqrt(np.where(minor < STEP_AT, knobs["step"], 1.0))
+        other = np.abs(effects) * np.sign(draws[3].standard_normal(effects.shape))
+        elsewhere = (1 - knobs["apart"]) * effects + math.sqrt(1 - (1 - knobs["apart"]) ** 2) * other
+        genetic = np.where(populations(knobs, seed)[:, None] == "CEU", (effects @ genotypes).T, (elsewhere @ genotypes).T)
+        genetic *= np.sqrt((1 - knobs["huge"]) * knobs["heritability"] / np.maximum(genetic.var(axis=0), 1e-300))
+        if knobs["huge"]:
+            single = draws[4].choice(np.flatnonzero(minor > 0.1), size=effects.shape[0])
+            genetic += (genotypes[single] * np.sqrt(knobs["huge"] * knobs["heritability"] / genotypes[single].var(axis=1))[:, None]).T
+        genetic -= genetic.mean(axis=0)
+
+    known = genetic + (0.2 * base.covariates[:, 0] + 0.2 * (base.covariates[:, 1] - 0.5))[:, None]
+    spread, risk = math.sqrt(1 - knobs["heritability"]), None
+    traits = known + spread * draws[5].standard_normal((int(KNOBS["traits"][1]), MOST))[: known.shape[1], kept(knobs)].T
+    if knobs["cases"]:
+        level = np.quantile(traits, 1 - knobs["cases"], axis=0)
+        traits, risk = (traits > level).astype(float), ndtr((known - level) / spread)
+    return dataclasses.replace(base, codes=codes, genotypes=genotypes, records=records, traits=traits, genetic=genetic, risk=risk, effects=effects, spread=genotypes.var(axis=1))
+
+
+def kept(knobs: Knobs) -> np.ndarray:
+    """Which of the people drawn are in the study."""
+    return np.r_[: int(knobs["people"]), MOST - drivers.TEST : MOST]
+
+
+def populations(knobs: Knobs, seed: int) -> np.ndarray:
+    """The population of each person of the study, as ``drivers.simulate`` puts them in order."""
+    small = round(knobs["minority"] * MOST / 2)
+    order = np.random.default_rng([drivers.SEED, seed, 0]).permutation(MOST)
+    return np.repeat(["YRI", "CEU", "CHB"], [small, MOST - 2 * small, small])[order][kept(knobs)]
+
+
+def rivals(study: drivers.Study, threads: int) -> dict[str, list[dict[str, object]]]:
+    """The other methods' scores of each trait."""
+    training, traits = study.training, range(study.traits.shape[1])
+    dosages = study.codes.astype(np.float32) / 127
+    dosages -= dosages[:, :training].mean(axis=1, keepdims=True)
+    covariates, found = np.column_stack([np.ones(training), study.covariates[:training]]), {}
+    for name, scale in (("ridge", 1.0), ("ridge_per_sd", 1 / np.maximum(dosages[:, :training].std(axis=1, keepdims=True), 1e-3))):
+        started, scaled = time.perf_counter(), (dosages * scale).astype(np.float32)
+        fit = drivers.fit_exact_gaussian(scaled[:, :training], covariates, study.traits[:training], drivers.RIDGE_DRAWS, drivers.SEED)
+        found[name] = [drivers.judged(study, trait, fit.effects[:, trait, 0] @ scaled[:, -drivers.TEST :]) for trait in traits]
+        found[name][0]["seconds"] = time.perf_counter() - started
+    found["ldpred2"] = [ldpred2(study, trait, threads) for trait in traits]
+    return found
+
+
+def ldpred2(study: drivers.Study, trait: int, threads: int) -> dict[str, object]:
+    """LDpred2-auto's score of one trait. Where it gives none, everybody has the same score, and ``why`` says so."""
+    from benchmarks.methods import fit_and_score
+
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        cohort = Path(directory)
+        np.save(cohort / "codes.npy", study.codes)
+        np.savez(cohort / "records.npz", **study.records)
+        np.savez(cohort / "people.npz", covariates=study.covariates, training=np.arange(study.traits.shape[0]) < study.training)
+        np.savez(cohort / "traits.npz", trait=study.traits[:, trait])
+        try:
+            score = fit_and_score("ldpred2", "trait", cohort, threads)["genetic_mean"]
+        except (subprocess.CalledProcessError, ValueError) as error:
+            return {"r2": 0.0, "slope": math.nan, "why": str(error)[:200], "seconds": time.perf_counter() - started}
+    return drivers.judged(study, trait, score) | {"seconds": time.perf_counter() - started}
+
+
+def engine(path: Path, limit: int) -> None:
+    """The fit of the study in the file ``path`` by the package in the working directory, printed as one JSON line."""
+    import sv_pgs
+
+    if Path(sv_pgs.__file__).resolve().parents[1] != Path.cwd().resolve():
+        raise SystemExit("this isn't the package of the working directory")
+    with open(path, "rb") as handle:
+        study = pickle.load(handle)
+    with drivers.at_most(limit):
+        print(json.dumps(drivers.package(study, False)))
+
+
+def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int) -> dict[str, object]:
+    """One study's line: its setting, every method's scores and every engine's fits."""
+    study = simulate(knobs, seed)
+    row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
+                              **rivals(study, threads), "engines": {}}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        path = Path(directory) / "study"
+        with open(path, "wb") as handle:
+            pickle.dump(study, handle)
+        del study
+        for name, checkout in engines.items():
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(LIMIT)], cwd=checkout, capture_output=True, text=True)
+            lines = ended.stdout.splitlines()
+            row["engines"][name] = json.loads(lines[-1]) if ended.returncode == 0 and lines else [{"r2": 0.0, "slope": math.nan, "why": " ".join(ended.stderr.splitlines()[-1:])[:300] or f"status {ended.returncode}"}] * int(knobs["traits"])
+    return row
+
+
+# What the search maximizes.
+
+
+def silent(score: Mapping[str, float]) -> bool:
+    """Whether the score says nothing: its own spread is the r2's root over the slope, in units of the true genetic value's."""
+    return not math.sqrt(score["r2"]) / abs(score["slope"] or math.nan) >= SILENT
+
+
+def off_scale(score: Mapping[str, float]) -> float:
+    """How far the slope is from 1, in the logarithm, at most a factor of ten; the same for a score that points the wrong way."""
+    slope = score["slope"]
+    return math.log(10) if math.isnan(slope) or slope <= 0 else min(abs(math.log(slope)), math.log(10))
+
+
+def rival(row: Mapping, trait: int) -> dict[str, float]:
+    return max((row[name][trait] for name in RIVALS), key=lambda score: score["r2"])
+
+
+AIMS = {
+    "loss": lambda fit, other: other["r2"] - fit["r2"],
+    "share": lambda fit, other: (other["r2"] - fit["r2"]) / (other["r2"] + 0.02),
+    "slope": lambda fit, other: off_scale(fit) - off_scale(other) if max(fit["r2"], other["r2"]) > FOUND else 0.0,
+    "silent": lambda fit, other: float(silent(fit) and other["r2"] > FOUND),
+    "open": lambda fit, other: float(not fit.get("converged", False)),
+    "seconds": lambda fit, other: math.log(fit.get("seconds", LIMIT)),
+}
+"""What is large where the package does badly, from its score of a trait and the best other one."""
+
+
+def aim(row: Mapping, name: str, engine_name: str) -> float:
+    return fmean(AIMS[name](fit, rival(row, trait)) for trait, fit in enumerate(row["engines"][engine_name]))
+
+
+# Where to look next.
+
+
+def at_random(rng: np.random.Generator) -> np.ndarray:
+    return rng.random(len(KNOBS | MORE))
+
+
+def setting(point: np.ndarray) -> dict[str, float | None]:
+    """The knobs at a point of the unit cube. Four studies in ten have measured traits, and each of ``MORE`` is off in half of them."""
+    knobs: dict[str, float | None] = {}
+    for at, (name, (low, high, log)) in zip(point.tolist(), (KNOBS | MORE).items()):
+        if name == "cases":
+            at = (at - drivers.MEASURED) / (1 - drivers.MEASURED)
+        if name in MORE:
+            at = max(0.0, 2 * at - 1)
+        value = low * (high / low) ** at if log else low + (high - low) * at
+        knobs[name] = 0.0 if at < 0 else round(value) if name in ("people", "records", "useless") else 2 if name == "traits" else value
+    return knobs
+
+
+def coordinates(knobs: Knobs) -> list[float]:
+    """The setting as the Gaussian process sees it: every knob from 0 to 1, and whether the trait is a yes/no trait."""
+    found = [float(bool(knobs["cases"]))]
+    for name, (low, high, log) in (KNOBS | MORE).items():
+        value = max(float(knobs[name] or 0.0), low)
+        found.append(0.5 if name == "traits" or name == "cases" and not knobs["cases"] else math.log(value / low) / math.log(high / low) if log else (value - low) / (high - low))
+    return found
+
+
+class Surface:
+    """A Gaussian process with one length per coordinate, its lengths, height and noise by maximum likelihood, searched from ``start``."""
+
+    def __init__(self, inputs: np.ndarray, values: np.ndarray, start: np.ndarray | None = None) -> None:
+        self.inputs, self.middle, self.unit = inputs, values.mean(), max(values.std(), 1e-9)
+        target, (count, self.width) = (values - self.middle) / self.unit, inputs.shape
+
+        def loss(theta: np.ndarray) -> tuple[float, np.ndarray]:
+            self.theta, noise = theta, math.exp(2 * theta[-1])
+            smooth = self.between(inputs, inputs)
+            factor = cholesky(smooth + (noise + 1e-6) * np.eye(count), lower=True)
+            solved = cho_solve((factor, True), target)
+            inner = cho_solve((factor, True), np.eye(count)) - np.outer(solved, solved)
+            product, away = inner * smooth, theta[: self.width] - 0.5
+            gaps = np.square(inputs).T @ product.sum(axis=1) - np.einsum("id,id->d", inputs, product @ inputs)  # half the sum of product x squared distance
+            value = 0.5 * target @ solved + np.log(np.diagonal(factor)).sum() + 0.5 * away @ away  # a coordinate says little unless the values say otherwise
+            return value, np.array([*(np.exp(-2 * theta[: self.width]) * gaps + away), product.sum(), noise * np.trace(inner)])
+
+        begin = np.concatenate([np.full(self.width, 0.5), [0.0, -0.5]]) if start is None else start
+        self.theta = minimize(loss, begin, jac=True, method="L-BFGS-B", bounds=[(-2.5, 4)] * self.width + [(-3, 3), (-4, 1)], options={"maxiter": 40 if start is None else 10}).x
+        self.factor = cholesky(self.between(inputs, inputs) + (math.exp(2 * self.theta[-1]) + 1e-6) * np.eye(count), lower=True)
+        self.solved = cho_solve((self.factor, True), target)
+
+    def between(self, first: np.ndarray, second: np.ndarray) -> np.ndarray:
+        scale = np.exp(-self.theta[: self.width])
+        first, second = first * scale, second * scale
+        squares = np.square(first).sum(axis=1)[:, None] + np.square(second).sum(axis=1) - 2 * first @ second.T
+        return math.exp(2 * self.theta[self.width]) * np.exp(-0.5 * np.maximum(squares, 0))
+
+    def __call__(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The mean at ``points`` and its standard error."""
+        across = self.between(points, self.inputs)
+        inside = solve_triangular(self.factor, across.T, lower=True)
+        variance = np.maximum(math.exp(2 * self.theta[self.width]) - np.square(inside).sum(axis=0), 0)
+        return self.middle + self.unit * across @ self.solved, self.unit * np.sqrt(variance)
+
+
+def next_points(points: np.ndarray, surface: Surface, rng: np.random.Generator, count: int) -> list[np.ndarray]:
+    """Where to look next: each the best of many by the surface's mean plus a random number of its standard errors. Half of the many
+    are drawn at random, half are the best points so far with some knobs moved."""
+    ranked = points[np.argsort(-surface(np.array([coordinates(setting(point)) for point in points]))[0])[:30]]
+    moved = ranked[rng.integers(ranked.shape[0], size=TRIED // 2)]
+    moved = np.where(rng.random(moved.shape) < 0.4, np.clip(moved + 0.15 * rng.standard_normal(moved.shape), 0, 1 - 1e-9), moved)
+    tried = np.concatenate([moved, rng.random((TRIED // 2, points.shape[1]))])
+    mean, error = surface(np.array([coordinates(setting(point)) for point in tried]))
+    return [tried[np.argmax(mean + abs(rng.standard_normal()) * error)] if rng.random() > RANDOM_SHARE else at_random(rng) for _ in range(count)]
+
+
+# The runs.
+
+
+def read(path: Path) -> list[dict]:
+    """The studies in a file, without a last line that another run is still writing."""
+    text = path.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines()]
+
+
+class Runner:
+    """Studies side by side, each in a process and on processors of its own, their lines added to one file."""
+
+    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int) -> None:
+        self.out, self.engines, self.workers, self.threads = out, engines, workers, threads
+        processors, self.free = sorted(os.sched_getaffinity(0)), Queue()
+        for worker in range(workers):
+            self.free.put(processors[worker * threads : (worker + 1) * threads])
+        self.environment = os.environ | {name: str(threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
+        self.about, self.lock = {name: value for name, value in drivers.provenance().items() if name != "commit"} | {"cores": threads}, threading.Lock()
+
+    def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True) -> None:
+        mine = self.free.get()
+        try:
+            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads})
+            command = [sys.executable, "-m", "benchmarks.hunt", "one", task]
+            ended = subprocess.run(command, capture_output=True, text=True, env=self.environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
+        finally:
+            self.free.put(mine)
+        lines = ended.stdout.splitlines()
+        if ended.returncode or not lines:
+            print("no result:", dict(more), seed, *ended.stderr.splitlines()[-3:], flush=True)
+            return
+        row = json.loads(lines[-1])
+        if keep:
+            with self.lock, self.out.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(dict(more) | row | self.about) + "\n")
+        told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: [round(fit["r2"], 3) for fit in fits] for name, fits in row["engines"].items()}
+        print(*[f"{name} {value}" for name, value in more.items() if name != "point"], seed, told, f"{sum(fits[0].get('seconds', LIMIT) for fits in row['engines'].values()):.0f} s", flush=True)
+
+    def warm(self) -> None:
+        """Every engine compiles its loops once, so that no fit's time holds that."""
+        self(MIDDLE | {"people": 1_000, "records": 500}, 1, {"first": "to compile"}, keep=False)
+
+
+def search(folder: Path, goal: str, number: int, minutes: float, runner: Runner) -> None:
+    """Studies until the time is over. Every search on ``folder`` learns from the rows of all."""
+    end, rng, begun, theta = time.monotonic() + 60 * minutes, np.random.default_rng([drivers.SEED, number]), 0, None
+    main_engine = next(iter(runner.engines))
+    runner.warm()
+    with ThreadPoolExecutor(runner.workers) as pool:
+        waiting: list = []
+        while time.monotonic() < end:
+            rows = [row for path in sorted(folder.glob("search.*.jsonl")) for row in read(path)]
+            if len(rows) < RANDOM_FIRST:
+                points = [at_random(rng) for _ in range(2 * runner.workers)]
+            else:
+                known = np.array([row["point"] for row in rows])
+                surface = Surface(np.array([coordinates(row["knobs"]) for row in rows]), np.array([aim(row, goal, main_engine) for row in rows]), theta)
+                theta = surface.theta
+                points = next_points(known, surface, rng, 2 * runner.workers)
+            for point in points:
+                waiting.append(pool.submit(runner, setting(point), SEARCH_SEEDS + 100_000 * number + begun, {"aim": goal, "point": point.tolist()}))
+                begun += 1
+            while sum(not task.done() for task in waiting) > runner.workers and time.monotonic() < end:
+                time.sleep(5)
+        for task in waiting:
+            task.cancel()
+
+
+def confirm(names: Sequence[str], seeds: range, minutes: float, runner: Runner, moved: Mapping[str, float]) -> None:
+    """Every setting on every seed. A setting's name stands in ``SETTINGS``."""
+    end = time.monotonic() + 60 * minutes
+    runner.warm()
+
+    def fit(task: tuple[int, str]) -> None:
+        if time.monotonic() < end:
+            runner(MIDDLE | SETTINGS[task[1]] | moved, CONFIRM_SEEDS + task[0], {"setting": " ".join([task[1], *[f"{name}={value:g}" for name, value in moved.items()]])})
+
+    with ThreadPoolExecutor(runner.workers) as pool:
+        list(pool.map(fit, [(seed, name) for seed in seeds for name in names]))
+
+
+# The tables.
+
+
+def strength(knobs: Knobs) -> float:
+    """People x heritability / records, on the scale of zeros and ones for a yes/no trait (Dempster and Lerner 1950). A study of 100,000
+    people and a million records has .02 at a heritability of .2, and the largest today, of height, about .5."""
+    cases, factor = knobs["cases"], 1.0
+    if cases:
+        normal = NormalDist()
+        factor = normal.pdf(normal.inv_cdf(cases)) ** 2 / (cases * (1 - cases))
+    return knobs["people"] * knobs["heritability"] * factor / knobs["records"]
+
+
+FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "r2", "slope", "silent", "converged", "open_gain", "seconds", "cores", "python", "processor", "note")
+SUMMARY = ("setting", "engine", "studies", "strength", *RIVALS, "best", "svpgs", "loss", "se", "lost", "slope", "silent", "converged", "median_seconds")
+
+
+def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
+    """The rows of one line of ``confirm``: one for each engine and trait."""
+    shared = study["knobs"] | {name: study[name] for name in ("setting", "seed", "cores", "python", "processor")} | {"strength": strength(study["knobs"])}
+    for name, fits in study["engines"].items():
+        for trait, fit in enumerate(fits):
+            others = {other: study[other][trait] for other in RIVALS}
+            yield shared | {other: score["r2"] for other, score in others.items()} | {f"{other}_slope": score["slope"] for other, score in others.items()} | {
+                "engine": name, "trait": trait, **{column: fit.get(column) for column in ("r2", "slope", "open_gain", "seconds")}, "silent": "yes" if silent(fit) else "no",
+                "converged": {True: "yes", False: "no"}.get(fit.get("converged")), "note": "; ".join(filter(None, [fit.get("why"), others["ldpred2"].get("why") and "LDpred2 gives no score"])),
+            }
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: the package's loss of r2 against the rival with the highest mean in each setting. A study's traits are averaged
+    first, and the standard error is over studies."""
+    groups: dict[tuple[str, str], dict[str, list[Mapping[str, str]]]] = defaultdict(lambda: defaultdict(list))
+    for row in read_table(folder / "fits.tsv", FITS):
+        groups[row["setting"], row["engine"]][row["seed"]].append(row)
+    table = []
+    for (name, engine_name), studies in groups.items():
+        rows = [row for study in studies.values() for row in study]
+        means = {method: [fmean(float(row[method]) for row in study) for study in studies.values()] for method in (*RIVALS, "r2")}
+        best = max(RIVALS, key=lambda method: fmean(means[method]))
+        lost = [other - own for other, own in zip(means[best], means["r2"])]
+        slopes, seconds = ([float(row[column]) for row in rows if row[column]] for column in ("slope", "seconds"))
+        table.append({
+            "setting": name, "engine": engine_name, "studies": len(studies), "strength": float(rows[0]["strength"]), **{method: fmean(means[method]) for method in RIVALS}, "best": best, "svpgs": fmean(means["r2"]),
+            "loss": fmean(lost), "se": stdev(lost) / math.sqrt(len(lost)) if len(lost) > 1 else None, "lost": sum(value > 0 for value in lost), "slope": median(slopes) if slopes else None,
+            "silent": fmean(row["silent"] == "yes" for row in rows), "converged": fmean(row["converged"] == "yes" for row in rows), "median_seconds": median(seconds) if seconds else None,
+        })
+    return {"summary.tsv": table_text(SUMMARY, table)} if table else {}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("search", "confirm"):
+        command = commands.add_parser(name)
+        command.add_argument("folder", type=Path)
+        command.add_argument("--engines", nargs="+", default=["main=."], metavar="NAME=CHECKOUT", help="the first is the one the search plays against")
+        command.add_argument("--number", type=int, default=0, help="of this run among those on the same folder")
+        command.add_argument("--minutes", type=float, default=110, help="after which no study is begun")
+        command.add_argument("--workers", type=int, default=1)
+        command.add_argument("--threads", type=int, default=2, help="processors for each study")
+    commands.choices["search"].add_argument("--for", dest="goal", choices=AIMS, default="loss")
+    commands.choices["confirm"].add_argument("--settings", nargs="+", default=list(SETTINGS), choices=SETTINGS)
+    commands.choices["confirm"].add_argument("--seeds", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
+    commands.choices["confirm"].add_argument("--move", type=lambda text: (text.split("=")[0], float(text.split("=")[1])), action="append", default=[], metavar="KNOB=VALUE")
+    made = commands.add_parser("fits")
+    made.add_argument("folder", type=Path)
+    made.add_argument("lines", type=Path, nargs="+")
+    commands.add_parser("one").add_argument("task", type=json.loads)
+    commands.add_parser("engine").add_argument("study", type=Path)
+    commands.choices["engine"].add_argument("--limit", type=int, default=LIMIT)
+    arguments = parser.parse_args()
+    if arguments.command == "one":
+        print(json.dumps(one(**arguments.task)))
+    elif arguments.command == "engine":
+        engine(arguments.study, arguments.limit)
+    elif arguments.command == "fits":
+        studies = sorted((study for path in arguments.lines for study in read(path)), key=lambda study: (study["setting"], study["seed"]))
+        (arguments.folder / "fits.tsv").write_text(table_text(FITS, (row for study in studies for row in rows_of(study))), encoding="utf-8")
+    else:
+        runner = Runner(arguments.folder / f"{arguments.command}.{arguments.number}.jsonl", dict(pair.split("=", 1) for pair in arguments.engines), arguments.workers, arguments.threads)
+        if arguments.command == "search":
+            search(arguments.folder, arguments.goal, arguments.number, arguments.minutes, runner)
+        else:
+            confirm(arguments.settings, range(*arguments.seeds), arguments.minutes, runner, dict(arguments.move))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,78 @@
+"""The hunt for traits where the package loses (``benchmarks/hunt.py``): its studies, where it looks next, and its table."""
+import json
+import math
+
+import numpy as np
+import pytest
+from scipy.optimize import check_grad, minimize
+
+from benchmarks import drivers, hunt
+from benchmarks.summarize import table_text
+from tests.test_drivers import haplotypes  # noqa: F401  a fixture
+
+SMALL = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}
+
+
+def test_a_plain_study_is_the_generators_with_noise_of_its_own(haplotypes):  # noqa: F811
+    study = hunt.simulate(SMALL, 3)
+    base = drivers.simulate({name: SMALL[name] for name in drivers.KNOBS}, 3)
+    np.testing.assert_array_equal(study.codes, base.codes)
+    np.testing.assert_array_equal(study.genetic, base.genetic)
+    assert study.genetic.var() == pytest.approx(0.1, rel=0.4) and (study.traits - study.genetic).var() == pytest.approx(0.9 + 0.05, rel=0.1)
+    more = hunt.simulate(SMALL | {"people": 2_000, "useless": 5}, 3)
+    np.testing.assert_array_equal(more.traits[-drivers.TEST:] - more.genetic[-drivers.TEST:], pytest.approx(study.traits[-drivers.TEST:] - study.genetic[-drivers.TEST:]))
+    assert list(more.records["annotation_names"][-4:]) == ["useless_1", "useless_2", "useless_3", "useless_4"] and "useless_4" in more.records
+
+
+def test_each_way_to_go_wrong_does_what_it_says(haplotypes):  # noqa: F811
+    plain = hunt.simulate(SMALL, 3)
+    svs, minor = plain.records["kind"] >= drivers.SVS, np.minimum(plain.records["frequency"], 1 - plain.records["frequency"])
+    sizes = np.abs(hunt.simulate(SMALL | {"equal": 1.0}, 3).effects) / np.sqrt(plain.variance)
+    np.testing.assert_allclose(sizes[sizes > 0], 1)
+    copied = hunt.simulate(SMALL | {"copies": 1.0}, 3)
+    np.testing.assert_array_equal(copied.genotypes[~svs], plain.genotypes[~svs])
+    for row in np.flatnonzero(svs):
+        assert max(np.corrcoef(copied.genotypes[row], copied.genotypes[other])[0, 1] for other in range(max(row - 20, 0), min(row + 21, 500)) if not svs[other] and minor[other] > 0.05) > 0.8
+    step = hunt.simulate(SMALL | {"step": 100.0}, 3)
+    grown = np.abs(step.effects[plain.effects != 0] / plain.effects[plain.effects != 0])
+    np.testing.assert_allclose(grown, np.where(np.broadcast_to(minor < hunt.STEP_AT, plain.effects.shape)[plain.effects != 0], 10, 1))
+    huge = hunt.simulate(SMALL | {"huge": 0.7}, 3)
+    assert max(np.corrcoef(huge.genetic[:, 0], record)[0, 1] ** 2 for record in huge.genotypes) == pytest.approx(0.7, abs=0.1)
+    apart, together = (hunt.simulate(SMALL | {"apart": apart, "minority": 0.6}, 3) for apart in (0.8, 1e-9))
+    ours = hunt.populations(SMALL | {"minority": 0.6}, 3) == "CEU"
+    assert np.corrcoef(apart.genetic[ours, 0], together.genetic[ours, 0])[0, 1] == pytest.approx(1)
+    assert abs(np.corrcoef(apart.genetic[~ours, 0], together.genetic[~ours, 0])[0, 1]) < 0.6
+
+
+def test_the_surface_finds_the_one_knob_that_matters(monkeypatch):
+    rng = np.random.default_rng(1)
+    points = rng.random((150, len(hunt.KNOBS | hunt.MORE)))
+    inputs = np.array([hunt.coordinates(hunt.setting(point)) for point in points])
+    density = 1 + list(hunt.KNOBS).index("density")
+    values = 0.1 * inputs[:, density] ** 2 + 0.01 * rng.standard_normal(150)
+    seen = {}
+    monkeypatch.setattr(hunt, "minimize", lambda loss, start, **options: seen.update(loss=loss, start=start) or minimize(loss, start, **options))
+    surface = hunt.Surface(inputs, values)
+    assert check_grad(lambda theta: seen["loss"](theta)[0], lambda theta: seen["loss"](theta)[1], seen["start"]) < 1e-3
+    mean, error = surface(inputs)
+    assert np.sqrt(np.mean((mean - 0.1 * inputs[:, density] ** 2) ** 2)) < 0.01 and error.max() < 0.02
+    monkeypatch.setattr(hunt, "RANDOM_SHARE", 0.0)
+    chosen = [hunt.setting(point)["density"] for point in hunt.next_points(points, surface, rng, 20)]
+    assert np.median(chosen) > 1_200
+
+
+def test_the_aims_and_the_table(tmp_path):
+    def score(r2, slope=1.0, **more):
+        return {"r2": r2, "slope": slope, **more}
+
+    studies = [{"setting": "near_zero", "seed": seed, "knobs": SMALL, "cores": 2, "python": "3.12", "processor": "p", "ridge": [score(0.1), score(0.1)], "ridge_per_sd": [score(0.2 + seed), score(0.2)],
+                "ldpred2": [score(0.0, math.nan, why="no chain"), score(0.3)], "engines": {"main": [score(0.1, 2.0, converged=True, open_gain=0.0, seconds=5.0), score(0.0, math.nan, converged=False, open_gain=1.0, seconds=5.0)]}}
+               for seed in (0, 0.1)]
+    assert hunt.aim(studies[0], "loss", "main") == pytest.approx((0.1 + 0.3) / 2)
+    assert hunt.aim(studies[0], "silent", "main") == hunt.aim(studies[0], "open", "main") == 0.5
+    assert hunt.aim(studies[0], "slope", "main") == pytest.approx((math.log(2) + math.log(10)) / 2)
+    lines = tmp_path / "confirm.0.jsonl"
+    lines.write_text("".join(json.dumps(study) + "\n" for study in studies) + '{"half')
+    (tmp_path / "fits.tsv").write_text(table_text(hunt.FITS, [row for study in hunt.read(lines) for row in hunt.rows_of(study)]))
+    row = dict(zip(hunt.SUMMARY, hunt.tables(tmp_path)["summary.tsv"].splitlines()[1].split("\t")))
+    assert row["best"] == "ridge_per_sd" and float(row["loss"]) == pytest.approx(0.175) and float(row["se"]) == pytest.approx(0.025) and row["silent"] == row["converged"] == "0.5"
