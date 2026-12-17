@@ -39,12 +39,13 @@ from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
 
 # These set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
-# their cell together, whose design rows a core's second-level cache holds; the most parts summed apart, as many whatever the threads; and the
-# rows whose products are one sum of so many terms.
+# their cell together, whose design rows a core's second-level cache holds; the most parts summed apart, as many whatever the threads; the rows
+# whose products are one sum of so many terms; and the places looked up in one pass over the records.
 _TOGETHER = 64
-_NEAR = 4096
+_NEAR = 2048
 _PARTS = 64
 _ROWS = 8
+_PLACES = 64
 # exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below
 # 1e-17. The high part of log 2 has 24 bits, so n times it is exact. fp64 holds 52 bits below its leading one and, above them, the exponent
 # plus 1023: n plus ``_TO_LOWEST_BITS`` has n + 1023 in its lowest bits.
@@ -55,8 +56,10 @@ _EXP_TAYLOR = np.array([1.0 / math.factorial(order) for order in range(14)])
 _FRACTION_BITS = 52
 _EXPONENT_BIAS = 1023.0
 _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
-# What a pass over the records gives beside the weights W: nothing; the slope in theta; the slope's weights V and the curvature in theta.
-_VALUE, _SLOPE, _CURVATURE = 0, 1, 2
+# What the second pass over the records gives: the slope in theta; the slope's weights V and the curvature in theta; the trace gradient's sums.
+_SLOPE = 1
+_CURVATURE = 2
+_TRACE = 3
 
 
 def _fewest(half_width: float, height: float, bound: float, tolerance: float) -> int:
@@ -117,7 +120,7 @@ def _scale_order(width: float, largest: float, tolerance: float) -> int:
 @dataclass(frozen=True)
 class _Stretch:
     """Records of one class whose a lie together: their range, and for each width in s that their cells may have, a cell's points in s and in a
-    and the operations for each record and for each cell (``_operations``)."""
+    and the operations they take (``_operations``)."""
 
     records: I64Array
     signal_range: tuple[float, float]
@@ -129,8 +132,10 @@ class _Stretch:
 
 
 def _operations(records, extent, widths: F64Array, costs: F64Array) -> F64Array:
-    """The operations of one value and one curvature with cells of each width, where so many ``records`` span ``extent`` in s."""
-    return records * costs[..., 0] + np.minimum(records, np.floor(extent / widths) + 1.0) * costs[..., 1]
+    """The operations of one value and one curvature with cells of each width, where so many ``records`` span ``extent`` in s: those for each
+    record, for each cell that can hold one, and for each cell of the range."""
+    cells = np.floor(extent / widths) + 1.0
+    return records * costs[..., 0] + np.minimum(records, cells) * costs[..., 1] + cells * costs[..., 2]
 
 
 def _kept(in_scale: int, in_signal: int) -> I64Array:
@@ -160,7 +165,8 @@ def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: fl
         a_point = nodes * (nodes + 2.0 * columns + 2.0 * 2.0 * _EXP_TAYLOR.shape[0])
         widths.append(width)
         orders.append((in_scale, in_signal))
-        costs.append((a_record, in_scale * in_signal * a_point))
+        # a cell without records costs its sums' zeros
+        costs.append((a_record, in_scale * in_signal * a_point, in_scale * in_signal))
         width *= 0.5
     operations = _operations(records.shape[0], float(s.max() - s.min()), np.array(widths), np.array(costs))
     return _Stretch(records, (low, high), wide, np.array(widths), np.array(orders), np.array(costs), float(operations.min()))
@@ -177,208 +183,6 @@ def _stretches(place: F64Array, signal: F64Array, own: _Stretch, tolerance: floa
         return [own]
     pieces = [piece for half in halves for piece in _stretches(place, signal, half, tolerance, nodes, columns)]
     return pieces if sum(piece.operations for piece in pieces) < own.operations else [own]
-
-
-@compiled(parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _moved(offset, design, theta, parts, place):
-    """Each record's s = o + d' theta, and each part's least and greatest."""
-    ends = np.empty((parts.shape[0] - 1, 2))
-    for part in numba.prange(parts.shape[0] - 1):
-        low, high = np.inf, -np.inf
-        for j in range(parts[part], parts[part + 1]):
-            s = offset[j]
-            for e in range(theta.shape[0]):
-                s += design[j, e] * theta[e]
-            place[j], low, high = s, min(low, s), max(high, s)
-        ends[part, 0], ends[part, 1] = low, high
-    return ends
-
-
-@compiled(error_model="numpy")
-def _entry(entries, distinct, start, number):
-    """Where ``number`` stands in the hash table ``entries`` of a part's ``distinct`` cells, or the free entry where it belongs."""
-    mask = entries.shape[0] - 1
-    at = number & mask
-    while entries[at] >= 0 and distinct[start + entries[at]] != number:
-        at = (at + 1) & mask
-    return at
-
-
-@compiled(error_model="numpy")
-def _tell_apart(cell, start, stop, distinct, counts):
-    """Replace a part's cells by their places among its distinct ones, which go, with the records in each, to ``distinct`` and ``counts`` from
-    ``start`` on. Returns how many there are. Time and memory go by the cells in use, not by their range."""
-    entries, used = np.full(_TOGETHER, -1), 0
-    for j in range(start, stop):
-        at = _entry(entries, distinct, start, cell[j])
-        if entries[at] < 0:
-            entries[at], distinct[start + used], counts[start + used] = used, cell[j], 0
-            used += 1
-        cell[j] = entries[at]
-        counts[start + cell[j]] += 1
-        if 2 * used > entries.shape[0]:
-            entries = np.full(2 * entries.shape[0], -1)
-            for k in range(used):
-                entries[_entry(entries, distinct, start, distinct[start + k])] = k
-    return used
-
-
-@compiled(parallel=True, error_model="numpy")
-def _cells(parts, stretch_of, width, place, cell):
-    """Each record's cell, as its place among the cells that hold records, which are in the order of the stretches and of s. Returns each of
-    these cells' stretch, number and records, and each part's first and last."""
-    count = parts.shape[0] - 1
-    distinct, counts, used = np.empty(cell.shape[0], dtype=np.int64), np.empty(cell.shape[0], dtype=np.int64), np.empty(count, dtype=np.int64)
-    for part in numba.prange(count):
-        for j in range(parts[part], parts[part + 1]):
-            cell[j] = np.int64(np.floor(place[j] / width[stretch_of[part]]))
-        used[part] = _tell_apart(cell, parts[part], parts[part + 1], distinct, counts)
-    most = used.sum()
-    slot_stretch, slot_cell, slot_records = np.empty(most, dtype=np.int64), np.empty(most, dtype=np.int64), np.zeros(most, dtype=np.int64)
-    reach, slots, first = np.empty((count, 2), dtype=np.int64), 0, 0
-    while first < count:
-        last, filled = first, 0
-        every = np.empty(used[first:][stretch_of[first:] == stretch_of[first]].sum(), dtype=np.int64)
-        while last < count and stretch_of[last] == stretch_of[first]:
-            every[filled : filled + used[last]] = distinct[parts[last] : parts[last] + used[last]]
-            filled += used[last]
-            last += 1
-        own = np.unique(every)
-        slot_stretch[slots : slots + own.shape[0]], slot_cell[slots : slots + own.shape[0]] = stretch_of[first], own
-        for part in range(first, last):
-            reach[part, 0], reach[part, 1] = most, -1
-            for k in range(parts[part], parts[part] + used[part]):
-                slot = slots + np.searchsorted(own, distinct[k])
-                slot_records[slot] += counts[k]
-                distinct[k], reach[part, 0], reach[part, 1] = slot, min(reach[part, 0], slot), max(reach[part, 1], slot)
-        slots, first = slots + own.shape[0], last
-    for part in numba.prange(count):
-        for j in range(parts[part], parts[part + 1]):
-            cell[j] = distinct[parts[part] + cell[j]]
-    return slot_stretch[:slots].copy(), slot_cell[:slots].copy(), slot_records[:slots].copy(), reach
-
-
-@compiled(error_model="numpy", fastmath={"reassoc", "contract", "nnan", "nsz"})
-def _responsibilities(logs, half, gone, roots, powers, power_bits, share):
-    """log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))) with ``half`` = a / 2, ``gone`` = q / (1 + q) and ``roots`` = (1 + q)^-1/2 (or,
-    for the logarithm plus log c, c times that), and each term's part of the sum in ``share``. The largest exponent is taken out, so the sum is at least that node's root. No calls and no
-    branches in the loops: they run in vector instructions."""
-    most, total = -np.inf, 0.0
-    for k in range(share.shape[0]):
-        share[k] = logs[k] + half * gone[k]
-        most = share[k] if share[k] > most else most
-    lowest = -_EXPONENT_BIAS / _PER_LOG_2
-    for k in range(share.shape[0]):
-        x = share[k] - most
-        x = x if x > lowest else lowest
-        n = np.floor(x * _PER_LOG_2 + 0.5)
-        r = (x - n * _LOG_2_HIGH) - n * _LOG_2_LOW
-        exp_r = _EXP_TAYLOR[-1]
-        for order in range(_EXP_TAYLOR.shape[0] - 2, -1, -1):
-            exp_r = exp_r * r + _EXP_TAYLOR[order]
-        share[k] = roots[k] * exp_r
-        powers[k] = n + _TO_LOWEST_BITS
-    for k in range(share.shape[0]):
-        power_bits[k] <<= _FRACTION_BITS
-    for k in range(share.shape[0]):
-        share[k] *= powers[k]
-        total += share[k]
-    inverse = 1.0 / total
-    for k in range(share.shape[0]):
-        share[k] *= inverse
-    return np.log(total) + most
-
-
-@compiled(parallel=True, error_model="numpy")
-def _at_points(slot_stretch, slot_cell, begin, width, middle, half_range, in_scale, in_signal, class_of, log_density, exp_grid, values, shares):
-    """F and the responsibilities r at each point of the cells in use, the one place where the nodes are visited."""
-    nodes = exp_grid.shape[0]
-    for slot in numba.prange(slot_stretch.shape[0]):
-        t = slot_stretch[slot]
-        n, m, logs = in_scale[t], in_signal[t], log_density[class_of[t]]
-        gone, roots, powers = np.empty(nodes), np.empty(nodes), np.empty(nodes)
-        power_bits = powers.view(np.int64)
-        for i in range(n):
-            # 1 and q over e^high, so neither overflows at any s, and the roots times e^(high / 2)
-            s = width[t] * (slot_cell[slot] + 0.5 + 0.5 * np.cos(np.pi * (i + 0.5) / n))
-            high = max(s, 0.0)
-            one, base = np.exp(-high), np.exp(s - high)
-            for k in range(nodes):
-                gone[k] = base * exp_grid[k] / (one + base * exp_grid[k])
-                roots[k] = 1.0 / np.sqrt(one + base * exp_grid[k])
-            for l in range(m):
-                # a Chebyshev point next to a = 0 may round to below it
-                half, point = 0.5 * max(middle[t] + half_range[t] * np.cos(np.pi * (l + 0.5) / m), 0.0), begin[slot] + i * m + l
-                values[point] = _responsibilities(logs, half, gone, roots, powers, power_bits, shares[point]) - 0.5 * high
-
-
-@compiled(error_model="numpy")
-def _beyond(coefficients, kept, slot_stretch, slot_records, begin, in_scale, in_signal):
-    """The most that the coefficients which are not kept could add to the sum over the records."""
-    total = 0.0
-    for slot in range(slot_stretch.shape[0]):
-        t, sizes = slot_stretch[slot], 0.0
-        for l in range(in_signal[t]):
-            for i in range(kept[t, l], in_scale[t]):
-                sizes += abs(coefficients[begin[slot] + i * in_signal[t] + l, 0])
-        total += slot_records[slot] * sizes
-    return total
-
-
-@compiled(parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _through(transforms, transposed, slot_stretch, begin, in_scale, in_signal, given, out):
-    """Per cell the Chebyshev coefficients, in s and in a, of functions given at its points; ``transposed``, the points' weights from the
-    records' sums against the Chebyshev polynomials."""
-    for slot in numba.prange(slot_stretch.shape[0]):
-        n, m = in_scale[slot_stretch[slot]], in_signal[slot_stretch[slot]]
-        half_way = np.zeros((n * m, given.shape[1]))
-        for i in range(n):
-            for j in range(n):
-                factor = transforms[n, j, i] if transposed else transforms[n, i, j]
-                for l in range(m):
-                    for e in range(given.shape[1]):
-                        half_way[i * m + l, e] += factor * given[begin[slot] + j * m + l, e]
-        for i in range(n):
-            for l in range(m):
-                into = out[begin[slot] + i * m + l]
-                into[:] = 0.0
-                for j in range(m):
-                    factor = transforms[m, j, l] if transposed else transforms[m, l, j]
-                    for e in range(given.shape[1]):
-                        into[e] += factor * half_way[i * m + j, e]
-
-
-@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
-def _gather(rows, number, width, n, m, wanted, place, level, design, basis, near, columns):
-    """The records ``rows`` of one cell side by side: the Chebyshev polynomials at their s and as many derivatives in s as are ``wanted``
-    (``basis[derivative, degree]``), those at their a (``near``) and, for any derivative, their design. Returns how many, filled with zeros to
-    whole vectors."""
-    count = rows.shape[0]
-    full = (count + 7) // 8 * 8
-    step = 2.0 / width
-    for i in range(count):
-        j = rows[i]
-        basis[0, 1, i] = step * place[j] - 2.0 * number - 1.0
-        near[0, i], near[1, i] = 1.0, level[j]
-        if wanted != _VALUE:
-            for e in range(design.shape[1]):
-                columns[e, i] = design[j, e]
-    for i in range(count, full):
-        basis[0, 1, i], near[0, i], near[1, i] = 0.0, 0.0, 0.0
-        columns[:, i] = 0.0
-    for degree in range(2, m):
-        for i in range(full):
-            near[degree, i] = 2.0 * near[1, i] * near[degree - 1, i] - near[degree - 2, i]
-    basis[0, 0, :full], basis[1:, 0, :full] = 1.0, 0.0
-    basis[1, 1, :full], basis[2:, 1, :full] = step, 0.0
-    for degree in range(2, n):
-        for derivative in range(wanted + 1):
-            lower, factor = max(derivative - 1, 0), 2.0 * derivative * step
-            for i in range(full):
-                basis[derivative, degree, i] = (
-                    2.0 * basis[0, 1, i] * basis[derivative, degree - 1, i] - basis[derivative, degree - 2, i] + factor * basis[lower, degree - 1, i]
-                )
-    return full
 
 
 @compiled(error_model="numpy", fastmath={"reassoc", "contract"})
@@ -424,20 +228,272 @@ def _combine(factors, row, start, columns, full, work, into):
             )
 
 
+@compiled(error_model="numpy")
+def _by_cell(offset, start, count, moved, width, low, high, order):
+    """Sort a batch of ``count`` records from ``start`` on by their cells. ``moved`` holds d' theta and gets s. A cell beyond ``low`` or ``high``, which
+    only rounding can give, counts as that one. Returns the batch's lowest cell and, from it on, where each one's records end in ``order``."""
+    cell, lowest, highest = np.empty(count, dtype=np.int64), high, low
+    for i in range(count):
+        moved[0, i] += offset[start + i]
+        cell[i] = min(max(np.int64(np.floor(moved[0, i] / width)), low), high)
+        lowest, highest = min(lowest, cell[i]), max(highest, cell[i])
+    ends = np.zeros(highest - lowest + 2, dtype=np.int64)
+    for i in range(count):
+        ends[cell[i] - lowest + 1] += 1
+    for c in range(1, ends.shape[0]):
+        ends[c] += ends[c - 1]
+    for i in range(count):
+        order[ends[cell[i] - lowest]] = i
+        ends[cell[i] - lowest] += 1
+    return lowest, ends[:-1]
+
+
 @compiled(error_model="numpy", fastmath={"reassoc", "contract"})
-def _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficients, at_point, out, at_sum, work, slopes, curvatures, part):
-    """What ``_gather``'s records add to the sums of ``_record_sums``: ``at_point`` is their cell's first row of ``coefficients``, ``at_sum``
-    of ``out``."""
+def _polynomials(order, first, stop, start, moved, level, number, width, n, m, derivatives, basis, near):
+    """The Chebyshev polynomials at the s and the a of the batch's records order[first : stop], all of cell ``number``: ``basis[derivative, degree]``
+    with so many ``derivatives`` in s, and ``near[degree]``. Returns how many records, filled with zeros to whole vectors."""
+    count = stop - first
+    full = (count + 7) // 8 * 8
+    step = 2.0 / width
+    for i in range(count):
+        basis[0, 1, i] = step * moved[0, order[first + i]] - 2.0 * number - 1.0
+        near[0, i], near[1, i] = 1.0, level[start + order[first + i]]
+    for i in range(count, full):
+        basis[0, 1, i], near[0, i], near[1, i] = 0.0, 0.0, 0.0
+    for degree in range(2, m):
+        for i in range(full):
+            near[degree, i] = 2.0 * near[1, i] * near[degree - 1, i] - near[degree - 2, i]
+    basis[0, 0, :full], basis[1:, 0, :full] = 1.0, 0.0
+    basis[1:2, 1, :full], basis[2:, 1, :full] = step, 0.0
+    for degree in range(2, n):
+        for derivative in range(derivatives + 1):
+            lower, factor = max(derivative - 1, 0), 2.0 * derivative * step
+            for i in range(full):
+                basis[derivative, degree, i] = (
+                    2.0 * basis[0, 1, i] * basis[derivative, degree - 1, i] - basis[derivative, degree - 2, i] + factor * basis[lower, degree - 1, i]
+                )
+    return full
+
+
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
+def _add_weights(full, m, kept, own, basis, near, sums, at_sum):
+    """What ``_polynomials``' records add to the sums of ``_weigh``."""
+    for l in range(m):
+        for degree in range(kept[own, l]):
+            total = 0.0
+            for i in range(full):
+                total += basis[0, degree, i] * near[l, i]
+            sums[at_sum + degree * m + l] += total
+
+
+@compiled(parallel=True, error_model="numpy")
+def _weigh(parts, stretch_of, offset, design, level, thetas, width, in_scale, in_signal, kept, lowest, highest, cell_room, sum_room, counts, sums):
+    """The first pass over the records, for many ``thetas`` at once. For each part and theta, over its cells from ``lowest`` to ``highest``: the records
+    in each (``counts``), and their ``sums`` against the cell's kept Chebyshev polynomials in s and in a, which are the weights W seen from the coefficients.
+    Here and in ``_derive`` the design's columns count as filled with zeros to a multiple of ``_ROWS``, everywhere but in ``design`` itself, and a
+    batch's columns lie a cache line further apart than a power of 2, or they would all compete for the same places in the cache."""
+    places, stretches = lowest.shape[1], in_scale.shape[0] // lowest.shape[1]
+    for part in numba.prange(parts.shape[0] - 1):
+        basis, near = np.empty((1, max(2, in_scale.max()), _TOGETHER)), np.empty((max(2, in_signal.max()), _TOGETHER))
+        columns, moved, order = np.zeros((thetas.shape[1], _NEAR + _ROWS)), np.empty((1, _NEAR)), np.empty(_NEAR, dtype=np.int64)
+        for start in range(parts[part], parts[part + 1], _NEAR):
+            count = min(_NEAR, parts[part + 1] - start)
+            for i in range(count):
+                for e in range(design.shape[1]):
+                    columns[e, i] = design[start + i, e]
+            for place in range(places):
+                own, room = place * stretches + stretch_of[part], part * places + place
+                n, m = in_scale[own], in_signal[own]
+                _combine(thetas, place, 0, columns, count, moved, 0)
+                low, ends = _by_cell(offset, start, count, moved, width[own], lowest[part, place], highest[part, place], order)
+                first = 0
+                for c in range(ends.shape[0]):
+                    if ends[c] == first:
+                        continue
+                    cell = low + c - lowest[part, place]
+                    counts[cell_room[room] + cell] += ends[c] - first
+                    for these in range(first, ends[c], _TOGETHER):
+                        full = _polynomials(order, these, min(these + _TOGETHER, ends[c]), start, moved, level, low + c, width[own], n, m, 0, basis, near)
+                        _add_weights(full, m, kept, own, basis, near, sums, sum_room[room] + cell * n * m)
+                    first = ends[c]
+
+
+@compiled(error_model="numpy")
+def _in_use(stretch_of, in_scale, in_signal, lowest, highest, cell_room, sum_room, counts, sums):
+    """The cells that hold records, in the order of the places, the stretches and s: for each its stretch (counted on over the places), its number, its
+    records and where its points begin; for each stretch its lowest cell and where its cells begin in ``slot_of``; ``slot_of``; each part's first and last
+    such cell; and the parts' ``sums`` added up."""
+    parts, places = lowest.shape
+    stretches = in_scale.shape[0] // places
+    least, most = np.full(in_scale.shape[0], np.iinfo(np.int64).max), np.full(in_scale.shape[0], np.iinfo(np.int64).min)
+    for part in range(parts):
+        for place in range(places):
+            own = place * stretches + stretch_of[part]
+            least[own], most[own] = min(least[own], lowest[part, place]), max(most[own], highest[part, place])
+    begins = np.zeros(in_scale.shape[0] + 1, dtype=np.int64)
+    for own in range(in_scale.shape[0]):
+        begins[own + 1] = begins[own] + most[own] - least[own] + 1
+    held = np.zeros(begins[-1], dtype=np.int64)
+    for part in range(parts):
+        for place in range(places):
+            own, room = place * stretches + stretch_of[part], part * places + place
+            for cell in range(highest[part, place] - lowest[part, place] + 1):
+                held[begins[own] + lowest[part, place] - least[own] + cell] += counts[cell_room[room] + cell]
+    slots, slot_of = np.count_nonzero(held), np.full(held.shape[0], -1)
+    slot_stretch, slot_cell, slot_records = np.empty(slots, dtype=np.int64), np.empty(slots, dtype=np.int64), np.empty(slots, dtype=np.int64)
+    begin, slot = np.zeros(slots + 1, dtype=np.int64), 0
+    for own in range(in_scale.shape[0]):
+        for index in range(begins[own], begins[own + 1]):
+            if held[index]:
+                slot_of[index], slot_stretch[slot], slot_cell[slot], slot_records[slot] = slot, own, least[own] + index - begins[own], held[index]
+                begin[slot + 1] = begin[slot] + in_scale[own] * in_signal[own]
+                slot += 1
+    weights, reach = np.zeros((begin[-1], 1)), np.empty((parts, places, 2), dtype=np.int64)
+    for part in range(parts):
+        for place in range(places):
+            own, room = place * stretches + stretch_of[part], part * places + place
+            size = in_scale[own] * in_signal[own]
+            reach[part, place, 0], reach[part, place, 1] = slots, -1
+            for cell in range(highest[part, place] - lowest[part, place] + 1):
+                if counts[cell_room[room] + cell]:
+                    slot = slot_of[begins[own] + lowest[part, place] - least[own] + cell]
+                    reach[part, place, 0], reach[part, place, 1] = min(reach[part, place, 0], slot), max(reach[part, place, 1], slot)
+                    for k in range(size):
+                        weights[begin[slot] + k, 0] += sums[sum_room[room] + cell * size + k]
+    return slot_stretch, slot_cell, slot_records, begin, least, begins, slot_of, reach, weights
+
+
+@compiled(error_model="numpy", fastmath={"reassoc", "contract", "nnan", "nsz"})
+def _responsibilities(logs, half, gone, roots, powers, power_bits, share):
+    """log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))) with ``half`` = a / 2, ``gone`` = q / (1 + q) and ``roots`` = (1 + q)^-1/2 (or,
+    for the logarithm plus log c, c times that), and each term's part of the sum in ``share``. The largest exponent is taken out, so the sum is at least that node's root. No calls and no
+    branches in the loops: they run in vector instructions."""
+    most, total = -np.inf, 0.0
+    for k in range(share.shape[0]):
+        share[k] = logs[k] + half * gone[k]
+        most = share[k] if share[k] > most else most
+    lowest = -_EXPONENT_BIAS / _PER_LOG_2
+    for k in range(share.shape[0]):
+        x = share[k] - most
+        x = x if x > lowest else lowest
+        n = np.floor(x * _PER_LOG_2 + 0.5)
+        r = (x - n * _LOG_2_HIGH) - n * _LOG_2_LOW
+        exp_r = _EXP_TAYLOR[-1]
+        for order in range(_EXP_TAYLOR.shape[0] - 2, -1, -1):
+            exp_r = exp_r * r + _EXP_TAYLOR[order]
+        share[k] = roots[k] * exp_r
+        powers[k] = n + _TO_LOWEST_BITS
+    for k in range(share.shape[0]):
+        power_bits[k] <<= _FRACTION_BITS
+    for k in range(share.shape[0]):
+        share[k] *= powers[k]
+        total += share[k]
+    inverse = 1.0 / total
+    for k in range(share.shape[0]):
+        share[k] *= inverse
+    return np.log(total) + most
+
+
+@compiled(error_model="numpy")
+def _in_cell(number, width, middle, half_range, n, m, logs, exp_grid, values, shares):
+    """F and the responsibilities r at each point of a cell, the one place where the nodes are visited."""
+    nodes = exp_grid.shape[0]
+    gone, roots, powers = np.empty(nodes), np.empty(nodes), np.empty(nodes)
+    power_bits = powers.view(np.int64)
+    for i in range(n):
+        # 1 and q over e^high, so neither overflows at any s, and the roots times e^(high / 2)
+        s = width * (number + 0.5 + 0.5 * np.cos(np.pi * (i + 0.5) / n))
+        high = max(s, 0.0)
+        one, base = np.exp(-high), np.exp(s - high)
+        for k in range(nodes):
+            gone[k] = base * exp_grid[k] / (one + base * exp_grid[k])
+            roots[k] = 1.0 / np.sqrt(one + base * exp_grid[k])
+        for l in range(m):
+            # a Chebyshev point next to a = 0 may round to below it
+            half = 0.5 * max(middle + half_range * np.cos(np.pi * (l + 0.5) / m), 0.0)
+            values[i * m + l] = _responsibilities(logs, half, gone, roots, powers, power_bits, shares[i * m + l]) - 0.5 * high
+
+
+@compiled(parallel=True, error_model="numpy")
+def _at_points(slot_stretch, slot_cell, begin, width, middle, half_range, in_scale, in_signal, class_of, log_density, exp_grid, values, shares):
+    """F and r at each point of the cells in use at one place."""
+    for slot in numba.prange(slot_stretch.shape[0]):
+        t, here = slot_stretch[slot], slice(begin[slot], begin[slot + 1])
+        _in_cell(slot_cell[slot], width[t], middle[t], half_range[t], in_scale[t], in_signal[t], log_density[class_of[t]], exp_grid, values[here], shares[here])
+
+
+@compiled(parallel=True, error_model="numpy")
+def _totals(
+    slots, density_of, slot_stretch, slot_cell, slot_records, begin, width, middle, half_range, in_scale, in_signal, kept, class_of, log_densities, exp_grid,
+    transforms, weights,
+):
+    """For each of ``slots`` with its density: the sum over the cell's records, and the most that the coefficients which are not kept could add."""
+    found = np.empty((slots.shape[0], 2))
+    for index in numba.prange(slots.shape[0]):
+        slot = slots[index]
+        own = slot_stretch[slot]
+        t, n, m = own % middle.shape[0], in_scale[own], in_signal[own]
+        values, shares = np.empty(n * m), np.empty((n * m, exp_grid.shape[0]))
+        _in_cell(slot_cell[slot], width[own], middle[t], half_range[t], n, m, log_densities[density_of[index], class_of[t]], exp_grid, values, shares)
+        total, beyond = 0.0, 0.0
+        for point in range(n * m):
+            total += weights[begin[slot] + point, 0] * values[point]
+        for l in range(m):
+            for i in range(kept[own, l], n):
+                coefficient = 0.0
+                for j in range(n):
+                    for k in range(m):
+                        coefficient += transforms[n, i, j] * transforms[m, l, k] * values[j * m + k]
+                beyond += abs(coefficient)
+        found[index, 0], found[index, 1] = total, slot_records[slot] * beyond
+    return found
+
+
+@compiled(error_model="numpy")
+def _beyond(coefficients, kept, slot_stretch, slot_records, begin, in_scale, in_signal):
+    """The most that the coefficients which are not kept could add to the sum over the records."""
+    total = 0.0
+    for slot in range(slot_stretch.shape[0]):
+        t, sizes = slot_stretch[slot], 0.0
+        for l in range(in_signal[t]):
+            for i in range(kept[t, l], in_scale[t]):
+                sizes += abs(coefficients[begin[slot] + i * in_signal[t] + l, 0])
+        total += slot_records[slot] * sizes
+    return total
+
+
+@compiled(parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _through(transforms, transposed, slot_stretch, begin, in_scale, in_signal, given, out):
+    """Per cell the Chebyshev coefficients, in s and in a, of functions given at its points; ``transposed``, the points' weights from the
+    records' sums against the Chebyshev polynomials."""
+    for slot in numba.prange(slot_stretch.shape[0]):
+        n, m = in_scale[slot_stretch[slot]], in_signal[slot_stretch[slot]]
+        half_way = np.zeros((n * m, given.shape[1]))
+        for i in range(n):
+            for j in range(n):
+                factor = transforms[n, j, i] if transposed else transforms[n, i, j]
+                for l in range(m):
+                    for e in range(given.shape[1]):
+                        half_way[i * m + l, e] += factor * given[begin[slot] + j * m + l, e]
+        for i in range(n):
+            for l in range(m):
+                into = out[begin[slot] + i * m + l]
+                into[:] = 0.0
+                for j in range(m):
+                    factor = transforms[m, j, l] if transposed else transforms[m, l, j]
+                    for e in range(given.shape[1]):
+                        into[e] += factor * half_way[i * m + j, e]
+
+
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
+def _add_slopes(full, m, kept, own, basis, near, columns, wanted, coefficients, at_point, out, at_sum, work, slopes, curvatures, part):
+    """What ``_polynomials``' records add to the sums of ``_derive`` for the gradient and the curvature: ``at_point`` is their cell's first row of
+    ``coefficients``, ``at_sum`` of ``out``."""
     for i in range(full):
         work[0, i], work[1, i] = 0.0, 0.0
     for l in range(m):
-        for degree in range(kept[t, l]):
-            index, total = degree * m + l, 0.0
-            for i in range(full):
-                total += basis[0, degree, i] * near[l, i]
-            out[at_sum + index, 0] += total
-            if wanted == _VALUE or degree == 0:
-                continue
+        for degree in range(1, kept[own, l]):
+            index = degree * m + l
             factor = coefficients[at_point + index, 0]
             if wanted == _SLOPE:
                 for i in range(full):
@@ -446,7 +502,7 @@ def _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficient
             for i in range(full):
                 work[2, i] = basis[1, degree, i] * near[l, i]
                 work[1, i] += factor * basis[2, degree, i] * near[l, i]
-            _add_products(work, 2, columns, columns.shape[0], full, out, at_sum + index, 1)
+            _add_products(work, 2, columns, columns.shape[0], full, out, at_sum + index, 0)
     if wanted == _SLOPE:
         _add_products(work, 0, columns, columns.shape[0], full, slopes, part, 0)
     if wanted == _CURVATURE:
@@ -457,8 +513,8 @@ def _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficient
 
 
 @compiled(error_model="numpy", fastmath={"reassoc", "contract"})
-def _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coefficients, at_point, out, at_sum, work, slopes, part):
-    """What ``_gather``'s records add to the sums of ``_record_sums`` for the trace gradient."""
+def _add_trace_sums(full, m, kept, own, basis, near, columns, covariance, coefficients, at_point, out, at_sum, work, slopes, part):
+    """What ``_polynomials``' records add to the sums of ``_derive`` for the trace gradient."""
     for i in range(full):
         work[0, i], work[1, i] = 0.0, 0.0
     for e in range(columns.shape[0]):
@@ -466,7 +522,7 @@ def _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coeffici
         for i in range(full):
             work[0, i] += work[2, i] * columns[e, i]
     for l in range(m):
-        for degree in range(1, kept[t, l]):
+        for degree in range(1, kept[own, l]):
             index, total = degree * m + l, 0.0
             value, trace = coefficients[at_point + index, 0], coefficients[at_point + index, 1]
             _combine(coefficients, at_point + index, 2, columns, full, work, 2)
@@ -480,54 +536,53 @@ def _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coeffici
 
 
 @compiled(parallel=True, error_model="numpy")
-def _record_sums(
-    parts, stretch_of, width, in_scale, in_signal, kept, slot_cell, reach, begin, place, cell, level, design, wanted, covariance, coefficients,
+def _derive(
+    parts, stretch_of, offset, design, level, theta, width, in_scale, in_signal, kept, lowest, highest, least, begins, slot_of, reach, begin,
+    wanted, covariance, coefficients,
 ):
-    """The one pass over the records. ``wanted`` below ``_CURVATURE``: their sums against each cell's Chebyshev polynomials in s and in a,
-    which are the weights W seen from the coefficients, and the slope in theta of the sum with these ``coefficients``. ``_CURVATURE``: beside W those of
-    the derivative times each design column, V, and the curvature in theta. Above it: the sums of the second derivative times d' C d, C the
-    ``covariance`` of theta, and the slope in theta of the form of all blocks (``LookedUpRecords.trace_gradient``). The design's columns count
-    as filled with zeros to a multiple of ``_ROWS`` everywhere but in ``design`` itself."""
-    count, size = parts.shape[0] - 1, (design.shape[1] + _ROWS - 1) // _ROWS * _ROWS
-    each = 1 + size if wanted == _CURVATURE else 1
+    """The second pass over the records, at one place whose cells in use are known. ``_SLOPE``: the slope in theta of the sum with these
+    ``coefficients``. ``_CURVATURE``: the records' sums of the derivative in s times each design column, V seen from the coefficients, and the curvature
+    in theta. ``_TRACE``: the sums of the second derivative times d' C d, C the ``covariance`` of theta, and the slope in theta of the form of all blocks
+    (``LookedUpRecords.trace_gradient``)."""
+    count, size = parts.shape[0] - 1, theta.shape[1]
+    each = size if wanted == _CURVATURE else 1
     room = np.zeros(count + 1, dtype=np.int64)
     for part in range(count):
-        room[part + 1] = room[part] + begin[reach[part, 1] + 1] - begin[reach[part, 0]]
+        room[part + 1] = room[part] + begin[reach[part, 0, 1] + 1] - begin[reach[part, 0, 0]]
     apart, slopes, curvatures = np.zeros((room[-1], each)), np.zeros((count, size)), np.zeros((count * size, size))
-    most = max(2, in_scale.max())
     for part in numba.prange(count):
-        basis, near = np.empty((4, most, _TOGETHER)), np.empty((max(2, in_signal.max()), _TOGETHER))
-        columns, work, order = np.zeros((size, _TOGETHER)), np.empty((3, _TOGETHER)), np.empty(_NEAR, dtype=np.int64)
-        t = stretch_of[part]
-        n, m = in_scale[t], in_signal[t]
+        own = stretch_of[part]
+        n, m = in_scale[own], in_signal[own]
+        basis, near = np.empty((wanted + 1, max(2, n), _TOGETHER)), np.empty((max(2, m), _TOGETHER))
+        columns, moved, order = np.zeros((size, _NEAR + _ROWS)), np.empty((1, _NEAR)), np.empty(_NEAR, dtype=np.int64)
+        near_columns, work = np.empty((size, _TOGETHER)), np.empty((3, _TOGETHER))
         for start in range(parts[part], parts[part + 1], _NEAR):
-            stop = min(start + _NEAR, parts[part + 1])
-            low = cell[start:stop].min()
-            ends = np.zeros(cell[start:stop].max() - low + 2, dtype=np.int64)
-            for j in range(start, stop):
-                ends[cell[j] - low + 1] += 1
-            for c in range(1, ends.shape[0]):
-                ends[c] += ends[c - 1]
-            for j in range(start, stop):
-                order[ends[cell[j] - low]] = j
-                ends[cell[j] - low] += 1
+            records = min(_NEAR, parts[part + 1] - start)
+            for i in range(records):
+                for e in range(design.shape[1]):
+                    columns[e, i] = design[start + i, e]
+            _combine(theta, 0, 0, columns, records, moved, 0)
+            low, ends = _by_cell(offset, start, records, moved, width[own], lowest[part, 0], highest[part, 0], order)
             first = 0
-            for c in range(ends.shape[0] - 1):
+            for c in range(ends.shape[0]):
                 if ends[c] == first:
                     continue
-                slot = low + c
-                at_sum = room[part] + begin[slot] - begin[reach[part, 0]]
+                slot = slot_of[begins[own] + low + c - least[own]]
+                at_sum = room[part] + begin[slot] - begin[reach[part, 0, 0]]
                 for these in range(first, ends[c], _TOGETHER):
-                    rows = order[these : min(these + _TOGETHER, ends[c])]
-                    full = _gather(rows, slot_cell[slot], width[t], n, m, wanted, place, level, design, basis, near, columns)
-                    if wanted <= _CURVATURE:
-                        _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficients, begin[slot], apart, at_sum, work, slopes, curvatures, part)
+                    stop = min(these + _TOGETHER, ends[c])
+                    full = _polynomials(order, these, stop, start, moved, level, low + c, width[own], n, m, wanted, basis, near)
+                    for e in range(size):
+                        for i in range(full):
+                            near_columns[e, i] = columns[e, order[these + i]] if these + i < stop else 0.0
+                    if wanted == _TRACE:
+                        _add_trace_sums(full, m, kept, own, basis, near, near_columns, covariance, coefficients, begin[slot], apart, at_sum, work, slopes, part)
                     else:
-                        _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coefficients, begin[slot], apart, at_sum, work, slopes, part)
+                        _add_slopes(full, m, kept, own, basis, near, near_columns, wanted, coefficients, begin[slot], apart, at_sum, work, slopes, curvatures, part)
                 first = ends[c]
     sums = np.zeros((begin[-1], each))
     for part in range(count):
-        sums[begin[reach[part, 0]] : begin[reach[part, 1] + 1]] += apart[room[part] : room[part + 1]]
+        sums[begin[reach[part, 0, 0]] : begin[reach[part, 0, 1] + 1]] += apart[room[part] : room[part + 1]]
         if part:
             slopes[0] += slopes[part]
             curvatures[:size] += curvatures[part * size : (part + 1) * size]
@@ -641,21 +696,26 @@ def _point_slopes(tasks, between, weights, by_form, shares, applied):
 
 
 @dataclass
-class _Place:
-    """The records at one theta: each stretch's cells there, those that hold records, where each one's points begin and, once a pass over the
-    records has made them, the points' weights W and V."""
+class _Places:
+    """The records at some thetas. Each stretch's cells there, place after place; for each part and place its lowest and highest cell; what ``_in_use`` finds;
+    and at the cells' points the weights W, followed at a single place by V once a second pass over the records has made it."""
 
-    theta: F64Array
+    thetas: F64Array
     width: F64Array
     in_scale: I64Array
     in_signal: I64Array
     kept: I64Array
+    lowest: I64Array
+    highest: I64Array
     slot_stretch: I64Array
     slot_cell: I64Array
     slot_records: I64Array
-    reach: I64Array
     begin: I64Array
-    weights: F64Array | None = None
+    least: I64Array
+    begins: I64Array
+    slot_of: I64Array
+    reach: I64Array
+    weights: F64Array
 
 
 class LookedUpRecords:
@@ -687,7 +747,7 @@ class LookedUpRecords:
         stretches = [piece for _position, piece in found]
         self.class_of = np.array([position for position, _piece in found])
         self.counts, options = np.array([piece.records.shape[0] for piece in stretches]), max(piece.widths.shape[0] for piece in stretches)
-        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, 2), np.inf)
+        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, stretches[0].costs.shape[1]), np.inf)
         self.in_scale, self.in_signal = (np.zeros((len(stretches), options), dtype=np.int64) for _axis in range(2))
         self.kept = np.zeros((len(stretches), options, max(int(piece.orders[:, 1].max()) for piece in stretches)), dtype=np.int64)
         for t, piece in enumerate(stretches):
@@ -702,39 +762,63 @@ class LookedUpRecords:
         stretch = np.repeat(np.arange(len(stretches)), self.counts)
         self.level = np.clip((signal[order] - self.middle[stretch]) / np.where(high > low, self.half_range, 1.0)[stretch], -1.0, 1.0)
         self.design = np.ascontiguousarray(design[order])
-        self.offset = place[order] - self.design @ theta
+        self.theta, self.offset = np.array(theta, dtype=np.float64), place[order] - self.design @ theta
         # no part holds records of two stretches
         parts, starts = min(_PARTS, order.shape[0] // _TOGETHER + 1), np.concatenate([[0], np.cumsum(self.counts)])
         self.parts = np.union1d(np.arange(parts + 1) * order.shape[0] // parts, starts)
         self.stretch_of = np.searchsorted(starts, self.parts[:-1], side="right") - 1
-        self.place, self.cell = np.empty(order.shape[0]), np.empty(order.shape[0], dtype=np.int64)
+        # each part's range of s here and of each design column, which bound its s at every theta
+        self.laid = tuple(ends.reduceat(place[order], self.parts[:-1]) for ends in (np.minimum, np.maximum))
+        self.spans = tuple(ends.reduceat(self.design, self.parts[:-1], axis=0) for ends in (np.minimum, np.maximum))
         most = int(max(self.in_scale.max(), self.in_signal.max()))
         self.transforms = np.zeros((most + 1, most, most))
         for n in np.setdiff1d([self.in_scale, self.in_signal], [0]):
             degrees = np.arange(n)
             self.transforms[n, :n, :n] = np.cos(np.pi * degrees[:, None] * (degrees[None, :] + 0.5) / n) * (2.0 / n)
             self.transforms[n, 0] *= 0.5
-        self.at: _Place | None = None
+        self.at: _Places | None = None
         self.shares = np.empty((0, grid.shape[0]))
 
-    def _laid(self, offset: F64Array, design: F64Array, theta: F64Array) -> _Place:
-        """The cells for the records at s = ``offset`` + ``design`` theta. The records' own places in them are held for the newest ones alone."""
-        low, high = launch(_moved, offset, design, theta, self.parts, self.place).T
+    def _padded(self, columns: F64Array) -> F64Array:
+        """With zeros to a multiple of ``_ROWS`` columns."""
+        return np.ascontiguousarray(np.pad(columns, ((0, 0), (0, -columns.shape[1] % _ROWS))))
+
+    def _look(self, thetas: F64Array) -> _Places:
+        """The cells and the weights W at the first of ``thetas``, as many as one pass over the records takes."""
+        steps, places = thetas - self.theta, thetas.shape[0]
+        ends = [np.multiply.outer(side, np.ones(places)) for side in self.laid]
+        for low, high, step in zip(*(span.T for span in self.spans), steps.T):
+            ends[0] += np.minimum(np.outer(low, step), np.outer(high, step))
+            ends[1] += np.maximum(np.outer(low, step), np.outer(high, step))
         every = np.arange(self.counts.shape[0])
         first = np.searchsorted(self.stretch_of, every)
-        extent = np.maximum.reduceat(high, first) - np.minimum.reduceat(low, first)
-        own = every, np.argmin(_operations(self.counts[:, None], extent[:, None], self.widths, self.costs), axis=1)
+        extent = (np.maximum.reduceat(ends[1], first, axis=0) - np.minimum.reduceat(ends[0], first, axis=0)).T
+        own = np.tile(every, places), np.argmin(_operations(self.counts[:, None], extent[..., None], self.widths, self.costs), axis=2).ravel()
         width, in_scale, in_signal, kept = self.widths[own], self.in_scale[own], self.in_signal[own], self.kept[own]
-        slots = launch(_cells, self.parts, self.stretch_of, width, self.place, self.cell)
-        begin = np.concatenate([[0], np.cumsum((in_scale * in_signal)[slots[0]])])
-        return _Place(theta, width, in_scale, in_signal, kept, *slots, begin)
+        at = (np.arange(places) * every.shape[0])[None, :] + self.stretch_of[:, None]
+        lowest, highest = (np.floor(side / width[at]).astype(np.int64) for side in ends)
+        cells_at = highest - lowest + 1
+        cell_room, sum_room = (np.concatenate([[0], np.cumsum(count)]) for count in (cells_at, cells_at * (in_scale * in_signal)[at]))
+        # no more memory at once than the design takes, unless one place alone needs it
+        fit = np.count_nonzero(np.cumsum(np.diff(sum_room).reshape(cells_at.shape).sum(axis=0)) <= self.design.size)
+        if places > max(fit, 1):
+            return self._look(thetas[: max(fit, 1)])
+        counts, sums = np.zeros(cell_room[-1], dtype=np.int64), np.zeros(sum_room[-1])
+        launch(
+            _weigh, self.parts, self.stretch_of, self.offset, self.design, self.level, self._padded(thetas), width, in_scale, in_signal, kept,
+            lowest, highest, cell_room, sum_room, counts, sums,
+        )
+        *slots, weights = _in_use(self.stretch_of, in_scale, in_signal, lowest, highest, cell_room, sum_room, counts, sums)
+        found = _Places(thetas, width, in_scale, in_signal, kept, lowest, highest, *slots, weights)
+        found.weights = self._through(found, weights, True)
+        return found
 
-    def _at(self, theta: F64Array) -> _Place:
-        if self.at is None or not np.array_equal(self.at.theta, theta):
-            self.at = self._laid(self.offset, self.design, np.array(theta, dtype=np.float64))
+    def _at(self, theta: F64Array) -> _Places:
+        if self.at is None or not np.array_equal(self.at.thetas[0], theta):
+            self.at = self._look(np.array(theta, dtype=np.float64)[None])
         return self.at
 
-    def _points(self, at: _Place, log_density: F64Array) -> tuple[F64Array, F64Array, I64Array]:
+    def _points(self, at: _Places, log_density: F64Array) -> tuple[F64Array, F64Array, I64Array]:
         """F and r at the points of the cells in use, r in memory that the next call uses again; and the points as (class, first, end)."""
         count = int(at.begin[-1])
         if self.shares.shape[0] < count:
@@ -750,64 +834,57 @@ class LookedUpRecords:
             (position, first, min(first + step, stop)) for position, (start, stop) in enumerate(zip(ends[:-1], ends[1:])) for first in range(start, stop, step)
         ])
 
-    def _through(self, at: _Place, given: F64Array, transposed: bool) -> F64Array:
+    def _through(self, at: _Places, given: F64Array, transposed: bool) -> F64Array:
         out = np.empty_like(given)
         launch(_through, self.transforms, transposed, at.slot_stretch, at.begin, at.in_scale, at.in_signal, given, out)
         return out
 
-    def _sums(self, at: _Place, wanted: int, coefficients: F64Array, covariance: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-        wide = -(-self.columns // _ROWS) * _ROWS
-        padded = np.zeros((wide, wide))
-        padded[: self.columns, : self.columns] = covariance
-        if coefficients.shape[1] > 1:
-            coefficients = np.hstack([coefficients, np.zeros((coefficients.shape[0], wide - self.columns))])
+    def _derived(self, at: _Places, wanted: int, coefficients: F64Array, covariance: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        padded = self._padded(self._padded(covariance).T)
+        if wanted == _TRACE:
+            coefficients = np.hstack([coefficients[:, :2], self._padded(coefficients[:, 2:])])
         sums, slope, curvature = launch(
-            _record_sums, self.parts, self.stretch_of, at.width, at.in_scale, at.in_signal, at.kept, at.slot_cell, at.reach,
-            at.begin, self.place, self.cell, self.level, self.design, wanted, padded, coefficients,
+            _derive, self.parts, self.stretch_of, self.offset, self.design, self.level, self._padded(at.thetas), at.width, at.in_scale, at.in_signal, at.kept,
+            at.lowest, at.highest, at.least, at.begins, at.slot_of, at.reach, at.begin, wanted, padded, coefficients,
         )
-        sums = np.ascontiguousarray(sums[:, : 1 + self.columns])
-        return self._through(at, sums, True), slope[: self.columns], curvature[: self.columns, : self.columns]
+        each = self.columns if wanted == _CURVATURE else 1
+        return self._through(at, np.ascontiguousarray(sums[:, :each]), True), slope[: self.columns], curvature[: self.columns, : self.columns]
 
-    def _weighed(self, at: _Place, values: F64Array, wanted: int) -> tuple[F64Array, float, F64Array, F64Array]:
-        """The points' weights [W, V], the most by which the sum they give is off, and the slope and the curvature in theta. Without a design
-        W is made once for all densities."""
-        wanted = wanted if self.columns else _VALUE
-        slope, curvature = np.zeros(self.columns), np.zeros((self.columns, self.columns))
-        coefficients = self._through(at, values[:, None], False)
-        if wanted != _VALUE or at.weights is None:
-            at.weights, slope, curvature = self._sums(at, wanted, coefficients, np.zeros((self.columns, self.columns)))
-        beyond = _beyond(coefficients, at.kept, at.slot_stretch, at.slot_records, at.begin, at.in_scale, at.in_signal)
-        return at.weights, self.bound + beyond, slope, curvature
-
-    def _value(self, at: _Place, log_density: F64Array) -> tuple[float, float]:
-        values = self._points(at, log_density)[0]
-        weights, error, _slope, _curvature = self._weighed(at, values, _VALUE)
-        return float(weights[:, 0] @ values), error
-
-    def value(self, log_density: F64Array, theta: F64Array) -> tuple[float, float]:
-        """sum_j log Z_j, with ``log_density`` the classes' log pi, and the most by which it is off."""
-        return self._value(self._at(theta), log_density)
-
-    def along(self, log_densities: F64Array, theta: F64Array, direction: F64Array, steps: F64Array) -> tuple[F64Array, F64Array]:
-        """``value`` at each theta + t ``direction`` for t in ``steps``, with each step's own ``log_densities``. A record moves by t times one number,
-        its slope, and not at all where the direction leaves theta as it is: then its weights serve every step."""
-        start, slope = np.empty_like(self.offset), np.empty_like(self.offset)
-        launch(_moved, self.offset, self.design, np.array(theta, dtype=np.float64), self.parts, start)
-        launch(_moved, np.zeros_like(self.offset), self.design, np.array(direction, dtype=np.float64), self.parts, slope)
-        # the held records' places go to the line
-        self.at, at, still, found = None, None, not slope.any(), np.empty((steps.shape[0], 2))
-        for index, (step, log_density) in enumerate(zip(steps, log_densities)):
-            if at is None or not still:
-                at = self._laid(start, slope[:, None], np.array([step]))
-            found[index] = self._value(at, log_density)
-        return found[:, 0], found[:, 1]
+    def values(self, log_densities: F64Array, thetas: F64Array) -> tuple[F64Array, F64Array]:
+        """sum_j log Z_j at each place, with the classes' log pi and the theta of that place, and the most by which each is off."""
+        rows: dict[bytes, int] = {}
+        which = np.array([rows.setdefault(theta.tobytes(), len(rows)) for theta in thetas])
+        distinct = thetas[np.unique(which, return_index=True)[1]]
+        found = np.empty((thetas.shape[0], 2))
+        first = 0
+        while first < distinct.shape[0]:
+            at = self._at(distinct[0]) if distinct.shape[0] == 1 else self._look(distinct[first : first + _PLACES])
+            places = at.thetas.shape[0]
+            asked = np.flatnonzero((which >= first) & (which < first + places))
+            ends = np.searchsorted(at.slot_stretch, np.arange(places + 1) * self.counts.shape[0])
+            slots = [np.arange(ends[which[index] - first], ends[which[index] - first + 1]) for index in asked]
+            sizes = np.array([own.shape[0] for own in slots])
+            totals = launch(
+                _totals, np.concatenate(slots), np.repeat(asked, sizes), at.slot_stretch, at.slot_cell, at.slot_records, at.begin, at.width, self.middle,
+                self.half_range, at.in_scale, at.in_signal, at.kept, self.class_of, log_densities, self.exp_grid, self.transforms, at.weights,
+            )
+            found[asked] = np.add.reduceat(totals, np.cumsum(sizes) - sizes, axis=0)
+            first += places
+        return found[:, 0], self.bound + found[:, 1]
 
     def objective(self, log_density: F64Array, theta: F64Array, hessian_too: bool = True) -> tuple[float, float, float, F64Array, F64Array]:
         """(sum_j log Z_j, the most by which it is off, the sum of its terms' sizes, its gradient and its Hessian); the Hessian zero unless it
         is asked for."""
         at = self._at(theta)
         values, shares, tasks = self._points(at, log_density)
-        weights, error, slope, curvature = self._weighed(at, values, _CURVATURE if hessian_too else _SLOPE)
+        coefficients = self._through(at, values[:, None], False)
+        error = self.bound + _beyond(coefficients, at.kept, at.slot_stretch, at.slot_records, at.begin, at.in_scale, at.in_signal)
+        slope, curvature = np.zeros(self.columns), np.zeros((self.columns, self.columns))
+        if self.columns:
+            sums, slope, curvature = self._derived(at, _CURVATURE if hessian_too else _SLOPE, coefficients, curvature)
+            if hessian_too:
+                at.weights = np.hstack([at.weights[:, :1], sums])
+        weights = at.weights if hessian_too else np.ascontiguousarray(at.weights[:, :1])
         masses, densities = np.exp(log_density), log_density.size
         summed, outer, cross = launch(_point_sums, tasks, masses, weights, shares, hessian_too)
         gradient, hessian = np.zeros(densities + self.columns), np.zeros((densities + self.columns,) * 2)
@@ -827,8 +904,8 @@ class LookedUpRecords:
         tr(C H) = sum W tau + 2 sum r' B V + sum_j d_j' G d_j sum_il L_i''(s_j) A_l(a_j) F_il, less tau at pi for each record."""
         at = self._at(theta)
         values, shares, tasks = self._points(at, log_density)
-        if at.weights is None or at.weights.shape[1] != 1 + self.columns:
-            self._weighed(at, values, _CURVATURE)
+        if at.weights.shape[1] != 1 + self.columns:
+            at.weights = np.hstack([at.weights[:, :1], self._derived(at, _CURVATURE, self._through(at, values[:, None], False), np.zeros((self.columns, self.columns)))[0]])
         nodes, densities = log_density.shape[1], log_density.size
         spans = [slice(start, start + nodes) for start in range(0, densities, nodes)]
         within, between = np.stack([covariance[span, span] for span in spans]), np.stack([covariance[span, densities:] for span in spans])
@@ -837,7 +914,7 @@ class LookedUpRecords:
         launch(_point_forms, tasks, within, between, shares, applied, tables)
         gradient, by_form = np.zeros(densities + self.columns), np.zeros(values.shape[0])
         if self.columns:
-            sums, gradient[densities:], _none = self._sums(at, _CURVATURE + 1, self._through(at, tables, False), np.ascontiguousarray(covariance[densities:, densities:]))
+            sums, gradient[densities:], _none = self._derived(at, _TRACE, self._through(at, tables, False), np.ascontiguousarray(covariance[densities:, densities:]))
             by_form = sums[:, 0].copy()
         found = launch(_point_slopes, tasks, between, at.weights, by_form, shares, applied)
         for size, span, own, slopes, mass in zip(self.sizes, spans, within, found, np.exp(log_density)):
