@@ -10,7 +10,6 @@ import pytest
 from sv_pgs._typing import F64Array, NDArray, U8Array
 from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
-from tests.budgets import cpu_budget
 
 
 def encode_copy_numbers(copy_numbers: NDArray, codes_per_unit: NDArray) -> U8Array:
@@ -75,9 +74,12 @@ def test_allele_count_records_decode_as_today() -> None:
 
 
 def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_path) -> None:
-    from sv_pgs.genotype_statistics import compute_genotype_statistics
+    from sv_pgs.dosage_store import DosageStore
+    from sv_pgs.product_statistics import compute_product_statistics
+    from sv_pgs.training_codes import TrainingCodes
     from tests.phenotype_bounds import rounding_gamma
-    from tests.stage0_support import InMemoryTileSource, bubble_groups, mosaic_codes
+    from tests.stage0_support import mosaic_codes
+    from tests.stores import write_store
 
     rng = np.random.default_rng(29)
     samples, records, row = 400, 60, 7
@@ -85,13 +87,12 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     copy_numbers = rng.choice([1, 2, 3, 4], size=(1, samples), p=[0.15, 0.6, 0.2, 0.05])
     scale = copy_number_codes_per_unit(copy_numbers.max(axis=1))
     codes[row] = encode_copy_numbers(copy_numbers, scale)[0]
-    source = InMemoryTileSource(codes={"chr2": codes}, groups={"chr2": bubble_groups(rng, records)})
+    write_store(tmp_path / "store", [{"chr2": np.rint(codes / 127.0 * 1000.0).astype(np.int64)}])
+    store = DosageStore.open(tmp_path / "store")
+    np.testing.assert_array_equal(store.read_codes(row, row + 1)[0], codes[row])
     covariates = np.column_stack([np.ones(samples), rng.normal(size=samples)])
     targets = rng.normal(size=(samples, 1))
-    budget = cpu_budget()
-    statistics = compute_genotype_statistics(
-        source, np.arange(samples), covariates, targets, budget, 128, tmp_path / "ld"
-    )
+    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(records), np.arange(samples)), covariates, targets, tmp_path / "ld", 1)
     active = {int(record): index for index, record in enumerate(statistics.active_rows.tolist())}
     reduced = statistics.tie_map.original_to_reduced[active[row]]
     block_index = int(statistics.block_of_reduced[reduced])

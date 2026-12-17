@@ -11,14 +11,24 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand
 from tests.dense_sweep import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from tests.budgets import cpu_budget
-from tests.stores import TRAINING, training_statistics, trait_store
+from tests.stores import BLOCK_CAP, TRAINING, trait_store
 from tests.test_full_data_fit import _two_trait_oracle
 
 _EPSILON = float(np.finfo(np.float64).eps)
+
+
+def _gram_statistics(store, covariate: np.ndarray, targets: np.ndarray, directory: Path):
+    """``tests.stores.training_statistics`` by the pass that keeps the Grams, which the band reads."""
+    training = np.arange(TRAINING)
+    return compute_genotype_statistics(
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(TRAINING), covariate[training]]),
+        targets[training, None], cpu_budget(), BLOCK_CAP, directory,
+    )
 
 
 def _banded_design(generator: np.random.Generator, widths: list[int], segment: int) -> np.ndarray:
@@ -108,7 +118,7 @@ def test_band_sweep_is_the_sample_sweep_where_the_band_holds_all_the_ld() -> Non
 
 def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
+    statistics = _gram_statistics(store, covariate, targets, tmp_path / "ld")
     ld = statistics.ld
     assert ld.block_count > 2
     for block in range(ld.block_count):
@@ -135,7 +145,7 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
 def test_a_band_that_a_failed_fit_never_released_goes_with_its_ledger(tmp_path: Path) -> None:
     """Each Gram block is charged while it lives, and the band's cache of them is the ledger's to evict."""
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
+    statistics = _gram_statistics(store, covariate, targets, tmp_path / "ld")
     with memory_scope(cpu_budget()) as broker:
         band = GramBand(statistics, 1 << 20)
         band.within(0)
@@ -149,7 +159,7 @@ def test_a_band_that_a_failed_fit_never_released_goes_with_its_ledger(tmp_path: 
 
 def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
+    statistics = _gram_statistics(store, covariate, targets, tmp_path / "ld")
     band = GramBand(statistics, 1 << 20)
     values = np.ones((band.group_count, 1))
     expected = band.product(values)
