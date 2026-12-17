@@ -159,7 +159,7 @@ class _Tables:
         return self.made[piece]
 
     def beside_card(self, piece: int, tile: Any, rows: np.ndarray, array_module: Any) -> None:
-        """The correlations of ``piece``, whose members have the ``rows`` of a card's ``tile``: its codes come to the host for them and don't stay."""
+        """The correlations of ``piece``, whose members have the ``rows`` of a ``tile`` on one of several cards: its codes come to the host for them and don't stay."""
         if piece not in self.alone:
             own, record = np.unique(rows, return_inverse=True)
             chosen = array_module.asarray(own)
