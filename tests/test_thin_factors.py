@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from sv_pgs.band_solve import ThinPreparation
 from sv_pgs.thin_factors import cohort_directions, direction_count
 from tests.oracles import DenseDualSource
 
@@ -35,6 +36,18 @@ def test_the_loadings_and_the_matrix_between_the_directions_are_those_of_one_bas
         beside = np.hstack([people[block] for block in blocks])
         np.testing.assert_allclose(middle, beside.T @ beside, atol=1e-5)
         np.testing.assert_array_equal(middle, middle.T)
+
+
+def test_a_block_with_nothing_off_the_covariates_has_no_directions() -> None:
+    bounds = [(0, 20), (20, 24), (24, 50)]
+    design, covariates = _cohort(200, bounds, 7)
+    design[:, 20:24] = 0.0
+    directions = cohort_directions(DenseDualSource(design, bounds), covariates, [0], 3)
+    assert [part.shape for part in directions.loadings[1:2]] == [(4, 0)] and directions.loadings[2].shape[1] > 0
+    omega, right = np.sum(np.square(design), axis=0), np.eye(50)
+    solved = ThinPreparation(directions.loadings, directions.middles, np.full(50, 100.0), omega).solve(right)
+    np.testing.assert_allclose(solved[20:24], right[20:24] / 100.0, rtol=1e-12)
+    assert np.linalg.eigvalsh(0.5 * (solved + solved.T))[0] > 0.0
 
 
 def test_the_directions_hold_what_stands_out_of_a_block() -> None:
