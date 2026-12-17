@@ -770,6 +770,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
+            self.effective = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
@@ -829,6 +830,7 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
+            self.effective = np.zeros(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
