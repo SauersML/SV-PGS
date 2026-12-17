@@ -48,6 +48,48 @@ def test_records_of_any_kind_come_back(records, people):
     np.testing.assert_array_equal(_put(codes, np.arange(people), records).signed(np.arange(records)), codes)
 
 
+@pytest.mark.parametrize("people, longest", [(200, 32), (900, 4), (3_000, 4)])
+def test_a_run_is_halved_where_a_byte_can_t_say_which_row_a_person_has(people, longest):
+    """The alleles of unrelated people, all common: 200 people have 200 rows at the most, and nearly every one of more has a row over 8 records alone."""
+    codes = 127 * np.random.default_rng(6).integers(-1, 2, (GROUP + 40, people))
+    held = _put(codes, np.arange(people), GROUP, len(codes))
+    form = held.arrays
+    assert np.sum(form.slot >= 0, axis=1).max() == longest and form.near.dtype == np.uint8
+    assert np.diff(form.spot, axis=1).max() <= 256 and np.diff(form.first).min() >= 1
+    np.testing.assert_array_equal(form.slot.reshape(-1)[form.seat], np.arange(len(codes)))
+    np.testing.assert_array_equal(form.runs, [0, *np.cumsum([np.unique(form.seat[part] // 32).size for part in (slice(GROUP), slice(GROUP, None))])])
+    np.testing.assert_array_equal(held.signed(np.arange(len(codes))), codes)
+
+
+def test_only_some_runs_of_a_group_are_halved():
+    """Relatives' records and strangers' by turns: the runs of the first stay whole, and every record is still found."""
+    rng = np.random.default_rng(7)
+    rows = 127 * rng.integers(-1, 2, (GROUP, 60))
+    codes = rows[:, rng.integers(0, 60, 2_000)]
+    codes[64:96] = 127 * rng.integers(-1, 2, (32, 2_000))
+    held = SharedCodes.of(codes.astype(np.int8))
+    lengths = np.sum(held.arrays.slot >= 0, axis=1)
+    np.testing.assert_array_equal(lengths, [32, 32, *[4] * 8, *[32] * 13])
+    np.testing.assert_array_equal(held.signed(np.arange(GROUP)), codes)
+
+
+def test_no_record_takes_more_than_its_codes_and_each_the_least_by_its_counts():
+    """Lists, runs and codes as they are: of a record that few carry, of a common one, and of one with fractions for many."""
+    rng, people = np.random.default_rng(8), 4_000
+    rows = 127 * rng.integers(-1, 2, (GROUP, 20))
+    codes = rows[:, rng.integers(0, 20, people)]
+    codes[::4] = np.where(rng.random((GROUP // 4, people)) < 0.005, 0, -127)
+    codes[1::4] = np.where(rng.random((GROUP // 4, people)) < 0.5, rng.integers(-127, 128, (GROUP // 4, people)), codes[1::4])
+    held = SharedCodes.of(codes.astype(np.int8))
+    form, kinds = held.arrays, np.arange(GROUP) % 4
+    np.testing.assert_array_equal(form.line >= 0, kinds == 1)
+    np.testing.assert_array_equal(form.seat >= 0, kinds > 1)
+    np.testing.assert_array_equal(form.in_run, kinds > 1)
+    assert not form.counts[:, :, 1::4].any() and form.plain.shape == (GROUP // 4, people)
+    np.testing.assert_array_equal(held.signed(np.arange(GROUP)), codes)
+    assert SharedCodes.of(codes[1::4].astype(np.int8)).nbytes < 1.1 * people * GROUP / 4
+
+
 def test_the_number_of_workers_changes_nothing():
     codes, workers = _cohort(0.02, True).astype(np.int64), numba.get_num_threads()
     many = _put(codes, np.arange(codes.shape[1]), len(codes))
