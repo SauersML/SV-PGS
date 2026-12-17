@@ -42,6 +42,7 @@ SUMMARY = (
     "version", "commit", "note", "setting", "studies", "traits", "stopped", "failed", "rival", "rival_r2", "r2", "loss", "se", "compared", "studies_lost",
     "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds",
 )
+GAPS = ("version", "commit", "note", "rival", "setting", "compared", "studies_lost", "loss", "se")
 BEST = ("setting", *hunt.RIVALS, *(f"{name}_best" for name in hunt.RIVALS))
 
 
@@ -86,16 +87,21 @@ def add(rows: Iterable[Mapping[str, object]], folder: Path = FOLDER) -> None:
     (folder / "fits.tsv").write_text(text, encoding="utf-8")
 
 
-def _mean(by_study: Mapping[object, Sequence[float]]) -> tuple[float | None, float | None, list[float]]:
-    """The mean over studies of their traits' means, its standard error, and the studies' means."""
-    means = [fmean(values) for values in by_study.values()]
-    return (fmean(means), hunt.error_of(means), means) if means else (None, None, means)
+def _means(by_seed: Mapping[str, Sequence[float]]) -> dict[str, float]:
+    """The mean over the traits of each study of a setting."""
+    return {seed: fmean(values) for seed, values in by_seed.items()}
+
+
+def _mean(studies: Mapping[str, float]) -> tuple[float | None, float | None]:
+    """The mean over the studies of a setting and its standard error."""
+    return (fmean(studies.values()), hunt.error_of(list(studies.values()))) if studies else (None, None)
 
 
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: each version's loss of r2 against the setting's rival, both over the traits that the version ended, and its ``change`` against the first version
     in the file, over the traits that both ended. ``compared``: the studies with a trait that ended. The row ``all`` has the mean over the settings. ``best.tsv``: the other methods' mean r2 in
-    each setting, and in how many of its studies each of them is the best of the four."""
+    each setting, and in how many of its studies each of them is the best of the four. ``gaps.tsv``: the loss against each other method by itself,
+    which nobody had to choose after seeing the scores."""
     others = stored(folder)
     studies = {setting: [study for (name, _seed), study in others.items() if name == setting] for setting in SETTINGS}
     means = {setting: {name: fmean(score["r2"] for study in of for score in study[name]) for name in hunt.RIVALS} for setting, of in studies.items() if of}
@@ -107,6 +113,7 @@ def tables(folder: Path) -> dict[str, str]:
         groups[row["commit"]][row["setting"]].append(row)
     first = {tuple(row[name] for name in TRAIT): row["r2"] for rows in next(iter(groups.values()), {}).values() for row in rows}
     table: list[dict[str, object]] = []
+    gaps: list[dict[str, object]] = []
     for at, (commit, settings) in enumerate(groups.items()):
         lines = []
         for setting, rows in settings.items():
@@ -118,27 +125,47 @@ def tables(folder: Path) -> dict[str, str]:
                 lost[row["seed"]].append(theirs[row["seed"]][-1] - own[row["seed"]][-1])
                 if at and (before := first.get(tuple(row[name] for name in TRAIT))):
                     change[row["seed"]].append(float(row["r2"]) - float(before))
-            (loss, error, each), (moved, moved_error, _each) = _mean(lost), _mean(change)
+            each, moves = _means(lost), _means(change)
+            (loss, error), (moved, moved_error) = _mean(each), _mean(moves)
             line = {name: rows[0][name] for name in ("version", "commit", "note")} | {
                 "setting": setting, "studies": len({row["seed"] for row in rows}), "traits": len(rows), "stopped": sum(row["ended"] in ("stopped", "crashed") for row in rows),
-                "failed": sum(row["ended"] == "failed" for row in rows), "rival": best[setting], "rival_r2": _mean(theirs)[0], "r2": _mean(own)[0], "loss": loss, "se": error,
-                "compared": len(each), "studies_lost": sum(value > 0 for value in each), "change": moved, "change_se": moved_error}
+                "failed": sum(row["ended"] == "failed" for row in rows), "rival": best[setting], "rival_r2": _mean(_means(theirs))[0], "r2": _mean(_means(own))[0], "loss": loss, "se": error,
+                "compared": len(each), "studies_lost": sum(value > 0 for value in each.values()), "change": moved, "change_se": moved_error,
+                "by_seed": {"loss": each, "change": moves}}
             if ended:
                 slopes, sweeps = [float(row["slope"]) for row in ended if row["slope"]], [float(row["sweeps"]) for row in ended if row["sweeps"]]
                 line |= {"converged": fmean(row["converged"] == "yes" for row in ended), "slope": median(slopes) if slopes else None,
                          "median_sweeps": median(sweeps) if sweeps else None, "median_seconds": median(float(row["seconds"]) for row in ended)}
             lines.append(line)
         table += [*lines, _over_all(lines)]
-    return made | ({"summary.tsv": table_text(SUMMARY, table)} if table else {})
+        for rival in hunt.RIVALS:
+            alone = []
+            for setting, rows in settings.items():
+                lost = defaultdict(list)
+                for row in rows:
+                    if row["r2"]:
+                        lost[row["seed"]].append(others[setting, int(row["seed"])][rival][int(row["trait"])]["r2"] - float(row["r2"]))
+                each = _means(lost)
+                loss, error = _mean(each)
+                alone.append({name: rows[0][name] for name in ("version", "commit", "note")} | {"rival": rival, "setting": setting, "compared": len(each), "studies_lost": sum(value > 0 for value in each.values()), "loss": loss, "se": error,
+                              "by_seed": {"loss": each}})
+            gaps += [*alone, _over_all(alone) | {"rival": rival}]
+    return made | ({"summary.tsv": table_text(SUMMARY, table), "gaps.tsv": table_text(GAPS, gaps)} if table else {})
 
 
 def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
-    """One row for all settings, each with the same weight."""
-    whole = {name: lines[0][name] for name in ("version", "commit", "note")} | {"setting": "all", **{name: sum(line[name] for line in lines) for name in ("studies", "traits", "stopped", "failed", "compared", "studies_lost")}}
+    """One row for all settings, each with the same weight. Studies with one seed share their people in every setting, so the standard error is that of
+    independent seeds, not of independent studies."""
+    whole = {name: lines[0][name] for name in ("version", "commit", "note")} | {"setting": "all"}
+    whole |= {name: sum(line[name] for line in lines) for name in ("studies", "traits", "stopped", "failed", "compared", "studies_lost") if name in lines[0]}
     for name, error in (("loss", "se"), ("change", "change_se")):
-        known = [line for line in lines if line.get(name) is not None and line.get(error) is not None]
+        known = [line["by_seed"][name] for line in lines if line["by_seed"].get(name)]
         if known:
-            whole |= {name: fmean(line[name] for line in known), error: math.sqrt(sum(line[error] ** 2 for line in known)) / len(known)}
+            parts: dict[str, float] = defaultdict(float)
+            for studies in known:
+                for seed, value in studies.items():
+                    parts[seed] += (value - fmean(studies.values())) / len(studies) / len(known)
+            whole |= {name: fmean(fmean(studies.values()) for studies in known), error: math.sqrt(sum(part**2 for part in parts.values()) * len(parts) / (len(parts) - 1)) if len(parts) > 1 else None}
     return whole | {name: fmean(line[name] for line in lines if line.get(name) is not None) for name in ("r2", "converged") if any(line.get(name) is not None for line in lines)}
 
 

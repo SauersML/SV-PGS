@@ -11,7 +11,7 @@ main	3103129bd3	before the repair of V	ancestries_apart	7	14	0	0	ldpred2	0.44705
 main	3103129bd3	before the repair of V	middle	7	14	1	0	ldpred2	0.58891	0.55163	0.037283	0.0090159	7	6			0.76923	1.0522	761	28.11
 main	3103129bd3	before the repair of V	useless_annotations	6	12	1	0	ldpred2	0.6018	0.57148	0.030322	0.007257	6	6			0.54545	1.0956	953	56.188
 main	3103129bd3	before the repair of V	sv_copies	7	14	1	0	ldpred2	0.74555	0.7568	-0.011249	0.019046	7	2			0.53846	1.0217	675	80.808
-main	3103129bd3	before the repair of V	all	93	186	14	0			0.50378	0.049697	0.0035191	92	84			0.66309			
+main	3103129bd3	before the repair of V	all	93	186	14	0			0.50378	0.049697	0.0053759	92	84			0.66309			
 slope	b94947e44d	before the repair of V	strong_ld_rare_large	10	20	0	0	ridge_per_sd	0.46552	0.44401	0.021516	0.0054954	10	9	0.12194	0.0078425	0.65	1.3327	744.5	38.77
 slope	b94947e44d	before the repair of V	strong_ld_rare_larger	9	18	2	0	ldpred2	0.54562	0.54686	-0.0012317	0.0056548	9	4	0.074514	0.0079541	0.6875	1.3287	722.5	35.636
 slope	b94947e44d	before the repair of V	strong_ld_usual	10	20	0	0	ridge	0.6622	0.62242	0.039782	0.010344	10	8	0.032133	0.011619	0.65	1.2584	948	37.337
@@ -24,4 +24,4 @@ slope	b94947e44d	before the repair of V	ancestries_apart	7	14	1	0	ldpred2	0.4373
 slope	b94947e44d	before the repair of V	middle	7	14	0	0	ldpred2	0.60018	0.5749	0.025276	0.0068604	7	6	0.00682	0.0022198	0.71429	1.0789	828.5	27.08
 slope	b94947e44d	before the repair of V	useless_annotations	6	12	2	0	ldpred2	0.60165	0.57685	0.024792	0.0065572	6	5	0.0073333	0.0016639	0.8	1.1025	968.5	34.576
 slope	b94947e44d	before the repair of V	sv_copies	7	14	0	0	ldpred2	0.74607	0.78521	-0.039136	0.015087	7	1	0.028438	0.020414	0.64286	1.0175	718.5	33.775
-slope	b94947e44d	before the repair of V	all	93	186	8	0			0.53711	0.018428	0.002889	93	68	0.031966	0.0025151	0.73606			
+slope	b94947e44d	before the repair of V	all	93	186	8	0			0.53711	0.018428	0.0039465	93	68	0.031966	0.003513	0.73606			

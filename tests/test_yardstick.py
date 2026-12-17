@@ -44,9 +44,23 @@ def test_the_table_counts_failures_as_nothing_and_stops_by_themselves(tmp_path):
     assert (old["rival"], old["traits"], old["stopped"], old["failed"], old["note"]) == ("ridge", "4", "1", "1", "a note")
     assert float(old["loss"]) == pytest.approx(((0.1 + 0.4) / 2 - 0.1) / 2) and old["studies_lost"] == "1" and old["change"] == ""
     assert float(old["rival_r2"]) - float(old["r2"]) == pytest.approx(float(old["loss"]), abs=1e-4)
+    gaps = {(row["version"], row["rival"], row["setting"]): row for row in table(made["gaps.tsv"])}
+    assert len(gaps) == 2 * len(hunt.RIVALS) * 2 and gaps["old", "ridge", "middle"]["loss"] == old["loss"] == gaps["old", "ridge", "all"]["loss"]
+    assert float(gaps["old", "ldpred2", "middle"]["loss"]) == pytest.approx(((-0.1 + 0.3) / 2 + 0.2) / 2) and gaps["old", "ldpred2", "middle"]["studies_lost"] == "2"
     assert float(new["change"]) == pytest.approx((0.1 - 0.1) / 2, abs=1e-9) and float(new["change_se"]) == pytest.approx(0.1)  # one trait of each study ended in both
     assert float(old["converged"]) == pytest.approx(2 / 3, abs=1e-4) and new["stopped"] == "1" and all_old["setting"] == all_new["setting"] == "all"
     assert all_new["loss"] == new["loss"] and all_new["change"] == new["change"]
+
+
+def test_the_error_over_settings_is_that_of_independent_seeds():
+    def line(**loss):
+        return {"version": "", "commit": "", "note": "", "by_seed": {"loss": loss}}
+
+    same = yardstick._over_all([line(a=0.1, b=0.3), line(a=0.2, b=0.4)])  # the settings go up and down together: two seeds say no more than in one setting
+    assert same["loss"] == pytest.approx(0.25) and same["se"] == pytest.approx(yardstick._mean({"a": 0.1, "b": 0.3})[1])
+    assert yardstick._over_all([line(a=0.1, b=0.3), line(a=0.4, b=0.2)])["se"] == pytest.approx(0, abs=1e-12)
+    apart = yardstick._over_all([line(a=0.1, b=0.3), line(c=0.2, d=0.4)])
+    assert apart["se"] == pytest.approx(0.1 / math.sqrt(2) * math.sqrt(4 / 3) / math.sqrt(2))  # 4/3 for the four seeds, where each setting by itself has 2/1
 
 
 def test_new_rows_join_the_old_ones_and_replace_their_own(tmp_path):

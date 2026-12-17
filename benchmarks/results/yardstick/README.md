@@ -1,20 +1,22 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
-**Answer.** By .05 of r2 on average (standard error .004), and in eleven of twelve settings, before the repair of V: the best of four other
-methods wins 84 of the 92 studies in which a fit ended. It isn't always the same one. Ridge regression wins in dense LD and where every record is causal, LDpred2 where a
-tenth of the records is causal in ordinary LD. A learned slope of effect size over allele frequency brings the loss down to .02.
+**Answer.** In twelve settings chosen because they are hard for it, SV-PGS is behind the best of four other methods by .050 of r2 on average (standard error
+.005), before the repair of V. That best one is picked for each setting after seeing the scores, so nobody could use it. Against one method in all settings SV-PGS
+is behind the elastic net by .027 (.007) and LDpred2 by .020 (.005), and ahead of ridge regression by .010 (.005) and of ridge regression per
+standard deviation by .043 (.007). A learned slope of effect size over allele frequency brings the .050 down to .018 (.004); with it no single method is ahead.
 
 *V is the evidence by which the package chooses its prior. In every version so far it can be far too high, so both versions below may change
 once it is repaired. They will be fitted again then, and these rows stay.*
 
-## The table
+## Against the best other method of each setting
 
-`loss` is the rival's r2 less the package's, with its standard error over studies; below 0 the package leads. r2 is against the true genetic value of
+`loss` is the rival's r2 less the package's, with its standard error over studies; below 0 the package leads. Studies with one seed share their people
+in every setting, so the row for all settings has the error of independent seeds. r2 is against the true genetic value of
 3,000 people who weren't in training. `3103129bd3` is main on the morning of 17 December. `b94947e44d` is a version with the slope, which isn't in main.
 
 | Setting | What is special | Best other method | Its r2 | Main | Loss | Studies lost | Loss with the slope |
 |---|---|---|---|---|---|---|---|
-| `strong_ld_rare_large` | 2,000 records a megabase, half of them causal; the variance of an effect is the genotype's to the power of -1 | ridge, per SD | .467 | .323 | .144 (.009) | 10 of 10 | .022 (.005) |
+| `strong_ld_rare_large` | 2,000 records a megabase, half of them causal; effect variance falls with frequency at a power of -1 | ridge, per SD | .467 | .323 | .144 (.009) | 10 of 10 | .022 (.005) |
 | `strong_ld_rare_larger` | the same at -.7 | LDpred2 | .537 | .469 | .068 (.010) | 9 of 9 | -.001 (.006) |
 | `strong_ld_usual` | the same at -.4 | ridge, per allele | .670 | .597 | .073 (.014) | 10 of 10 | .040 (.010) |
 | `strong_ld_flat` | the same at 0 | ridge, per allele | .722 | .651 | .071 (.020) | 7 of 7 | .051 (.015) |
@@ -26,7 +28,7 @@ once it is repaired. They will be fitted again then, and these rows stay.*
 | `middle` | the setting that the others change | LDpred2 | .589 | .552 | .037 (.009) | 6 of 7 | .025 (.007) |
 | `useless_annotations` | 20 annotations that say nothing | LDpred2 | .602 | .571 | .030 (.007) | 6 of 6 | .025 (.007) |
 | `sv_copies` | every SV is a near copy of a neighbour | LDpred2 | .746 | .757 | -.011 (.019) | 2 of 7 | -.039 (.015) |
-| all | | | | .504 | **.050** (.004) | 84 of 92 | **.018** (.003) |
+| all | | | | .504 | **.050** (.005) | 84 of 92 | **.018** (.004) |
 
 Everything is in [`summary.tsv`](summary.tsv), each fit in [`fits.tsv`](fits.tsv), the other methods' scores in [`rivals.tsv`](rivals.tsv).
 
@@ -35,6 +37,21 @@ They have no r2 and are in no mean, so each version's loss covers only the trait
 No fit FAILED here; one that does counts with an r2 of 0.
 
 **Studies without a fit.** Of the 144 studies 93 were fitted before the time ran out. Slow ones are therefore under-represented.
+
+## Against each other method by itself
+
+The same loss, against one method in all twelve settings ([`gaps.tsv`](gaps.tsv) has every setting). Nothing is chosen here after seeing the scores but the settings.
+
+| Other method | Loss, main | Settings behind | Studies behind | Loss with the slope | Settings behind | Studies behind |
+|---|---|---|---|---|---|---|
+| elastic net | .027 (.007) | 9 of 12 | 69 of 92 | -.003 (.005) | 7 of 12 | 51 of 93 |
+| LDpred2 | .020 (.005) | 9 of 12 | 68 of 92 | -.013 (.004) | 7 of 12 | 47 of 93 |
+| ridge, per allele | -.010 (.005) | 9 of 12 | 68 of 92 | -.042 (.005) | 6 of 12 | 43 of 93 |
+| ridge, per SD | -.043 (.007) | 2 of 12 | 27 of 92 | -.076 (.004) | 1 of 12 | 16 of 93 |
+
+So one existing tool does beat main in these settings, LDpred2 or the elastic net, by about half of the .050. The other half is that a different one wins each time.
+One setting weighs heavily: at the step LDpred2 is .161 behind SV-PGS and ridge regression .362. Without it main is behind LDpred2 by .036 and ridge regression by .022, and
+with the slope behind LDpred2 by .005.
 
 ## Which other method wins
 
@@ -56,9 +73,9 @@ That looks like at least three causes, not one:
 
 ## What it can't show
 
-- **These settings were chosen because the package looked weak in them**, in earlier rounds on other seeds. The mean over them says nothing about real traits.
+- **These settings were chosen because the package looked weak in them**, in earlier rounds on other seeds. No mean over them says anything about real traits, and
+  another choice of settings would order the four methods differently.
 - They are regions with 5,000 people and 2,500 records, simulated, with two measured traits each. Yes/no traits are not in it.
-- The rival of a setting is the one with the highest mean in these same studies, which favours it slightly.
 - The studies are always the same. Whoever tunes a version on them has to show the gain on new seeds as well.
 
 ## Run it again
