@@ -60,11 +60,14 @@ The weak and yes/no traits that were fitted again. The rewritten search ran over
 
 **100,000 people.** One simulated trait, measured apart from these fits, each search once. Neither run gave a score, so it says nothing about accuracy.
 
-- The rewritten search (`619035497`, 64 processors) was stopped after 12,341 s in its second stage. It stood at V -139,971.0 (error 1.2) with two weights released:
-  the density's place and width, and one annotation group. By the order in the code that is `in_exon`, a true effect in this simulation; the name isn't confirmed yet.
-- Main (`8d4c36ac`, 16 processors) had ended its second stage after 7,827 s at V -139,981.0 (error .04) with only the first of the two released, about
-  10 nats lower. If the name is right, main left a true annotation closed.
-- The processors differ in number, so the seconds are no comparison of speed.
+- Both first searches ended at the same V, -139,980.97.
+- The rewritten search (`619035497`, 64 processors) was stopped after 12,341 s in its second search. It stood at V -139,971.0 (error 1.2) with two weights
+  released: the density's place and width, and `in_exon`. Records in exons are five times as likely to be causal in this simulation, so that release is right.
+- Main (`8d4c36ac`, 16 processors) tried the same release and ended its second search after 7,827 s without it, uncertified, at V -139,981.0 (error .04). Its last plan
+  promised 1,829 nats, and none of eight trials gave a certified rise. So main left a true annotation closed, about 10 nats lower. This is a fault of main's search. It was
+  repaired in several places after this version, and whether today's main releases `in_exon` here isn't known yet.
+- The seconds are no comparison of speed: the processors differ in number, and this main has two speedups that the rewritten version lacks (`a3e7abe5`, `0c052506`).
+  In the table above neither version has them; both rest on the same main, `abbf7fb2`.
 
 ## How it was judged
 
