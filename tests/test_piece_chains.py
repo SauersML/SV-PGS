@@ -250,13 +250,12 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._left) == len(traits) and len(chains._by_weights) == len({trait == 2 for trait in traits})
-        for trait, own in zip(sorted(traits), chains._covered, strict=True):
-            np.testing.assert_allclose(chains._left[own], beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
-        (linked, ends, partners), = chains._links.values()
-        assert linked.nbytes + partners.nbytes + chains._load.nbytes + chains._left.nbytes <= len(chains._left) * explained_bytes(4, chains._load.shape[2])
-        for trait, own in zip(sorted(traits), chains._covered, strict=True):
-            pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in named(partners[own, j])}
+        assert len(chains._weighed) == len(traits) and len({id(own.tables) for own in chains._weighed}) == len({trait == 2 for trait in traits})
+        for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
+            np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
+            (linked, _ends, (partners,)), = own.links.values()
+            assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes)
+            pairs = {(int(j), int(i)) for j in linked for i in named(partners[j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
 

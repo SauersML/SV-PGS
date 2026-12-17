@@ -21,9 +21,8 @@ import json
 import os
 import resource
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 from itertools import product
@@ -33,6 +32,7 @@ import numpy as np
 
 from benchmarks import law_test
 from benchmarks.averages.law_slopes import placed
+from benchmarks.compare_commits import said
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.annotation_design import LawColumns
@@ -232,16 +232,6 @@ def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray,
     if not np.isfinite(means).all():
         raise ValueError(f"the effects' means aren't numbers in {np.count_nonzero(~np.isfinite(means))} records, the first of them {np.flatnonzero(~np.isfinite(means))[:10].tolist()}")
     return [found[at] for at in moving], means
-
-
-@contextmanager
-def said(where: str) -> Iterator[None]:
-    """An error from inside says ``where`` it was."""
-    try:
-        yield
-    except ValueError as error:
-        error.add_note(where)
-        raise
 
 
 def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
