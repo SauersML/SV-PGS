@@ -52,7 +52,7 @@ from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import promoted_product, row_kernel
 from sv_pgs.mean_field import law_moments, node_terms
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
@@ -261,8 +261,8 @@ class GramBand:
         rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
         out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
         magnitude = xp.zeros_like(out) if absolute else None
-        # As many rows as the fit's working set and the device hold in float64, with their magnitudes where those are read.
-        step = max(1, grantable(xp, self.working_bytes) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
+        # As many rows as one piece holds in float64, with their magnitudes where those are read.
+        step = piece_rows(xp, max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)), rows, grantable(xp, self.working_bytes))
         for first in range(0, rows, step):
             last = min(first + step, rows)
             # The promoted rows (and their magnitudes) are transient: reserved on their own and returned when freed.

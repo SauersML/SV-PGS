@@ -35,6 +35,7 @@ import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
+from functools import cached_property
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Protocol, Sequence
@@ -55,6 +56,7 @@ from sv_pgs.genotype_buffers import (
 )
 from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_allowed_from_groups
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
+from sv_pgs.memory_broker import begin
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
@@ -131,12 +133,15 @@ class DosageStoreTileSource:
             raise ValueError("candidate_rows must be sorted, distinct store rows")
         chromosome_of_row = np.searchsorted(store.chromosome_starts, rows, side="right") - 1
         self._store = store
-        self._reader = StoreRowReader(store)
         self._rows = {
             name: rows[chromosome_of_row == index]
             for index, name in enumerate(store.chromosomes)
             if np.any(chromosome_of_row == index)
         }
+
+    @cached_property
+    def _reader(self) -> StoreRowReader:
+        return StoreRowReader(self._store)
 
     @property
     def sample_count(self) -> int:
@@ -514,12 +519,12 @@ class ProjectedLdBlock:
     With ``X`` the population-sd standardized training genotypes of the block's reduced
     columns and ``C`` the covariates (intercept included):
     ``projected_gram = X^T (I - H_C) X`` (fp32), ``projected_score = X^T (I - H_C) Y`` and
-    ``covariate_cross = X^T C`` (unprojected).
+    ``covariate_cross = X^T C`` (unprojected). A Stage 0 made from products (``product_statistics``) keeps no Gram: None.
     """
 
     chromosome: str
     reduced_columns: NDArray[np.int64]
-    projected_gram: NDArray[np.float32]
+    projected_gram: NDArray[np.float32] | None
     projected_score: NDArray[np.float64]
     covariate_cross: NDArray[np.float64]
 
@@ -616,7 +621,7 @@ class LdGramStore:
         return ProjectedLdBlock(
             chromosome=entry["chromosome"],
             reduced_columns=np.arange(int(entry["reduced_start"]), int(entry["reduced_stop"]), dtype=np.int64),
-            projected_gram=view("gram", width),
+            projected_gram=view("gram", width) if "gram_offset" in entry else None,
             projected_score=view("score", self.target_count),
             covariate_cross=view("cross", self.covariate_count),
         )
@@ -637,8 +642,12 @@ class LdGramStore:
         return int(entry["reduced_stop"]) - int(entry["reduced_start"])
 
     def has_adjacent(self, block_index: int) -> bool:
-        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block)."""
-        return block_index > 0 and self._blocks[block_index - 1]["chromosome"] == self._blocks[block_index]["chromosome"]
+        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block, and none where
+        Stage 0 kept no Gram)."""
+        return "adjacent_offset" in self._blocks[block_index] and not self.starts_chromosome(block_index)
+
+    def starts_chromosome(self, block_index: int) -> bool:
+        return block_index == 0 or self._blocks[block_index - 1]["chromosome"] != self._blocks[block_index]["chromosome"]
 
     def read_gram(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
         """``projected_gram`` of block ``block_index`` read from the file into ``out`` (a new array by default), not mapped:
@@ -678,7 +687,7 @@ class LdGramStore:
 
     def square_columns(self, block_index: int) -> NDArray[np.float64]:
         """sum_i G_ij^2 for each column j of block ``block_index``'s stored float32 Gram G, squared and summed in
-        float64 (``full_data_fit.moment_starts``)."""
+        float64 (``full_data_fit.moment_starts``); from products alone, its estimate over every record i (``product_statistics``)."""
         return self._vector("square_columns", block_index, self.block_width(block_index))
 
     def square_sum(self, block_index: int) -> float:
@@ -738,7 +747,7 @@ class _LdGramWriter:
         with self._lock:
             if self._writing is not None:
                 self._writing.result()
-            self._writing = self._writer.submit(self._write, chromosome, start, arrays, sums)
+            self._writing = begin(self._writer, self._write, chromosome, start, arrays, sums)
 
     def _write(self, chromosome: str, start: int, arrays: dict[str, NDArray], sums: dict[str, float]) -> None:
         entry: dict[str, Any] = {"chromosome": chromosome, **sums}

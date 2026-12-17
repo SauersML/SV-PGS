@@ -1,4 +1,7 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
+import os
+import subprocess
+import sys
 import threading
 from fractions import Fraction
 
@@ -308,3 +311,19 @@ def test_dense_products_without_columns_are_zero_or_empty():
     assert host_kernels.cross(some, none).shape == (2, 0) and host_kernels.cross(none, some).shape == (0, 2)
     assert host_kernels.product(some, np.empty((2, 0))).shape == (5, 0)
     np.testing.assert_array_equal(host_kernels.product(none, np.empty((0, 3))), np.zeros((5, 3)))
+
+
+@pytest.mark.parametrize("asked, used", [(None, "PASSIVE"), ("active", "ACTIVE")])
+def test_threads_that_wait_for_each_other_sleep_unless_the_user_says_otherwise(asked: str | None, used: str) -> None:
+    """In a session that has worked with NumPy before it imports the package, as a notebook has."""
+    environment = {name: value for name, value in os.environ.items() if name != "OMP_WAIT_POLICY"} | {"OMP_DISPLAY_ENV": "true"}
+    if asked is not None:
+        environment["OMP_WAIT_POLICY"] = asked
+    source = (
+        "import numpy; import scipy.linalg; numpy.ones((300, 300)) @ numpy.ones((300, 300)); import numba; from sv_pgs import host_kernels; "
+        "numba.get_num_threads(); print(numba.threading_layer())"
+    )
+    ran = subprocess.run([sys.executable, "-c", source], env=environment, capture_output=True, text=True, check=True)
+    if ran.stdout.strip() != "omp":
+        pytest.skip("Numba's threads are not OpenMP's here")
+    assert f"OMP_WAIT_POLICY = '{used}'" in ran.stderr

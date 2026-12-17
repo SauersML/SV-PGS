@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from all_of_us.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
+from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
@@ -296,9 +296,6 @@ class DenseDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for start, stop in self.block_bounds:
             yield start, stop, DenseDualTile(self.genotypes[:, start:stop], self.array_module)
-
-    def map_reduce(self, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
-        return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
 def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, duals: Any, count: PassCount) -> Any:

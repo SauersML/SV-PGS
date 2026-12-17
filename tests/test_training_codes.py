@@ -19,7 +19,7 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.budgets import cpu_budget, cuda_budget, pin_route
+from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
@@ -232,16 +232,14 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
     assert plain[2] > 0
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A fit with the codes kept is bit for bit the fit on a machine without room for them, every number of its saved
-    model. And with them kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the
-    far field's columns), where without them both read it."""
+    model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them
+    the block source reads it."""
     from sv_pgs import dosage_store, fit_model, stage2_wiring
     from sv_pgs.artifact import save_model
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     # The phase of the group's fit each store read was made in.
@@ -254,7 +252,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         return read_codes(self, *arguments, **keywords)
 
     monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
-    statistics_of = stage2_wiring.compute_genotype_statistics
+    statistics_of = stage2_wiring.compute_product_statistics
     group_fit = stage2_wiring._fit_group
 
     def stage0(*arguments, **keywords):
@@ -269,7 +267,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         finally:
             phase[0] = "after"
 
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", stage0)
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", stage0)
     monkeypatch.setattr(stage2_wiring, "_fit_group", fit_group)
 
     def no_room(*_arguments: object) -> TrainingCodes:

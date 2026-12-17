@@ -49,7 +49,7 @@ class Knobs(NamedTuple):
     people: int = 10_000
     records: int = 10_000
     width: int = 2_048
-    """No LD block has more records."""
+    """The records of a block."""
     share: float = 0.01
     """The share of records with an effect."""
     traits: int = 1
@@ -105,7 +105,7 @@ def parts(text: str) -> dict[str, float]:
         "rounds": len(rounds), "forms": len(forms), "factor_least": min(factors, default=float("nan")), "factor_most": max(factors, default=float("nan")),
         "products": total(forms, "products"), "product_columns": sum(int(phase.extra["products"]) * int(phase.extra["rank"]) for phase in forms),
         "solves": len(inside), "sweeps": total(inside, "sweeps"), "other_solves": len(others), "other_sweeps": total(others, "sweeps"),
-        "ld_gb": total(of("stage0"), "ld_gb"), "band_gb": max((float(phase.extra["gb"]) for phase in of("summary_band")), default=float("nan")),
+        "ld_gb": sum(float(phase.extra.get("ld_gb", 0.0)) for phase in of("stage0")), "band_gb": max((float(phase.extra["gb"]) for phase in of("summary_band")), default=float("nan")),
     }
 
 
@@ -151,7 +151,7 @@ def cut(work: Path, people: int, records: int) -> None:
 
 def one(work: Path, folder: Path, seed: int, knobs: Knobs) -> None:
     """Fit and score; ``folder/found.json`` has the accuracy and the certificate, and the log the seconds."""
-    from sv_pgs import stage2_wiring
+    from sv_pgs import product_statistics
     from sv_pgs.artifact import predict_models
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -159,8 +159,7 @@ def one(work: Path, folder: Path, seed: int, knobs: Knobs) -> None:
     from sv_pgs.fit_model import FitRequest, fit
     from sv_pgs.model_acceptance import acceptance
 
-    widest = stage2_wiring._block_cap
-    stage2_wiring._block_cap = lambda *given: min(knobs.width, widest(*given))
+    product_statistics.BLOCK_RECORDS = knobs.width
     whole, rows, chosen = np.load(work / "whole" / "people.npz"), rows_of(knobs.people), slice(seed * max(VALUES["traits"]), seed * max(VALUES["traits"]) + knobs.traits)
     genetic = np.load(work / "genetic.npy", mmap_mode="r")[VALUES["records"].index(knobs.records), VALUES["share"].index(knobs.share), chosen][:, rows].T.astype(np.float64)
     noise = np.load(work / "noise.npy", mmap_mode="r")[chosen][:, rows].T
