@@ -1224,15 +1224,18 @@ class _FullDataMeanField:
         goes_on = swept is not None and all(swept.requests.get(model) is own for model, own in requests.items())
         if not goes_on or requests.keys() != swept.requests.keys():
             self._fetch_moments()
+        self._ended = None  # nobody looks beyond a sweep any more once the next begins, and its laws would stand beside the new ones
         if goes_on:
             return swept.sweeps.part(swept.rows.start + np.searchsorted(sorted(swept.requests), sorted(requests)))
-        models, coefficients = sorted(requests), [requests[model].coefficients for model in sorted(requests)]
+        swept, models, coefficients = None, sorted(requests), [requests[model].coefficients for model in sorted(requests)]
         densities = np.stack([class_log_density(self.prior, own) for own in coefficients])
+        # A copy of nothing where they stand side by side, as a yes/no trait's only one does.
+        place = slice(models[0], models[-1] + 1) if len(models) == models[-1] + 1 - models[0] else models
         return entering(
             self.pieces, masks=self.root[:, models].T, residuals=np.stack([self.residual[model] for model in models]),
             factors=[self.regressions[model][1] for model in models], log_density=densities, grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape),
-            log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]), squares=self.member_squares[:, models], mean=self.mean[:, models],
-            shift=self.shift[:, models],
+            log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]), squares=self.member_squares[:, place], mean=self.mean[:, place],
+            shift=self.shift[:, place],
         )
 
     def card_codes(self, source: Any) -> Any:
