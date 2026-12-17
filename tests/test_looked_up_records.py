@@ -36,6 +36,15 @@ def _moved(prior, coefficients, size, seed):
     return coefficients + size / move * step
 
 
+def test_logarithms_are_those_of_the_library():
+    """At every size a sum can have, next to 1 and at the ends of the range of the fraction."""
+    given = np.concatenate([np.exp(np.random.default_rng(0).uniform(-700.0, 700.0, 1000)), 1.0 + np.linspace(-1e-3, 1e-3, 101), np.sqrt([0.5, 2.0]), [1.0, 0.5, 2.0]])
+    given = np.concatenate([given, np.nextafter(given, 0.0), np.nextafter(given, np.inf)])
+    out = np.empty(given.shape[0])
+    looked_up_records._logarithms(given, given.shape[0], out)
+    np.testing.assert_allclose(out, np.log(given), rtol=4 * _EPSILON, atol=0.0)
+
+
 @pytest.mark.parametrize("tolerance", [1e-8, 1e-11, 32 * _EPSILON])
 def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
     """Strong signals too, a = h^2 / P up to several thousand, and scales that have moved since the tables were laid out: by up to 3, and by

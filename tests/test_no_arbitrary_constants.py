@@ -201,6 +201,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('looked_up_records.py', '_TRACE'): ('definitional', frozenset({3}), 'the names of what a pass gives, which count the derivatives in s it takes'),
     ('looked_up_records.py', '_ROWS'): ('definitional', frozenset({8}), 'rows that _point_sums and _point_forms name (a to h); it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_EXP_TAYLOR'): ('derived', frozenset({14}), 'Taylor terms of exp to r^13 / 13!, below 1e-17 of 1 from the next on where |r| <= log(2) / 2'),
+    ('looked_up_records.py', '_ARTANH_TAYLOR'): ('derived', frozenset({11}), 'Taylor terms of 2 artanh f to f^20 / 21, below 1e-17 from the next on where f^2 <= 0.0295'),
     ('looked_up_records.py', '_FRACTION_BITS'): ('spec', frozenset({52}), 'IEEE 754 binary64: 52 fraction bits'),
     ('looked_up_records.py', '_EXPONENT_BIAS'): ('spec', frozenset({1023.0}), 'IEEE 754 binary64: the exponent is stored plus 1023'),
     ('looked_up_records.py', '_stretch'): ('math', frozenset({3, 15.0}), "the third derivative's 3! of Cauchy's estimate, and 5!! = 1 3 5 of Markov's inequality for a third derivative: the third derivative of p is at most n^2 (n^2 - 1) (n^2 - 4) / 5!! max |p| on [-1, 1] at degree n"),

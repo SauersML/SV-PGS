@@ -68,6 +68,10 @@ _EXP_TAYLOR = np.array([1.0 / math.factorial(order) for order in range(14)])
 _FRACTION_BITS = 52
 _EXPONENT_BIAS = 1023.0
 _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
+# log(2^n m) = n log 2 + 2 artanh f with m from sqrt(1/2) to sqrt(2) and f = (m - 1) / (m + 1), so f^2 <= 0.0295, where the Taylor terms past f^20 / 21
+# are below 1e-17. The bits of x less those of sqrt(1/2), without the fraction's, are n.
+_ARTANH_TAYLOR = np.array([2.0 / (2 * order + 1) for order in range(11)])
+_ROOT_HALF_BITS = int(np.array(math.sqrt(0.5)).view(np.int64))
 # What the second pass over the records gives: the slope in theta; the slope's weights V and the curvature in theta; the trace gradient's sums.
 _SLOPE = 1
 _CURVATURE = 2
@@ -412,6 +416,24 @@ def _with_masses(rows, start, count, masses, place, position, sums):
         sums[first + 4], sums[first + 5], sums[first + 6], sums[first + 7] = u, v, w, x
 
 
+@compiled(error_model="numpy")
+def _logarithms(given, count, out):
+    """The logarithms of given[: count]: no calls and no branches in the loops, so they run in vector instructions."""
+    parts = np.empty(count)
+    bits, part_bits = given.view(np.int64), parts.view(np.int64)
+    for i in range(count):
+        n = (bits[i] - _ROOT_HALF_BITS) >> _FRACTION_BITS
+        part_bits[i] = bits[i] - (n << _FRACTION_BITS)
+        out[i] = n
+    for i in range(count):
+        f = (parts[i] - 1.0) / (parts[i] + 1.0)
+        square = f * f
+        total = _ARTANH_TAYLOR[-1]
+        for order in range(_ARTANH_TAYLOR.shape[0] - 2, -1, -1):
+            total = total * square + _ARTANH_TAYLOR[order]
+        out[i] = out[i] * _LOG_2_HIGH + (f * total + out[i] * _LOG_2_LOW)
+
+
 @compiled(parallel=True, error_model="numpy")
 def _at_points(slot_class, slot_rows, slot_wide, begin, log_density, tops, masses, even, rows, values, shares):
     """F and r at each point of the cells in use at one place."""
@@ -425,10 +447,11 @@ def _at_points(slot_class, slot_rows, slot_wide, begin, log_density, tops, masse
             for i in range(count):
                 values[start + i] = _responsibilities(log_density[position], 1.0, rows[held + i], ones, powers, powers.view(np.int64), shares[start + i])
             continue
-        sums = np.empty(count + _ROWS)
+        sums, logs = np.empty(count + _ROWS), np.empty(count)
         _with_masses(rows, held, count, masses, 0, position, sums)
+        _logarithms(sums, count, logs)
         for i in range(count):
-            values[start + i], inverse = even[held + i] + np.log(sums[i]) + tops[0, position], 1.0 / sums[i]
+            values[start + i], inverse = even[held + i] + logs[i] + tops[0, position], 1.0 / sums[i]
             for k in range(nodes):
                 shares[start + i, k] = rows[held + i, k] * masses[0, position, k] * inverse
 
@@ -452,9 +475,11 @@ def _totals(
             for i in range(count):
                 values[i] = _responsibilities(log_densities[density, position], 1.0, rows[held + i], ones, powers, powers.view(np.int64), share)
         else:
-            _with_masses(rows, held, count, masses, density, position, values)
+            sums = np.empty(count + _ROWS)
+            _with_masses(rows, held, count, masses, density, position, sums)
+            _logarithms(sums, count, values)
             for i in range(count):
-                values[i] = even[held + i] + np.log(values[i]) + tops[density, position]
+                values[i] += even[held + i] + tops[density, position]
         total, beyond = 0.0, 0.0
         if slot_stretch.shape[0] == 0:
             for i in range(count):
@@ -1006,7 +1031,8 @@ class LookedUpRecords:
         while first < distinct.shape[0]:
             if not self.columns:
                 at, places, slot_places = self.at, 1, np.array([0, self.at.slot_class.shape[0]])
-                tables, given = (*(np.empty(0, dtype=np.int64) for _field in range(4)), np.empty((0, 0), dtype=np.int64)), at.weights
+                none = np.empty(0, dtype=np.int64)
+                tables, given = (none, none, none, none, none.reshape(0, 0)), at.weights
             else:
                 at = self._place(distinct[0]) if distinct.shape[0] == 1 else self._look(distinct[first : first + _PLACES])
                 places = at.thetas.shape[0]
