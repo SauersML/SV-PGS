@@ -72,9 +72,9 @@ The same with 30,000 people:
 ## What effects of each ancestry's own win back
 
 `benchmarks/own_effects.py` is a small fit with SV-PGS' kind of prior, without and with effects that each ancestry has for itself. It is an experiment, not part of the package. Given are r2 over everybody less that of the
-same fit with shared effects, 30,000 people, few acting variants, ten seeds. The fits get the ancestry components, not the true proportions.
+same fit with shared effects, 30,000 people, few acting variants, ten seeds. The fits get the ancestry components, as a study has them. With the true proportions, `own_averaged` in the files, the first number is +0.125 (0.020).
 
-| Effects correlate by | Heritability | solutions averaged over the size of the own effects (`own_averaged`) | one normal regression after the fit (`own_normal`) |
+| Effects correlate by | Heritability | solutions averaged over the size of the own effects (`own_averaged_components`) | one normal regression after the fit (`own_normal_components`) |
 |---|---|---|---|
 | 0.7 | 0.05 | +0.111 (0.021) | +0.113 (0.023) |
 | 0.7 | 0.008 | +0.002 (0.007) | -0.002 (0.008) |
@@ -84,7 +84,7 @@ same fit with shared effects, 30,000 people, few acting variants, ten seeds. The
 | 1 | 0.008 | -0.006 (0.004) | -0.025 (0.010) |
 
 - With a clear signal both find the differences: r2 in East Asians rises by 0.18 and 0.17, in South Asians by 0.17 and 0.19.
-- The cheaper `own_normal` was to replace `own_averaged` if it won as much and lost no more where effects are the same. It loses more, so it doesn't.
+- The second was to replace the first if it won as much and lost no more where effects are the same. It loses more, so it doesn't.
 - With a weak signal the data can't tell whether effects differ, and allowing for it costs a little. A prior that thinks large differences less likely halves that cost, but it was
   chosen on these seeds.
 
