@@ -229,7 +229,7 @@ def keep_rounds(folder: Path) -> None:
 
 def keep_orders() -> dict:
     """The search for other solutions of the fits that follow keeps every place its solves reached: the main fixed point, the ridge
-    start's and each order's, each distinct one once by the search's own test (within the draws' resolution of one another)."""
+    start's and each order's, each distinct one once (within the draws' resolution, 1/K, of one another; ``apart`` has every pair's distance, for another limit)."""
     from sv_pgs import full_data_fit
 
     search, found = full_data_fit._mode_mixture, {}
@@ -244,10 +244,10 @@ def keep_orders() -> dict:
 
         def solved(oracle, hyperparameters, solving):
             done = solve(oracle, hyperparameters, solving)
-            reached.append((oracle.told_order, (oracle.mean[:, 0].copy(), oracle.residual[0].copy(), float(oracle.elbo[0])) if 0 in done else None))
+            reached.append((oracle.told_order, (oracle.mean[:, 0].copy(), oracle.residual[0].copy(), float(oracle.elbo[0]), float(oracle.noise[0])) if 0 in done else None))
             return done
 
-        states, places = [(main.mean[:, 0].copy(), main.residual[0].copy(), float(main.elbo[0]))], []
+        states, places = [(main.mean[:, 0].copy(), main.residual[0].copy(), float(main.elbo[0]), float(main.noise[0]))], []
         kind.__init__, kind._solved = begun, solved
         try:
             whole = search(main, *given, **named)
@@ -264,7 +264,8 @@ def keep_orders() -> dict:
                 index = len(states)
                 states.append(state)
             places.append((order, index))
-        found.update(places=places, means=np.array([state[0] for state in states]), elbo=[state[2] for state in states], variance=np.array(main.variance[:, 0]), draws=main.draw_count)
+        found.update(places=places, means=np.array([state[0] for state in states]), elbo=[state[2] for state in states], noise=[state[3] for state in states],
+                     apart=[main._move_square(one[0] - other[0], one[1] - other[1], 0) / float(main.noise[0]) for place, one in enumerate(states) for other in states[place:]], variance=np.array(main.variance[:, 0]), draws=main.draw_count)
         return whole
 
     full_data_fit._mode_mixture = recorded
@@ -289,13 +290,13 @@ def orders_on(found: dict, model, codes, test: np.ndarray, clean, score: np.ndar
     digits = lambda values: [float(f"{value:.6g}") for value in np.ravel(values)]
     upper = np.triu_indices(len(scores))
     line = {
-        "people": int(test.size), "draws": int(found["draws"]), "place": found["places"], "elbo": [value - found["elbo"][0] for value in found["elbo"]], "within": float(within.mean()),
+        "people": int(test.size), "draws": int(found["draws"]), "place": found["places"], "elbo": [value - found["elbo"][0] for value in found["elbo"]], "apart": digits(found["apart"]), "within": float(within.mean()),
         "like_the_package": float(np.corrcoef(whole, score)[0, 1]), "size_against_the_package": float(whole.std() / score.std()),
         "covariance": digits((scores @ scores.T / test.size)[upper]), "covariance_beyond": digits((beyond @ beyond.T / test.size)[upper]),
         "truth_beyond": digits(beyond @ truth / test.size), "truth_variance_beyond": float(np.mean(truth**2)), "trait_beyond": digits(beyond @ clean(outcome) / test.size), "trait_variance_beyond": float(np.mean(clean(outcome) ** 2)),
     }
     (out / "orders.json").write_text(json.dumps(line))
-    np.savez(out / "orders.npz", scores=scores)
+    np.savez(out / "orders.npz", scores=scores, means=found["means"].astype(np.float32), store_rows=rows, elbo=found["elbo"], noise=found["noise"], variance=found["variance"])
     print("ORDERS", json.dumps(line), flush=True)
 
 
