@@ -1,8 +1,9 @@
 # Can theory say beforehand what structural variants add to a score, at home and in other ancestries?
 
 **Answer.** The first calculation couldn't. It said that a score trained in Europeans gains 1.9 times as much from structural variants (SVs, 50 bp or
-more) in admixed Africans as in Europeans. In nine simulated traits it gains @RATIO@ times as much (95% range @LOW@ to @HIGH@), so that was wrong. A second
-calculation, made after this miss, was then right for five traits whose fits its author hadn't seen: @BLIND@.
+more) in admixed Africans as in Europeans. In nine simulated traits it gains 0.63 times as much (95% range 0.10 to 1.17), so that was wrong. A second
+calculation, made after this miss, was then right for five traits whose fits its author hadn't seen: a gain per share of the SVs' variance of 0.31 in
+Europeans and 0.15 in admixed Africans, where the fits gave 0.31 (standard error 0.04) and 0.14 (0.05).
 
 ## What was compared
 
@@ -21,11 +22,16 @@ Gain per share with its standard error, seeds 0 to 8. Measured with one density,
 
 | Scored in | By hand | Calculated from simulated family trees | Measured | Verdict on the calculation |
 |---|---|---|---|---|
-@FIRST@
+| Europeans | | 0.20 | 0.33 (0.07) | right |
+| East Asians | | 0.37 | 0.23 (0.07) | right |
+| Admixed Africans | | 0.38 | 0.21 (0.07) | wrong |
+| South Asians | 0.3 | | 0.30 (0.08) | |
+| Admixed Americans | 0.3 | | 0.31 (0.07) | |
+| Admixed Africans over Europeans | 1.2 (0.9 to 1.6) | 1.9 (1.6 to 2.4) | 0.63 (0.10 to 1.17) | wrong |
 
 **By the rule, the ratio of 1.9 was wrong, and the range by hand, 0.9 to 1.6, is not decided:** the measured range reaches into it, but the measured value lies below.
 Europeans and East Asians count as right only because the measured errors are so wide. We don't take that as a success. The same fits with the default prior
-decide less, as @CONVERGED@ of the nine traits converged both with and without the SVs.
+decide less, as five of the nine traits converged both with and without the SVs.
 
 Three things to know about the rule:
 
@@ -41,12 +47,19 @@ these rows, and they get no verdict: they were made with the miss in mind, so ag
 
 | Version | Europeans | East Asians | Admixed Africans |
 |---|---|---|---|
-@AFTER@
+| `best sum`, as in the first prediction | 0.20 | 0.33 | 0.32 |
+| `best sum, other weights counted` | 0.18 | 0.30 | 0.30 |
+| `closest record` | 0.35 | 0.28 | 0.20 |
+| `closest record, other weights counted` | 0.34 | 0.27 | 0.19 |
+| `all neighbours, other weights counted` | 0.32 | 0.24 | 0.18 |
+| `background`, made for weak signals | 0.39 | 0.27 | 0.23 |
+| **The fits** | **0.33 (0.07)** | **0.23 (0.07)** | **0.21 (0.07)** |
 
 **What the score without SVs can use in their place.** The first calculation gave it the best possible sum of all other records, as if that were known. A real score has to learn from the
 trait which of the neighbours carries the effect, and 10,000 people don't suffice for that. Two things speak for this cause:
 
-- Given the true prior, the fits gain @ORACLE@. So it was the calculation that was off, not what the fits learned.
+- Given the true prior, the fits gain 0.43 (0.09) in Europeans and 0.26 (0.08) in admixed Africans, where the first calculation says 0.27 and 0.37 for the same prior and traits. So it was the calculation that was off,
+  not what the fits learned.
 - It is the only change that turns the order of the groups around, and the version with it held on new traits, below.
 
 Two other suspects matter little. Small weights on records without an effect had been left out, which hardly changes the gains. The calculation had assumed another set of SVs, which explains a part
@@ -58,21 +71,42 @@ All versions were written down for five more traits before their fits were known
 
 | Version | Europeans | East Asians | Admixed Africans | South Asians | Admixed Americans |
 |---|---|---|---|---|---|
-@SECOND@
+| `best sum` | 0.22 | 0.27 | 0.21 | 0.28 | 0.27 |
+| `best sum, other weights counted` | 0.20 | 0.24 | 0.19 | 0.26 | 0.25 |
+| `closest record` | 0.36 | 0.20 | 0.16 | 0.24 | 0.29 |
+| `closest record, other weights counted` | 0.33 | 0.17 | 0.15 | 0.21 | 0.26 |
+| `all neighbours, other weights counted` | 0.31 | 0.16 | 0.15 | 0.20 | 0.25 |
+| **The fits** | **0.31 (0.04)** | **0.25 (0.09)** | **0.14 (0.05)** | **0.23 (0.07)** | **0.25 (0.02)** |
 
-@VERDICT@
+Compared trait by trait:
+
+- **`all neighbours`, the version named beforehand as the one that counts, is right in all five groups.** Two of these say little: in Europeans two standard errors are 0.14, just under the limit of 0.15, and in East Asians the
+  fits gain 0.10 more than it says, with a standard error of 0.06.
+- **`best sum` is wrong in admixed Africans:** 0.06 too high, with a paired standard error of 0.013. In Europeans it is 0.09 too low, which five traits don't decide.
+- **`closest record` can't be told apart from `all neighbours`** on these traits.
+- The first prediction, from simulated family trees, is wrong on these five in both groups: 0.20 and 0.38 against 0.31 and 0.14.
 
 ## Written down, not measured yet
 
-- **Traits as weak as real ones, with all 72,508 records of the region:** seeds 200 to 215, trained in 10,000 Europeans or 10,000 people of all groups, heritability .05 and .008. The fits will be in
-  [`sv_gain_all_records`](../sv_gain_all_records/README.md). Expected with the true prior, gain per share:
+**Traits as weak as real ones, with all 72,508 records of the region:** seeds 200 to 215, trained in 10,000 Europeans or 10,000 people of all groups, heritability 0.05 and 0.008. The fits will be in
+[`sv_gain_all_records`](../sv_gain_all_records/README.md). Gain per share with the true prior, with its error over the 16 traits:
 
-@NEXT@
+| Trained in, heritability | Europeans | East Asians | Admixed Africans | South Asians | Admixed Americans |
+|---|---|---|---|---|---|
+| Europeans, 0.05 | 0.34 (0.06) | 0.28 (0.07) | 0.20 (0.04) | 0.36 (0.06) | 0.32 (0.06) |
+| Europeans, 0.008 | 0.24 (0.07) | 0.14 (0.05) | 0.10 (0.03) | 0.18 (0.06) | 0.18 (0.05) |
+| all groups, 0.05 | 0.32 (0.06) | 0.38 (0.05) | 0.32 (0.04) | 0.37 (0.04) | 0.37 (0.05) |
+| all groups, 0.008 | 0.14 (0.05) | 0.20 (0.07) | 0.11 (0.04) | 0.11 (0.05) | 0.11 (0.04) |
 
-  The prediction that counts here is `background`. It takes the many weak effects of the other records together, and the SVs one by one on top. The version that held above takes one causal record at a
-  time and all others as known. With every record there are about 145 causal ones in reach of each other instead of 23, so that can't be right any more. This was decided before any of these fits
-  existed.
-- **Weaker signals and 16,000 people**, from the first calculation. They share its fault, so we expect them to be wrong.
+- **The version that counts here is `background`.** It takes the many weak effects of the other records together and the SVs one by one on top. The version that held above takes one causal record at a time and all others as known.
+  With every record there are about 145 causal ones in reach of each other instead of 23, so that can't be right any more. This was decided before any of these fits existed.
+- **It was written down twice.** First as a mean over 24 other traits of the same recipe (`from other traits`, 17:38), then for the 16 traits themselves with their own noise (18:02). The second is compared with the fits trait by
+  trait.
+- **Another author's prediction disagrees.** The exact posterior means in `sv_gain_all_records`, for the same effects with other noise, give about half of these gains when trained in Europeans at 0.05: 0.17 in Europeans and 0.11 in
+  admixed Africans. `background` spreads the other records' effects over all of them, where the true prior knows that few have one. So its score without SVs comes out too low, and what that score misses looks like a gain of
+  the SVs. Seen side by side, before any fit, we expect the other one to be right.
+
+**Weaker signals and 16,000 people**, from the first calculation. They share its fault, so we expect them to be wrong.
 
 ## A rule for other ancestries: what it got right and wrong
 
@@ -102,14 +136,15 @@ The scores, from the tables in this repository, in seconds:
 
 The predictions, on up to 16 cores. `wide` and `full` are the two cohorts, with 10,000 and with all 72,508 records:
 
-    uv run --with stdpopsim==@STDPOPSIM@ --with msprime==@MSPRIME@ python -m benchmarks.sv_study_prediction --out trees --draws 60 --workers 12
+    uv run --with stdpopsim==0.3.0 --with msprime==1.4.5 python -m benchmarks.sv_study_prediction --out trees --draws 60 --workers 12
     uv run python -m benchmarks.sv_study_by_trait --cohort wide --tagging tagging.npz --seeds 0 1 2 3 4 5 6 7 8 --workers 4 --out traits-0-8
     uv run python -m benchmarks.sv_study_by_trait --cohort wide --tagging tagging.npz --seeds 9 10 11 12 13 --workers 4 --out traits-9-13
-    uv run python -m benchmarks.sv_study_by_trait --cohort full --draw 24 --trained EUR --heritability 0.05 --workers 8 --out full-EUR-0.05
+    uv run python -m benchmarks.sv_study_by_trait --cohort full --seeds $(seq 200 215) --trained EUR --heritability 0.05 --workers 8 --out full-EUR-0.05
+    uv run python -m benchmarks.sv_study_by_trait --cohort full --draw 24 --trained EUR --heritability 0.05 --workers 8 --out other-EUR-0.05
 
-The last command is repeated for `--trained all` and for `--heritability 0.008`. Then
+The last two are repeated for `--trained all` and for `--heritability 0.008`. Then
 
-    uv run python -m benchmarks.theory_score --trees trees --traits traits-0-8 traits-9-13 full-EUR-0.05 full-EUR-0.008 full-all-0.05 full-all-0.008
+    uv run python -m benchmarks.theory_score --trees trees --traits traits-0-8 traits-9-13 full-* other-*
 
-@TIMES@ The cohorts and the traits are made by `benchmarks/prior_study`, and `tagging.npz`, which says how well its neighbours predict each SV, by `benchmarks/prior_study/tagging.py`;
+The first command takes 19 minutes on 12 cores, the two on `wide` 8 minutes together, and each one on `full` 5 to 20 minutes and 28 GB on 16 cores. The cohorts and the traits are made by `benchmarks/prior_study`, and `tagging.npz`, which says how well its neighbours predict each SV, by `benchmarks/prior_study/tagging.py`;
 [`sv_gain`](../sv_gain/README.md) has those commands.

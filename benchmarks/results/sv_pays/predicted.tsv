@@ -1,0 +1,30 @@
+scenario	heritability	trained	people	scored	measure	what	predicted	commit
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.31231	1a2e3978
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density, SVs misread to r2 0.95 - one_density, without SVs	0.26098	1a2e3978
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density, SVs misread to r2 0.8 - one_density, without SVs	0.172	1a2e3978
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density, SVs misread to r2 0.5 - one_density, without SVs	0.067679	1a2e3978
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density, SVs misread to r2 0.2 - one_density, without SVs	0.011161	1a2e3978
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density, SV alleles missed to r2 0.8 - one_density, without SVs	0.172	1a2e3978
+sv_10_often	0.05	all	10000	all	r2 per sv_share	one_density, SV alleles missed to r2 0.5 - one_density, without SVs	0.067679	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2	one_density, each SV with a tag of r2 0.5 - one_density, each SV with a tag of r2 0	-1.0907e-05	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	one_density, each SV with a tag of r2 0.5 - one_density, each SV with a tag of r2 0	-0.0025421	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2	one_density, each SV with a tag of r2 0.8 - one_density, each SV with a tag of r2 0	0.0021311	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	one_density, each SV with a tag of r2 0.8 - one_density, each SV with a tag of r2 0	-0.017031	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2	one_density, each SV with a tag of r2 0.9 - one_density, each SV with a tag of r2 0	0.0040706	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	one_density, each SV with a tag of r2 0.9 - one_density, each SV with a tag of r2 0	-0.03213	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2	one_density, each SV with a tag of r2 0.95 - one_density, each SV with a tag of r2 0	0.0054075	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	one_density, each SV with a tag of r2 0.95 - one_density, each SV with a tag of r2 0	-0.047259	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2	one_density, each SV with a tag of r2 0.99 - one_density, each SV with a tag of r2 0	0.0089187	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	one_density, each SV with a tag of r2 0.99 - one_density, each SV with a tag of r2 0	-0.08042	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2	one_density, each SV with a tag of r2 1 - one_density, each SV with a tag of r2 0	0.010117	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2	one_density, each SV with a tag of r2 1 - one_density, each SV with a tag of r2 0	-0.10421	1a2e3978
+sv_10_often	0.05	EUR	10000	EUR	r2 per sv_share	one_density - one_density, without SVs	0.32085	1a2e3978
+sv_10_often	0.05	EUR	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.16656	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:100	10000	EUR	r2 per sv_share	one_density - one_density, without SVs	0.3245	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:100	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.16796	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:1000	10000	EUR	r2 per sv_share	one_density - one_density, without SVs	0.33958	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:1000	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.22556	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:300	10000	EUR	r2 per sv_share	one_density - one_density, without SVs	0.32607	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:300	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.1838	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:3000	10000	EUR	r2 per sv_share	one_density - one_density, without SVs	0.3333	1a2e3978
+sv_10_often	0.05	EUR+AFR_admixed:3000	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.29233	1a2e3978

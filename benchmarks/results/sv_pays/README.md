@@ -39,7 +39,10 @@ very many people,
 In words: an SV's own genotypes are worth having as long as they miss less of it than its neighbours do. If both miss the same, about half of the gain is left. It never falls below zero, so by itself an SV with errors is no
 reason to leave it out. With 10,000 people the effect also has to be learned from calls with q times the signal, which costs more at medium strength. Both together, for the SVs of these traits:
 
-@READS@
+| r2 of the calls | 1 | 0.95 | 0.8 | 0.5 | 0.2 |
+|---|---|---|---|---|---|
+| gain per share of the genetic variance in SVs | 0.31 (measured in `sv_gain`) | 0.26 | 0.17 | 0.07 | 0.01 |
+| of the gain with true genotypes | all | 0.84 | 0.55 | 0.22 | 0.04 |
 
 Only the r2 of the calls should count, not whether alleles are lost or added.
 
@@ -47,11 +50,21 @@ Only the r2 of the calls should count, not whether alleles are lost or added.
 divides the effect between them. So for an SV with people times variance of 30, that starts at an r2 of about 0.85, and for one with 100 at 0.95. Change in r2 against a neighbour that says nothing, from a calculation that has seen
 no fit:
 
-@TAGS@
+| r2 with the neighbour in Europeans | 0.5 | 0.8 | 0.9 | 0.95 | 0.99 | 1 |
+|---|---|---|---|---|---|---|
+| scored in Europeans | 0.000 | +0.002 | +0.004 | +0.005 | +0.009 | +0.010 |
+| scored in admixed Africans | -0.003 | -0.017 | -0.032 | -0.047 | -0.080 | -0.104 |
+
+So the loss would be invisible at home and, from an r2 of about 0.9 on, large abroad, where the whole score has an r2 of about 0.27.
 
 **3. Who takes part.** An SV that only Africans carry is learned from them alone, so it needs its 30 from the Africans in training. Gain per share of the genetic variance in SVs, from the same calculation:
 
-@MIXES@
+| Admixed Africans among 10,000 | 0 | 100 | 300 | 1,000 | 3,000 |
+|---|---|---|---|---|---|
+| scored in admixed Africans | 0.17 | 0.17 | 0.18 | 0.23 | 0.29 |
+| scored in Europeans | 0.32 | 0.32 | 0.33 | 0.34 | 0.33 |
+
+So a few hundred wouldn't help yet, a thousand would, and the Europeans would lose nothing.
 
 `predicted.tsv` has all of these as `summary.tsv` will compare them.
 
