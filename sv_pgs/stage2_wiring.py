@@ -249,6 +249,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refreshes=0,
         passes=0,
         # There is no outer loop to stop and no fixed point to perturb: the covariate least squares is exact.
+        prior_settled=np.ones(1, dtype=bool),
         outer_criterion_met=np.ones(1, dtype=bool),
         restored_best=np.zeros(1, dtype=bool),
         budget_unresolved=np.zeros(1, dtype=np.int64),
@@ -308,7 +309,7 @@ def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, 
     empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
         empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
-        certificate=dataclasses.replace(empty.certificate, outer_criterion_met=np.zeros(1, dtype=bool)),
+        certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
     )
 
 
@@ -317,6 +318,7 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     unresolved trial."""
     return dataclasses.replace(
         certificate, refusals=(*certificate.refusals, reason),
+        prior_settled=np.zeros_like(certificate.prior_settled, dtype=bool),
         outer_criterion_met=np.zeros_like(certificate.outer_criterion_met, dtype=bool),
         unresolved=np.asarray(certificate.unresolved) + 1,
     )
@@ -348,13 +350,15 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def stage2_source(codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int) -> StreamedDualSource | ShardedDualSource:
+def stage2_source(
+    codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, fits: int = 1,
+) -> StreamedDualSource | ShardedDualSource:
     """The blocks of Stage 0's ``statistics`` on the fit's ``codes``: sharded by LD block over every CUDA device of the budget where it
     has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's images summed on the first), else
-    on the one device or the host."""
+    on the one device or the host. ``fits`` read it (``DualTileSource.fits``)."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
         return ShardedDualSource.from_statistics(codes, statistics, budget, workspace_bytes)
-    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes))
+    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes), fits)
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
@@ -388,6 +392,12 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         needed = beside + packed_bytes(store, sample, columns) * records // sample.shape[0]
     if needed > free:
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
+
+
+def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
+    """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
+    genotypes leave. Those are in the host's memory; a card's own copy of them gives way to what a fit needs there."""
+    return (budget.working_bytes - (codes.nbytes if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
@@ -504,7 +514,7 @@ def _fit_group(
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
     # Beside the genotypes, the block source's workspace and the fit's dense per-block jobs are live together: each gets half.
-    share = (budget.working_bytes - codes.nbytes) // 2
+    share = _share(budget, codes)
     stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), budget, share)
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
@@ -537,7 +547,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    source = stage2_source(codes, statistics, budget, share)
+    source = stage2_source(codes, statistics, budget, share, fits=count)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.

@@ -179,7 +179,7 @@ def test_the_panel_config_is_refused_unless_frozen_and_complete(panel, message):
 
 
 def test_the_template_freezes_a_panel_over_every_disease():
-    from tests.test_workspace_pipeline import LAUNCHER, _filled
+    from tests.test_launcher_files import LAUNCHER, _filled
     config = WorkspaceConfig.from_mapping(json.loads(_filled((LAUNCHER / "run_config.template.json").read_text())))
     assert config.panel is not None and config.panel.primary_fold == 0
     assert [name for name, _weight in config.panel.weights] == list(config.diseases + config.traits)
