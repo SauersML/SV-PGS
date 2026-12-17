@@ -118,6 +118,15 @@ def _tiles(source: StoreGenotypeBlockSource, blocks: list[NDArray[np.int64]]) ->
     next(tiles, None)
 
 
+def _by_target(matrix: NDArray[np.float64], targets: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``matrix`` @ ``targets``, a target at a time. A library's product has other last digits when other columns stand beside it, and a target's statistics
+    are the same whichever targets are made with it."""
+    product = np.empty((matrix.shape[0], targets.shape[1]))
+    for target in range(targets.shape[1]):
+        product[:, target] = matrix @ np.ascontiguousarray(targets[:, target])
+    return product
+
+
 def compute_product_statistics(
     store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], seed: int, budget: ComputeBudget,
     workspace_bytes: int,
@@ -130,9 +139,9 @@ def compute_product_statistics(
     if not covariates.shape[0] == targets.shape[0] == codes.people:
         raise ValueError("covariates and targets must have one row per training sample")
     count = codes.people
-    covariate_target = covariates.T @ targets
+    covariate_target = _by_target(covariates.T, targets)
     basis, singular, directions = column_space(covariates)
-    rank, basis_target = singular.shape[0], basis.T @ targets
+    rank, basis_target = singular.shape[0], _by_target(basis.T, targets)
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
     operand = np.column_stack([basis, targets, probe])
@@ -170,7 +179,7 @@ def compute_product_statistics(
         chosen.append(rows[own])
         loading, score = products[own, :rank], products[own, rank:-1]
         for name, values in dict(
-            representatives=count_before + representative, signs=sign, score=score - loading @ basis_target,
+            representatives=count_before + representative, signs=sign, score=score - _by_target(loading, basis_target),
             covariate_cross=loading @ (singular[:, None] * directions.T), diagonal=1.0 - np.square(loading).sum(axis=1) / count,
         ).items():
             found[name].append(values)
@@ -197,7 +206,7 @@ def compute_product_statistics(
         tie_map=tie_map_from_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
         chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]],
         covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T, covariate_rank=rank, covariate_target=covariate_target,
-        target_gram=targets.T @ targets, **whole,
+        target_gram=np.array([_by_target(target[None], targets)[0] for target in np.ascontiguousarray(targets.T)]), **whole,
     )
     seconds = time.perf_counter() - started
     log(f"stage0: {records.shape[0]:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(chosen):,} blocks in {seconds:.1f}s")
