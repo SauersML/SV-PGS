@@ -1,6 +1,6 @@
 """Which pieces of the genome never move in a fit, and what do they cost? The rows of ``results/quiet_pieces``.
 
-    uv run python -m benchmarks.quiet_pieces HOME OUT --people 30000 --every 5 --causal 200 --heritability 0.03 [--cases 0.01] [--route samples]
+    uv run python -m benchmarks.quiet_pieces HOME OUT --people 30000 --every 5 --causal 200 --heritability 0.03 [--cases 0.01]
 
 HOME holds a cohort of ``benchmarks.simulate`` (HOME/cohort) and its store (HOME/store, written where it isn't there). The trait is new: CAUSAL
 records among the ones fitted, by the simulator's rule, or everybody's where CAUSAL is 0. The fit has every EVERY-th stretch of 2,000 neighbouring records.
@@ -65,17 +65,17 @@ def by_cell(values: np.ndarray) -> np.ndarray:
     return np.add.reduceat(values, np.arange(0, values.shape[0], CELL))
 
 
-def watch(route: str | None, cap: int | None, every: int, orders: int | None, first: int | None = None) -> None:
-    """Hooks into the fit that read and change nothing, but for the route, the widest LD block, the records and the number of orders asked for."""
+def watch(every: int, orders: int | None, first: int | None = None) -> None:
+    """Hooks into the fit that read and change nothing, but for the records and the number of orders asked for."""
     from sv_pgs import fit_model, full_data_fit, stage2_wiring
 
-    samples, band = full_data_fit._FullDataMeanField, full_data_fit._GramMeanField
+    samples = full_data_fit._FullDataMeanField
 
     def gained(before: np.ndarray, after: np.ndarray, variance: np.ndarray, seconds: float) -> None:
         live = variance > 0
         sweeps.append((now["stage"], now["solve"], seconds, by_cell(np.where(live, (after - before) ** 2 / (2 * np.where(live, variance, 1.0)), 0.0)).astype(np.float32)))
 
-    over_samples, over_band, steps, solved, form = samples._sweeps, band._sweep, samples._solve_steps, samples._solved, samples._inverse_form
+    over_samples, steps, solved, form = samples._sweeps, samples._solve_steps, samples._solved, samples._inverse_form
 
     @functools.wraps(over_samples)
     def sweep_samples(oracle, requests):
@@ -84,13 +84,6 @@ def watch(route: str | None, cap: int | None, every: int, orders: int | None, fi
         totals = over_samples(oracle, requests)
         seconds, moments = time.perf_counter() - begun, oracle._swept[1].moments()
         gained(before, moments["mean"][:, 0], moments["variance"][:, 0], seconds)
-        return totals
-
-    @functools.wraps(over_band)
-    def sweep_band(oracle, model, hyperparameters):
-        before, begun = oracle.mean[:, model].copy(), time.perf_counter()
-        totals = over_band(oracle, model, hyperparameters)
-        gained(before, oracle.mean[:, model], oracle.variance[:, model], time.perf_counter() - begun)
         return totals
 
     @functools.wraps(steps)
@@ -119,7 +112,7 @@ def watch(route: str | None, cap: int | None, every: int, orders: int | None, fi
             "squares": oracle.member_squares[:, 0].copy(), "weights": None if oracle.sites[0] is None else np.array(oracle.sites[0].weights),
         })
 
-    samples._sweeps, band._sweep, samples._solve_steps, samples._solved, samples._inverse_form = sweep_samples, sweep_band, step, solve, curve
+    samples._sweeps, samples._solve_steps, samples._solved, samples._inverse_form = sweep_samples, step, solve, curve
 
     def staged(name: str, stage) -> None:
         work = getattr(full_data_fit, name)
@@ -151,11 +144,6 @@ def watch(route: str | None, cap: int | None, every: int, orders: int | None, fi
         return mixture
 
     full_data_fit._mode_mixture = searched
-    if route is not None:
-        stage2_wiring.pass_costs = lambda *given: run_commit.PASS_COSTS[route]
-    if cap is not None:
-        widest = stage2_wiring._block_cap
-        stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
     if orders is not None:
         whole = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: whole(*given, **(named | {"mode_orders": orders}))
@@ -491,8 +479,6 @@ def main() -> None:
     parser.add_argument("--count", action="store_true")
     parser.add_argument("--heritability", type=float, required=True)
     parser.add_argument("--cases", type=float)
-    parser.add_argument("--route", choices=tuple(run_commit.PASS_COSTS))
-    parser.add_argument("--cap", type=int)
     parser.add_argument("--orders", type=int)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--trait", type=Path, help="a trait made elsewhere: trait, genetic and causal (records) in an .npz")
@@ -514,10 +500,10 @@ def main() -> None:
         covariate_columns=np.ones((1, side.shape[1]), dtype=bool), targets=trait["trait"][training][:, None], training=np.ones((training.size, 1), dtype=bool), model_names=np.array([kind]),
         trait_types=np.array([kind]),
     )
-    watch(given.route, given.cap, given.every, given.orders, given.first)
+    watch(given.every, given.orders, given.first)
     begun = time.time()
     failed = command(["fit", str(given.home / "store"), str(given.out / "cohort.npz"), str(given.out / "model")])
-    setting = {"people": given.people, "every": given.every, "first": given.first, "causal": given.causal, "heritability": given.heritability, "cases": given.cases, "route": given.route, "seed": given.seed, "fit_seconds": round(time.time() - begun)}
+    setting = {"people": given.people, "every": given.every, "first": given.first, "causal": given.causal, "heritability": given.heritability, "cases": given.cases, "seed": given.seed, "fit_seconds": round(time.time() - begun)}
     print("FIT", json.dumps(setting | {"failed": failed}), flush=True)
     if not sweeps or "average" not in kept:
         sys.exit(failed or 1)
