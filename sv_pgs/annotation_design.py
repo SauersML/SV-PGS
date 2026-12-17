@@ -49,8 +49,9 @@ def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F6
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """The frequency function as an annotation. Its linear coefficient c spans the alpha models, Var(b_j) proportional to
-    Var(G_j)^c: c = 0 is one prior variance per allele, c = -1 one per standardized true genotype."""
+    """The frequency function as an annotation. With s the slope a fit starts from (``scale_mixture_ep.FREQUENCY_SLOPE``), its linear coefficient c
+    spans the alpha models, Var(b_j) proportional to Var(G_j)^(s + c): s + c = 0 is one prior variance per allele, -1 one per standardized
+    true genotype."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 

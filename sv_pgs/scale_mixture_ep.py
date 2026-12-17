@@ -48,8 +48,10 @@ with no point mass at zero.
   conditional mean of its genotype (``imputation_reliability``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
-  To it a fit adds one number for the structural variants, learned before
-  anything else of the prior (``fit_shift``).
+  To it a fit adds two numbers, each learned before anything else of the
+  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  per allele and -1 one per standardized genotype, and the structural
+  variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -5080,10 +5082,14 @@ def _places(
     )
 
 
+FREQUENCY_SLOPE = (-0.5, 0.15)
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). Published
+means are -0.38 over 25 traits (Schoech et al. 2019, Nat Commun 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08
+between traits, and none of these traits lies near 0: the width holds the methods' difference and the traits'."""
 STRUCTURAL_SPREAD = 1.5
 """The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
 record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
-2026, a preprint), so within 1.5 and 2.7 of these; centred on them, traits in which structural variants are nothing special lose accuracy."""
+2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
 
 
 def fit_shift(

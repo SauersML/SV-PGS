@@ -495,34 +495,39 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
-def test_the_structural_shift_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
-    """``structural_shift`` of two traits, against shifts from -3 to 3, each with the best one variance there from an oracle of its own: no shift
-    has more evidence with its own prior than the one returned, though the place was not searched again for it."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, structural_shift
-    from sv_pgs.scale_mixture_ep import STRUCTURAL_SPREAD, fit_place
+@pytest.mark.parametrize("number", ["slope", "structural"])
+def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: Path, number: str) -> None:
+    """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
+    of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
+    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
     log_variance = 2.0 * np.log(statistics.scales)
-    offsets, structural = log_variance - log_variance.max(), np.arange(log_variance.shape[0]) % 5 == 0
+    assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
+    column, centre, spread = (
+        (log_variance, *FREQUENCY_SLOPE) if number == "slope" else ((np.arange(log_variance.shape[0]) % 5 == 0).astype(np.float64), 0.0, STRUCTURAL_SPREAD)
+    )
+    offsets = log_variance + centre * column
     for trait in range(2):
         view, start = _target_view(statistics, trait), oracle_of([trait])
 
         def evidence(shift: float) -> float:
             """The trait's at the best place for ``shift``, with the shift's own prior."""
-            measure = offsets + shift * structural
+            measure = offsets + shift * column
             shifted = replace(prior, log_variance_offset=measure - measure.max())
             moment, = moment_starts(view, shifted)
             oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, 13, np.array([moment.noise]))
             fit_place(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
-            return float(oracle.elbo[0]) - 0.5 * (shift / STRUCTURAL_SPREAD) ** 2
+            return float(oracle.elbo[0]) - 0.5 * (shift / spread) ** 2
 
-        found = structural_shift(
-            gaussian=start.gaussian, statistics=view, offsets=offsets, structural=structural, start_noise=float(start.noise[0]),
+        found = learned_shift(
+            gaussian=start.gaussian, statistics=view, offsets=offsets, column=column, spread=spread, start_noise=float(start.noise[0]),
             highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=None,
         )
-        lost = max(evidence(shift) for shift in np.linspace(-3.0, 3.0, 13)) - evidence(found)
-        print("shift", found, "lost", lost)
+        lost = max(evidence(shift) for shift in spread * np.linspace(-3.0, 3.0, 13)) - evidence(found)
+        print(number, found, "lost", lost)
         assert lost <= 4.0 * 0.5 / DRAWS
 
 

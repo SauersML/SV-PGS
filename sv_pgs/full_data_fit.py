@@ -76,7 +76,6 @@ from sv_pgs.scale_mixture_ep import (
     embed_hyperparameters,
     scale_mixture_prior,
     AnnotationGroup,
-    STRUCTURAL_SPREAD,
     without_annotations,
     log_scale,
     moment_start,
@@ -1679,20 +1678,22 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
     return fits
 
 
-def structural_shift(
-    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, structural: BoolArray, start_noise: float,
+def learned_shift(
+    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, column: F64Array, spread: float, start_noise: float,
     highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
 ) -> float:
-    """One trait's log ratio of a structural variant's prior effect variance per allele to another record's, learned with one variance for all
-    others (``scale_mixture_ep.fit_shift``). ``offsets`` are those of one variance per allele.
+    """One trait's coefficient of an effect's log prior variance on ``column``, over what ``offsets`` say of it: the most probable one with one
+    variance for every effect and the coefficient's own prior N(0, ``spread``^2) (``scale_mixture_ep.fit_shift``).
 
-    There are few structural variants, so the search for densities by class seldom has the evidence to give them their own, and then an
-    effect in linkage goes to the many records beside them. One number with a proper prior needs no weight released: the empirical Bayes
-    starts from it, and what the classes learn is over it. With one variance for every effect the classes are one here."""
+    The full search can give effects another variance by ``column`` only by releasing a penalty weight, a step it often has no certified evidence
+    for, and in strong LD the densities learned first then hold effects of the wrong records. A number of the start needs no weight released: the
+    empirical Bayes starts from it, and what the annotations and classes learn is over it. With one variance for every effect the classes are one."""
     tolerance = 0.5 / draw_count
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, tolerance, highest, int(gaussian.training_counts[0]))
+    offsets = offsets - offsets.max()
+    with gaussian.source.apart():
+        nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, tolerance, highest, int(gaussian.training_counts[0]))
     prior = scale_mixture_prior(
-        class_index=np.zeros(offsets.shape[0], dtype=np.int64), log_variance_offset=offsets, annotation_design=structural[:, None].astype(np.float64),
+        class_index=np.zeros(offsets.shape[0], dtype=np.int64), log_variance_offset=offsets, annotation_design=column[:, None],
         annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
     )
     moment, = moment_starts(statistics, prior, gaussian.training_counts)
@@ -1702,9 +1703,8 @@ def structural_shift(
     oracle.pass_allowance = np.array([EB_PASSES])
     timed = TimedOracle(oracle)
     try:
-        with device_scope(gaussian.array_module):
-            shift, = fit_shift(prior, [moment.mean_variance], timed, working_bytes, tolerance, STRUCTURAL_SPREAD)
-        log(f"structural variants: an effect's prior variance starts {np.exp(shift):.3g} times another record's")
+        with device_scope(gaussian.array_module), gaussian.source.apart():
+            shift, = fit_shift(prior, [moment.mean_variance], timed, working_bytes, tolerance, spread)
         return shift
     finally:
         timed.close()
