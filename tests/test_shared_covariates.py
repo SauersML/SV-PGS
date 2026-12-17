@@ -64,3 +64,11 @@ def test_the_directions_are_those_of_everybody_whoever_counts_for_the_model() ->
     np.testing.assert_allclose(first.directions.sum(axis=0), 0.0, atol=1e-12)
     centred = covariates[:, 1:3] - covariates[:, 1:3].mean(axis=0)
     np.testing.assert_allclose(first.directions @ (first.directions.T @ centred), centred, atol=1e-12)
+    # Among a model's own people they are theirs alone, and a covariate that doesn't vary there has none.
+    own = training[:, 0] & (covariates[:, 1] > 50.0)
+    among, there = first.directions_among(own), covariates[own][:, 1:3] - covariates[own][:, 1:3].mean(axis=0)
+    assert not among[~own].any()
+    np.testing.assert_allclose(among.T @ among, np.eye(2), atol=1e-12)
+    np.testing.assert_allclose(among[own] @ (among[own].T @ there), there, atol=1e-12)
+    apart = Adjusted.alone(np.column_stack([np.ones(60), own, covariates[:, 1]]))
+    assert apart.directions.shape == (60, 2) and apart.directions_among(own).shape == (60, 1)

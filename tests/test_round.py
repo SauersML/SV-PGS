@@ -344,7 +344,7 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     (runs / "aou-wl5/STAGED_SOURCE").write_text("_rounds/r6\n")
     shutil.copytree(runs / "aou-wl4/source", runs / "_rounds/r6/source")
     (runs / "_rounds/r6/env.tar").write_bytes(b"the round's environment")
-    # The earlier round's mode seeds are its own; what else the fit takes from the base's config, the plan says.
+    # An older base's mode_seed_models is no key any more; what else the fit takes from the base's config, the plan says.
     config = dict(json.loads((runs / "aou-wl5/run_config.json").read_text()), mode_seed_models=["/r6/{arm}/{trait}"], mode_orders=8)
     (runs / "aou-wl5/run_config.json").write_text(json.dumps(config))
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)

@@ -48,5 +48,5 @@ def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, tra
         np.testing.assert_array_equal(fit.noise_variance, roomy.noise_variance)
         for own, other in zip(fit.scoring, roomy.scoring, strict=True):
             np.testing.assert_array_equal(own.coefficients, other.coefficients)
-            np.testing.assert_array_equal(own.posterior_draws.shift, other.posterior_draws.shift)
+            np.testing.assert_array_equal(*(one.posterior_draws.tile(0, one.coefficients.size) for one in (own, other)))
             np.testing.assert_array_equal(own.alpha, other.alpha)

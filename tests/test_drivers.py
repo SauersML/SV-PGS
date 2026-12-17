@@ -14,7 +14,7 @@ from benchmarks import drivers, drivers_map
 from benchmarks.prior_study.arms import accuracy
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from benchmarks.summarize import table_text
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import ProductMixtureDraws, law_from_arrays
 
 
 @pytest.fixture
@@ -95,7 +95,7 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(hap
     told = drivers.by_side(study, 0, scoring)
     drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,))
     with np.load(tmp_path / "kept.npz") as kept:
-        again = ProductMixtureDraws.from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
+        again = law_from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
         np.testing.assert_allclose(again.tile(0, count), law.tile(0, count), rtol=1e-4, atol=1e-6)
         np.testing.assert_allclose(kept["effects"], study.effects, rtol=1e-6)
     svs, others = (dict(zip(drivers.TOLD, told[name])) for name in ("SVs", "others"))

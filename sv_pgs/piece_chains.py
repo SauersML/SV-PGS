@@ -3,7 +3,7 @@
 A chain is a model of a ``Part``: it has its trait's law and its own noise, weights and overall size of the effects. At a piece one product with its genotypes
 gives every chain its records' x_j'r. Then each chain goes through the piece's members several times and draws each effect from its law given all others, its node summed
 over; the steps come off by the piece's table of correlations, less what the covariates explain of them (``_loads``): two records that follow the same ancestry aren't linked
-beside it. One product moves all residuals. So the residual is that of the effects as they are held, and what the table
+beside it. A table belongs to a set of people, and a trait goes by that of its own: by others' links its steps would not come off, and a chain can grow without end. One product moves all residuals. So the residual is that of the effects as they are held, and what the table
 rounds away is gone at the piece's next product. These products are most of a read, and in single precision: what that rounds in x_j'r is far below the spread that the
 people's noise gives it.
 
@@ -23,9 +23,10 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
+from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes
+from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.single_precision import _exponentials
 from sv_pgs.yes_no_terms import (
@@ -417,16 +418,18 @@ def _own_passes(
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _draw(products, record, signs, table, loads, lanes, left, linked, ends, bounds, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
+def _draw(products, record, signs, tables, among, loads, lanes, left, linked, ends, bounds, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
     """``before`` and ``passes`` Gibbs passes of every chain over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
     variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
-    the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of covariates, and ``covered`` [traits] says which is a trait's. ``own``: the likelihoods of the yes/no traits' records."""
+    the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people and covariates, and ``covered`` [traits] says which is
+    a trait's. ``among`` [sets]: which of the ``tables`` [sets of people, members, members] is that of its people. ``own``: the likelihoods of the yes/no traits' records."""
     numbers = laws.rates.shape[1]
     summed = found.shape[1] - numbers
     for one in numba.prange(effect.shape[0]):
         k = np.int64(one)
         np.random.seed(keys[k])
         t, s, members = owner[k], noise[k], record.shape[0]
+        table = tables[among[covered[t]]]
         count = laws.counts[t]
         mine, sums, load, root = effect[k], found[k], loads[covered[t]], signs * np.sqrt(squares[k] / left[covered[t]])
         moved, way = np.zeros(members, dtype=np.float32), np.zeros(lanes[covered[t]], dtype=np.float32)
@@ -512,13 +515,13 @@ def _beside(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> np.ndarray
     return np.rint(np.clip(found, -1.0, 1.0) / _UNIT).astype(np.int16)
 
 
-def _loads(genotypes: _Genotypes, directions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """How much of each member's standard deviation goes along each of the covariates' ``directions`` [n, k] over everybody (``Adjusted.directions``); and the share of
-    its variance that they leave. Two members' correlation beside the covariates is what the table has, less the product of their loads, over the roots of those shares. Like
-    the table this is of all people alike, and so the same for every trait with these covariates, also for one that only people of one ancestry have."""
-    codes, everybody = genotypes.codes, np.ones((directions.shape[0], 1))
-    spread = (codes.back_squared(everybody) - np.square(codes.back(everybody)) / everybody.size)[:, 0]
-    varies = spread > everybody.size * np.finfo(np.float64).eps
+def _loads(genotypes: _Genotypes, directions: np.ndarray, people: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How much of each member's standard deviation among ``people`` [n] goes along each of the covariates' ``directions`` [n, k] there (``Adjusted.directions_among``); and the share
+    of its variance that they leave. Two members' correlation beside the covariates is what the table of these people has, less the product of their loads, over the roots of those
+    shares."""
+    codes, counted, count = genotypes.codes, people[:, None].astype(np.float64), int(np.count_nonzero(people))
+    spread = (codes.back_squared(counted) - np.square(codes.back(counted)) / count)[:, 0]
+    varies = spread > count * np.finfo(np.float64).eps
     loads = codes.back(directions) * np.where(varies, 1.0 / np.sqrt(np.where(varies, spread, 1.0)), 0.0)[:, None]
     # A member that the covariates explain altogether has squares of about 0, and so no pull on the others, whatever is left of it here.
     left = np.maximum(1.0 - np.square(loads).sum(axis=1), _UNIT)
@@ -564,6 +567,18 @@ def explained_bytes(members: int, covariates: int) -> int:
 _HELD = ("effect", "sums", "sizes", "visits")
 
 
+def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> BlockWork:
+    """A sweep of each of ``wanted`` at its noise, all in one read of the genotypes."""
+    for sweeps, noise in wanted:
+        sweeps.begin(noise)
+
+    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for sweeps, _noise in wanted:
+            sweeps.step(start, tile)
+
+    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
+
+
 class PieceChains(PieceSweeps):
     """The models of ``parts`` as chains, each from the means its ``Part`` holds: ``begin``, ``step`` and ``end`` as for sweeps, at ``end`` the residuals alone.
 
@@ -578,6 +593,7 @@ class PieceChains(PieceSweeps):
         before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None,
     ) -> None:
         super().__init__(source, group, sign, adjusted[0].values, parts)
+        self._source = source
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
             raise ValueError(f"{self.model_count} chains need a name of their own and a set of sums each")
@@ -596,16 +612,21 @@ class PieceChains(PieceSweeps):
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
         self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         self._weights, self._image = self._weights.astype(np.float32), self._image.astype(np.float32)
-        # The same covariates are one array there (``shared_covariates``), whoever has the trait.
-        everybody = [id(own.everybody) for own in adjusted]
-        different = list(dict.fromkeys(everybody))
-        self._covered = np.array([different.index(own) for own in everybody], dtype=np.int64)
-        self._directions = [adjusted[everybody.index(own)].directions for own in different]
+        # The same covariates are one array for everybody (``shared_covariates``), whoever has the trait.
+        people = [mask > 0.0 for mask in state.masks[self._first]]
+        named = [(own.tobytes(), id(covariates.everybody)) for own, covariates in zip(people, adjusted)]
+        different, groups = list(dict.fromkeys(named)), list(dict.fromkeys(own for own, _covariates in named))
+        self._covered = np.array([different.index(name) for name in named], dtype=np.int64)
+        self._people = [people[named.index(name)] for name in different]
+        self._directions = [adjusted[named.index(name)].directions_among(own) for name, own in zip(different, self._people)]
+        self._among = np.array([groups.index(own) for own, _covariates in different], dtype=np.int64)
+        members_of = [self._people[int(np.flatnonzero(self._among == group)[0])] for group in range(len(groups))]
+        self._by_people = [self._tables if own.all() else _Tables(self._pieces, own) for own in members_of]
         shape = len(different), self.effect.shape[1]
         self._lanes, broker = np.array([-(-own.shape[1] // _LANES) * _LANES for own in self._directions], dtype=np.int64), current_broker()
         lanes = int(self._lanes.max())
         if broker is not None:
-            broker.reserve(HOST, shape[0] * shape[1] * (np.dtype(np.float32).itemsize * lanes + np.dtype(np.float64).itemsize), "what covariates explain of each record").release_with(self)
+            broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record").release_with(self)
         self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
         self._about, members = dict(yes_no or {}), self.effect.shape[1]
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
@@ -671,8 +692,18 @@ class PieceChains(PieceSweeps):
         return [range(first, pieces, share) for first in range(min(share, max(pieces, 1)))]
 
     def states(self) -> np.ndarray:
-        """Every chain's effects as they stand [chains, members]."""
-        return self.effect.copy()
+        """Every chain's effects as they stand until the next read [chains, members]."""
+        states = self.effect.view()
+        states.flags.writeable = False
+        return states
+
+    def above(self) -> np.ndarray:
+        """How many chains have each effect above 0 [members]."""
+        return np.count_nonzero(self.effect > 0.0, axis=0)
+
+    def read(self, noise: np.ndarray) -> np.ndarray:
+        """One read of all genotypes, each chain at its ``noise``: the residuals [chains, n]."""
+        return self._source.together(one_read, (self, noise))
 
     def held(self) -> dict[str, np.ndarray]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
@@ -722,13 +753,14 @@ class PieceChains(PieceSweeps):
 
     def _drawn(self, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
         """Every chain's passes over a piece: its members' steps [chains, members]."""
+        tables = [own.of(number, genotypes.codes, genotypes.record).table for own in self._by_people]
         if number not in self._links:
-            tables = list[np.ndarray]()
-            for load, left, directions in zip(self._load, self._left, self._directions):
-                along, left[here] = _loads(genotypes, directions)
+            beside = list[np.ndarray]()
+            for load, left, directions, people, among in zip(self._load, self._left, self._directions, self._people, self._among):
+                along, left[here] = _loads(genotypes, directions, people)
                 load[here, : directions.shape[1]] = along
-                tables.append(_beside(genotypes.table, along, left[here]))
-            self._links[number] = links(tables)
+                beside.append(_beside(tables[among], along, left[here]))
+            self._links[number] = links(beside)
         for trait, told in self._told.items():
             if number not in told:
                 self._tell(trait, number, here, genotypes)
@@ -745,7 +777,7 @@ class PieceChains(PieceSweeps):
         steps, found = effect.astype(np.float64), np.empty((self.model_count, len(SUMS) + self._numbers, members.size))
         keys = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads, number]).generate_state(1)[0] for trait, chain in self._names.tolist()], dtype=np.int64)
         launch(
-            _draw, products, genotypes.record, self._signs[here], genotypes.table, np.ascontiguousarray(self._load[:, here]), self._lanes, np.ascontiguousarray(self._left[:, here]),
+            _draw, products, genotypes.record, self._signs[here], tables[0][None] if len(tables) == 1 else np.stack(tables), self._among, np.ascontiguousarray(self._load[:, here]), self._lanes, np.ascontiguousarray(self._left[:, here]),
             *self._links[number], own, likelihoods, self._owner, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
         )
         self.effect[:, members] = effect

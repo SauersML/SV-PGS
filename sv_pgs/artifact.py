@@ -33,7 +33,7 @@ from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import law_from_arrays
 from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
@@ -49,13 +49,12 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v9"
+MODEL_FORMAT = "svpgs-model v10"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
-x rows) numbers, never its rows x K draws."""
+"""Each scoring model's draw law is saved as its arrays under this name: a mixture's parameters, or a sampled posterior's draws themselves."""
 
 
 @dataclass(frozen=True)
@@ -356,7 +355,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
-            posterior_draws=ProductMixtureDraws.from_arrays({
+            posterior_draws=law_from_arrays({
                 name[len(f"scoring/{index}/{_DRAW_LAW_PREFIX}/"):]: values for name, values in arrays.items()
                 if name.startswith(f"scoring/{index}/{_DRAW_LAW_PREFIX}/")
             }),
@@ -486,7 +485,8 @@ def predict_models(
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
     ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model whose
-    search did not settle (``prior_settled``) has no variances (NaN): its draws spread about the state it stopped at, not about a solution. One
+    search did not settle (``prior_settled``) has no variances (NaN) unless its posterior was ``sampled``: its draws spread about the state it stopped at, not about
+    a solution, where sampled ones spread as the posterior at the prior it returns. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
     _checked_store([model], store)
@@ -517,9 +517,9 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    settled = np.asarray(model.certificate["prior_settled"], dtype=bool)
-    genetic.variances[:, ~settled | found_nothing(model.certificate)] = np.nan
-    predictive_variance[:, ~settled] = np.nan
+    known = np.asarray(model.certificate["prior_settled"], dtype=bool) | np.asarray(model.certificate["sampled"], dtype=bool)
+    genetic.variances[:, ~known | found_nothing(model.certificate)] = np.nan
+    predictive_variance[:, ~known] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],

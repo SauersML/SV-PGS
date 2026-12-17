@@ -118,11 +118,16 @@ def _correlate(cross, samples, sums, table):
         table[j, j] = np.int16(np.rint(1.0 / _UNIT))
 
 
-def correlations(codes: SharedRows) -> np.ndarray:
-    """The correlations of the columns of ``codes``, in ``_UNIT``, over all their people: they follow from the genotypes alone, whoever counts for a model and
-    whatever it adjusts for. A column that doesn't vary has none."""
+def correlations(codes: SharedRows, people: np.ndarray | None = None) -> np.ndarray:
+    """The correlations of the columns of ``codes``, in ``_UNIT``, over their ``people`` [n], or all: they follow from the genotypes alone, whatever a model
+    adjusts for. A column that doesn't vary among them has none."""
     table = np.empty((codes.place.size, codes.place.size), dtype=np.int16)
-    launch(_correlate, crosses(codes), codes.samples, codes.packed.sums[codes.place].astype(np.float64), table)
+    samples, sums = codes.samples, codes.packed.sums[codes.place].astype(np.float64)
+    if people is not None:
+        samples = int(np.count_nonzero(people))
+        # Whole numbers again, whatever the standardized products round.
+        sums = np.rint(codes.back(people[:, None].astype(np.float64))[:, 0] * codes.scales + codes.means * samples)
+    launch(_correlate, crosses(codes, people), samples, sums, table)
     return table
 
 
@@ -140,9 +145,11 @@ class _Genotypes(NamedTuple):
 
 
 class _Tables:
-    """The genotypes of each of ``pieces``, made when a sweep first comes to it, and of those ``alone`` that a card sweeps only the tables. Their memory is one mandatory lease, taken whole before the first."""
+    """The genotypes of each of ``pieces``, made when a sweep first comes to it, and of those ``alone`` that a card sweeps only the tables. Their memory is one mandatory lease, taken whole before the first.
+    The tables are over ``people`` [n], or all."""
 
-    def __init__(self, pieces: Pieces) -> None:
+    def __init__(self, pieces: Pieces, people: np.ndarray | None = None) -> None:
+        self._people = people
         self._widths = np.diff(pieces.bounds)
         self._starts = np.concatenate([[0], np.cumsum(self._widths**2)])
         count, broker = int(self._starts[-1]), current_broker()
@@ -173,7 +180,7 @@ class _Tables:
 
     def _filled(self, piece: int, part: SharedRows, record: np.ndarray) -> np.ndarray:
         table = self._table(piece)
-        made = correlations(part)
+        made = correlations(part, self._people)
         table[:] = made if np.array_equal(record, np.arange(part.place.size)) else made[np.ix_(record, record)]
         return table
 
