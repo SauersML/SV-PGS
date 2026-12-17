@@ -82,12 +82,15 @@ class CardLaws:
 
 
 class CardStarts:
-    """The chains of many laws side by side, each with the ``values`` [law][person of the fit] of its trait, with the calls of ``learn_on_genotypes.Starts``. Its stretches are the pieces
-    of the card's first layout, and only that one is read."""
+    """The chains of many laws side by side, each with the ``values`` [law][person of the fit] of its trait and the ``noise`` [law] that it begins with, with the calls of
+    ``learn_on_genotypes.Starts``. Its stretches are the pieces of the card's first layout, and only that one is read."""
 
-    def __init__(self, engine: Engine, values: np.ndarray, columns: np.ndarray, base: np.ndarray, chains: int, inner: int, seed: int, beside: int = 4) -> None:
+    def __init__(
+        self, engine: Engine, values: np.ndarray, noise: np.ndarray, columns: np.ndarray, base: np.ndarray, chains: int, inner: int, seed: int, beside: int,
+    ) -> None:
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self._on = OnCard(engine, values, chains=chains, passes=inner, beside=beside, seed=seed, before=inner // 8, numbers=NUMBERS)
+        self._on.noise = noise
         self._layout, (law, chain) = self._on.layouts[0], np.divmod(np.arange(len(values) * chains), chains)
         self.count, self.seconds, self._each, self._sets = len(values), 0.0, chains, 2 * law + 2 * chain // chains
         self._group = {piece: group for group, pieces in enumerate(self._layout.pieces) for piece in pieces}
@@ -139,6 +142,6 @@ class CardStarts:
 
     def means(self) -> np.ndarray:
         """The effects' means over the reads that were kept since the last call, per standard deviation [laws, halves, records]. Every record needs one."""
-        found = to_host(self._total).T.reshape(self.count, 2, -1) / (self._visits * self._passes * self._each / 2)
+        found = to_host(self._total).T.reshape(self.count, 2, -1) / (self._visits * self._passes * self._each / 2).astype(np.float32)
         self._total, self._visits[:] = None, 0.0
         return found

@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 
 from benchmarks import law_test
 from benchmarks.averages import learn_law, yes_no
@@ -11,16 +12,20 @@ from sv_pgs.compiled import compiled
 
 
 @compiled(error_model="numpy")
-def _by_people(codes, values, design, variance, log_weight, reach, sweeps, seed):
-    """Random walks of the log odds per code and of the covariates' slopes, all people's answers looked at in every step: the effects' means in two halves."""
+def _by_people(codes, values, design, variance, log_weight, reach, pairs, sweeps, seed):
+    """Random walks of the log odds per code and of the covariates' slopes, and of what one of two linked records takes from the other, all people's answers looked at in every step: the effects' means in
+    two halves."""
     np.random.seed(seed)
     count, people = codes.shape
     effect, slope, height, found, burn = np.zeros(count), np.zeros(design.shape[0]), np.zeros(people), np.zeros((2, count)), sweeps // 5
     height += np.log(values.mean() / (1.0 - values.mean()))
     for turn in range(sweeps):
-        for at in range(count + design.shape[0]):
+        for place in range(count + design.shape[0] + pairs.shape[0]):
+            linked = place >= count + design.shape[0]
+            at = pairs[place - count - design.shape[0], 0] if linked else place
+            other = pairs[place - count - design.shape[0], 1] if linked else -1
             inside = at < count
-            column = codes[at] if inside else design[at - count]
+            column = codes[at] - codes[other] if linked else (codes[at] if inside else design[at - count])
             step = reach[at] * np.random.standard_normal() * (0.3 if np.random.random() < 0.3 else 2.0)
             change = 0.0
             for i in range(people):
@@ -30,10 +35,15 @@ def _by_people(codes, values, design, variance, log_weight, reach, sweeps, seed)
             if inside:
                 for value, way in ((effect[at] + step, 1.0), (effect[at], -1.0)):
                     change += way * np.log(np.exp(log_weight[at] - 0.5 * value * value / variance[at]).sum())
+            if linked:
+                for value, way in ((effect[other] - step, 1.0), (effect[other], -1.0)):
+                    change += way * np.log(np.exp(log_weight[other] - 0.5 * value * value / variance[other]).sum())
             if np.log(np.random.random()) < change:
                 height += step * column
                 if inside:
                     effect[at] += step
+                    if linked:
+                        effect[other] -= step
                 else:
                     slope[at - count] += step
         if turn >= burn:
@@ -41,17 +51,17 @@ def _by_people(codes, values, design, variance, log_weight, reach, sweeps, seed)
     return found / ((sweeps - burn) / 2)
 
 
-def _cohort(folder):
-    """1,200 people of two ancestries with 15 and 3 % cases. Four common records and ten rare ones of the first ancestry, among them copies and near copies; one rare record acts, and has a copy."""
-    rng, people = np.random.default_rng(3), 1200
-    first = np.arange(people) < 360
+def _cohort(folder, people):
+    """People of two ancestries with 15 and 3 % cases. Four common records and ten rare ones of the first ancestry, among them copies and near copies; one rare record acts, and has a copy."""
+    rng, times = np.random.default_rng(3), people // 1200
+    first = np.arange(people) < 360 * times
     common = rng.binomial(2, 0.3, (4, people))
     common[1] = np.where(rng.random(people) < 0.85, common[0], common[1])
     rare = np.zeros((10, people), dtype=np.int64)
     for record in range(0, 10, 2):
-        carriers = rng.choice(360, 12 + 3 * record, replace=False)
+        carriers = rng.choice(360 * times, (12 + 3 * record) * times, replace=False)
         rare[record, carriers] = 1
-        rare[record + 1, carriers if record < 4 else carriers[3:]] = 1
+        rare[record + 1, carriers if record < 4 else carriers[3 * times :]] = 1
     codes = (np.concatenate([common, rare]) * 127).astype(np.uint8)
     odds = np.where(first, np.log(0.15 / 0.85), np.log(0.03 / 0.97)) + 0.5 * (common[2] - 0.6) + 2.2 * rare[0]
     values = (rng.random(people) < 1.0 / (1.0 + np.exp(-odds))).astype(float)
@@ -62,18 +72,22 @@ def _cohort(folder):
     return codes.astype(float), values, np.stack([np.ones(people), first.astype(float)])
 
 
-def compared(folder):
+def compared(folder, people=1200, sweeps=60_000, follows=2):
     """The effects' means on the log odds per standard error, from the products and from the people, and the latter's two halves."""
-    codes, values, design = _cohort(folder)
+    codes, values, design = _cohort(folder, people)
     gram, count = np.load(folder / "gram.npy"), len(codes)
     law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
     with ThreadPoolExecutor(1) as pool:
-        products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool)
-        found = products.per_code(learn_law.means_of(products, [law], 1500, 5, pool)) / products.noise(np.zeros(1))
+        products = first = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool)
+        for turn in range(follows + 1):
+            found = products.per_code(learn_law.means_of(products, [law], 1500, 5, pool)) / products.noise(np.zeros(1))
+            if turn < follows:
+                products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool, found)
+    products = first
     own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * learn_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
     log_weight = np.log(np.concatenate([[0.5], 0.5 * learn_law.SHARES])) - 0.5 * np.log(own)
     error = 1.0 / (products.weight * np.sqrt(np.diag(gram).astype(float) * products.noise(np.zeros(1))))
-    halves = _by_people(codes, values, design, own, log_weight, np.concatenate([error, [0.12, 0.25]]), 60_000, 7)
+    halves = _by_people(codes, values, design, own, log_weight, np.concatenate([error, np.array([0.12, 0.25]) * np.sqrt(1200 / people)]), np.argwhere(np.triu(np.corrcoef(codes) > 0.6, 1)), sweeps, 7)
     return found / error, halves.mean(axis=0) / error, halves / error
 
 
@@ -94,8 +108,27 @@ def test_a_records_own_term_is_the_sum_over_its_people():
     for record in range(3):
         for far in (-6.03, -1.0, 0.31, 2.52, 7.77):
             reach = far / np.sqrt(information[record]) * apart[record]
-            exact = float((np.log1p(chance * np.expm1(reach)) - chance * reach).sum())
+            exact = minimize_scalar(lambda constant: float((np.log1p(chance * np.expm1(constant + reach)) - chance * (constant + reach)).sum()), bracket=(-0.1, 0.1)).fun
             assert abs(yes_no.lost(bend[record], far) - exact) < 0.01 * max(exact, 0.1)
+
+
+def test_an_own_term_stays_right_where_all_carriers_would_be_cases():
+    """200 and 100 cases in 100,000 people and a record at .5 %: far out nearly nobody but its carriers can be a case, and a plain Newton step for the constant would run away."""
+    share, people = np.array([200, 100]) / 100_000, np.array([99_002.5, 995.0, 2.5])
+    counts, codes = np.zeros((2, 256, 3)), np.array([0.0, 127.0, 254.0])
+    counts[:, [0, 127, 254]] = np.stack([np.stack([people, people * p, people * p * p], axis=1) for p in share])
+    information = share * (1.0 - share) * (people @ np.square(codes - people @ codes / people.sum()))
+    bend = yes_no.bends(counts, information)
+    assert np.isfinite(bend).all()
+    for record in range(2):
+        for far in (-35.0, -12.0, 12.0, 20.0, 35.0):
+            reach = far / np.sqrt(information[record]) * codes
+
+            def height(constant):
+                return float(people @ (np.log1p(share[record] * np.expm1(constant + reach)) - share[record] * (constant + reach)))
+
+            exact = minimize_scalar(height, bounds=(-abs(reach[2]) - 1.0, abs(reach[2]) + 1.0), method="bounded", options={"xatol": 1e-9}).fun
+            assert abs(yes_no.lost(bend[record], far) - exact) < 1e-3 * exact
 
 
 def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_they_do_not_act():
