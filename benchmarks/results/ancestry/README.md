@@ -1,9 +1,12 @@
 # How accurate are scores within each population of a study with several and mixed populations?
 
-**First answer, 17 December: with few acting variants whose effects are the same in everybody, a score from the mixed study is nearly as good in the small populations as in
-Europeans. Where effects differ between populations it isn't: with 100,000 people r2 falls from 0.94 to 0.49 in East Asians and from 0.96 to 0.63 in South Asians, but only from 0.99
-to 0.96 in Europeans. No tool here models such differences, and all of them lose about as much.** The cause of what else is lost, and a repair, are still open. All SV-PGS fits here are of
-commit 86ca4dd4, from before a repair of how it compares priors. Whether that repair changes this table is being tested.
+**Answer.** With few acting variants and the same effects in everybody, nearly as accurate in the small populations as in Europeans. Where effects correlate by 0.7
+between populations, r2 falls from 0.94 to 0.49 in East Asians (100,000 people, few acting variants), and every tool loses about as much. In a small fit, effects of each
+ancestry's own win much of it back when the signal is clear. The package has none yet. Only 3 of the package's 337 fits converged.
+
+This is a first answer, of 17 December. With the same effects in everybody r2 is 0.99 in Europeans and 0.94 in East Asians; where effects differ it falls to 0.96, and to 0.63 in South
+Asians. No tool here models such differences. The cause of what else is lost, and a repair, are still open. All SV-PGS fits here are of commit 86ca4dd4, from before a repair of how it
+compares priors. Whether that repair changes this table is being tested.
 
 **Of the 337 fits of SV-PGS only 3 converged** (`converged` in `fits.tsv`). So each of its numbers here is over all fits, and nearly all of them are of a fit that ended before it
 met its own criterion. How much of its gap to ridge, where every variant acts, comes from that can't be read from this table.

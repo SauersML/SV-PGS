@@ -4,6 +4,9 @@ What a fit does next follows from the answers of its long calculations. A ``Jour
 same code, is given each answer that is there, and calculates from where they end. So no search keeps its variables here, and a fit that was stopped ends as
 one that wasn't, to the bit.
 
+Rounds that build on each other leave too much for that. There only what the last one left is here, from the ``owner`` of the calculation around them (its
+``journal_running``), and the first round without an answer goes on from it (``arrived``): the learning of a law from samples (``law_learning``), and sweeps.
+
 Calculations can lie within one another; those within go once the outer one has its answer. Arrays of the size of the records are kept apart (``Apart``), each
 written once and only while the fit holds it. What nothing held any more is ``Gone`` when the fit goes on, so whatever reads such arrays has to be ``recorded``.
 

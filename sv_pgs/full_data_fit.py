@@ -83,11 +83,6 @@ EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
 work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them."""
 
-SAMPLED_PASSES = 3_000
-"""The most passes over the records that one search for the prior of a trait whose posterior is sampled may take, all its plans together. The trials
-of the penalty weights can go round at a place where nothing is left to gain; past this the search ends there, uncertified, and the
-posterior is sampled at that prior."""
-
 SOLVE_PASSES = EB_PASSES
 """The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
@@ -1993,42 +1988,19 @@ class _FullDataMeanField:
         cavity = Cavity(precision=omega, shift=state.moments.shift, home=home)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 
-        @recorded
-        def ratio(moves: F64Array, image: Callable[[], F64Array]) -> float:
-            alone = float(omega @ np.square(moves))
-            return float(np.sum(np.square(image()))) / noise / alone - 1.0 if alone > 0.0 else 0.0
-
-        own = ratio(state.moments.mean, lambda: self.projected_targets[model] - state.moments.residual)
-
-        asked: tuple[F64Array, float] | None = None
-
-        def coupling(means: F64Array | None) -> float:
-            """One product, and none where ``means`` are those asked about last, to half of double precision of their move."""
-            nonlocal asked
-            if means is None:
-                return own
-            move = means - state.moments.mean
-            if asked is None or not np.linalg.norm(means - asked[0]) <= np.sqrt(_EPSILON) * np.linalg.norm(move):
-                self.gaussian.count.note(1, "coupling")
-                tell(self, "_passed", model)
-                asked = means, ratio(move, lambda: self._image(move[:, None], model, metric))
-            return asked[1]
-
         def restore() -> None:
             # The outer loop restores its accepted point before every trial, including after a trial which returned
             # a fixed point but lost the evidence test. Its arrays and its held record belong together: retaining
             # the later trial's record made the accepted point pay another carried and cold solve when asked again
             # unchanged, or while another model moved. Only this point's restore installs the record; restoring a
             # raw candidate or the best-ELBO snapshot does not claim a fixed point was returned for it.
-            nonlocal asked
-            asked = None  # a fit that goes on after a stop doesn't have it
             self._restore_state(state, model)
             self._held[model] = (hyperparameters, state, point)
 
         held_value = float(self.elbo[model]) - offset
 
         def rise(other: MixtureHyperparameters) -> float:
-            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: ``coupling``'s product, no solve.
+            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: one product, no solve.
 
             With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
             of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher, solved there no lower. Where o > 0 the effects give way: of
@@ -2039,7 +2011,9 @@ class _FullDataMeanField:
                 with np.errstate(over="ignore", invalid="ignore"):
                     moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
                     move = moved.mean - state.moments.mean
-                    together = coupling(moved.mean) * float(omega @ np.square(move))
+                    self.gaussian.count.note(1, "expected-rise")
+                    tell(self, "_passed", model)
+                    together = float(np.sum(np.square(self._image(move[:, None], model, metric)))) / noise - float(omega @ np.square(move))
                     alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
                     gives = alone / (alone + together) if together > 0.0 else 1.0
                     return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
@@ -2048,7 +2022,7 @@ class _FullDataMeanField:
 
         point = FixedPoint(
             cavity=cavity, curvature=curvature, mean=state.moments.mean, precision_norm=norm, effective_effects=float(self.effective[model]),
-            restore=restore, evidence_offset=offset, rise=rise, coupling=coupling,
+            restore=restore, evidence_offset=offset, rise=rise,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
@@ -2106,11 +2080,10 @@ def _timed(search: Callable[..., Any], prior: ScaleMixturePrior, starts: Sequenc
 
 
 def _timed_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, passes: Sequence[int | None],
-    courses: Sequence[Course],
+    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, courses: Sequence[Course],
 ) -> list:
     """``fit_hyperparameters``, timed."""
-    return _timed(fit_hyperparameters, prior, starts, oracle, working_bytes, tolerance, courses, passes)
+    return _timed(fit_hyperparameters, prior, starts, oracle, working_bytes, tolerance, courses)
 
 
 def _with_courses(search: Callable[..., Any], courses: Sequence[Course], tell: Callable[[Sequence[Course]], None], *given: Any) -> Any:
@@ -2227,8 +2200,6 @@ def fit_empirical_bayes(
     moments = moment_starts(own_statistics, prior.log_variance_offset if places is None else places.offsets, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
-    # The models whose posterior is sampled at their prior (``posterior_chains``); the others' solutions are averaged.
-    sampling = ~binary & (device is np)
     moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
     # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), and whether a stage spent
     # them.
@@ -2294,7 +2265,6 @@ def fit_empirical_bayes(
             with device_scope(device), gaussian.source.apart():
                 fits = gaussian.source.elsewhere(
                     _with_courses, _timed_hyperparameters, courses, heard, model_prior, starts, oracle, working_bytes, 0.5 / draw_count,
-                    [SAMPLED_PASSES if sampled else None for sampled in sampling],
                 )
                 return ended(model_prior, oracle.restore_best(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
@@ -2360,6 +2330,7 @@ def fit_empirical_bayes(
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
         posteriors: dict[int, Posterior] = {}
+        sampling = ~binary & (gaussian.array_module is np)
         averaged, measured, without = [model for model in models if not sampling[model]], [model for model in models if sampling[model]], []
         for model in measured:
             draws = _filed((prior.variant_count, draw_count), np.float32, folder)

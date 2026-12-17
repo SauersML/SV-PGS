@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import copy
 import functools
 import time
 from dataclasses import replace
-from typing import Any, Callable, Iterator, NamedTuple, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 import numba
 import numpy as np
@@ -15,16 +14,15 @@ from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.fit_journal import named, tell
-from sv_pgs.host_kernels import _block_side, _launch_blas, product as dense_product, row_kernel, workers_for
-from sv_pgs.looked_up_moves import LookedUpMoves, Moved
+from sv_pgs.host_kernels import _block_side, _launch_blas, row_kernel, workers_for
 from sv_pgs.shared_arrays import shared
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, to_host
 from sv_pgs.phase_timer import part
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture import _EPSILON, _TINY, ScaleMixturePrior, _Anchor, _density_and_scale, class_log_density, log_scale
+from sv_pgs.scale_mixture import _EPSILON, ScaleMixturePrior, _Anchor, _density_and_scale, class_log_density, log_scale
 from sv_pgs.tilted_laws import (
     _DEVICE, _RECORD_PARTS, _ROWS_TOGETHER, _STEP_CACHE, Cavity, _class_terms, _condensed, _data_objective,
-    _device_inputs, _dot, _looked_up, _node_terms, _responses, _row_chunks, _variance_terms, device_scope,
+    _device_inputs, _dot, _looked_up, _node_terms, _responses, _row_chunks, _variance_terms,
 )
 
 
@@ -42,9 +40,6 @@ class CavityMoves(Protocol):
 CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
 """(those changes, r, e) -> E'(B - A)E (r x r) and the relative error of its solve, e or less where float64 has that: what the cavities' response to the prior adds to the fixed-cavity
 curvature (``band_solve.mean_field_curvature``)."""
-CavityCoupling = Callable[[F64Array | None], float]
-"""q's means at another prior -> D'OD over sum_j P_j D_j^2 for their moves D from the fixed point's, O the precision of q's data off its diagonal: one read
-of the genotypes. None -> the same for the fixed point's means themselves, D from zero, without a read."""
 
 
 class NoCertifiedProgress(FloatingPointError):
@@ -81,13 +76,7 @@ class CurvatureCorrection:
         form: Callable[[F64Array, float], tuple[F64Array, float]] | None = None,
         fixed_curvature: F64Array | None = None,
         relative_tolerance: float = 0.0,
-        start: functools._lru_cache_wrapper[_Start | LookedUpMoves] | None = None,
-        coupling: CavityCoupling | None = None,
     ) -> None:
-        self.start = start
-        self.coupling = coupling
-        # o over sum_j P_j D_j^2 for the means' moves D (``_response``): the means' own at first, then what ``hyper_step`` measured.
-        self.ratio = 0.0 if coupling is None else coupling(None)
         self.coefficient_map = coefficient_map
         self.matrix = matrix
         self._mapping = mapping
@@ -104,12 +93,6 @@ class CurvatureCorrection:
         """The relative error of B's response: none for a correction given whole."""
         return 0.0 if self._solved is None else self._solved[2]
 
-    def coupled(self, ratio: float) -> CurvatureCorrection:
-        """The same C with another coupling of the means' moves."""
-        other = copy.copy(self)
-        other.ratio = ratio
-        return other
-
     def tightened(self, relative_tolerance: float) -> CurvatureCorrection:
         """C with B's response to ``relative_tolerance``, on the directions this one has. This correction itself where it is that
         accurate already, or where there is no finer answer: its solve missed what it was asked for, at float64's floor, or a finer
@@ -117,10 +100,7 @@ class CurvatureCorrection:
         relative_tolerance = max(relative_tolerance, _EPSILON)
         if self._solved is None or self.resolution <= relative_tolerance or self.resolution > self._relative_tolerance:
             return self
-        tightened = CurvatureCorrection(
-            mapping=self._mapping, form=self._form, fixed_curvature=self._fixed, relative_tolerance=relative_tolerance, start=self.start, coupling=self.coupling
-        )
-        tightened.ratio = self.ratio
+        tightened = CurvatureCorrection(mapping=self._mapping, form=self._form, fixed_curvature=self._fixed, relative_tolerance=relative_tolerance)
         try:
             tightened._solve(self._solved[0])
         except NoResponse:
@@ -163,245 +143,24 @@ class CurvatureCorrection:
         return 0.5 * (total + total.T) - coefficient_map.T @ self._fixed @ coefficient_map
 
 
-def _records(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> tuple[ScaleMixturePrior, Cavity, F64Array]:
-    """The records a sum over the variants runs over, with their weights: the condensed ones without a scale design, else the variants."""
-    return (prior, cavity, np.ones(prior.variant_count)) if prior.scale_size else _condensed(prior, coefficients, cavity)
+def _anchored(prior: ScaleMixturePrior, correction: CurvatureCorrection, center: F64Array) -> ScaleMixturePrior:
+    """``prior`` with the local model about z_k = ``center`` in its own coordinates (``_Anchor``): C on the prior's
+    directions and on x_k's, from the correction's own lazy solve, formed when first used."""
+    return replace(prior, anchor=_Anchor(correction, center, prior.coefficient_map))
 
 
-class _Start(NamedTuple):
-    """The fixed point x_k of a local model, per record (``_records``): its weight, the tilted mean m_k and variance v_k there, and the mean's first-order moves J
-    per node of the density and in log u; and Q = J' V_k^-1 J in z. ``size`` is sum_j m_kj^2 / v_kj, at whose size a sum of moves is rounded."""
-
-    records: ScaleMixturePrior
-    weights: F64Array
-    mean: F64Array
-    variance: F64Array
-    by_density: F64Array
-    by_log_scale: F64Array
-    metric: F64Array
-    size: float
-
-    def first_moves(self, directions_z: F64Array) -> F64Array:
-        """J times each direction, a column of records each."""
-        out = self.by_log_scale[:, None] * (self.records.scale_design @ directions_z[self.records.density_size :])
-        for position, class_rows in enumerate(self.records.class_rows):
-            rows, span = _contiguous_rows(class_rows), slice(position * self.records.grid_size, (position + 1) * self.records.grid_size)
-            out[rows] += dense_product(self.by_density[rows], directions_z[span])
-        return out
-
-    def pulled(self, pulls: F64Array) -> F64Array:
-        """J' times a pull per record."""
-        gradient = np.zeros(self.metric.shape[0])
-        for position, class_rows in enumerate(self.records.class_rows):
-            rows = _contiguous_rows(class_rows)
-            gradient[position * self.records.grid_size : (position + 1) * self.records.grid_size] = pulls[rows] @ self.by_density[rows]
-        gradient[self.records.density_size :] = (pulls * self.by_log_scale) @ self.records.scale_design
-        return gradient
-
-
-def _metric_piece(metric: F64Array, span: slice, scales: slice, by_mean: F64Array, by_scale: F64Array, pull: F64Array) -> None:
-    """Adds J' diag(pull) J of one class's rows to the upper blocks of ``metric`` in z: J their means' moves per node ``by_mean`` and per scale column ``by_scale``."""
-    pulled = (pull[:, None] * by_mean).T
-    metric[span, span] += to_host(pulled @ by_mean)
-    if by_scale.shape[1]:
-        metric[span, scales] += to_host(pulled @ by_scale)
-        metric[scales, scales] += to_host((pull[:, None] * by_scale).T @ by_scale)
-
-
-def _whole_metric(metric: F64Array, density_size: int) -> F64Array:
-    """``metric`` with its lower blocks, exactly symmetric."""
-    metric[density_size:, :density_size] = metric[:density_size, density_size:].T
-    return 0.5 * (metric + metric.T)
-
-
-def _start_at(prior: ScaleMixturePrior, center: F64Array, cavity: Cavity, working_bytes: int) -> _Start | LookedUpMoves:
-    """The fixed point z_k = ``center``: from the records' table where a plan with a scale design has one, else ``_Start``."""
-    one, there = np.ones(1), replace(prior, coefficient_map=center[:, None], anchor=None)
-    table = _looked_up(there, one, cavity) if prior.scale_size else None
-    if table is not None:
-        return LookedUpMoves(table, class_log_density(there, one), center[prior.density_size :])
-    records, few_cavity, weights = _records(there, one, cavity)
-    kept, by_density = np.empty((weights.shape[0], 3)), np.empty((weights.shape[0], prior.grid_size))
-    metric, scales = np.zeros((center.shape[0], center.shape[0])), slice(prior.density_size, center.shape[0])
-    with device_scope(_DEVICE.get() if prior.scale_size else np):
-        for class_position, rows, fields, by_mean, _by_second in _derivative_pieces(records, one, few_cavity, working_bytes):
-            xp = np if isinstance(fields, np.ndarray) else _DEVICE.get()
-            pull = xp.asarray(weights[rows]) / xp.maximum(fields[:, 2], _TINY)
-            span = slice(class_position * prior.grid_size, (class_position + 1) * prior.grid_size)
-            _metric_piece(metric, span, scales, by_mean, fields[:, 6][:, None] * xp.asarray(records.scale_design[rows]), pull)
-            kept[rows], by_density[rows] = to_host(fields[:, _KEPT_FIELDS]), to_host(by_mean)
-    mean, variance, by_log_scale = kept.T.copy()
-    size = float(np.sum(weights * np.square(mean) / np.maximum(variance, _TINY)))
-    return _Start(records, weights, mean, variance, by_density, by_log_scale, _whole_metric(metric, prior.density_size), size)
-
-
-class _Moves(NamedTuple):
-    """What ``_response`` reads of the variants' moves from x_k to one x, or to each step of a line: c; D_1^2 and D^2 over v_k, D^2 over v_x, D D_1 over v_k; and D^2 times P."""
-
-    response: F64Array | float
-    first: F64Array | float
-    against_start: F64Array | float
-    against_own: F64Array | float
-    along_first: F64Array | float
-    alone: F64Array | float
-
-
-
-_OF_LOST = [_Moves._fields.index(name) for name in ("against_own", "alone")]
-
-
-def _move_sums(
-    prior: ScaleMixturePrior, coefficients: F64Array, away_z: F64Array, cavity: Cavity, working_bytes: int, start: _Start
-) -> tuple[F64Array, F64Array, F64Array]:
-    """``_Moves``' last four at x, z_k and ``away_z`` apart, their gradients in z, a row each, and J' diag(1 / v) J and J' diag(P) J, J the means' first-order moves at x.
-
-    A sum with pulls y on the moves D has the gradient J'y at x; over v_x the variances move too: 2 J'(D / v) - K'(D / v)^2,
-    K = dv / dz = ds2 / dz - 2 m dm / dz; and in D D_1 the first-order moves do, by J_k'(D / v_k)."""
-    records, few_cavity, weights = _records(prior, coefficients, cavity)
-    size, scales = away_z.shape[0], slice(prior.density_size, away_z.shape[0])
-    first, variances_k = start.first_moves(away_z[:, None])[:, 0], np.maximum(start.variance, _TINY)
-    sums, metrics, pulls = np.zeros(len(_Moves._fields) - 2), np.zeros((2, size, size)), np.empty(weights.shape[0])
-    gradients = np.zeros((sums.shape[0], size))
-    with device_scope(_DEVICE.get() if prior.scale_size else np):
-        for class_position, rows, fields, by_mean, by_second in _derivative_pieces(records, coefficients, few_cavity, working_bytes):
-            xp = np if isinstance(fields, np.ndarray) else _DEVICE.get()
-            weight, mean, own_first, alone = xp.asarray(weights[rows]), fields[:, 0], xp.asarray(first[rows]), xp.asarray(weights[rows] * few_cavity.precision[rows])
-            moves, inverse, own_inverse = mean - xp.asarray(start.mean[rows]), 1.0 / xp.asarray(variances_k[rows]), 1.0 / xp.maximum(fields[:, 2], _TINY)
-            by_start, by_own = weight * moves * inverse, moves * own_inverse
-            pulls[rows] = to_host(by_start)
-            sums += to_host(xp.stack([by_start @ moves, weight @ (by_own * moves), by_start @ own_first, alone @ xp.square(moves)]))
-            squared = -weight * xp.square(by_own)
-            of_mean = xp.stack([2.0 * by_start, 2.0 * weight * by_own - 2.0 * mean * squared, weight * own_first * inverse, 2.0 * alone * moves])
-            by_node, by_scale = of_mean @ by_mean, of_mean * fields[:, 6]
-            by_node[1] += squared @ by_second
-            by_scale[1] += squared * fields[:, 7]
-            span, design = slice(class_position * prior.grid_size, (class_position + 1) * prior.grid_size), xp.asarray(prior.scale_design[rows] if prior.scale_size else records.scale_design[rows])
-            gradients[:, span] += to_host(by_node)
-            gradients[:, scales] += to_host(by_scale @ design)
-            for metric, pull in zip(metrics, (weight * own_inverse, alone), strict=True):
-                _metric_piece(metric, span, scales, by_mean, fields[:, 6][:, None] * design, pull)
-    gradients[2] += start.pulled(pulls)
-    return sums, gradients, np.stack([_whole_metric(metric, prior.density_size) for metric in metrics])
-
-
-def _anchored(prior: ScaleMixturePrior, correction: CurvatureCorrection, center: F64Array, cavity: Cavity, working_bytes: int) -> ScaleMixturePrior:
-    """``prior`` with the local model about z_k = ``center`` in its own coordinates (``_Anchor``), all of it formed when first used."""
-    start = correction.start or functools.cache(lambda: _start_at(prior, center, cavity, working_bytes))
-    return replace(prior, anchor=_Anchor(correction, center, start, prior.coefficient_map))
-
-
-class _Loss(NamedTuple):
-    """``_response``'s term and its slopes in ``_Moves``' fields; the share of C in its curvature and that share's slopes."""
-
-    value: F64Array
-    slopes: F64Array
-    share: F64Array
-    share_slopes: F64Array
-    # The weights of J' diag(1 / v) J and J' diag(P) J in the curvature, and what the term could still be off by with another coupling.
-    metrics: F64Array
-    open: F64Array
-
-
-def _loss(moves: _Moves, ratio: float, rounding: float) -> _Loss:
-    """``_response``'s formula at one x, or at each step of a line."""
-    c, first, against_start, against_own, along_first, alone = np.broadcast_arrays(*(np.asarray(value, dtype=np.float64) for value in moves))
-    nothing = np.zeros_like(c)
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        # How much of D the first-order moves explain; where they are rounding, all of a D that is rounding too and nothing of any other.
-        explained = np.where(first > rounding, np.maximum((2.0 * along_first - against_start) / first, 0.0), np.where(against_start > rounding, 0.0, 1.0))
-        slope = np.where((first > rounding) & (explained > 0.0), 1.0 / first, 0.0)
-        explained_slopes = np.stack([nothing, -explained * slope, -slope, nothing, 2.0 * slope, nothing])
-        part = np.where(against_own > 0.0, against_start / against_own, 0.0)
-        room = first - c > 0.0
-        inverse = 1.0 / (np.maximum(first - c, 0.0) + c * part)
-        cut = (c > 0.0) & (first > rounding) & (explained > 0.0) & np.isfinite(inverse)
-        # A gain, and a loss without a bound of its own: C's response for as many moves as are made.
-        share = np.where(cut, against_start * inverse, np.where(slope > 0.0, against_start * slope, 1.0))
-        share_slopes = np.where(cut, np.stack([
-            share * inverse * (room - part), -share * inverse * room, inverse * (1.0 - c * part * inverse), np.square(share) * c / np.square(against_own), nothing, nothing,
-        ]), np.stack([nothing, -against_start * np.square(slope), slope, nothing, nothing, nothing]))
-        # The moves' own coupling o, and what is lost to it where they give way.
-        coupled = ratio * alone
-        kept = np.where(coupled > 0.0, 1.0 / (1.0 + coupled / against_own), 1.0)
-        lost = 0.5 * coupled * kept
-        lost_slopes = np.stack([nothing, nothing, nothing, 0.5 * np.square(1.0 - kept), nothing, 0.5 * ratio * np.square(kept)])
-    known, weight = 0.5 * c * share, np.square(explained)
-    known_slopes = 0.5 * c * share_slopes
-    known_slopes[0] += 0.5 * share
-    return _Loss(
-        value=weight * known + (1.0 - weight) * lost,
-        slopes=weight * known_slopes + (1.0 - weight) * lost_slopes + 2.0 * explained * (known - lost) * explained_slopes,
-        share=weight * share, share_slopes=weight * share_slopes + 2.0 * explained * share * explained_slopes,
-        metrics=2.0 * (1.0 - weight) * lost_slopes[_OF_LOST], open=0.5 * (1.0 - weight) * against_own,
-    )
-
-
-class _Response(NamedTuple):
-    """The local model's term at x with its gradient and curvature, the share of C in that with its own gradient, and what it is made of (``_response``)."""
-
-    value: float
-    gradient: F64Array
-    curvature: F64Array | float
-    share_gradient: F64Array
-    moves: _Moves | None = None
-    rounding: float = 0.0
-    # The most another coupling could take away.
-    open: float = 0.0
-
-    def at_ratio(self, ratio: float) -> float:
-        """The term at this x with another coupling of the moves."""
-        assert self.moves is not None
-        return float(_loss(self.moves, ratio, self.rounding).value)
-
-
-def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> _Response:
-    """What the cavities' response takes from the evidence at x: E(x) = F_k(x) - L(x), zero without an anchor.
-
-    F_k holds the cavities of the fixed point x_k, whose stationarity makes E and F_k share their gradient there, with Hessians -B and -A.
-    To second order L is 1/2 c with c = (x - x_k)'C(x - x_k), C = B - A: a quadratic form in the variants' first-order moves
-    D_1 = J (x - x_k). But the means' moves D end where the density stops changing, and the quadratic does not; and where no effect moves
-    to first order, C is 0 and F_k counts one signal once for every variant that carries it. Either made hills of hundreds of nats, or without end,
-    where the fixed point solved again has none [sim-only].
-
-    With a_1, a_k and a_1k the sums of D_1^2, D^2 and D D_1 over the tilted variances v_k at x_k, a_x that of D^2 over v_x, and o = D'OD, O the
-    precision of q's data off its diagonal, L is w K + (1 - w) G:
-
-        w = max(1 - |D - D_1|^2 / a_1, 0)^2 in the norm of 1 / v_k, how much of D the first-order moves explain: 1 to second order at x_k;
-        K = 1/2 c a_k / a_1 where c <= 0, a gain, and 1/2 c a_k / (a_1 - c + c a_k / a_x) where it is a loss: C's coupling per move at the moves made. Where c
-        is 0 both have one value, slope and share of C, so V has no jump there; w > 0 only where a_k < 4 a_1, so w a_k / a_1 is below 1.41;
-        G = 1/2 o a_x / (a_x + o), or 1/2 o where o < 0: the ELBO at the moved means is F_k - 1/2 o, and where o > 0 the best share of the moves loses this. E
-        is F_k - G at least.
-
-    o is a number of the genotypes, not of the cavities: within one plan it is taken as ``CurvatureCorrection.ratio`` times sum_j P_j D_j^2, and
-    ``hyper_step`` measures it where the plan ends. Away from x_k the curvature is C's share w K / (1/2 c) and G's at the moves held first order."""
+def _anchor_value(prior: ScaleMixturePrior, coefficients: F64Array) -> tuple[float, F64Array]:
+    """1/2 (x - x_k)'C(x - x_k) and its gradient in the prior's coordinates (zero without an anchor)."""
     anchor = prior.anchor
     if anchor is None:
-        return _Response(0.0, np.zeros_like(coefficients), 0.0, np.zeros_like(coefficients))
-    mapping = prior.coefficient_map
-    response, by_response, first, by_first, rounding = anchor.quadratics(coefficients)
-    start, place = anchor.start(), mapping @ coefficients
-    moved = Moved(start, class_log_density(prior, coefficients), place[prior.density_size :], place - anchor.center) if isinstance(start, LookedUpMoves) else None
-    if moved is None:
-        assert isinstance(start, _Start)
-        sums, gradients, metrics = _move_sums(prior, coefficients, place - anchor.center, cavity, working_bytes, start)
-    else:
-        sums = moved.sums
-    moves, ratio = _Moves(response, first, *(float(value) for value in sums)), anchor.correction.ratio
-    loss = _loss(moves, ratio, rounding)
-    wanted = np.stack([loss.slopes, loss.share_slopes])
-    if moved is None:
-        by_sums, metric = wanted[:, 2:] @ gradients, np.tensordot(loss.metrics, metrics, axes=1)
-    else:
-        by_sums, metric = moved.gradients(wanted[:, 2:]), moved.place.metric(*loss.metrics)
-    gradient, share_gradient = wanted[:, :2] @ np.vstack([by_response, by_first]) + by_sums @ mapping
-    return _Response(
-        float(loss.value), gradient, float(loss.share) * anchor.matrix + mapping.T @ metric @ mapping, share_gradient, moves, rounding, float(loss.open),
-    )
+        return 0.0, np.zeros_like(coefficients)
+    moved = anchor.matrix @ coefficients
+    return 0.5 * float(coefficients @ moved) - float(anchor.linear @ coefficients) + 0.5 * anchor.constant, moved - anchor.linear
 
 
 @part("correction")
 def curvature_correction(
-    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, curvature: CavityCurvature, working_bytes: int, tolerance: float, coupling: CavityCoupling | None = None,
+    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, curvature: CavityCurvature, working_bytes: int, tolerance: float
 ) -> CurvatureCorrection:
     """C = B - A at the fixed point whose cavities' response adds ``curvature``, solved lazily for the directions asked
     (``CurvatureCorrection``): one linear-response solve per outer step on the free coefficients, and one more where an
@@ -425,11 +184,7 @@ def curvature_correction(
         )
         return 0.5 * (total + total.T), reached
 
-    return CurvatureCorrection(
-        mapping=prior.coefficient_map, form=form, fixed_curvature=0.5 * (fixed + fixed.T), relative_tolerance=relative_tolerance,
-        start=functools.cache(lambda: _start_at(prior, prior.coefficient_map @ coefficients, cavity, working_bytes)),
-        coupling=coupling,
-    )
+    return CurvatureCorrection(mapping=prior.coefficient_map, form=form, fixed_curvature=0.5 * (fixed + fixed.T), relative_tolerance=relative_tolerance)
 
 
 _DERIVATIVE_FIELDS = ("mean", "second", "variance", "variance_by_shift", "mean_by_precision", "variance_by_precision", "mean_by_log_scale", "second_by_log_scale")
@@ -657,9 +412,6 @@ def _derivative_rows(log_density, grid, log_scale_rows, precision, shift, with_s
     return improper
 
 
-_KEPT_FIELDS = [_DERIVATIVE_FIELDS.index(name) for name in ("mean", "variance", "mean_by_log_scale")]
-
-
 def _derivative_chunk(working_bytes: int, grid_size: int, largest_class: int) -> tuple[int, int]:
     """(rows, device bytes sized from) for a derivative pass. One device-wide wave of threads is the minimum
     useful chunk, bounded by the largest class and the caller's working budget. Beside the row bytes, allow one
@@ -736,14 +488,6 @@ def _derivative_pieces(
             yield class_position, rows, fields, by_mean, by_second
             engine_kernels._raise_if_improper(to_host(improper))
             del fields, by_mean, by_second, improper
-
-
-def _trace_gradient(
-    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, weight: F64Array, response: _Response, working_bytes: int
-) -> F64Array:
-    """d tr(W (-H)) / dx of the penalized objective: the data's (``_curvature_trace_gradient``), and the response's through its share."""
-    by_data = _curvature_trace_gradient(prior, coefficients, cavity, weight, working_bytes)
-    return by_data if prior.anchor is None else by_data + float(np.sum(weight * prior.anchor.matrix)) * response.share_gradient
 
 
 # ------------------------------------------------------- the Laplace evidence for the weights

@@ -63,7 +63,11 @@ def mem() -> str:
 
 def elapsed() -> str:
     """Wall-clock time since this module was imported."""
-    seconds = time.monotonic() - _start_time
+    return spelled(time.monotonic() - _start_time)
+
+
+def spelled(seconds: float) -> str:
+    """A time as a person reads it."""
     if seconds < 60:
         return f"{seconds:.1f}s"
     minutes, seconds = divmod(seconds, 60)

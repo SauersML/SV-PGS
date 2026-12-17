@@ -69,7 +69,7 @@ def _one_trait(root: Path):
 @pytest.fixture
 def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
-    def ended(prior, starts, oracle, working_bytes, tolerance, passes, courses):
+    def ended(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
 
@@ -596,6 +596,21 @@ def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
     assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=host), size) == 1 << 29
 
 
+def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_takes() -> None:
+    """The same count as the refusal of a card that is too small, which comes before anything is read."""
+    size = FitSize(people=100_000, covariates=12, genotypes=25 * 10**9, table=1 << 20, annotations=9, chromosomes=(1_000_000,), threads=2)
+    one = dataclasses.replace(cuda_budget(80 * 10**9, host_bytes=10**12), cpu_threads=16)
+    four = dataclasses.replace(cuda_budget(80 * 10**9, 80 * 10**9, 40 * 10**9, 80 * 10**9, host_bytes=10**12), cpu_threads=16)
+    told, shared, alone = (stage2_wiring.forecast(size, 3, 1, budget) for budget in (one, four, cpu_budget(10**12)))
+    assert told[0] == "100,000 people, 1,000,000 records, 3 traits; genotypes 25.0 GB"
+    assert told[1].startswith("on the graphics card: ") and "On 16 processors: " in told[1] and shared[1].startswith("on 4 graphics cards, ") and alone[1].startswith("all of it runs on ")
+    needed = float(re.search(r"and (\d+\.\d) GB of the graphics card's memory$", told[2])[1])
+    assert "80.0 GB on the card" in told[3] and "at least 40.0 GB on each card" in shared[3] and "card" not in alone[2] + alone[3]
+    stage2_wiring.require_memory(size, 1, one)
+    with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of the graphics card's memory, and 1\.0 GB are free"):
+        stage2_wiring.require_memory(size, 1, dataclasses.replace(one, device_bytes=(10**9,)))
+
+
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """Three traits on three training sets. The search of the first has no room (a stub), and the second has no more people than covariates: both are
     failed, each with its reason, and the third is fitted."""
@@ -1013,7 +1028,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
 
-    def stage(prior, starts, oracle, working_bytes, tolerance, passes, courses):
+    def stage(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         densities = not prior.annotation_groups
         met = len(stages) != gives_up

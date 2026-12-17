@@ -166,14 +166,21 @@ def test_a_trait_that_no_effect_reaches_has_settled() -> None:
     assert verdict(("few", "wide"), explained, laws()) == Verdict(True, (), "", 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def of_the_learner(folder: Path, values: np.ndarray | None, rounds: int, share: int, seed: int) -> Verdict:
-    """The verdict on the trait of ``folder``, or on others' ``values`` for it, after that many rounds from two far starts."""
+def nothing(trait: str, seed: int) -> np.ndarray:
+    """A trait of the same kind that no record has to do with."""
+    values = np.random.default_rng(seed).standard_normal(SAMPLES)
+    return values if trait == "made_up" else (values > np.quantile(values, 0.7)).astype(np.float64)
+
+
+def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: int, share: int, seed: int) -> Verdict:
+    """The verdict on a ``trait`` of ``folder``, or on others' ``values`` for it, after that many rounds from two far starts."""
     told = []
-    with learn_on_genotypes.opened(folder, folder / "store", "made_up") as problem:
+    with learn_on_genotypes.opened(folder, folder / "store", trait) as problem:
 
         def work(engine: learn_on_genotypes.Engine) -> None:
-            _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
-            told.append(learn(engine.main, engine.moments[0], columns, base, seed=seed, rounds=rounds, share=share).verdict)
+            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+            labels = engine.values[0] if learn_on_genotypes.yes_or_no(engine.values[0]) else None
+            told.append(learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=seed, rounds=rounds, share=share).verdict)
 
         learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
     print(told[0])
@@ -181,11 +188,11 @@ def of_the_learner(folder: Path, values: np.ndarray | None, rounds: int, share: 
 
 
 def test_a_law_stopped_on_its_way_has_not_settled(cohort: Path) -> None:  # noqa: F811
-    told = of_the_learner(cohort, None, 10, 1, 3)
+    told = of_the_learner(cohort, "made_up", None, 10, 1, 3)
     assert not told.settled and any("start wide was still moving" in reason for reason in told.reasons)
 
 
-@pytest.mark.parametrize("trait", ["with a signal", "without any"])
-def test_a_law_that_two_far_starts_find_has_settled(cohort: Path, trait: str) -> None:  # noqa: F811
-    values = None if trait == "with a signal" else np.random.default_rng(5).standard_normal(SAMPLES)
-    assert of_the_learner(cohort, values, 60, 1, 3).settled
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+@pytest.mark.parametrize("signal", ["with a signal", "without any"])
+def test_a_law_that_two_far_starts_find_has_settled(cohort: Path, trait: str, signal: str) -> None:  # noqa: F811
+    assert of_the_learner(cohort, trait, None if signal == "with a signal" else nothing(trait, 5), 60, 1, 3).settled

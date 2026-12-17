@@ -314,7 +314,7 @@ _STEP_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("step_
 # than threading it through every caller.
 _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("device", default=np)
 
-# The passes a plan has left and those it was given (``PLAN_PASSES`` at most), as a list; None outside a plan of the outer loop.
+# The passes a plan has left (``PLAN_PASSES``), as a list of one number; None outside a plan of the outer loop.
 _PASSES_LEFT: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("passes_left", default=None)
 
 
@@ -611,7 +611,7 @@ def _responses(position, log_density, density, grid, exp_grid, log_scale_value, 
             for k in range(terms.shape[0]):
                 terms[k] *= powers[k] / total
             return np.log(total) + m, False
-    value, _first, _second, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
+    value, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
     for k in range(terms.shape[0]):
         terms[k] = np.exp(terms[k] - value)
     return value, improper
@@ -762,7 +762,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
 
 
 class PlanTooLong(Exception):
-    """A model's plan spent the passes it was given and has no new fixed point. No numerical error, so nothing in a plan that goes on
+    """A model's plans took ``PLAN_PASSES`` passes with no new fixed point. No numerical error, so nothing in a plan that goes on
     after one of those, with another start or a shorter step, goes on after this."""
 
 
@@ -771,9 +771,9 @@ def _spend_pass() -> None:
     if left is not None:
         left[0] -= 1
         if left[0] < 0:
-            raise PlanTooLong(f"its plan took {left[1]} passes over the records")
+            raise PlanTooLong(f"its plan took {PLAN_PASSES} passes over the records (``PLAN_PASSES``)")
         if left[0] % (PLAN_PASSES // 10) == 0:
-            log(f"eb plan: {left[1] - left[0]:,} of at most {left[1]:,} passes over the records")
+            log(f"eb plan: {PLAN_PASSES - left[0]:,} of at most {PLAN_PASSES:,} passes over the records")
 
 
 @recorded
@@ -872,8 +872,8 @@ def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavit
 
 @compiled(error_model="numpy", inline="always")
 def _moving_exact(log_density, step, eta, grid, P, h2, terms):
-    """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); the nodes' mean
-    conditional variance and mean squared one; and whether some 1 + v P <= 0."""
+    """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); and
+    whether some 1 + v P <= 0."""
     nodes = grid.shape[0]
     bad = False
     peak = -np.inf
@@ -892,14 +892,10 @@ def _moving_exact(log_density, step, eta, grid, P, h2, terms):
         if terms[k] > peak:
             peak = terms[k]
     shift_peak = peak if np.isfinite(peak) else 0.0
-    total, first, second = 0.0, 0.0, 0.0
+    total = 0.0
     for k in range(nodes):
-        term = np.exp(terms[k] - shift_peak)
-        conditional = 1.0 / (1.0 / np.exp(eta + grid[k]) + P)
-        total += term
-        first += term * conditional
-        second += term * conditional * conditional
-    return np.log(total) + shift_peak, first / total, second / total, bad
+        total += np.exp(terms[k] - shift_peak)
+    return np.log(total) + shift_peak, bad
 
 
 # exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below

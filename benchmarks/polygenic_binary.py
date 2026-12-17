@@ -120,7 +120,7 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
                 write_store(root / "store", [{"chr22": 1000 * counts.T.astype(np.int64)}])
                 store = DosageStore.open(root / "store")
                 (root / "work").mkdir()
-                budget = ComputeBudget("cpu", (), (), (), (), 1 << 31, 2)
+                budget = ComputeBudget("cpu", (), (), (), 1 << 31, 2)
                 model = fit_model.fit(fit_model.FitRequest(
                     store=store, store_columns=people, covariates=covariate[:, None], covariate_names=("covariate",), covariate_columns=np.ones((1, 1), bool),
                     targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),

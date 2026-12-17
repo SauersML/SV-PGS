@@ -24,9 +24,9 @@ from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import laws_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
-from sv_pgs.piece_chains import averaging_bytes, chains_bytes, explained_bytes
+from sv_pgs.piece_chains import explained_bytes
 from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
-from sv_pgs.posterior_chains import sampling_bytes
+from sv_pgs.posterior_chains import CHAINS, sampling_bytes
 from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -72,8 +72,8 @@ _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 """What a trait's priors hold once a record; the classes and annotations are those of its set."""
 _POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
 """The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
-_COLUMN_COPIES = ("as they are", "less their means")
-"""The columns of a set's laws while they are made, beside those that stay (``annotation_design.law_columns``)."""
+_COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliability", "a column on its way to its place")
+"""What a set's columns of its laws take while they are filled, beside themselves (``annotation_design.LawColumns.at``)."""
 
 
 
@@ -168,7 +168,7 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
     """What a model holds while its posterior is sampled, or a yes/no trait's modes are searched by ``orders``, ``beside`` at a time, whichever is more."""
     searched = fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
-    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
+    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(CHAINS, size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
     if size.partly and not on_card:
         sampled += table_bytes(size.records)
     return max(searched, sampled) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
@@ -189,12 +189,13 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     records, people = size.records, size.people
     shared = size._replace(tables=size.tables and learning.own < learning.traits, annotations=learning.columns + 1)  # the columns, and each record's own scale
     laws = laws_bytes(learning.starts, learning.chains, records, people)
-    sampled = chains_bytes(learning.sampling, records, people, 1 + SPREAD.size) + averaging_bytes(2, records) + _FLOAT_BYTES * records  # two halves, and how often an effect is positive
+    sampled = sampling_bytes(learning.sampling, records, people, 1 + SPREAD.size)
     traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled) + (learning.own * table_bytes(records) if size.tables else 0)
-    made = _FLOAT_BYTES * len(_COLUMN_COPIES) * learning.columns * records
+    known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
+    made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(shared) + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(shared) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
