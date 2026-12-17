@@ -56,7 +56,8 @@ class CardGenotypes:
         self.cupy, self.people, self.blocks = cupy, people, []
         self.tile = cupy.empty((width, people), dtype=np.float16)
         longest = max(people, width)
-        self.pieces, self.sums = cupy.empty(2 * columns * longest, dtype=np.float16), cupy.zeros(2 * columns * longest, dtype=np.float32)
+        self.pieces = cupy.empty(2 * columns * longest, dtype=np.float16)
+        self.sums = cupy.zeros(max(2 * columns * longest, width * width), dtype=np.float32)
         self.moved_peaks, self.centres = cupy.empty(columns, dtype=np.float32), cupy.empty(columns)
 
     def load(self, first: int, codes: Any, means: Any, scales: Any) -> None:
@@ -73,16 +74,22 @@ class CardGenotypes:
         name, count = ("decode_whole", block.codes.size) if block.unit == 127 else ("decode_bytes", block.codes.size // 4)
         kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (block.codes, self.tile, np.int64(count)))
 
-    def _product(self, records: int, columns: int, back: bool) -> None:
-        """sums [2 column + piece][.] = pieces times the open block, over the people (``back``) or over the records."""
+    def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
+        """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
         cublas, handle = self.cupy.cuda.cublas, self.cupy.cuda.device.get_cublas_handle()
         cublas.setStream(handle, self.cupy.cuda.get_current_stream().ptr)
         one, zero = np.ones(1, dtype=np.float32), np.zeros(1, dtype=np.float32)
         given, made = (self.people, records) if back else (records, self.people)
         cublas.gemmEx(
-            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, 2 * columns, given, one.ctypes.data, self.tile.data.ptr, _HALF,
-            self.people, self.pieces.data.ptr, _HALF, given, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
+            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, columns, given, one.ctypes.data, self.tile.data.ptr, _HALF,
+            self.people, right.data.ptr, _HALF, given, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
         )
+
+    def squares(self, block: CardBlock) -> Any:
+        """The open block's codes times each other, summed over the people, [record][record]: the next product overwrites them."""
+        records = block.last - block.first
+        self._product(self.tile, records, records, True)
+        return self.sums[: records * records]
 
     def begin(self, state: People) -> None:
         """The covariates' step that is due before the first product with ``state``'s residuals."""
@@ -99,7 +106,7 @@ class CardGenotypes:
             state.residuals, state.weights, state.owner, state.covariates, state.steps, state.peaks, self.pieces, np.int32(self.people),
         ))
         state.steps[...] = 0.0
-        self._product(records, columns, True)
+        self._product(self.pieces, 2 * columns, records, True)
         kernel("genotypes", "join_records", COVARIATES=own)((-(-records * columns // _THREADS),), (_THREADS,), (
             self.sums, state.peaks, state.totals, block.means, block.scales, np.float32(block.unit), np.int32(records), np.int32(columns), products,
         ))
@@ -110,7 +117,7 @@ class CardGenotypes:
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
             steps, block.means, block.scales, np.float32(block.unit), np.int32(records), self.pieces, self.moved_peaks, self.centres,
         ))
-        self._product(records, columns, False)
+        self._product(self.pieces, 2 * columns, records, False)
         self._move(state)
 
     def _move(self, state: People) -> None:
