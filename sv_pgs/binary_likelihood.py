@@ -326,79 +326,138 @@ class BernoulliSites:
         )
 
 
+class _Base(NamedTuple):
+    """Where a step of the sites begins: the solver's own ``state``, the sites it solved with ``remaining`` still to gain, their objective's
+    ``value``, q's predictor moments, and the whole step's sites with L less the quadratic there and their gain (``BernoulliSites.updated``)."""
+
+    state: Any
+    sites: BernoulliSites
+    remaining: float
+    value: float
+    mean: F64Array
+    variance: F64Array
+    proposal: BernoulliSites
+    correction: F64Array
+    gain: float
+
+
 @dataclass
 class SiteAscent:
-    """The site updates of one solve (module docstring), for any solver that can put back an earlier state. ``bound`` is L at the
-    last accepted solution and ``pending`` an estimate of the gain left there.
+    """The site updates of one solve (module docstring), for a solver that ends early and can put back an earlier state. ``bound`` is L at
+    the last accepted solution, ``pending`` an estimate of the gain left there, and ``start`` the objective of the sites last returned
+    where their solve begins.
 
-    A step of length t whose quadratic objective ends P higher has slope 2 P / t in L at its start. The parabola with that slope
-    and L's realized rise D bends c = 2 / t - D / P times as much as the sites' quadratic, so the next step's length is 1 / c, at
-    most one (a longer one could leave a weight negative), and the full step's gain, at most the new sites' bound and P / t^2, is
-    1 / c of L's own. c is measured along one direction, so ``pending`` can be below what is left.
+    **Length.** A step of length t takes q to q', the predictor's mean by d, L up by D and the quadratic of the step's sites by P. In the means and
+    second moments of the effects that quadratic is its linear part at q less |W^1/2 d|^2 / 2 + KL(q' || q), which is never negative: the size of
+    the move. The linear part is t S + u, S what the new sites add to the old ones' and u what the old ones' has left where the solver
+    stopped early; L's is S + u. So L falls short of its own by c = (S + u - D) / (t S + u - P) times that size, and the next length is 1 / c, at most
+    one (a longer one could leave a weight negative). For an exact solver c is how many times as much as the quadratic L bends.
 
-    A solver that stops with up to ``remaining`` still to gain leaves D and P uncertain by as much, and a short step's P falls with
-    t^2, its D with t. So c is read only where P is above that, a step counts as an overshoot only where L fell by more, and after one
-    too short to tell the next is twice as long: a length once cut can't stay short by the solver's own remainder."""
+    **A solve's end** (``enough``). The way still to go in the quadratic is at most half the way made where at most a quarter of its gain is
+    left; more sweeps would perfect sites that move next. A solve also ends where what is left is within the tolerance, and where
+    the quadratic is so far above any L that the step overshoots however its solve ends. And it ends where the quadratic rises by more than
+    the new sites' gain t^2 G and the old ones' rest r allow, (t G^1/2 + r^1/2)^2: q was at a saddle of the old one and is leaving, however short
+    the step. Near by L rises that way too, far off it need not, so the sites move along.
+
+    **A step that lowers L** is taken again, shorter. From a base that has more left than a quarter of what the shorter step
+    can gain, no length need raise L: the old sites' quadratic rises there, not L. That base is solved on first.
+
+    **The end.** A whole step gains (P + rest) / t^2 of the quadratic. L's own is 1 / c of that where c < 1, and each step takes only a share of
+    what is left: of two steps in a row, how much less the second still found, D + rest, over the D that the first took. ``rate`` is what one leaves
+    of it. It goes on from a trait's finished solve to its next, whose few steps may not show it. c and the share are measured along one
+    direction, so ``pending`` can be below what is left. Where neither L nor the quadratic moved by more than rounding, nothing more can be found."""
 
     tolerance: float
+    rate: float = 0.0
     bound: float = -np.inf
     pending: float = np.inf
-    _taken: tuple[Any, BernoulliSites, BernoulliSites, F64Array] | None = None
+    start: float = -np.inf
+    _base: _Base | None = None
     _length: float = 1.0
     _curvature: float = 1.0
-    _remaining: float = 0.0
+    _found: tuple[float, float] | None = None
+    _wanted: float | None = None
+
+    def enough(self, value: float, remaining: float, rounding: float, ceiling: float) -> bool:
+        """Whether a solve at the sites last returned may end, its objective at ``value`` with ``remaining`` still to gain. No L is above ``ceiling``."""
+        if self._base is None or self._wanted is not None:
+            return remaining <= max(self.tolerance if self._wanted is None else self._wanted, rounding)
+        gained = max(value - self.bound, 0.0)
+        return (
+            remaining <= max(0.5**2 * gained, rounding)
+            or (gained + remaining) / self._length**2 <= self.tolerance * self._slowest
+            or gained > 2.0 * max(ceiling - self.bound, self.tolerance)
+            or gained > (self._length * np.sqrt(self._base.gain) + np.sqrt(self._base.remaining)) ** 2 + rounding
+        )
+
+    @property
+    def _slowest(self) -> float:
+        """What a whole step takes, at least, of what is left."""
+        return min(1.0, self._curvature) * (1.0 - self.rate)
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
-        snapshot: Callable[[], Any], restore: Callable[[Any], None],
+        snapshot: Callable[[], Any], restore: Callable[[Any], None], resistance: Callable[[Any], float] | None,
     ) -> BernoulliSites | None:
         """The next sites to solve at, or None at the joint fixed point. The solver is at its solution for ``sites``: the
-        quadratic objective ``value`` with its ``rounding``, ``remaining`` still to gain, and q's predictor ``moments``.
-        L starts at ``bound`` under the sites returned; after an overshoot ``restore`` has put back the state they began at."""
+        quadratic objective ``value`` with its ``rounding``, ``remaining`` still to gain, and q's predictor ``moments``. Where the sites
+        returned begin at an earlier state, ``restore`` has put it back. ``resistance(state)`` is, with the
+        shift h, the mean m and x'Wx = w that each effect had at ``state`` and its move e since, the sum of (h - w m) e - w e^2 / 2: what KL(q || p) and the
+        effects' variances take off u. None for an exact solver, which leaves no u."""
         proposal, correction, gain = sites.updated(*moments)
         bound = value + float(np.sum(correction))
         if not np.isfinite(bound):
             raise FloatingPointError("a binary model's objective is not finite.")
-        predicted, rise = value - self.bound, bound - self.bound
-        unsure = rounding + remaining + self._remaining
-        if self._taken is not None:
-            if predicted > unsure or rise < -unsure:
-                self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
-            else:
-                self._curvature *= 0.5 if self._curvature > 1.0 else 1.0
-        self.pending = min(gain, (max(predicted, 0.0) + remaining) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
-        if remaining + self.pending <= self.tolerance and rise >= -unsure:
+        base, again = self._base, self._wanted is not None
+        self._wanted = None
+        if base is None or again:
+            # The first solution, or an earlier one solved on: L starts anew.
+            gained, rise, whole = gain, 0.0, gain + remaining
+        else:
+            gained, rise = value - self.bound, bound - self.bound
+            whole = (max(gained, 0.0) + remaining) / self._length**2
+            self._curvature = self._bend(base, moments, gained, rise, rounding, resistance)
+            if rise > 0.0:
+                if self._found is not None:
+                    self.rate = 1.0 - min((self._found[0] - rise - remaining) / self._found[1], 1.0)
+                self._found = rise + remaining, rise
+        settled = max(gained, abs(rise)) + remaining <= rounding < np.inf
+        self.pending = rounding if settled else whole / self._slowest if self._slowest > 0.0 else np.inf
+        if settled or self.pending <= self.tolerance and rise >= -rounding:
             self.bound = bound
             return None
-        self._length = 1.0 / max(1.0, self._curvature)
-        if proposal.rounding() > max(self.tolerance, 2.0 * sites.rounding()):
-            # The full step's objective has no digits left for the tolerance. Half of one leaves every weight at least half of what it was.
-            self._length = min(self._length, 0.5)
-        if rise >= -unsure:
-            self.bound, self._remaining, self._taken = bound, remaining, (snapshot(), sites, proposal, correction)
-        else:
-            return self._retaken(restore)
-        return sites.toward(proposal, correction, self._length)
-
-    def overshot(self, value: float, ceiling: float, restore: Callable[[Any], None]) -> BernoulliSites | None:
-        """The sites to solve at instead where an unfinished solve, its quadratic objective at ``value`` and rising, is known to overshoot; else None.
-
-        No L is above ``ceiling``, so D is at most ceiling - ``bound`` and c at least 2 / t less that over P. Once P is twice as much the next
-        length is at most 1 / (2 / t - 1 / 2) < t, however the solve would end; and where the sites promise millions of nats, it would hardly end.
-        A solve's first step has no ``bound`` to be compared with."""
-        if self._taken is None or not value - self.bound > 2.0 * (ceiling - self.bound):
-            return None
-        self._curvature = 2.0 / self._length - (ceiling - self.bound) / (value - self.bound)
-        self._length = 1.0 / self._curvature
-        return self._retaken(restore)
-
-    def _retaken(self, restore: Callable[[Any], None]) -> BernoulliSites:
-        """The last step from where it began, at the present length."""
-        if self._taken is None or not self._length > _EPSILON:
+        if base is None or again or rise > 0.0:
+            if not again:
+                self._length = 1.0 / max(1.0, self._curvature)
+            if proposal.rounding() > max(self.tolerance, 2.0 * sites.rounding()):
+                # The full step's objective has no digits left for the tolerance. Half of one leaves every weight at least half of what it was.
+                self._length = min(self._length, 0.5)
+            self.bound = self.start = bound
+            self._base = _Base(snapshot(), sites, remaining, value, *moments, proposal, correction, gain)
+            return sites.toward(proposal, correction, self._length)
+        self._length, self._found = min(1.0 / max(1.0, self._curvature), 0.5 * self._length), None
+        if not self._length > _EPSILON:
             raise FloatingPointError("no length of a binary model's site update raises its objective.")
-        state, base, proposal, correction = self._taken
-        restore(state)
-        return base.toward(proposal, correction, self._length)
+        restore(base.state)
+        wanted = 0.5**2 * self._length**2 * whole
+        if base.remaining > max(wanted, rounding):
+            self._wanted, self.start = wanted, base.value
+            return base.sites
+        self.start = self.bound
+        return base.sites.toward(base.proposal, base.correction, self._length)
+
+    def _bend(
+        self, base: _Base, moments: tuple[F64Array, F64Array], gained: float, rise: float, rounding: float, resistance: Callable[[Any], float] | None,
+    ) -> float:
+        """c of the step just solved."""
+        moved, spread = moments[0] - base.mean, moments[1] - base.variance
+        change = base.proposal.weights - base.sites.weights
+        added = float((base.proposal.pull - base.sites.pull - change * base.mean) @ moved - 0.5 * change @ spread)
+        left = 0.0 if resistance is None else float((base.sites.pull - base.sites.weights * base.mean) @ moved) - resistance(base.state)
+        size = self._length * added + left - gained
+        if size > rounding:
+            return (added + left - rise) / size
+        return 1.0 if rise > 0.0 else 2.0 / self._length
 
 
 class GaussianStep(NamedTuple):
@@ -419,7 +478,7 @@ def bernoulli_ascent(step: Callable[[BernoulliSites], GaussianStep], sites: Bern
         state = step(sites)
         rounding = state.rounding + sites.rounding()
         following = ascent.advance(
-            sites, state.value + sites.constant(), rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None,
+            sites, state.value + sites.constant(), rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None, None,
         )
         if following is None:
             return sites, state, ascent
@@ -462,13 +521,14 @@ def training_prevalence(labels: F64Array) -> float:
 
 @dataclass(frozen=True)
 class BinaryComponent:
-    """One component of a binary model's mixture in its own metric W (its final sites). Given effects b the covariates'
-    mean is ``anchor`` - ``loading`` b, (C'WC)^+ C'W z less (C'WC)^+ C'W X b, with ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels."""
+    """One component of a binary model's mixture in its own metric W, the ``weights`` of the people at its final sites. Given effects b
+    the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
+    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels. Nothing here is as
+    long as the records."""
 
     alpha: F64Array
     anchor: F64Array
-    loading: F64Array
+    weights: F64Array
     covariance: F64Array
     predictor_mean: F64Array
     predictor_variance: F64Array
@@ -478,8 +538,8 @@ class BinaryComponent:
 def mixture_covariates(
     components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
 ) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - loading_c b for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = loading_c b), the within-component covariance's mean
+    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - ``loaded[:, k]`` for the
+    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = (C'WC)^+ C'W X b in its metric), the within-component covariance's mean
     (the spread between components is the draws'), and the intercept shift that puts the mean predictive over the
     training rows at their prevalence under the mixture's predictor moments."""
 

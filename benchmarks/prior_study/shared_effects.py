@@ -4,7 +4,7 @@
     python -m benchmarks.prior_study.shared_effects again --cohort COHORT --parts OUT --seeds 0
     python -m benchmarks.prior_study.shared_effects join --parts OUT --out fits.tsv
 
-``part`` simulates and fits one sixtieth of a genome. ``again`` fits it a second time with the relations that all parts show, and
+``part`` simulates and fits one sixtieth of a genome. ``again`` fits new traits in it, the sums of relatives that all parts show, and
 ``join`` adds up the finished effects of relatives. The steps are those of ``related_diseases``. Its relatives have effects of different size at the same records; here a part of a
 trait's effects is the family's and the same for all its members, and the rest is the trait's own.
 """
@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import argparse
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numba
 import numpy as np
 
-from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, again, joined, matrices, observed, odds_per_liability, posterior, report
+from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, again, alone, in_groups, joined, matrices, observed, odds_per_liability, report, scored
 from benchmarks.prior_study.shared_places import ACTIVE, COPIES, SEED, Region, _move
 
 TRAITS, FAMILY = 100, 10
@@ -69,25 +70,37 @@ def _sample(gram, score, loading, reading, precision, often, variance, sweeps, b
     return mean / sweeps
 
 
-def told(gram: np.ndarray, study: Study, curvature: np.ndarray, slope: np.ndarray, family: np.ndarray, part: float, often: np.ndarray, variance: np.ndarray,
-         seed: int, sweeps: int = SWEEPS, burn: int = BURN) -> np.ndarray:
-    """The exact posterior mean of the effects [copies, traits, records] on the liability, from the data of whole families [traits].
+@dataclass(frozen=True)
+class Sources:
+    """Where the effects of a family of traits come from. A source has an effect z at a record with ``part`` [sources] of the chance that a trait
+    has one, and it moves the liability of trait d by z x ``pattern`` [sources, traits]. The sources share nothing."""
 
-    A family of w traits has w + 1 sources of effects: each trait's own, at a record with probability ``often`` x (1 - ``part``), and
-    the shared one, with probability ``often`` x ``part``. An effect z ~ N(0, ``variance``) of a source moves the score of trait d by gram x z x
-    ``loading``; ``reading`` = loading x errors^-1 turns what is left of the scores into the slope of the likelihood."""
+    pattern: np.ndarray
+    part: np.ndarray
+
+
+def one_shared(width: int, part: float) -> Sources:
+    """Each trait has a source of its own, and all share one with the ``part`` of their effects."""
+    return Sources(np.concatenate([np.eye(width), np.ones((1, width))]), np.append(np.full(width, 1.0 - part), part))
+
+
+def told(gram: np.ndarray, study: Study, curvature: np.ndarray, slope: np.ndarray, family: np.ndarray, sources: Sources, often: np.ndarray, variance: np.ndarray,
+         seed: int, sweeps: int = SWEEPS, burn: int = BURN) -> np.ndarray:
+    """The exact posterior mean of the effects [copies, traits, records] on the liability, from the data of whole families [traits], whose ``sources`` are known.
+
+    An effect z ~ N(0, ``variance``) of a source moves the score of trait d by gram x z x ``loading``; ``reading`` = loading x errors^-1 turns what is
+    left of the scores into the slope of the likelihood."""
     members = np.array([np.flatnonzero(family == label) for label in np.unique(family)])
-    width = members.shape[1]
-    pattern = np.concatenate([np.eye(width), np.ones((1, width))])
+    pattern = sources.pattern
     loading = np.array([pattern * (curvature * slope)[own] for own in members])
     reading = np.array([np.linalg.solve(study.errors[np.ix_(own, own)], one.T).T for own, one in zip(members, loading)])
     precision = np.einsum("fcd,fcd->fc", reading, loading)
-    chances = np.concatenate([np.repeat(often[None] * (1.0 - part), width, axis=0), often[None] * part])
+    chances = np.outer(sources.part, often)
     score = np.ascontiguousarray(np.moveaxis(study.score[:, :, members], 1, 3), dtype=np.float32)
     means = _sample(gram, score, loading, reading, precision, chances, variance, sweeps, burn, seed)
     result = np.empty((score.shape[0], len(family), gram.shape[0]))
     for f, own in enumerate(members):
-        result[:, own] = means[:, f, :-1] + means[:, f, -1:]
+        result[:, own] = np.einsum("csj,sd->cdj", means[:, f], pattern)
     return result
 
 
@@ -100,18 +113,14 @@ def simulated(region: Region, name: str, seed: int) -> Study:
     shared, shape = SCENARIOS[name][0], (COPIES, region.place.size, TRAITS)
     own, common = (np.where(rng.random(shape) < ACTIVE * region.share[None, :, None] * how, rng.standard_normal(shape), 0.0) for how in (1.0 - shared, shared))
     effects = (own + common[:, :, families(name)]) * np.sqrt(HERITABILITY * region.variance)[None, :, None]
-    return observed(region, effects, SHARE, np.arange(TRAITS) % (TRAITS // FAMILY), COMMON, rng)
+    return observed(region, effects, SHARE, in_groups(np.arange(TRAITS) % (TRAITS // FAMILY), COMMON), rng)
 
 
 def part(region: Region, name: str, seed: int) -> dict[str, np.ndarray]:
     """The first round of one part of the genome."""
-    study, curvature, slope, often = simulated(region, name, seed), SHARE * (1.0 - SHARE), odds_per_liability(SHARE), ACTIVE * region.share
-    prior = HERITABILITY * np.diag(slope**2)
-    fitted = {
-        "separate": posterior(region.gram, study.score, np.arange(TRAITS), study.errors, prior, curvature, often, region.variance, seed) / slope[:, None],
-        "told": told(region.gram, study, curvature, slope, families(name), SCENARIOS[name][0], often, HERITABILITY * region.variance, seed),
-    }
-    return matrices(region, study, SHARE, fitted, "separate")
+    study, slope = simulated(region, name, seed), odds_per_liability(SHARE)
+    known = told(region.gram, study, SHARE * (1.0 - SHARE), slope, families(name), one_shared(SCENARIOS[name][1], SCENARIOS[name][0]), ACTIVE * region.share, HERITABILITY * region.variance, seed)
+    return scored(region, study, {"told": known}) | matrices(region, study, alone(region, study, SHARE, seed), study.score, study.errors, slope)
 
 
 def main() -> None:
@@ -140,7 +149,7 @@ def main() -> None:
     kinds = [(f"{100 * share:.2g} %", level == i) for i, share in enumerate(CASES)]
     for name, (shared, _size) in SCENARIOS.items():
         related = np.equal.outer(families(name), families(name)) & ~np.eye(TRAITS, dtype=bool) & (shared > 0.0)
-        rows += joined(args.parts, name, "separate", SHARE, related, kinds, args.commit)
+        rows += joined(args.parts, name, related, kinds, args.commit)
     report(rows, args.out)
 
 
