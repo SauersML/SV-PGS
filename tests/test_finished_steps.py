@@ -28,7 +28,8 @@ def finished(tmp_path_factory: pytest.TempPathFactory):
     with pytest.MonkeyPatch.context() as patch:
         synthetic, client = make_workspace(directory, patch)
         config = WorkspaceConfig.from_mapping({**synthetic.raw, "marker_directory": None})
-        summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET)
+        # As the records hold them, from which a later run reads them.
+        summaries = json.loads(json.dumps(run_pipeline(config, _bindings(_Recorder(), client), BUDGET)))
         push(config.run_directory, DirectoryRemote(directory / "mirror"))
         yield SimpleNamespace(config=config, client=client, summaries=summaries, disk=config.run_directory, mirror=directory / "mirror")
 
@@ -152,6 +153,24 @@ def test_a_step_of_another_key_is_not_this_run_s_and_a_finished_store_or_fit_is_
 
 
 @pytest.mark.parametrize("where", ["disk", "mirror", "base"])
+def test_nothing_changes_beside_a_finished_store_of_another_version(finished, first_made, tmp_path: Path, where: str) -> None:
+    """The samples step comes before the store and takes minutes. It is made again when its inputs change, and the store stays if it is
+    of the same people. A store of another version stays only if a person shows that nothing in it would change, for which they need
+    the samples it was made from."""
+    held, places = _lying(finished, tmp_path, where)
+    samples, store = (held / step / COMPLETE_FILE for step in ("samples", "store"))
+    record = store.read_bytes()
+    samples.write_text(json.dumps({**json.loads(samples.read_bytes()), "key": "of other code"}))
+    store.write_text(json.dumps({name: value for name, value in json.loads(record).items() if name != "versions"}))
+    everything = {path: path.read_bytes() for path in held.rglob("*") if path.is_file()}
+    with pytest.raises(RuntimeError, match=r"holds a finished store \(finished before steps had versions\)"):
+        first_made(**places)
+    assert {path: path.read_bytes() for path in held.rglob("*") if path.is_file()} == everything
+    store.write_bytes(record)
+    assert first_made(**places) == "samples"
+
+
+@pytest.mark.parametrize("where", ["disk", "mirror", "base"])
 def test_the_key_of_a_finished_step_is_its_record_s(finished, first_made, tmp_path: Path, where: str) -> None:
     """A person who checked that a new version changes nothing in a finished step gives its record the new key. The step then stays, with
     the file it was begun under as it was, and a push leaves its copy alone."""
@@ -185,7 +204,7 @@ def test_what_a_step_reads_comes_here_and_the_run_ends_as_on_one_disk(finished, 
     shutil.copytree(finished.mirror, mirror, ignore=lambda folder, names: STEP_NAMES[STEP_NAMES.index("score"):] if Path(folder) == finished.mirror else ())
     config = dataclasses.replace(finished.config, run_directory=tmp_path / "run")
     bindings = _bindings(_Recorder(fits_before_failing=0), finished.client)
-    assert run_pipeline(config, bindings, BUDGET, mirror=DirectoryRemote(mirror)) == finished.summaries
+    assert json.loads(json.dumps(run_pipeline(config, bindings, BUDGET, mirror=DirectoryRemote(mirror)))) == finished.summaries
     assert {step for step in STEP_NAMES if not (config.run_directory / step).exists()} == {"phenotypes", "measurement"}
     for table in sorted((finished.disk / "export").iterdir()):
         assert table.name == COMPLETE_FILE or (config.run_directory / "export" / table.name).read_bytes() == table.read_bytes()

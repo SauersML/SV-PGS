@@ -50,7 +50,7 @@ class DirectoryRemote:
     def upload(self, path: Path, name: str) -> None:
         target = self._root / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        aside = target.with_name(f".{target.name}.upload")
+        aside = target.with_name(f".{target.name}.{uuid.uuid4().hex}")
         shutil.copyfile(path, aside)
         os.replace(aside, target)
 
@@ -60,7 +60,7 @@ class DirectoryRemote:
     def write(self, name: str, content: bytes) -> None:
         target = self._root / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        aside = target.with_name(f".{target.name}.upload")
+        aside = target.with_name(f".{target.name}.{uuid.uuid4().hex}")
         aside.write_bytes(content)
         os.replace(aside, target)
 

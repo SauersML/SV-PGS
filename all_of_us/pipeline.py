@@ -105,22 +105,28 @@ def _refit_cost(config: WorkspaceConfig) -> str:
 def _stop_before_repeating(run: Run, step: Step) -> None:
     """Called before ``step``, of which there is something under another key, is made: stops the run where a finished step with
     ``Step.if_finished``, of the run or of one of its regions, is ``step`` or reads it, so that it would be made again. A fit is
-    finished from its first saved model."""
+    finished from its first saved model. Of a step in its ``key_reads`` a finished one need not mind that it is made again, for
+    only what it reads there is in its key; one of another version is lost all the same, and the run stops before it changes that
+    step too."""
     for kept in _STEPS:
-        if kept.if_finished is None or kept.name in run.repeats or step.name not in {kept.name, *_steps_read(kept.name)}:
+        reads = step.name in {kept.name, *_steps_read(kept.name)}
+        if kept.if_finished is None or kept.name in run.repeats or not (reads or step.name in kept.key_reads):
             continue
         for place in run.places(kept.name):
             regions = sorted({name.split("/")[1] for name in place.sizes(f"{REGIONS_DIRECTORY}/")})
             for held in (place, *(place.within(f"{REGIONS_DIRECTORY}/{region}/") for region in regions)):
                 here, record = f"{held.url.rstrip('/')}/{kept.name}", held.read(f"{kept.name}/{COMPLETE_FILE}")
                 models = [name for name in held.sizes(f"{kept.name}/models/") if name.endswith(f"/{RECORD}")]
+                versions = None if record is None else json.loads(record).get("versions")
+                if not reads and (record is None or versions == step_versions(kept, run.config)):
+                    continue
                 if record is not None:
-                    found = f"{here} holds a finished {kept.name} ({_finished_as(json.loads(record).get('versions'))})"
+                    found = f"{here} holds a finished {kept.name} ({_finished_as(versions)})"
                 elif models:
                     found = f"{here} holds an unfinished {kept.name} with {len(models)} saved models (one an arm and trait)"
                 else:
                     continue
-                raise RuntimeError(f"{found}, which this run would make again: {_why_again(run, step)}. {kept.if_finished(run.config)}")
+                raise RuntimeError(f"{found}, which this run would make again: {_why_again(run, step if reads else kept)}. {kept.if_finished(run.config)}")
 
 
 def _give_up_others(run: Run, step: Step, key: str) -> None:

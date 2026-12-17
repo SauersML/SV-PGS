@@ -332,7 +332,7 @@ def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
 def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
     """Each arm's job is reserved in full while the other runs, so the second is refused where the two together are too much."""
     most = 9 * HOURLY
-    for cap, fits in ((2 * most - 1, False), (2 * most + 1, True)):
+    for cap, fits in ((guard.NON_JOB_USD + 2 * most - 1, False), (guard.NON_JOB_USD + 2 * most + 1, True)):
         cloud = tmp_path / str(fits)
         cloud.mkdir()
         environment = {**_fake_cloud(cloud, cap_usd=cap), "THROUGH": "report"}

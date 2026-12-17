@@ -28,9 +28,9 @@ except ImportError:  # run as a script, from its own directory
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 """``all_of_us.run.STEP_NAMES``, in order (tests/test_round_timeline.py checks they agree); the log's analysis does
 not import sv_pgs."""
-ARM_PARTS = ("score", "effects")
-"""``all_of_us.run.ARM_PARTS``: after a fit of its own arm, the only steps its run passes, each doing its arm's part
-(the report is the finishing run's)."""
+ARM_PARTS = ("fit", "score", "effects")
+"""``all_of_us.run.ARM_PARTS``: the only steps that a driver of one arm passes from its fit on, each doing its arm's part; the report is
+the finishing driver's."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
@@ -139,11 +139,10 @@ def problems(timeline: Timeline) -> list:
             continue
         order = list(STEP_NAMES)
         if any(step.name == "fit" and step.state == "part" for step in run):
-            fit = STEP_NAMES.index("fit")
-            order = [*STEP_NAMES[:fit + 1], *(name for name in STEP_NAMES[fit + 1:] if name in ARM_PARTS)]
+            order = [*STEP_NAMES[:STEP_NAMES.index("fit")], *ARM_PARTS]
         first = order.index(names[0]) if names[0] in order else 0
         # A driver passes every step from the first (a region's run, from its fit), each with its line; an arm's run
-        # passes only ARM_PARTS after its fit's part.
+        # passes only ARM_PARTS from its fit on.
         if names[0] not in ("samples", "fit") or names != order[first:first + len(names)]:
             found.append(f"a driver run logged {' '.join(names)}: a step between these has no line")
     for phase in timeline.phases:
