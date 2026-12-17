@@ -343,18 +343,11 @@ class HyperStep:
 # ------------------------------------------------------------------ the lattice
 
 
-def _sum_to_zero_basis(size: int) -> F64Array:
-    """Orthonormal basis of the vectors that sum to zero: the lattice's coordinates (K x K - 1, K the node count)."""
-    centred = np.eye(size) - np.full((size, size), 1.0 / size)
-    basis, _singular, _rows = np.linalg.svd(centred)
-    return basis[:, : size - 1]
-
-
 def _sum_to_zero_rows(rows: I64Array, size: int) -> F64Array:
-    """Rows ``rows`` of the orthonormal Helmert basis of the vectors of length ``size`` that sum to zero, in closed
-    form, for level coordinates (offset groups, factor levels), whose count can reach tens of thousands: entry (i, k)
-    is 1 / sqrt(k (k + 1)) for i < k, -k / sqrt(k (k + 1)) for i = k and 0 beyond, with k = 1..size - 1. Only the
-    requested rows are formed, with no size x size matrix and no decomposition."""
+    """Rows ``rows`` of the orthonormal Helmert basis of the vectors of length ``size`` that sum to zero: the coordinates of the
+    lattice and of the levels (offset groups, factor levels), whose count can reach tens of thousands. In closed form: entry (i, k)
+    is 1 / sqrt(k (k + 1)) for i < k, -k / sqrt(k (k + 1)) for i = k and 0 beyond, with k = 1..size - 1. A decomposition would give
+    another basis on another processor, and coefficients saved in one name no density in the other. Only the requested rows are formed."""
     index = np.asarray(rows, dtype=np.int64)
     order = np.arange(1, size, dtype=np.float64)
     norm = 1.0 / np.sqrt(order * (order + 1.0))
@@ -526,7 +519,7 @@ def scale_mixture_prior(
     if lattice.shape[0] <= ROUGHNESS_ORDER or spacing[0] <= 0.0 or not np.allclose(spacing, spacing[0], rtol=_HALF_PRECISION, atol=0.0):
         raise ValueError("the lattice must be evenly spaced increasing nodes, more than the roughness order")
     grid_size = lattice.shape[0]
-    basis = _sum_to_zero_basis(grid_size)
+    basis = _sum_to_zero_rows(np.arange(grid_size), grid_size)
     roughness = roughness_factor(grid_size, float(spacing[0]), ROUGHNESS_ORDER) @ basis
     null_functionals = _legendre_functionals(lattice, floor, top, ROUGHNESS_ORDER - 1) @ basis
     pooled_size = grid_size - 1
