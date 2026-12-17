@@ -41,6 +41,7 @@ from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import grantable, piece_rows
 from sv_pgs.phase_timer import part
 from sv_pgs.progress import log
+from sv_pgs import linked_trial
 from sv_pgs.scale_mixture import (
     _EPSILON, _LOST_BELOW, MixtureHyperparameters, ScaleMixturePrior, _density_and_scale, _log_sum_exp,
     class_log_density, halved_lattice, log_scale,
@@ -65,6 +66,7 @@ class Cavity:
     precision: F64Array
     shift: F64Array
     home: F64Array | None = None
+    linked: linked_trial.Linked | None = None
 
 
 @dataclass(frozen=True)
@@ -816,7 +818,7 @@ def _data_objective(
     else:
         found = _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
     _balance(prior, coefficients, found)
-    return found
+    return found if cavity.linked is None else linked_trial.added(prior, coefficients, cavity.linked, found)
 
 
 def _balance(prior: ScaleMixturePrior, coefficients: F64Array, objective: _Objective) -> None:
