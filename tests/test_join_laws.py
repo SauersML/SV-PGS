@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from benchmarks.averages.join_laws import Alone, Traits, _under, crowd, named, told
-from benchmarks.averages.learn_law import known_of
+from benchmarks.averages.learn_law import PRIOR_SPREAD, known_of
 
 COLUMNS = 2
 
@@ -34,6 +34,24 @@ def test_the_evidence_is_the_integral_over_the_numbers() -> None:
             density = np.exp(own - 0.5 * np.square((grid - middle[p]) / spread[p]).sum(axis=1) - np.log(spread[p]).sum() - np.log(2.0 * np.pi)) * (steps[1] - steps[0]) ** 2
             assert found[t, p] == pytest.approx(np.log(density.sum()), abs=1e-6)
             assert means[t, p] == pytest.approx(density @ grid / density.sum(), abs=1e-6)
+
+
+def test_a_slope_with_a_sampling_error_says_less_and_a_traits_own_numbers_are_integrated_out() -> None:
+    rng = np.random.default_rng(4)
+    exact = _traits(rng.standard_normal((2, 6)), np.array([4.0, 9.0]), rng)
+    root = rng.standard_normal((2, 6, 6))
+    error, numbers = root @ root.transpose(0, 2, 1), rng.standard_normal((2, 6))
+    found = Traits.of(exact.matrix, exact.linear, error, numbers)
+    own, shared, wide = [1, 3], [0, 2, 4, 5], PRIOR_SPREAD[[1, 3]] ** -2.0
+    for t in range(2):
+        inverse = np.linalg.inv(exact.matrix[t])
+        precision = np.linalg.inv(inverse + inverse @ error[t] @ inverse)
+        linear = precision @ inverse @ exact.linear[t]
+        precision[own, own] += wide
+        linear[own] += wide * numbers[t, own]
+        covariance = np.linalg.inv(precision)
+        np.testing.assert_allclose(np.linalg.inv(found.matrix[t]), covariance[np.ix_(shared, shared)], rtol=1e-8)
+        np.testing.assert_allclose(np.linalg.solve(found.matrix[t], found.linear[t]), (covariance @ linear)[shared], rtol=1e-8)
 
 
 def test_a_trait_is_told_what_the_others_share_and_an_odd_one_keeps_its_wide_prior(tmp_path: Path) -> None:
