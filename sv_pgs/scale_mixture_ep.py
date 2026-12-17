@@ -1398,7 +1398,7 @@ def _responses(position, log_density, density, grid, exp_grid, log_scale_value, 
             for k in range(terms.shape[0]):
                 terms[k] *= powers[k] / total
             return np.log(total) + m, False
-    value, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
+    value, _mean, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
     for k in range(terms.shape[0]):
         terms[k] = np.exp(terms[k] - value)
     return value, improper
