@@ -137,7 +137,8 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
     if not plain:
         tracemalloc.start(FRAMES)
-    from sv_pgs import full_data_fit, memory_broker, scale_mixture_ep, stage2_wiring
+    from benchmarks.engine_modules import ENGINE
+    from sv_pgs import full_data_fit, memory_broker, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
@@ -146,7 +147,9 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     if sweeps:
         full_data_fit.EB_PASSES = sweeps
     if plans:
-        scale_mixture_ep.PLAN_PASSES = plans
+        for module in ENGINE:
+            if hasattr(module, "PLAN_PASSES"):
+                module.PLAN_PASSES = plans
     watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
     stage2_wiring.fitted_directions = watch.within("directions", stage2_wiring.fitted_directions)

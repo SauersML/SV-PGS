@@ -19,7 +19,7 @@ from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
 from sv_pgs.host_kernels import cross, product as dense_product, promoted_product
-from sv_pgs.scale_mixture_ep import CavityMoves
+from sv_pgs.prior_curvature import CavityMoves
 
 _EPSILON = float(np.finfo(np.float64).eps)
 

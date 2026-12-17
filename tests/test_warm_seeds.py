@@ -20,15 +20,8 @@ from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, varia
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _FullDataMeanField
-from sv_pgs.scale_mixture_ep import (
-    AnnotationGroup,
-    Cavity,
-    MixtureHyperparameters,
-    class_log_density,
-    log_scale,
-    scale_mixture_prior,
-    tilted_moments,
-)
+from sv_pgs.scale_mixture import AnnotationGroup, MixtureHyperparameters, class_log_density, log_scale, scale_mixture_prior
+from sv_pgs.tilted_laws import Cavity, tilted_moments
 from sv_pgs.warm_seeds import Seed, read_seeds, start_components
 from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store

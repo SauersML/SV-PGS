@@ -59,7 +59,7 @@ def part(name: str) -> Iterator[None]:
 
 
 class TimedOracle:
-    """The empirical Bayes oracle that ``scale_mixture_ep.fit_hyperparameters`` calls once per round, timed: a round lasts from one
+    """The empirical Bayes oracle that ``prior_search.fit_hyperparameters`` calls once per round, timed: a round lasts from one
     call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. Both are divided once more
     into every ``part`` that ran and what is ``unnamed``. A round's line is written at the next call; ``close`` writes the last one's and the whole
     loop's. The answers pass through unchanged."""

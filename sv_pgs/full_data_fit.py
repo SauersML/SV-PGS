@@ -1,6 +1,6 @@
 """Each group of models fitted on the full data, and their scoring models.
 
-``fit_empirical_bayes`` learns each model's prior (``scale_mixture_ep.fit_hyperparameters``: its evidence, gradient and
+``fit_empirical_bayes`` learns each model's prior (``prior_search.fit_hyperparameters``: its evidence, gradient and
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
 noise variance at its stationary value. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
@@ -60,38 +60,15 @@ from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
-from sv_pgs.scale_mixture_ep import (
-    _log_sum_exp,
-    CavityMoves,
-    Cavity,
-    Course,
-    _data_value,
-    class_log_density,
-    device_scope,
-    FixedPoint,
-    HyperStep,
-    MixtureHyperparameters,
-    MomentStart,
-    NoCertifiedProgress,
-    NoResponse,
-    OuterFit,
-    ScaleMixturePrior,
-    _penalty_value,
-    derived_lattice,
-    fit_hyperparameters,
-    fit_place,
-    fit_shift,
-    initial_hyperparameters,
-    embed_hyperparameters,
-    scale_mixture_prior,
-    AnnotationGroup,
-    without_annotations,
-    log_scale,
-    over_own_records,
-    moment_start,
-    noise_gain,
-    tilted_moments,
+from sv_pgs.line_integrals import _data_value
+from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
+from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
+from sv_pgs.scale_mixture import (
+    AnnotationGroup, MixtureHyperparameters, MomentStart, ScaleMixturePrior, _log_sum_exp, _penalty_value,
+    class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, log_scale, moment_start,
+    over_own_records, scale_mixture_prior, without_annotations,
 )
+from sv_pgs.tilted_laws import Cavity, device_scope, noise_gain, tilted_moments
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -126,7 +103,7 @@ def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64A
 
 
 def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, rows: I64Array | None = None) -> list[MomentStart]:
-    """Each target's EB start (``scale_mixture_ep.moment_start``) from Stage 0's statistics, with u_j = e^(o_j) the
+    """Each target's EB start (``scale_mixture.moment_start``) from Stage 0's statistics, with u_j = e^(o_j) the
     start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
     ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
 
@@ -250,7 +227,7 @@ class FitCertificate:
     budget_unresolved: I64Array
     mixture_components: I64Array
     state_digest: np.ndarray
-    # What stands beside the criterion, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
+    # What stands beside the criterion, per model (``prior_search.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
     # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
@@ -687,7 +664,7 @@ class _FullDataMeanField:
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
 
-    """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route: each model's product
+    """``prior_search.FixedPoints`` on the full data by the mean-field route: each model's product
     q = prod_j q_j by coordinate ascent on the ELBO, one pass over the streamed LD blocks per sweep, with the noise
     stationary between sweeps (the ELBO and its maximizer over one q_j: ``mean_field``).
 
@@ -1831,13 +1808,20 @@ class _FullDataMeanField:
 
         own = ratio(self.projected_targets[model] - state.residual, state.mean)
 
+        asked: tuple[F64Array, float] | None = None
+
         def coupling(means: F64Array | None) -> float:
+            """One product, and none where ``means`` are those asked about last, to half of double precision of their move."""
+            nonlocal asked
             if means is None:
                 return own
-            self.gaussian.count.note(1, "coupling")
-            self.passes += 1
-            self.model_passes[model] += 1
-            return ratio(self._image((means - state.mean)[:, None], model, metric), means - state.mean)
+            move = means - state.mean
+            if asked is None or not np.linalg.norm(means - asked[0]) <= np.sqrt(_EPSILON) * np.linalg.norm(move):
+                self.gaussian.count.note(1, "coupling")
+                self.passes += 1
+                self.model_passes[model] += 1
+                asked = means, ratio(self._image(move[:, None], model, metric), move)
+            return asked[1]
 
         def restore() -> None:
             # The outer loop restores its accepted point before every trial, including after a trial which returned
@@ -1851,7 +1835,7 @@ class _FullDataMeanField:
         held_value = float(self.elbo[model]) - offset
 
         def rise(other: MixtureHyperparameters) -> float:
-            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: one product, no solve.
+            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: ``coupling``'s product, no solve.
 
             With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
             of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher. Where o > 0 the effects give way: of
@@ -1859,11 +1843,7 @@ class _FullDataMeanField:
             with np.errstate(over="ignore", invalid="ignore"):
                 moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
                 move = moved.mean - state.mean
-                image = self._image(move[:, None], model, metric)
-                self.gaussian.count.note(1, "expected-rise")
-                self.passes += 1
-                self.model_passes[model] += 1
-                together = float(np.sum(np.square(image))) / noise - float(omega @ np.square(move))
+                together = coupling(moved.mean) * float(omega @ np.square(move))
                 alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
                 gives = alone / (alone + together) if together > 0.0 else 1.0
                 return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
@@ -1928,7 +1908,7 @@ def _timed_hyperparameters(
 def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = "") -> list[OuterFit]:
     """Each model's empirical Bayes where the outer loop raised after an allowance ended it (``EB_PASSES``), or raised
     ``NoCertifiedProgress`` in a fit from the prior: a model can be left at a state where the loop has no certified
-    step and raises (``scale_mixture_ep.NoCertifiedProgress``: B + S indefinite after a walk outside every basin), which
+    step and raises (``prior_curvature.NoCertifiedProgress``: B + S indefinite after a walk outside every basin), which
     would lose the fit. Instead every model returns uncertified at its highest-ELBO refreshed state's hyperparameters
     (the fit then restores that state, ``restore_best``), its remaining gain, decrement and prediction move unmeasured
     (infinite) and its step's stationarity unchecked; the loop's counts of steps and halvings went with it (zero here),
@@ -1953,7 +1933,7 @@ def learned_shift(
     group: tuple[GenotypeSufficientStatistics, Callable[[ScaleMixturePrior], ScaleMixturePrior]] | None = None,
 ) -> float:
     """One trait's coefficient of an effect's log prior variance on ``column``, over what ``offsets`` say of it: the most probable one with one
-    variance for every effect and the coefficient's own prior N(0, ``spread``^2) (``scale_mixture_ep.fit_shift``).
+    variance for every effect and the coefficient's own prior N(0, ``spread``^2) (``prior_search.fit_shift``).
 
     The full search can give effects another variance by ``column`` only by releasing a penalty weight, a step it often has no certified evidence
     for, and in strong LD the densities learned first then hold effects of the wrong records. A number of the start needs no weight released: the
@@ -2032,7 +2012,7 @@ def fit_empirical_bayes(
     loop makes no certified progress returns its best states too, uncertified (``_ended_fits``); a continuation raises, for
     its caller to decide (``stage2_wiring``)."""
     continued = starts is not None
-    # The empirical Bayes' passes over the variants run on the Gaussian's device (``scale_mixture_ep.device_scope``).
+    # The empirical Bayes' passes over the variants run on the Gaussian's device (``tilted_laws.device_scope``).
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.

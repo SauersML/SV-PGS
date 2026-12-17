@@ -463,7 +463,7 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
     """The group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,
     whose second call adds the cold solves under the carried ones' pass budgets, is the one-at-a-time call's."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     together, apart = oracle_of([0, 1]), oracle_of([0, 1])
