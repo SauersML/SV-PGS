@@ -128,9 +128,9 @@ def together(first: str, second: str) -> str:
     return f"ti({first}, {second}, k={SURFACE}{', by=yes_no' if 'cases' in (first, second) else ''})"
 
 
-def left_out_errors(task: tuple[list[dict[str, float]], tuple[str, ...], bool]) -> dict[str, list[float]]:
+def left_out_errors(task: tuple[list[dict[str, float]], tuple[str, ...], bool]) -> dict[str, dict[int, float]]:
     """For each fold, the weighted squared error of the model with these terms in the studies it hasn't seen, and with each
-    knob ``shuffled`` among those studies."""
+    knob ``shuffled`` among those studies. A fold whose model gamfit can't fit is left out."""
     import gamfit
     import numpy as np
     import pandas as pd
@@ -139,34 +139,41 @@ def left_out_errors(task: tuple[list[dict[str, float]], tuple[str, ...], bool]) 
     frame = pd.DataFrame(data)
     frame["yes_no_traits"] = frame["yes_no"] * frame["traits"]
     fold, rng = frame["point"].to_numpy() % FOLDS, np.random.default_rng(SEED)
-    errors: dict[str, list[float]] = defaultdict(list)
+    errors: dict[str, dict[int, float]] = defaultdict(dict)
     for left in range(FOLDS):
-        model, held = gamfit.fit(frame[fold != left], "y ~ " + " + ".join(terms), weights="count"), frame[fold == left].reset_index(drop=True)
+        held = frame[fold == left].reset_index(drop=True)
+        try:
+            model = gamfit.fit(frame[fold != left], "y ~ " + " + ".join(terms), weights="count")
+        except gamfit.errors.ConvergenceError:
+            continue
 
         def error(data: pd.DataFrame) -> float:
             predicted = np.asarray(model.predict(data)).reshape(len(data), -1)[:, 0]
             return float(np.average(np.square(held["y"].to_numpy() - predicted), weights=held["count"]))
 
-        errors["none"].append(error(held))
+        errors["none"][left] = error(held)
         for name in KNOBS if shuffled else ():
             columns, found = ["cases", "yes_no", "yes_no_traits"] if name == "cases" else ["traits", "yes_no_traits"] if name == "traits" else [name], []
             for _shuffle in range(SHUFFLES):
                 other = held.copy()
                 other[columns] = held[columns].to_numpy()[rng.permutation(len(held))]
                 found.append(error(other))
-            errors[name].append(fmean(found))
-    return dict(errors)
+            errors[name][left] = fmean(found)
+    return errors
 
 
 def curves(task: tuple[str, list[dict[str, float]], tuple[str, ...]]) -> list[dict[str, object]]:
-    """Each knob's own curve in the model of all studies, with its standard error."""
+    """Each knob's own curve in the model of all studies, with its standard error; none if gamfit can't fit it."""
     import gamfit
     import pandas as pd
 
     outcome, data, terms = task
     frame = pd.DataFrame(data)
     frame["yes_no_traits"] = frame["yes_no"] * frame["traits"]
-    model, rows = gamfit.fit(frame, "y ~ " + " + ".join(terms), weights="count"), []
+    try:
+        model, rows = gamfit.fit(frame, "y ~ " + " + ".join(terms), weights="count"), []
+    except gamfit.errors.ConvergenceError:
+        return []
     for name in KNOBS:
         effect = model.partial_dependence(term(name), n_points=CURVE_POINTS)
         rows += [{"outcome": outcome, "knob": name, "at": math.exp(at) if name in LOGARITHMIC else float(at), "effect": float(fit), "se": float(se)}
@@ -191,20 +198,24 @@ def write_map(folder: Path, workers: int) -> None:
         middle = sum(study["count"] * study["y"] for study in data) / weight
         spread = sum(study["count"] * (study["y"] - middle) ** 2 for study in data) / weight
 
-        def add(what: str, gaps: list[float]) -> None:
-            mean, se = fmean(gaps) / spread, stdev(gaps) / math.sqrt(FOLDS) / spread
-            table.append({"outcome": outcome, "what": what, "share": mean, "se": se, "matters": "yes" if mean >= MATTERS and mean > 2 * se else "no", "studies": len(data)})
+        def add(what: str, worse: Mapping[int, float], better: Mapping[int, float]) -> None:
+            gaps = [(worse[fold] - better[fold]) / spread for fold in worse.keys() & better.keys()]
+            row = {"outcome": outcome, "what": what, "studies": len(data), "folds": len(gaps)}
+            if len(gaps) > 1:
+                mean, se = fmean(gaps), stdev(gaps) / math.sqrt(len(gaps))
+                row |= {"share": mean, "se": se, "matters": "yes" if mean >= MATTERS and mean > 2 * se else "no"}
+            table.append(row)
 
-        add("all knobs, each by its own curve", [spread - error for error in base])
+        add("all knobs, each by its own curve", dict.fromkeys(base, spread), base)
         by_chance, repeats = chance(rows, outcome)
         table.append({"outcome": outcome, "what": "chance", "share": by_chance / spread, "studies": repeats})
         for name in KNOBS:
-            add(name, [error - before for error, before in zip(mine[0][name], base)])
-        add("people, heritability, records and causal share, each by its own curve", [without - error for without, error in zip(mine[2]["none"], base)])
-        add("people x heritability / causal records in their place", [without - error for without, error in zip(mine[2]["none"], mine[1]["none"])])
+            add(name, mine[0][name], base)
+        add("people, heritability, records and causal share, each by its own curve", mine[2]["none"], base)
+        add("people x heritability / causal records in their place", mine[2]["none"], mine[1]["none"])
         for pair, errors in zip(pairs, mine[3:]):
-            add(" with ".join(pair), [before - error for before, error in zip(base, errors["none"])])
-    (folder / "knobs.tsv").write_text(table_text(("outcome", "what", "share", "se", "matters", "studies"), table), encoding="utf-8")
+            add(" with ".join(pair), base, errors["none"])
+    (folder / "knobs.tsv").write_text(table_text(("outcome", "what", "share", "se", "matters", "studies", "folds"), table), encoding="utf-8")
     (folder / "curves.tsv").write_text(table_text(("outcome", "knob", "at", "effect", "se"), drawn), encoding="utf-8")
 
 
