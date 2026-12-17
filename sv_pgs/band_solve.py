@@ -19,7 +19,7 @@ from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
 from sv_pgs.host_kernels import cross, product as dense_product, promoted_product
-from sv_pgs.scale_mixture_ep import CavityMoves
+from sv_pgs.scale_mixture_ep import CavityMoves, Response
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -80,16 +80,30 @@ class ThinPreparation:
 
 
 class InverseForm(NamedTuple):
-    """T'R^-1 T, the relative error it reached, T's rank, the products it took, and how many negative directions of R it met."""
+    """T'R^-1 T, the relative error it reached, T's rank, the products it took, how many negative directions of R it met, and the same
+    solve carried on to a smaller error."""
 
     form: F64Array
     error: float
     rank: int
     products: int
     negative: int
+    finer: Callable[[float], InverseForm]
 
 
-def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> InverseForm:
+class _Begun(NamedTuple):
+    """What a solve that stopped has: C of T = Q C with Q'M^-1 Q = I, its part of Q'R^-1 Q, that part with |R| in R's place, and the least
+    |eigenvalue| of M^-1 R it met. With r the residual of its answer X to R X = Q, what is missing is r'R^-1 r, since r is orthogonal to X."""
+
+    scale: F64Array
+    form: F64Array
+    size: F64Array
+    least: float
+
+
+def inverse_form(
+    product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float, begun: _Begun | None = None
+) -> InverseForm:
     """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R: ``product`` is P -> R P and ``solve`` a positive
     definite preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the
     form itself where R is positive definite) in every direction, or where a step changes less than float64 resolves: its
@@ -105,7 +119,10 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
 
     The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
     magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
-    are kept, and each new one is made orthogonal to all."""
+    are kept, and each new one is made orthogonal to all.
+
+    ``finer`` carries a solve on that has ``begun``, with its residual as ``right``: as many columns as T, where the blocks would be as many
+    again for every step taken. The space they span is lost to it and their products are not, which a new solve would repeat."""
     blocks: list[tuple[F64Array, F64Array]] = []
 
     def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
@@ -127,10 +144,23 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         return columns, solved, scale
 
     before = np.zeros((right.shape[0], 0))
-    block, direction, scale = orthonormal(right)
-    rank = scale.shape[0]
+    block, direction, inward = orthonormal(right)
+    if begun is None:
+        # The answer's coordinates are the first block's: T's own columns can depend on each other.
+        nothing = np.zeros((inward.shape[0], inward.shape[0]))
+        have, inward = _Begun(inward, nothing, nothing, np.inf), np.eye(inward.shape[0])
+    else:
+        have = begun
+    rank = inward.shape[0]
+
+    def answer(form: F64Array, size: F64Array, least: float, error: float, products: int, negative: int, residual: F64Array) -> InverseForm:
+        now = _Begun(have.scale, have.form + form, have.size + size, least)
+        return InverseForm(
+            now.scale.T @ now.form @ now.scale, error, now.scale.shape[0], products, negative, lambda tolerance: inverse_form(product, solve, residual, tolerance, now)
+        )
+
     if not rank:
-        return InverseForm(np.zeros((right.shape[1], right.shape[1])), 0.0, 0, 0, 0)
+        return answer(np.zeros_like(have.form), np.zeros_like(have.form), have.least, 0.0, 0, 0, right)
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
     while True:
@@ -149,20 +179,23 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
             first, last = vectors[:rank], vectors[-own.shape[0]:]
             earlier, form = form, (first / values) @ first.T
             left = link @ (last / values) @ first.T
-            # The share of T'|R|^-1 T, whose factor is ``size``, that a part is in the direction where it is largest.
-            size = np.linalg.cholesky((first / sizes) @ first.T)
-            error, change = (np.linalg.solve(size, np.linalg.solve(size, part).T) for part in (left.T @ left, form - earlier))
-            reached, rounding = float(np.linalg.norm(error, 2) / np.min(sizes)), float(_EPSILON * rank * np.max(sizes) / np.min(sizes))
+            # The share of T'|R|^-1 T, whose factor is ``whole``, that a part is in the direction where it is largest.
+            left = left @ inward
+            size = inward.T @ (first / sizes) @ first.T @ inward
+            whole = np.linalg.cholesky(have.size + 0.5 * (size + size.T))
+            error, change = (np.linalg.solve(whole, np.linalg.solve(whole, part).T) for part in (left.T @ left, inward.T @ (form - earlier) @ inward))
+            least = min(have.least, float(np.min(sizes)))
+            reached, rounding = float(np.linalg.norm(error, 2)) / least, float(_EPSILON * rank * np.max(sizes)) / least
             if reached <= tolerance or np.linalg.norm(change, 2) <= rounding:
-                return InverseForm(scale.T @ form @ scale, max(reached, rounding), rank, products, int(np.count_nonzero(values < 0.0)))
+                return answer(inward.T @ form @ inward, size, least, max(reached, rounding), products, int(np.count_nonzero(values < 0.0)), -dense_product(block, left))
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 
 
 def mean_field_curvature(
     moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
-    residual_dimension: float | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]],
-) -> tuple[F64Array, float]:
+    residual_dimension: float | None, inverse_form: Callable[[F64Array], InverseForm],
+) -> Response:
     """The cavities' part of B at a mean-field fixed point, and its solve's relative error: B is the fixed-cavity curvature plus this k x k matrix.
 
     With Y and W the derivatives of every variant's mean and variance in the ``count`` coefficients at its fixed cavity (``moves``), and (m, v, h,
@@ -172,7 +205,7 @@ def mean_field_curvature(
         Y'U - U'R^-1 U - (2 / s) a a',   a = (W'omega - Y'(omega k3 / v)) / 2 - U'R^-1 c,
         s = n' - 2 c'R^-1 c - sum_j omega_j^2 (k4 - v^2 - k3^2 / v) / 2,
     the last term the noise's own response; a known noise (``residual_dimension`` None) has none. ``inverse_form`` is
-    T -> T'R^-1 T and its error. A variant with no variance does not respond.
+    T -> T'R^-1 T. A variant with no variance does not respond.
 
     Of many coefficients few move the variants independently: a class density's 700 did so in about 150 directions. Y'U tells which, to
     float64, and U is held on those alone; over all variants it is the largest array of a fit."""
@@ -188,10 +221,14 @@ def mean_field_curvature(
     moves.columns(axes, inverse, columns)
     if residual_dimension is not None:
         columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
-    form, error = inverse_form(columns)
-    part = own - axes @ form[:rank, :rank] @ axes.T
-    if residual_dimension is None:
-        return part, error
-    slope = 0.5 * pull - axes @ form[rank, :rank]
-    scalar = residual_dimension - 2.0 * float(form[rank, rank]) - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse)))
-    return part - (2.0 / scalar) * np.outer(slope, slope), error
+    freedom = 0.0 if residual_dimension is None else residual_dimension - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse)))
+
+    def response(solved: InverseForm) -> Response:
+        form = solved.form
+        part = own - axes @ form[:rank, :rank] @ axes.T
+        if residual_dimension is not None:
+            slope = 0.5 * pull - axes @ form[rank, :rank]
+            part -= (2.0 / (freedom - 2.0 * float(form[rank, rank]))) * np.outer(slope, slope)
+        return Response(part, solved.error, lambda error: response(solved.finer(error)))
+
+    return response(inverse_form(columns))

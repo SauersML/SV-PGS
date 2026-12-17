@@ -28,6 +28,7 @@ from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
     MixtureHyperparameters,
+    Response,
     _components,
     _data_objective,
     _evidence,
@@ -1414,24 +1415,31 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
 
     # Solved coarsely and then tightened, it is the whole correction as well. The dense answer is exact whatever error it is
     # asked for; this one errs by just that.
-    erring = lambda moves, count, error: ((1.0 + error) * posterior(moves, count, error)[0], error)
+    def erring(moves, count, error):
+        return Response((1.0 + error) * posterior(moves, count, error).matrix, error, lambda finer: erring(moves, count, finer))
+
     coarse = curvature_correction(prior, coefficients, cavity, erring, _WORKING_BYTES, 0.1 * coefficients.shape[0])
     far = float(np.max(np.abs(coarse.on(mapping) - whole)))
-    fine = coarse.tightened(1e-12)
-    assert solved(fine) == solved(coarse) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
-    assert coarse.tightened(coarse.resolution) is coarse
+    size = mapping.shape[1]
+    fine = coarse.tightened(0.5e-12 * size, size)
+    assert solved(fine) == solved(coarse) and np.isclose(fine.resolution, 1e-12, rtol=1e-6) and np.isclose(coarse.resolution, 0.1)
+    assert coarse.tightened(coarse.error_in(size), size) is coarse
     # An answer that missed what it was asked for is at float64's floor: a finer one would be the same solve again.
-    floored = curvature_correction(prior, coefficients, cavity, lambda moves, count, error: (posterior(moves, count, error)[0], 0.3), _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    missed = lambda moves, count, error: Response(posterior(moves, count, error).matrix, 0.3, lambda finer: missed(moves, count, finer))
+    floored = curvature_correction(prior, coefficients, cavity, missed, _WORKING_BYTES, 0.1 * coefficients.shape[0])
     floored.on(mapping)
-    assert floored.resolution == 0.3 and floored.tightened(1e-12) is floored
+    assert floored.resolution == 0.3 and floored.tightened(1e-12, size) is floored
 
-    def unanswered(_directions, _relative_tolerance):
+    def unanswered(_finer):
         raise engine.NoResponse("no finer answer (the test's)")
 
-    coarse._form = unanswered
-    assert coarse.tightened(1e-12) is coarse
+    directions, response, asked = coarse._solved
+    coarse._solved = directions, response._replace(finer=unanswered), asked
+    assert coarse.tightened(1e-12, size) is coarse
+    coarse._solved = directions, response._replace(finer=None), asked
+    assert coarse.tightened(1e-12, size) is coarse
     # A value of V without an error has a C without one, so a share of zero asks for nothing.
-    assert INDEPENDENT_EFFECTS.tightened(0.0) is INDEPENDENT_EFFECTS
+    assert INDEPENDENT_EFFECTS.tightened(0.0, size) is INDEPENDENT_EFFECTS
     np.testing.assert_allclose(fine.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
     assert far > 1e-6 * scale
 
