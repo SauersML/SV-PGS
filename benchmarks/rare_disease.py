@@ -44,8 +44,8 @@ def prepare(cohort: Path, people: int, cases: float, traits: int, seed: int, out
     kept = np.r_[training[:people], np.flatnonzero(~given["training"])]
     with tempfile.TemporaryDirectory() as scratch:
         names = simulate.other_traits(cohort, Path(scratch) / "others", traits, cases, seed)
-        drawn = np.load(Path(scratch) / "others" / "traits.npz")
-        values = {f"rare_h{heritability}_s{index}": (drawn[name], drawn[f"genetic_{name}"]) for index, name in enumerate(names)}
+        with np.load(Path(scratch) / "others" / "traits.npz") as drawn:
+            values = {f"rare_h{heritability}_s{index}": (drawn[name], drawn[f"genetic_{name}"]) for index, name in enumerate(names)}
     own = np.load(cohort / "traits.npz")
     values[f"own_h{heritability}_s0"] = simulate.with_cases(own["quantitative"], cases), own["genetic"]
     np.savez(out / "traits.npz", **{name: ill[kept] for name, (ill, _) in values.items()}, **{f"genetic_{name}": genetic[kept] for name, (_, genetic) in values.items()})
