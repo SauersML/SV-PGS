@@ -1,0 +1,192 @@
+"""A hundred yes/no traits' chains side by side, each told at every record what its relatives' effects are at that moment. The page is benchmarks/results/shared_effects.
+
+    python -m benchmarks.prior_study.chains_together --cohort COHORT --parts PARTS --scenarios share_50 --seeds 0 1 2
+
+PARTS holds what ``shared_effects part`` wrote for the same scenarios and seeds; the finished scores of this arm go to PARTS/chains, and ``shared_effects join`` puts them beside the others.
+
+``related_traits`` adds up finished effects. Each trait has shrunk its own before, and what is too weak in every single one stays lost. Here nothing is finished: with the traits in order, the most
+informative first, trait t's effects are
+
+    b_t = sum_{e < t} a_te b_e + own_t,
+
+own_t being sparse with the law of a trait on its own, only rarer: the relatives take over a part of its expected variance, and the sum stays what it was. So b = W own with W = (1 - A)^-1. All own effects are drawn
+one record after the other from all traits' data together, and after every sweep the relations a_te from all records of the genome together. A relation is 0 or, with a probability that is learned, normal
+around a learned middle with a learned spread; all three are drawn too. Where nothing is related, A is 0 and every trait has its own chain.
+
+What the number of a trait's own effects says about its relations is left out: the part they leave to it follows from them alone."""
+from __future__ import annotations
+
+import argparse
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numba
+import numpy as np
+from threadpoolctl import threadpool_limits
+
+from benchmarks.prior_study.related_diseases import HERITABILITY, odds_per_liability, scored
+from benchmarks.prior_study.shared_effects import SCENARIOS, SHARE, families, simulated
+from benchmarks.prior_study.shared_places import ACTIVE, Region
+
+SWEEPS, BURN = 400, 200
+LEAST_OWN = 1e-3
+"""Of a trait's expected variance, for a trait whose relatives explain all of it."""
+
+
+@numba.njit(parallel=True, cache=True, fastmath={"reassoc", "contract"})
+def _swept(gram, score, turn, across, whole, effect, field, often, active, variance, total, seed):
+    """One sweep over every copy. ``score`` [copies, traits, records] is the data; ``turn`` x score is what they say about every trait's own effects, ``across`` how much two of these overlap, and ``whole`` is W.
+    ``effect`` holds the own effects and ``field`` = effect x gram. Adds the conditional means of the effects to ``total``, and gives own'G own and own'score [traits, traits] over all copies."""
+    copies, traits, records = effect.shape
+    overlap, met = np.zeros((copies, traits, traits), np.float32), np.zeros((copies, traits, traits), np.float32)
+    for copy in numba.prange(copies):
+        np.random.seed(seed + copy)
+        said, here, expected = np.dot(turn, score[copy]), np.empty(traits, np.float32), np.zeros((traits, records), np.float32)
+        for j in range(records):
+            own = gram[j, j]
+            for e in range(traits):
+                here[e] = field[copy, e, j]
+            for e in range(traits):
+                explained = np.float32(0.0)
+                for other in range(traits):
+                    explained += across[e, other] * here[other]
+                precision = across[e, e] * own
+                slope = said[e, j] - explained + precision * effect[copy, e, j]
+                shrunk = variance[j] / (1.0 + variance[j] * precision)
+                value, chance = slope * shrunk, often[e] * active[j]
+                odds = chance / (1.0 - chance) * np.sqrt(shrunk / variance[j]) * np.exp(min(0.5 * slope * value, 80.0))
+                chance = odds / (1.0 + odds)
+                expected[e, j] = chance * value
+                drawn = np.float32(value + np.sqrt(shrunk) * np.random.standard_normal()) if np.random.random() < chance else np.float32(0.0)
+                step = drawn - effect[copy, e, j]
+                if step != 0.0:
+                    row, moved = gram[j], field[copy, e]
+                    for i in range(records):
+                        moved[i] += step * row[i]
+                    here[e] += step * own
+                    effect[copy, e, j] = drawn
+        total[copy] += np.dot(whole, expected)
+        overlap[copy], met[copy] = np.dot(effect[copy], field[copy].T), np.dot(effect[copy], score[copy].T)
+    return overlap, met
+
+
+@numba.njit(cache=True)
+def _related(weight, whole, overlap, met, precision, reach, often, centre, square, seed):
+    """Draws the relations ``weight`` [traits, traits] in place, one trait after the other, with the own effects held; ``whole`` = (1 - weight)^-1 follows. ``overlap`` = own'G own and ``met`` = own'score; ``precision`` is that of
+    the traits' chance errors, and an effect moves trait t's score by ``reach`` [t]. Gives the number of relations, their sum and that of their squares."""
+    np.random.seed(seed)
+    traits = len(reach)
+    between, said = whole @ overlap @ whole.T, whole @ met  # b'G b and b'score
+    shrunk, base = np.empty(traits), np.log(often / (1.0 - often)) - 0.5 * centre**2 / square
+    count, total, squares = 0, 0.0, 0.0
+    for t in range(1, traits):
+        down = whole[:, t].copy()
+        reading = precision @ (reach * down)
+        information = np.sum(reach * down * reading)
+        left = np.empty(t)
+        for e in range(t):
+            left[e] = np.sum((said[e] - reach * between[e]) * reading)
+        change = np.zeros(traits)
+        for e in range(t):
+            shrunk[e] = square / (1.0 + square * information * between[e, e])
+            slope = left[e] + information * between[e, e] * weight[t, e] + centre / square
+            value = slope * shrunk[e]
+            chance = 1.0 / (1.0 + np.exp(min(-(base + 0.5 * np.log(shrunk[e] / square) + 0.5 * slope * value), 700.0)))
+            drawn = value + np.sqrt(shrunk[e]) * np.random.standard_normal() if np.random.random() < chance else 0.0
+            step = drawn - weight[t, e]
+            if step != 0.0:
+                for other in range(t):
+                    left[other] -= step * information * between[e, other]
+                change[e], weight[t, e] = step, drawn
+            if drawn != 0.0:
+                count, total, squares = count + 1, total + drawn, squares + drawn * drawn
+        if np.any(change):
+            # b_u gains down_u x (change'b) for t and everybody who follows from t.
+            whole += np.outer(down, change @ whole)
+            said += np.outer(down, change @ said)
+            along = between @ change
+            between += np.outer(down, along) + np.outer(along, down) + np.outer(down, down) * (change @ along)
+    return count, total, squares
+
+
+def left_to_own(weight: np.ndarray) -> np.ndarray:
+    """The part of every trait's expected variance that its relatives don't explain, where every trait's is 1 in all."""
+    traits, own = len(weight), np.ones(len(weight))
+    likeness = np.eye(traits)
+    for t in range(1, traits):
+        likeness[t, :t] = likeness[:t, t] = weight[t, :t] @ likeness[:t, :t]
+        own[t] = max(1.0 - weight[t, :t] @ likeness[:t, t], LEAST_OWN)
+    return own
+
+
+@dataclass(frozen=True)
+class Found:
+    halves: np.ndarray
+    """The effects' means [2, copies, traits, records] on the liability, from each half of the sweeps."""
+    weight: np.ndarray
+    """The relations' means [traits, traits], both in the order of the data."""
+
+
+def together(gram: np.ndarray, score: np.ndarray, errors: np.ndarray, reach: np.ndarray, active: np.ndarray, variance: np.ndarray, seed: int, sweeps: int = SWEEPS, burn: int = BURN,
+             given: np.ndarray | None = None) -> Found:
+    """From ``score`` [copies, traits, records] = gram x effects x ``reach`` [traits] plus chance errors of covariance gram x ``errors``. A trait on its own has an effect at a record with the probability
+    ``active`` [records], then N(0, ``variance`` [records]). ``given``: relations [traits, traits] that are known, each trait's on those before it, and not learned."""
+    order = np.arange(len(reach)) if given is not None else np.argsort(-reach * reach / np.diag(errors), kind="stable")
+    score, reach, precision = np.ascontiguousarray(score[:, order], dtype=np.float32), reach[order], np.linalg.inv(errors[np.ix_(order, order)])
+    traits, rng = len(reach), np.random.default_rng(seed)
+    weight = np.zeros((traits, traits)) if given is None else given.copy()
+    pairs, began, mean = traits * (traits - 1) // 2, time.time(), np.zeros((traits, traits))
+    effect, field, before, halves = (np.zeros(shape, np.float32) for shape in (score.shape, score.shape, score.shape, (2, *score.shape)))
+    # As in ``related_traits``: before the data each trait has about one relative, with a weight of .5.
+    often, centre, square = 1.0 / traits, 0.0, 0.25
+    with threadpool_limits(1, user_api="blas"):
+        for sweep in range(-burn, sweeps):
+            whole = np.linalg.inv(np.eye(traits) - weight)
+            reading = (whole.T * reach) @ precision
+            across, own = reading @ (reach[:, None] * whole), left_to_own(weight)
+            overlap, met = _swept(gram, score, reading.astype(np.float32), across.astype(np.float32), whole.astype(np.float32), effect, field, own, active, variance,
+                                  before if sweep < 0 else halves[2 * sweep // sweeps], seed + 1 + (sweep + burn) * len(score))
+            if given is None:
+                count, total, squares = _related(weight, whole, overlap.sum(axis=0, dtype=np.float64), met.sum(axis=0, dtype=np.float64), precision, reach, often, centre, square, int(rng.integers(2**31)))
+                often = float(np.clip(rng.beta(1.0 + count, traits - 1.0 + pairs - count), 1e-12, 1.0 - 1e-12))
+                square = 0.5 * (0.25 + squares - total**2 / (1.0 + count)) / rng.gamma(0.5 * (1.0 + count))
+                centre = total / (1.0 + count) + np.sqrt(square / (1.0 + count)) * rng.standard_normal()
+            if sweep >= 0:
+                mean += weight / sweeps
+            if (sweep + burn) % 50 == 49:
+                print(f"sweep {sweep + 1}: {np.count_nonzero(weight)} relations of {pairs}, often {often:.4f}, middle {centre:+.3f}, spread {np.sqrt(square):.3f}, own part {own.min():.2f} to {own.max():.2f}, {time.time() - began:.0f} s", flush=True)
+    back = np.argsort(order)
+    return Found(halves[:, :, back] / (0.5 * sweeps), mean[np.ix_(back, back)])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--cohort", type=Path, required=True)
+    parser.add_argument("--parts", type=Path, required=True)
+    parser.add_argument("--scenarios", nargs="+", choices=tuple(SCENARIOS), required=True)
+    parser.add_argument("--seeds", type=int, nargs="+", required=True)
+    parser.add_argument("--sweeps", type=int, default=SWEEPS)
+    parser.add_argument("--burn", type=int, default=BURN)
+    given = parser.parse_args()
+    began, region = time.time(), Region(given.cohort)
+    curvature, slope, out = SHARE * (1.0 - SHARE), odds_per_liability(SHARE), given.parts / "chains"
+    out.mkdir(parents=True, exist_ok=True)
+    for name in given.scenarios:
+        studies = [simulated(region, name, seed) for seed in given.seeds]
+        score, errors = np.concatenate([study.score.transpose(0, 2, 1).astype(np.float32) for study in studies]), np.mean([study.errors for study in studies], axis=0)
+        print(f"{name}: {len(studies)} parts made, {time.time() - began:.0f} s", flush=True)
+        found = together(region.gram, score, errors, curvature * slope, ACTIVE * region.share, HERITABILITY * region.variance, 11, given.sweeps, given.burn)
+        print(f"{name}: chains done, {time.time() - began:.0f} s", flush=True)
+        related = np.tril(np.equal.outer(families(name), families(name)) & (SCENARIOS[name][0] > 0.0), -1)
+        others = np.tril(~related, -1)
+        print(f"{name}: mean relation of relatives {found.weight[related].mean() if related.any() else 0.0:.3f}, root mean square of the others {np.sqrt(np.mean(np.square(found.weight[others]))):.4f}", flush=True)
+        copies = len(score) // len(studies)
+        for at, (seed, study) in enumerate(zip(given.seeds, studies)):
+            first, second = found.halves[:, at * copies : (at + 1) * copies]
+            np.savez(out / f"{name}_{seed}.npz", weight=found.weight, **scored(region, study, {"chains": 0.5 * (first + second), "chains_first_half": first, "chains_second_half": second}))
+        print(f"{name}: scored, {time.time() - began:.0f} s", flush=True)
+
+
+if __name__ == "__main__":
+    main()

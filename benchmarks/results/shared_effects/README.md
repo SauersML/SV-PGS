@@ -104,6 +104,33 @@ What else the runs say:
   processors, on top of the fits.
 - `told` gains .013 at 20 % cases even in `share_0`. It knows that the traits occur together, and so it knows a part of each one's chance errors from the others.
 
+## Chains side by side
+
+*Written before the first run; no result yet.*
+
+**Question.** `relatives` adds up effects that each trait has already shrunk by itself. How much more is there if nothing is finished first: all traits' chains run together, and at every record each trait
+is told what its relatives' effects are at that moment (`chains`, `benchmarks/prior_study/chains_together.py`)?
+
+**Why it could help.** At .1 % cases in `share_50` the finished effects would give about .17 if the best weights were known (calculated from each trait's own r2), and `relatives` has .114. So .06 is missing
+because the relations aren't known well enough, and .08 more, up to the ceiling of .253, because everything is shrunk before it is added. The chains can win the second part. The first they win only as far as
+better effects of the relatives also show the relations better.
+
+**The model.** With the traits in order, the one with the most cases first, each trait's effects are a weighted sum of those before it plus effects of its own. The own ones are sparse and become rarer as the
+relatives explain more, so a trait's expected variance stays what it was. Weights are 0 or not, and how often, their middle and their spread are drawn. It isn't the law that these traits were made from: there a
+family shares its own part, and no trait's effects are a sum of another's.
+
+**Bar,** on the same thirty parts as above, compared part by part:
+
+1. *Nothing lost:* in `share_0` no kind of trait loses more than .0005 of r2 against `nothing`, or more than two standard errors where that is larger; slopes .95 to 1.05.
+2. *Gain:* in `share_50` at least half of what `relatives` leaves: .18 at .1 % cases (now .114, ceiling .253) and .20 at 1.1 % (.136, .257).
+3. *Weak relations:* in `share_25` more than `relatives` at .1 and at 1.1 % cases (.030, .058), by more than two standard errors.
+4. *Honest scores:* slopes .9 to 1.1 in all of them. The two halves of the sweeps say how much r2 the finite number of sweeps costs.
+
+**Guesses** for .1 / 1.1 % cases: `share_50` .16 / .19, so the bar would be missed; `share_25` .045 / .08; `share_0` unchanged, and .01 more for the most frequent traits, because the chains also use that the
+traits occur together.
+
+If the gain is there but short of the bar, the missing part is the relations, and they get a law of their own: a trait that is related to one member of a family is probably related to the others.
+
 ## Guesses
 
 r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `nothing` about .006.
