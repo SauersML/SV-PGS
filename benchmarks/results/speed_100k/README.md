@@ -11,6 +11,9 @@ work), and the search for other solutions 1,034. That last part makes 827 of the
 32 and 64 orders r2 with the genetic part is .417, .421, .422, .423 and .425, while the weight of the heaviest solution falls from .996 after 4 to .894 after 64. Since b5d6f555 the data are read
 faster too. Alone, with the file in memory, that step took 7.4 seconds for the same people and records, where it took 242 within the fit at 1c515e1e, and 4.0 for half of the records.
 
+**A curvature from few directions halves the rounds.** Prepared by a few directions of the people, made once in 51 seconds, the curvature of the evidence took 118 seconds in place of 440, and the
+rounds 349 in place of 698 (8367a624 against 4dad22be, one fit each, one after the other on the same machine). The scores agree to 1e-7 of their standard deviation.
+
 **Genotypes or band.** Until 6382431a the package timed one sweep over the people's genotypes and one over the band, and took the faster way. At 84a23460 and 16 cores a sweep took .5 seconds over the
 genotypes of 30,000 people and 10.2 over the band; with 100,000 people it was 1.1 against 4.4. The fits marked in the notes left out that choice, so their seconds say what the band costs. Now every
 fit goes over the genotypes. The 3.8 hours were two fits: the first, on the band, ended uncertified and was refused, and the second began again from the start over the genotypes. Another fit of
