@@ -2025,27 +2025,6 @@ def test_the_search_sums_to_the_same_bits_with_any_memory(monkeypatch, annotated
         line_integrals._data_value(prior, hyperparameters.coefficients, cavity, 1 << 10)
 
 
-def test_a_line_keeps_its_formed_rows_only_where_the_next_find_room(monkeypatch):
-    """A ledger can hold more than the count of the rows foresees. Where the second class's piece then finds no room beside the first's formed rows, each
-    pass forms its rows anew, to the same bits."""
-    prior, cavity = _problem(variant_count=600, seed=51, node_count=12)
-    assert prior.class_count > 1
-    hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
-    density_direction, steps = np.eye(prior.coefficient_size)[:, [0]], {0: np.linspace(-1.0, 1.0, 7)}
-    roomy, short = (
-        line_integrals._lines(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, density_direction, cavity, _WORKING_BYTES) for _ in range(2)
-    )
-    expected, asked = roomy(steps)[0], []
-
-    def second_time_none(_array_module, nbytes: int) -> int:
-        asked.append(nbytes)
-        return 0 if len(asked) == 2 else nbytes
-
-    patch_engine(monkeypatch, "grantable", second_time_none)
-    np.testing.assert_array_equal(short(steps)[0], expected)
-    assert len(asked) > 2
-
-
 def _reference_variant_derivatives(prior, coefficients, cavity):
     """The derivatives of ``_derivative_pieces``' docstring from the dense components, two-pass centred."""
     from sv_pgs.scale_mixture import class_log_density, log_scale

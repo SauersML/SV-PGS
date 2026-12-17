@@ -335,7 +335,7 @@ from tests.stores import SAMPLES, trait_store, write_store
 
 root, cap = Path(sys.argv[1]), int(sys.argv[2])
 store, covariate, targets, _genetic = trait_store(root / "store", 7)
-budget = ComputeBudget("cpu", (), (), (), (), PROCESS_BYTES + (1 << 30), 1)
+budget = ComputeBudget("cpu", (), (), (), PROCESS_BYTES + (1 << 30), 1)
 
 
 def run(work, budget):
@@ -427,7 +427,7 @@ def refaults() -> int:
     return resource.getrusage(resource.RUSAGE_SELF).ru_minflt - before
 
 outside = refaults()
-with memory_scope(ComputeBudget("cpu", (), (), (), (), 2**34, 1)):
+with memory_scope(ComputeBudget("cpu", (), (), (), 2**34, 1)):
     inside = refaults()
 print(outside, inside)
 """
@@ -455,7 +455,7 @@ block, before = 2**28, process_bytes()
 def freed() -> None:
     np.empty(block // 8).fill(1.0)
 
-with memory_scope(ComputeBudget("cpu", (), (), (), (), int(float(sys.argv[1]) * block), 1)) as broker:
+with memory_scope(ComputeBudget("cpu", (), (), (), int(float(sys.argv[1]) * block), 1)) as broker:
     broker.count_process()
     freed()
     thread = threading.Thread(target=freed)

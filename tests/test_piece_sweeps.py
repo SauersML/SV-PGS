@@ -1,6 +1,7 @@
 """The host's sweeps over pieces (``piece_sweeps``) against the dense sweep on each model's own projected design."""
 from __future__ import annotations
 
+import copy
 import dataclasses
 import gc
 import tracemalloc
@@ -427,7 +428,7 @@ def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they
     source = Source()
 
     def swept_twice(chosen):
-        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, [parts[model] for model in chosen])
+        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, [copy.deepcopy(parts[model]) for model in chosen])  # they take over what they get
         for _sweep in range(2):
             residuals, totals = swept(sweeps, problem, chosen)
         return [(residuals[row], totals[row], sweeps.moments(slice(row, row + 1))) for row in range(len(chosen))]

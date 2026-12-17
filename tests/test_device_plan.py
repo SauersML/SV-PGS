@@ -16,7 +16,7 @@ def _budget(device_ids: tuple[int, ...]) -> ComputeBudget:
     if not device_ids:
         return cpu_budget(1 << 30, 1)
     return ComputeBudget(device_kind="cuda", device_ids=device_ids, device_names=tuple("A40" for _ in device_ids),
-                         device_bytes=tuple(1 << 30 for _ in device_ids), device_compute_capabilities=tuple((8, 6) for _ in device_ids),
+                         device_bytes=tuple(1 << 30 for _ in device_ids),
                          host_bytes=1 << 30, cpu_threads=1)
 
 
@@ -41,7 +41,7 @@ def test_fewer_blocks_than_devices_are_planned_over_as_many_devices_as_blocks() 
     assert plan_blocks(budget.device_ids, [7], 5).blocks_on(1).size == 0
     for block_count, expected in ((1, (4,)), (2, (4, 5)), (3, (4, 5, 6)), (9, (4, 5, 6))):
         trimmed = devices_for_blocks(budget, block_count)
-        assert trimmed.device_ids == expected and len(trimmed.device_names) == len(trimmed.device_bytes) == len(trimmed.device_compute_capabilities) == len(expected)
+        assert trimmed.device_ids == expected and len(trimmed.device_names) == len(trimmed.device_bytes) == len(expected)
         plan = plan_blocks(trimmed.device_ids, [7] * block_count, 5)
         assert all(plan.blocks_on(position).size for position in range(len(expected)))
 

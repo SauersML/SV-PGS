@@ -4,23 +4,26 @@ Numba's own cache numbers the variants of a kernel (one for each set of argument
 that save at the same moment can leave an index that names another variant's file, and then a fit ends with a TypingError. It
 asks only whether the kernel's own source file changed, so a kernel keeps the older form of what it calls from another module. And a
 file that a power cut left short ends every later run. Here each variant is one file, which counts only if it is whole and was
-compiled from what the kernel and everything it calls are now: the text of the sources, wherever they lie. So a folder of compiled
-kernels (``NUMBA_CACHE_DIR``) serves every checkout and every version of the package at once, and can be taken to another machine:
-kernels for another kind of processor lie beside those of this one. A kernel runs what is in its file, so nobody else may be able to
+compiled from what the kernel and everything it calls are now: their own code, wherever it lies, not the rest of their files. So a
+folder of compiled kernels (``NUMBA_CACHE_DIR``) serves every checkout and every version of the package at once, and can be taken to
+another machine: kernels for another kind of processor lie beside those of this one. A kernel runs what is in its file, so nobody else may be able to
 write to the folder. Files of older versions stay until someone deletes them.
 """
 
 from __future__ import annotations
 
+import ast
 import functools
 import hashlib
 import inspect
 import os
 import pickle
+import sys
+import textwrap
 import threading
 import warnings
 from collections.abc import Callable, Iterator
-from types import CodeType
+from types import CodeType, ModuleType
 from typing import Any
 
 import numba
@@ -53,6 +56,23 @@ def compiled(**options: Any) -> Callable[[Callable[..., Any]], Any]:
     return compile_kernel
 
 
+@functools.lru_cache(maxsize=None)
+def _text(path: str, _stamp: tuple[float, int]) -> str:
+    """The source file's text, read once for each state (``_stamp``) that it is found in."""
+    with open(path, encoding="utf-8") as file:
+        return file.read()
+
+
+@functools.lru_cache(maxsize=None)
+def _definition(text: str, line: int) -> tuple[str, frozenset[str]]:
+    """The definition that begins at this line of a source, without comments and layout, and the names in its decorators and defaults."""
+    tree = ast.parse(textwrap.dedent("".join(inspect.getblock(text.splitlines(keepends=True)[line - 1 :]))))
+    (function,) = tree.body
+    assert isinstance(function, ast.FunctionDef)
+    settings = (*function.decorator_list, *function.args.defaults, *filter(None, function.args.kw_defaults))
+    return ast.dump(tree), frozenset(node.id for setting in settings for node in ast.walk(setting) if isinstance(node, ast.Name))
+
+
 def _names(code: CodeType) -> Iterator[str]:
     yield from code.co_names
     for constant in code.co_consts:
@@ -60,11 +80,14 @@ def _names(code: CodeType) -> Iterator[str]:
             yield from _names(constant)
 
 
-@functools.lru_cache(maxsize=None)
-def _text(path: str, _stamp: tuple[float, int]) -> str:
-    """The source file's text as a hash, read once for each state (``_stamp``) that it is found in."""
-    with open(path, "rb") as file:
-        return hashlib.sha256(file.read()).hexdigest()
+def _constant(value: Any) -> str:
+    """The value and its type, which the compiled code follows too; a set's members in one order in every process."""
+    if isinstance(value, np.ndarray):
+        return repr((value.dtype.str, value.shape, value.tobytes()))
+    if isinstance(value, (tuple, frozenset, set)):
+        members = list(map(_constant, value))
+        return f"{type(value).__name__} {members if isinstance(value, tuple) else sorted(members)}"
+    return f"{type(value).__name__} {value!r}"
 
 
 class _VariantFiles(FunctionCache):
@@ -77,28 +100,41 @@ class _VariantFiles(FunctionCache):
             self._cache_path = os.path.join(numba.config.CACHE_DIR, function.__module__.partition(".")[0])
 
     def _origin(self) -> str:
-        """What the kernel is compiled from: the text of its source file when it was imported and the constants it names, and the same
-        for every kernel it calls."""
+        """What the kernel is compiled from: its definition when it was imported and the constants it names, and the same for every kernel it calls. What else it
+        names, such as an intrinsic or a module, counts with the whole text of its file."""
         found: dict[str, Any] = {}
         left = [self]
         while left:
             files = left.pop()
-            constants = []
-            found[files._kernel] = files._source, constants
-            for name in _names(files._py_func.__code__):
-                value = files._py_func.__globals__.get(name)
+            definition, settings = _definition(files._source, files._py_func.__code__.co_firstlineno)
+            named: list[tuple[str, str]] = []
+            found[files._kernel] = definition, named
+            around = files._py_func.__globals__
+            for name in sorted(around.keys() & settings.union(_names(files._py_func.__code__))):
+                value = around[name]
                 if isinstance(value, Dispatcher):
                     if value._cache._kernel not in found:
                         left.append(value._cache)
-                elif isinstance(value, np.ndarray):
-                    constants.append((name, value.dtype.str, value.shape, value.tobytes()))
-                elif isinstance(value, (int, float, str, tuple, np.generic)):
-                    constants.append((name, repr(value)))
+                elif isinstance(value, (int, float, str, tuple, frozenset, set, np.generic, np.ndarray)):
+                    named.append((name, _constant(value)))
+                else:
+                    named.append((name, files._elsewhere(value)))
         return repr(sorted(found.items()))
 
+    def _elsewhere(self, value: Any) -> str:
+        """Numba's and NumPy's by name, since the file's name has their versions."""
+        module = value.__name__ if isinstance(value, ModuleType) else getattr(value, "__module__", None) or self._py_func.__module__
+        if module.partition(".")[0] in ("numba", "numpy"):
+            return getattr(value, "__name__", None) or repr(value)
+        if module == self._py_func.__module__:
+            return self._source
+        path = getattr(sys.modules[module], "__file__", None) or ""
+        return _text(path, (os.path.getmtime(path), os.path.getsize(path))) if path.endswith(".py") else module
+
     def _file(self, key: Any) -> str:
-        variant = hashlib.sha256(repr((numba.__version__, key, self._origin())).encode()).hexdigest()
-        return os.path.join(self._cache_path, f"{self._impl.filename_base}.{variant}.nbc")
+        made_by = sys.implementation.cache_tag, numba.__version__, np.__version__
+        variant = hashlib.sha256(repr((made_by, key, self._origin())).encode()).hexdigest()
+        return os.path.join(self._cache_path, f"{self._kernel}.{variant}.nbc")
 
     def _load_overload(self, sig: Any, target_context: Any) -> Any:
         try:

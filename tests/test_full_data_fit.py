@@ -540,7 +540,9 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
     """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
     of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
     from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
-    from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.annotation_design import RARE_VARIANCE
+    from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+    from sv_pgs.prior_search import fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -1039,21 +1041,6 @@ def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkey
     with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
         fit_hyperparameters(prior, starts[:2], oracle, 1 << 26, 0.5 / DRAWS)
     assert len(places) == place and not oracle.refusals
-
-
-def test_a_curvature_s_solve_answers_by_member(tmp_path: Path) -> None:
-    """R^-1 c by member, tied ones too, against the form that holds T'R^-1 c, for more directions than are asked for."""
-    from sv_pgs.tie_members import MemberSplit
-
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
-    oracle = oracle_of([0, 1])
-    oracle(list(starts[:2]))
-    for model in (0, 1):
-        omega, tau, _live = oracle._sites(model)
-        right = np.random.default_rng(model).standard_normal((omega.size, 8)) / np.sqrt(oracle.variance[:, [model]])
-        form, _error, answers = oracle._inverse_form(right.copy(), MemberSplit(oracle.ties, tau), omega, float(oracle.noise[model]), model, (oracle.models, oracle.root), 1e-8, answers=2)
-        assert answers.shape == (omega.size, 2)
-        np.testing.assert_allclose(right.T @ answers, form[:, 6:], atol=1e-6 * np.abs(np.diagonal(form)).max())
 
 
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

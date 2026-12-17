@@ -420,8 +420,7 @@ def test_both_arms_plan_with_the_same_memory_on_any_machine(fitting) -> None:
     (one,), (other,) = first.fit_calls, second.fit_calls
     assert one.budget == other.budget and one.budget.host_bytes == 3 * 10**9
     assert json.loads((config.run_directory / "fit" / COMPLETE_FILE).read_text())["summary"]["memory_gb"] == [3.0, 0.5] == summaries["fit"]["memory_gb"]
-    two_cards = dataclasses.replace(larger, device_kind="cuda", device_ids=(0, 1), device_names=("a", "b"), device_bytes=(39 * 10**9, 40 * 10**9),
-                                    device_compute_capabilities=((8, 0), (8, 0)))
+    two_cards = dataclasses.replace(larger, device_kind="cuda", device_ids=(0, 1), device_names=("a", "b"), device_bytes=(39 * 10**9, 40 * 10**9))
     assert fit_budget(config, two_cards).device_bytes == (500_000_000, 500_000_000)
     step = next(step for step in _STEPS if step.name == "fit")
     assert step.inputs(config) != step.inputs(dataclasses.replace(config, fit_memory_gb=(3.0, 0.4)))
@@ -439,8 +438,8 @@ def test_the_memory_of_a_run_is_counted_from_its_finished_steps_and_nothing_is_m
     before = sorted(config.run_directory.rglob("*"))
     said = memory_report(config, bindings, BUDGET).splitlines()
     assert sorted(config.run_directory.rglob("*")) == before
-    sizes = [re.match(rf"{arm}: [\d,]+ people, ([\d,]+) records, \d+ traits, \d+ orders each", line) for arm in ARMS for line in said if line.startswith(f"{arm}: ")]
-    with_sv, without = (int(size[1].replace(",", "")) for size in sizes)
+    sizes = [re.match(rf"{arm}: [\d,]+ people, ([\d,]+) records, \d+ traits?; genotypes", line) for arm in ARMS for line in said if line.startswith(f"{arm}: ")]
+    without, with_sv = (int(size[1].replace(",", "")) for size in sizes)
     assert with_sv > without and said[-1] == "fit_memory_gb lets a fit take 3 GB"
     # The job before the fit's can ask on its own small machine, and before anybody has chosen fit_memory_gb.
     small = memory_report(dataclasses.replace(config, fit_memory_gb=None), bindings, dataclasses.replace(BUDGET, host_bytes=10**8)).splitlines()

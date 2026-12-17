@@ -16,7 +16,7 @@ A column is left out where it adds nothing resolvable to those before it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -24,6 +24,8 @@ from scipy.interpolate import BSpline
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import VariantClass
+from sv_pgs.effect_law import FREQUENCY_SLOPE
+from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -38,6 +40,9 @@ LOG_SCALE_ANNOTATIONS = ("sv_length",)
 nearly linear over all structural variants."""
 FREQUENCY = "log_genotype_variance"
 """The annotation of the frequency function: log Var(G_j), G_j the record's true genotype."""
+RARE_VARIANCE = 0.012
+"""The variance of a genotype whose rarer allele has a frequency of .6 %, below which an effect's size hardly depends on frequency in the simulations
+of selection of Schoech et al. 2019. Neither paper of ``FREQUENCY_SLOPE`` has a measurement in people for rare variants alone."""
 
 
 def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F64Array | None) -> BoolArray:
@@ -50,9 +55,9 @@ def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F6
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """The frequency function as an annotation. With s the slope a fit starts from (``prior_search.FREQUENCY_SLOPE``), its linear coefficient c
+    """The frequency function as an annotation. With s the slope a fit starts from (``effect_law.FREQUENCY_SLOPE``), its linear coefficient c
     spans the alpha models among common variants, Var(b_j) proportional to Var(G_j)^(s + c): s + c = 0 is one prior variance per allele, -1 one
-    per standardized true genotype. Among rare ones the start is flat (``prior_search.RARE_VARIANCE``)."""
+    per standardized true genotype. Among rare ones the start is flat (``RARE_VARIANCE``)."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -190,7 +195,8 @@ def annotation_design(
         for name in sorted(annotations) if name not in exclude
     ]
     design = np.column_stack([np.zeros((variant_count, 0)), *(candidate.columns for candidate in candidates)])
-    kept = _screened(_class_centred(design, classes))
+    centred = _class_centred(design, classes)
+    kept = _screened(centred.T @ centred, variant_count)
     groups = []
     stop = 0
     for candidate in candidates:
@@ -201,6 +207,127 @@ def annotation_design(
             groups.append(AnnotationGroup(columns=columns, penalty=candidate.penalty[np.ix_(local, local)], name=candidate.name))
     names = [name for candidate in candidates for name in candidate.names]
     return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names[column] for column in kept))
+
+
+_ALWAYS = ("frequency", "SV", "SV length")
+"""The columns that every learned law has, in this order."""
+
+
+class _LawColumn(NamedTuple):
+    name: str
+    at: Callable[[I64Array | slice], np.ndarray]
+    """The values at some of all records."""
+    mean: float
+    spread: float = 1.0
+    """What they are divided by."""
+
+
+def _law_annotation(name: str, values: np.ndarray, legend: Sequence[str] | None) -> list[_LawColumn]:
+    """An annotation's columns for a learned law but those that are constant: of a factor one for each level but the most common, a missing value being a
+    level; of a quantity its values, the mean of the known ones where it is missing, and then a second column that says where. One with other values than 0 and 1
+    is divided by the standard deviation of the known ones, so that the prior of its number doesn't depend on the unit."""
+    if legend is not None:
+        codes = np.asarray(values).astype(np.int64)
+        level = np.where((codes < 0) | (codes >= len(legend)), len(legend), codes).astype(np.min_scalar_type(len(legend)))
+        counts = np.bincount(level, minlength=len(legend) + 1)
+        return [
+            _LawColumn(f"{name} {label}", lambda rows, code=code: level[rows] == code, counts[code] / len(level))
+            for code, label in enumerate([*legend, "missing"]) if counts[code] and code != np.argmax(counts)
+        ]
+    known = np.isfinite(values)
+    if not known.any():
+        return []
+    of_known = values if known.all() else values[known]
+    middle, found = float(of_known.mean(dtype=np.float64)), []
+    spread = 1.0 if np.all((of_known == 0) | (of_known == 1)) else float(of_known.std(dtype=np.float64))
+    if of_known.min() < of_known.max() and 0.0 < spread < np.inf:
+        found.append(_LawColumn(name, values.__getitem__ if known.all() else lambda rows: np.where(known[rows], values[rows], middle), middle, spread))
+    if not known.all():
+        found.append(_LawColumn(f"{name} missing", lambda rows: ~known[rows], np.count_nonzero(~known) / len(known)))
+    return found
+
+
+def _law_annotations(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> list[_LawColumn]:
+    """The columns that the ``annotations``, the length's aside, give every learned law, in order. One that those before it already say is left out."""
+    found = [column for name, values in annotations.items() if name not in LOG_SCALE_ANNOTATIONS for column in _law_annotation(name, values, legends.get(name))]
+    if not found:
+        return []
+    count, means, gram = max(len(values) for values in annotations.values()), np.array([column.mean for column in found]), np.zeros((len(found), len(found)))
+    step = max(HOST_PIECE_BYTES // (means.itemsize * len(found)), 1)
+    for first in range(0, count, step):
+        piece = np.stack([column.at(slice(first, first + step)) for column in found], axis=1) - means
+        gram += piece.T @ piece
+    # Each column at length 1, so that a level of a few records isn't rounding beside a quantity in large units.
+    size = np.sqrt(np.where(np.diagonal(gram) > 0.0, np.diagonal(gram), 1.0))
+    return [found[column] for column in _screened(gram / np.outer(size, size), count)]
+
+
+@dataclass(frozen=True)
+class LawColumns:
+    """The columns over which the laws of the effects are learned from samples, made of all records that the traits have between them. Every trait has the same
+    ones in the same order, less the same means, and the same record is the average one: so a number of a law means the same in every trait.
+
+    "frequency" is log(Var(G) + ``bend``). An effect of one unit of G has a variance that goes with (Var(G) + ``bend``) to the published power, so its number is
+    how far a trait is from that. "SV" is the step to a structural variant. "SV length" is the log of its length, and the mean of theirs for every other record
+    and where the length isn't known, so that the step keeps its own number. Then come the columns of the annotations, a factor's by its legend, a quantity
+    in units of its standard deviation, and a yes or no as 0 or 1.
+
+    A law's numbers go with the ``means``, ``spreads`` and ``level``: whoever keeps the numbers has to keep these too."""
+
+    names: tuple[str, ...]
+    means: F64Array
+    spreads: F64Array
+    """What every column is divided by once its mean is taken off."""
+    level: float
+    """The log of the scale's mean."""
+    _columns: tuple[_LawColumn, ...]
+    """Those after the frequency."""
+    _log_reliability: F64Array
+    _bend: float
+
+    @classmethod
+    def of(
+        cls, variance: F64Array, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, annotations: Mapping[str, np.ndarray],
+        legends: Mapping[str, Sequence[str]], bend: float = RARE_VARIANCE,
+    ) -> LawColumns:
+        """``variance`` is Var(D), the stored dosage's in units of an allele or a copy, and Var(G) = Var(D) / r^2 the true genotype's
+        (``imputation_reliability``)."""
+        length, known = np.log(np.maximum(np.asarray(lengths, dtype=np.float64), 1.0)), structural & np.isfinite(lengths)
+        middle = float(length[known].sum() / max(np.count_nonzero(known), 1))
+        always = ((structural, float(structural.mean())), (np.where(known, length, middle), middle))
+        columns = (*(_LawColumn(name, values.__getitem__, mean) for name, (values, mean) in zip(_ALWAYS[1:], always)), *_law_annotations(annotations, legends))
+        frequency, scale = _frequency_and_scale(variance, log_reliability, bend)
+        return cls(
+            names=(_ALWAYS[0], *(column.name for column in columns)), means=np.array([frequency.mean(), *(column.mean for column in columns)]),
+            spreads=np.array([1.0, *(column.spread for column in columns)]), level=float(np.log(np.exp(scale).mean())),
+            _columns=columns, _log_reliability=log_reliability, _bend=bend,
+        )
+
+    def at(self, rows: I64Array | slice, variance: F64Array) -> tuple[F64Array, F64Array]:
+        """A trait's columns [records, columns] and every record's log scale where all their numbers are 0. ``rows``: the places of its records among all;
+        ``variance``: Var(D) of each among its own people.
+
+        The scale is that of the standardized dosage's effect and so has Var(D): with r^2 in it as well an imputed record would be shrunk twice. A column that is
+        the same in all of a trait's records only adds to the numbers that every record has, and the trait tells no more than their sum."""
+        frequency, scale = _frequency_and_scale(variance, self._log_reliability[rows], self._bend)
+        columns = np.empty((frequency.shape[0], len(self.names)))
+        columns[:, 0] = frequency
+        for place, column in enumerate(self._columns, 1):
+            columns[:, place] = column.at(rows)
+        columns -= self.means
+        columns /= self.spreads
+        return columns, scale - self.level
+
+
+def _frequency_and_scale(variance: F64Array, log_reliability: F64Array, bend: float) -> tuple[F64Array, F64Array]:
+    frequency = np.log(variance / np.exp(log_reliability) + bend)
+    return frequency, np.log(variance) + FREQUENCY_SLOPE[0] * frequency
+
+
+def most_law_columns(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> int:
+    """The most columns that ``LawColumns`` can have with these annotations: of a factor one for each level but one, the missing values being a level, and of a quantity one and where
+    it is missing."""
+    return len(_ALWAYS) + sum(len(legends[name]) if name in legends else 2 for name in annotations if name not in LOG_SCALE_ANNOTATIONS)
 
 
 def smooth_shift_record(
@@ -229,11 +356,10 @@ def smooth_shift_record(
     return "; ".join(parts)
 
 
-def _screened(centred: F64Array) -> I64Array:
-    """The columns kept, in order: one enters when the Gram of the kept columns with it has its least eigenvalue above
-    eps p max(largest, 1), the bound ``scale_mixture_prior`` tests, ``largest`` of the whole design's Gram."""
-    count, size = centred.shape
-    gram = centred.T @ centred
+def _screened(gram: F64Array, count: int) -> I64Array:
+    """The columns kept, in order, from the Gram of all over ``count`` rows: one enters when the Gram of the kept columns with it has its least eigenvalue
+    above eps p max(largest, 1), the bound ``scale_mixture_prior`` tests, ``largest`` of the whole Gram."""
+    size = gram.shape[0]
     largest = float(np.linalg.eigvalsh(gram)[-1]) if size else 0.0
     bound = _EPSILON * count * max(largest, 1.0)
     kept: list[int] = []

@@ -6,7 +6,7 @@ import pytest
 
 from benchmarks import sizes
 
-COLUMNS = ["people", "heritability", "scenario", "seed", "method", "r2", "slope", "expected_slope", "log_loss_saved", "score_size", "in_interval", "converged", "seconds", "peak_gb", "commit"]
+COLUMNS = ["people", "heritability", "scenario", "seed", "method", "r2", "slope", "expected_slope", "log_loss_saved", "score_size", "true_slope", "in_interval", "converged", "seconds", "peak_gb", "commit"]
 KINDS = "sparse", "sparse_binary_5"
 
 
@@ -19,7 +19,7 @@ def fits(tmp_path, change=lambda row: row):
                     continue
                 noise = 0.001 * (seed % 3) * (method == "svpgs")
                 rows.append(change({"people": 10000, "heritability": "0.05", "scenario": kind, "seed": seed, "method": method, "r2": r2 + noise, "slope": 1.02, "expected_slope": 0.98,
-                                    "log_loss_saved": 0.01 if "binary" in kind else "", "score_size": 0.5, "in_interval": 0.8 + 0.02 * (seed % 3) if method == "svpgs" and seed != 330 else "", "converged": "yes", "seconds": seconds, "peak_gb": 1.0, "commit": "a" * 40}))
+                                    "log_loss_saved": 0.01 if "binary" in kind else "", "score_size": 0.5, "true_slope": 1.3 if kind == "sparse" else "", "in_interval": 0.8 + 0.02 * (seed % 3) if method == "svpgs" and seed != 330 else "", "converged": "yes", "seconds": seconds, "peak_gb": 1.0, "commit": "a" * 40}))
     (tmp_path / "named.tsv").write_text("scenario\theritability\tmethod\nsparse\t0.05\tridge\nsparse_binary_5\t0.05\tlogistic_ridge\n")
     with (tmp_path / "fits.tsv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, COLUMNS, delimiter="\t")
@@ -35,6 +35,11 @@ def verdicts(made):
 def test_the_share_inside_the_interval_is_the_mean_of_the_fits_that_have_one(tmp_path):
     found = {row["method"].split()[0]: (row["in_interval"], row["intervals"]) for row in fits(tmp_path)["summary.tsv"] if row["scenario"] == "sparse"}
     assert found == {"svpgs": ("0.824", "5"), "bayesr": ("", "0"), "ridge": ("", "0")}  # 331 to 335: .82, .84, .80, .82, .84
+
+
+def test_the_true_slope_stands_beside_the_one_of_the_bar(tmp_path):
+    found = {(row["scenario"], row["slope"], row["true_slope"]) for row in fits(tmp_path)["summary.tsv"]}
+    assert found == {("sparse", "1.020", "1.300"), ("sparse_binary_5", "0.980", "0.980")}
 
 
 def test_a_version_that_is_better_everywhere_meets_the_bar(tmp_path):

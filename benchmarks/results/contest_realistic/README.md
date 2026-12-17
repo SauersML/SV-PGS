@@ -30,19 +30,22 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   yes/no traits, and SBayesR, run as SBayesRC's own package without annotations (`sbayesrc_plain`). Versions and settings are those of `contest_sizes` and `CONTEST.md`; none is chosen on these
   seeds. BayesR, gVAMP and the lasso are left out: in `contest_sizes` they had the lowest means with 10,000 people.
 - **Chance:** two identical calls of MegaPRS can differ by 0.2 in `r2` on one trait. It runs three times on every trait, and the mean of the three `r2` counts.
-- **SV-PGS:** two commits, each a row of its own. `ddc6839d52aeba5f0b220012915e8030d7a8cd2b` fits the first six seeds of all four kinds, and the few cases below. It searches the prior from one start only, a known fault that
+- **SV-PGS:** two commits, each a row of its own. `ddc6839d52aeba5f0b220012915e8030d7a8cd2b` fits the first six seeds of all four kinds. It searches the prior from one start only, a known fault that
   was repaired later the same day, and every table says so. The bar is judged on the second: the first later commit of `main` that is released for fits of this size and fits yes/no traits. Its hash follows
   here before its first fit. What the second gains over the first shows what the changes between them are worth. Until 12:58 (US Central) on 17 December 2026 this page planned one commit; it was changed
   before any fit of SV-PGS on these traits.
 - **The sampling method** is a third row: posterior means by sampling, under a law learned from the samples. It is a program of its own at first, `benchmarks/averages/learn_law.py`, and not the package's
   `fit`: it works from the table of all pairs of records, which suits the 40,000 records here but not millions, and gives scores without an interval. It fits seeds 2000000 to 2000005, first
   `real_most_polygenic`, then `real_measured`, on the same type of processor as the other rows. Its hash follows here before its first fit. If it is changed after these seeds were read, they are no test of it any more, and a verdict needs seeds nobody has read.
-- **More few cases:** `real_few_cases_binary_1` gets 24 seeds, 2000000 to 2000023, for LDpred2, the elastic net, MegaPRS and SV-PGS. The twelve more were decided when the first six seeds of these three
-  tools had been read, because their `r2` ran from 0.002 to 0.26 between seeds, and before any fit of SV-PGS. They have a table of their own; the bar keeps the twelve seeds planned first.
-  The last twelve are drawn only if the first twelve leave the row undecided: if the 95% interval of SV-PGS less the tool with the highest mean contains zero (added at 13:15, before any
-  fit of SV-PGS was read). That is a second look at the data, so the interval over all 24 is a little too narrow.
-- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours. Logistic ridge regression gets 32 cores, because it didn't end within two hours on 16, and since 14:30 on 17 December, before any of its fits had ended, whichever type of processor is free: its accuracy counts like the others', its seconds are compared with nobody's.
-- **Measures:** as in `contest_sizes`. A failed fit counts as 0 for every tool. A fit stopped at the limit is counted by itself, and if there is one, every comparison is shown twice: with it
+- **More few cases:** the version the bar is judged on, and the sampling method where it fits yes/no traits, get 36 seeds of `real_few_cases_binary_1`, 2000000 to 2000035, beside LDpred2, the elastic net
+  and MegaPRS, in a table of its own; the bar keeps the twelve seeds planned first. Between seeds the difference of two tools' `r2` has a standard deviation of about 0.035 (SV-PGS `ddc6839d` less
+  LDpred2 on five seeds: 0.034; LDpred2 less MegaPRS on twelve: 0.036). With 36 seeds a true difference of 0.02 shows with a chance of 90%, with 25 to 28 of 80%, and with 13 to 15 the 95% interval
+  is just +-0.02. All 36 are fitted before any of them is read for that version, so there is one look. `ddc6839d` stays at the first six seeds: more of them would change nothing. Until 16:05 on 17 December 2026 the page planned 24, the last
+  twelve only if the first twelve decided nothing; this was changed before any fit of a later version, but after five seeds of `ddc6839d` had been read.
+- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours. For `ddc6839d` the limit is 96 minutes: its averaging is about to be replaced, and no row changes that. What it doesn't finish stands in the
+  table as not finished. One fit with 1% cases was cut off after 49 minutes, when its place ended, and stands there with that number. Logistic ridge regression gets 32 cores, because it didn't end within two hours on 16, and since 14:30 on 17 December, before any of its fits had ended, whichever type of processor is free: its accuracy counts like the others', its seconds are compared with nobody's.
+- **Measures:** as in `contest_sizes`. `true_slope` stands beside them for every tool: the slope against the true genetic value, which chance moves less than the one against the outcome that the bar uses for
+  measured traits. MegaPRS has none, because LDAK scales its scores to variance one. A failed fit counts as 0 for every tool. A fit stopped at the limit is counted by itself, and if there is one, every comparison is shown twice: with it
   as 0, and without its trait for all tools.
 
 ## Named beforehand
@@ -70,7 +73,7 @@ The first four conditions of `contest_sizes`, word for word, over these four kin
   first condition, because the tools lie close together where the signal is this weak.
 - **SV-PGS from one start** is 0.00 to 0.03 in `r2` below the later commit, most where few records act.
 - **SBayesR** gets through on at least 40 of the 48 traits, unlike on 5 Mb.
-- **The 90% interval of a person's score** holds the true genetic value of 66 to 85% of the people, as in `interval_coverage`, and a fit that did not converge gives none. This column was added on
+- **The 90% interval of a person's score** holds the true genetic value of 66 to 85% of the people, as in `interval_coverage`, and a fit whose search for the prior did not settle gives none. (Until 16:10 on 17 December this said "did not converge", which is more: a fit that settled with a part of the prior never tried has an interval.) This column was added on
   17 December 2026, after the first `r2` of SV-PGS here had been read and before the share was calculated for any fit. It is shown only and is no condition of the bar.
 - **Ridge regression** is within 0.02 of the best tool for the most polygenic trait and clearly behind for the disease and the few cases.
 

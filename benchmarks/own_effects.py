@@ -17,7 +17,8 @@ left each variant, which have the same fixed points as the bound. The methods:
 - ``own_averaged``: ``shared_effects`` first, whose weights stay. From there the model above is solved at each of ``RATIOS``, and the solutions are averaged by exp(bound).
 - ``own_normal``: ``shared_effects`` first. Its posterior mean of variant j is also the one under a normal prior of one certain variance, v_j = m_j / (h_j - w_j m_j) for the
   shift h_j and precision w_j that the data and the other variants give it. With these v_j held, the model above is a normal regression at each of ``RATIOS``: at 0 it is the
-  shared fit itself, and its evidence needs no bound. The solutions are averaged by their evidence.
+  shared fit itself, and its evidence needs no bound. The solutions are averaged by their evidence. A record whose effects cancel in the people as a whole has hardly
+  any v_j, so its own effects stay hidden.
 
 ``--axes components`` puts the ancestry components among the covariates in the place of p, as a study has them that knows nobody's proportions: less their mean, and in one
 unit for all in which their variances add up to 1. How they are rotated makes no difference. The results' names then end in ``_components``.

@@ -45,6 +45,22 @@ Mean correlation of two diseases of a group:
 - **Close pairs:** eight pairs within groups have .15 or .40 more in common, like two forms of one disease: .54 for Crohn's disease and ulcerative colitis [2], .58 for two kinds of lung cancer and .60 for two of
   breast cancer [3], .48 for migraine with and without aura [1].
 
+**What came out** (`relations`, commit f95e3299, before any fit): mean correlation, its standard deviation, the lowest and the highest, and the share of pairs above .1 in size.
+
+| pairs | number | cautious | generous |
+|---|---|---|---|
+| mind | 66 | .22 (.14), −.06 to .69, 83 % | .42 (.16), .07 to .86, 98 % |
+| cancer | 91 | .11 (.06), .01 to .24, 55 % | .26 (.13), .05 to .61, 88 % |
+| immune | 91 | .12 (.09), −.09 to .34, 55 % | .43 (.16), .07 to .75, 99 % |
+| heart and metabolism | 153 | .33 (.17), .04 to .71, 93 % | .54 (.18), .16 to .94, all |
+| allergy | 15 | .43 (.15), .24 to .78, all | .68 (.09), .55 to .85, all |
+| nerves | 45 | .03 (.05), −.11 to .19, 7 % | .17 (.11), −.14 to .49, 84 % |
+| between groups | 4,489 | .03 (.05), −.17 to .29, 10 % | .08 (.08), −.34 to .43, 37 % |
+| all | 4,950 | .05 (.09), −.17 to .78, 16 % | .11 (.14), −.34 to .94, 43 % |
+
+Heart and metabolism came out above the mean asked for in both sets, by .13 and .14: how much each disease shares with its group is drawn once, and for this group the draw came out high, in both sets because they use the same random numbers. The sets stay as
+they are, since the parts are made from them; for these 18 diseases they promise more than the papers do. A quarter of all pairs are negative in the cautious set, a tenth in the generous one.
+
 What the papers don't settle: how correlations are spread over a hundred diseases, and how many are negative. None of the papers that could be opened prints it. Here it follows from the rules above, and
 `relations` prints it. Papers also print clear correlations sooner than others, so even the cautious set may be too generous. And the relations have few sources, which is what `correlations` looks for: the
 close pairs and the ten crossing sources are there so that this isn't the whole truth.

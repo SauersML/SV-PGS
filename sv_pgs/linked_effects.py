@@ -14,7 +14,12 @@ maximum of the bound J is positive definite all the same, and T is at least zero
 rises along it: the solution is a saddle, T has no value, and ``LinkedEffects.negative`` counts such directions.
 
 **Members of one piece** of the sweeps are held exactly, by the table of correlations that the sweeps go by (``piece_sweeps``). Two on one record have
-correlation one there. The table is of the genotypes over all people, whatever a trait adjusts for and however it weighs them.
+correlation one there. The table is of the genotypes over all people, whoever has the trait and however it weighs them. What the trait adjusts for is taken out of
+it, over all people too: with c_j the part of record j that the covariates span, for records of length one,
+
+    R_ij = (r_ij - c_i'c_j) / [(1 - |c_i|^2) (1 - |c_j|^2)]^1/2.
+
+Records far from each other are correlated where people of several ancestries are fitted together, and a trait that adjusts for ancestry has none of that.
 
 **Records of different pieces are linked by chance here.** Their correlations are about n^-1/2, but there are so many that they change log|J| by about
 (sum a^2)^2 / 2n, thousands of nats for a trait on which every record acts. The column spaces of different pieces P lie at random to each other, so the
@@ -38,14 +43,16 @@ bends by no more than t_P: a move of the s_P that leaves half of sum_P t_P (thei
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import NamedTuple, Sequence
+from typing import Any, Callable, NamedTuple
 
 import numba
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from sv_pgs._typing import F64Array
+from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.compiled import compiled
+from sv_pgs.dual_solve import BlockWork, DualTileSource
+from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces
 
 _SIDE = 64
@@ -66,10 +73,36 @@ class LinkedEffects(NamedTuple):
     negative: int
 
 
-def linked_effects(tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Array, free: int, weights: F64Array | None, tolerance: float) -> LinkedEffects:
-    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares``. ``tables`` are those of ``pieces`` (``piece_sweeps.held_tables``),
-    ``free`` the trait's people less its covariates' rank, ``weights`` its weights of the people, 0 for one it leaves out."""
-    parts, people = np.split(shares[pieces.members], pieces.bounds[1:-1]), float(free)
+def _along(source: Any, wanted: list[F64Array]) -> BlockWork:
+    """``spanned_parts`` for each of the ``wanted`` directions, in one read of the genotypes."""
+    xp, people = source.array_module, source.sample_count
+    level, found = xp.full((people, 1), 1.0 / np.sqrt(people)), [np.zeros((source.variant_count, own.shape[1]), dtype=np.float32) for own in wanted]
+    starts, rounding = np.cumsum([1, *(own.shape[1] for own in wanted)]), people * np.finfo(np.float64).eps
+
+    def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
+        products, whole = tile.rmatmat(shared["directions"]), people * tile.weighted_column_squares(shared["level"] ** 2)[:, 0]
+        varying = whole - products[:, 0] ** 2
+        parts = to_host(products / xp.sqrt(xp.where(varying > rounding * whole, varying, np.inf))[:, None])
+        for own, first in zip(found, starts):
+            own[start:stop] = parts[:, first : first + own.shape[1]]
+
+    return BlockWork(block=block, shared={"level": level, "directions": xp.concatenate([level, *map(xp.asarray, wanted)], axis=1)}, answers=lambda: found)
+
+
+def spanned_parts(source: DualTileSource, directions: F64Array) -> F32Array:
+    """Each record's c_j [records, directions] over everybody, like the tables, so that R_P has no negative direction but by rounding. ``directions`` are orthonormal, each
+    with mean 0 (``shared_covariates.Adjusted``). A record that doesn't vary has none."""
+    return source.together(_along, directions)
+
+
+def linked_effects(
+    table_of: Callable[[int], np.ndarray], pieces: Pieces, shares: F64Array, spanned: F32Array, free: int, weights: F64Array | None, tolerance: float,
+) -> LinkedEffects:
+    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares`` and whose c_j are ``spanned`` (``spanned_parts``).
+    ``table_of`` gives the table of each of ``pieces`` when its turn comes (``piece_sweeps.held_tables``, ``wide_sweeps.card_tables``); a member can have either sign
+    there, and its c_j has the same. ``free`` are the trait's people less its covariates' rank, ``weights`` its weights of the people, 0 for one it leaves out."""
+    parts, across = (np.split(own[pieces.members], pieces.bounds[1:-1]) for own in (shares, spanned))
+    people = float(free)
     # The covariates take as large a share of the people at every weight.
     each_weighs = np.ones(1) if weights is None else weights / np.mean(weights)
 
@@ -84,7 +117,7 @@ def linked_effects(tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Arra
     # Each piece has a thread of its own, and none for its matrix products.
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
         while True:
-            found = list(pool.map(lambda table, part, scale: _inverted(_filled(table, part, scale)), tables, parts, scales))
+            found = list(pool.map(lambda piece, part, own, scale: _inverted(_filled(table_of(piece), part, own, scale)), range(len(parts)), parts, across, scales))
             values, pivots, negative = map(np.array, zip(*(one[:-1] for one in found)))
             if np.any(negative):
                 return LinkedEffects(np.nan, np.full(shares.shape, np.nan), pivots, int(np.sum(negative)))
@@ -99,16 +132,27 @@ def linked_effects(tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Arra
 
 
 @compiled(nogil=True, error_model="numpy")
-def _filled(table, square, scale):
-    """D + scale A R A, its lower half, in single precision: the table's own rounding is 256 times coarser."""
-    count = square.shape[0]
-    root, matrix = np.empty(count, dtype=np.float32), np.zeros((count, count), dtype=np.float32)
+def _filled(table, square, spanned, scale):
+    """D + scale A R A, its lower half, in single precision: the table's own rounding is 256 times coarser. A record of which the covariates leave no more
+    than that rounding can take away is linked to none."""
+    count, covariates = spanned.shape
+    root, matrix = np.zeros(count, dtype=np.float32), np.zeros((count, count), dtype=np.float32)
+    across = np.empty((covariates, count), dtype=np.float32)
     for i in range(count):
-        root[i] = np.float32(np.sqrt(scale * square[i]))
+        left = 1.0
+        for c in range(covariates):
+            left -= np.float64(spanned[i, c]) ** 2
+        if left > 1.0 - DETERMINED:
+            root[i] = np.float32(np.sqrt(scale * square[i] / left))
+        for c in range(covariates):
+            across[c, i] = root[i] * spanned[i, c]
     unit = np.float32(_UNIT)
     for i in range(count):
         for k in range(i):
             matrix[i, k] = root[i] * unit * root[k] * np.float32(table[i, k])
+        for c in range(covariates):
+            for k in range(i):
+                matrix[i, k] -= across[c, i] * across[c, k]
         matrix[i, i] = np.float32(1.0 - square[i] + scale * square[i])
     return matrix
 

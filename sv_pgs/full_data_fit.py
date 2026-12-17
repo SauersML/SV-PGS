@@ -50,7 +50,7 @@ from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_blo
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
-from sv_pgs.linked_effects import DETERMINED, linked_effects
+from sv_pgs.linked_effects import DETERMINED, linked_effects, spanned_parts
 from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -63,7 +63,7 @@ from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, card_tables, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -1268,14 +1268,11 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
-    def _inverse_form(
-        self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float, answers: int = 0,
-    ) -> tuple[F64Array, float, F64Array]:
-        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``), and R^-1 T by member for the
-        last ``answers`` columns: the members given their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
+    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
+        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
+        their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
         started = time.perf_counter()
         conditional = split.conditional_form(right)
-        given_sums = split.conditional(right[:, right.shape[1] - answers :]) if answers else np.zeros((right.shape[0], 0))
         grouped = self.ties.gathered(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
@@ -1289,14 +1286,12 @@ class _FullDataMeanField:
             spent[0] += time.perf_counter() - began
             return image
 
-        def said(solved: InverseForm) -> tuple[F64Array, float, F64Array]:
+        def said(solved: InverseForm) -> tuple[F64Array, float]:
             timing(
                 "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
                 error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
-                answers=answers, answers_error=solved.answers_error,
             )
-            by_member = given_sums + split.weight[:, None] * solved.answers[self.ties.group] if answers else given_sums
-            return conditional + solved.form, solved.error, by_member
+            return conditional + solved.form, solved.error
 
         codes = self.card_codes(source)
         if codes is not None:
@@ -1310,16 +1305,12 @@ class _FullDataMeanField:
                     return columns
 
                 return said(inverse_form(
-                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), lambda people: asked(card_back, *own, people),
-                    grouped, split.group_precision, group_omega, tolerance, xp, WHOLE, answers,
+                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
                 ))
         weight, scale = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise)
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
         if self._broker is not None:
-            # The answers are held by group, given the groups' sums, and by member.
-            leases.append(self._broker.reserve(
-                HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes + 3 * given_sums.nbytes, "the curvature solve's right side, working blocks and answers",
-            ))
+            leases.append(self._broker.reserve(HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
 
         def projected(values: Any) -> Any:
             return models.complement(values, xp.full(values.shape[1], model, dtype=xp.int64))
@@ -1336,8 +1327,7 @@ class _FullDataMeanField:
             return said(inverse_form(
                 lambda *parts: read(_weighed_columns, (grouped, *parts), right.shape[1] + strong),
                 lambda weights, people: read(_back_and_there, (weights, scale * weight * projected(xp.asarray(people))), people.shape[1]),
-                lambda people: _transposed_times(source, scale * weight * projected(xp.asarray(people))),
-                grouped, split.group_precision, group_omega, tolerance, answers=answers,
+                grouped, split.group_precision, group_omega, tolerance,
             ))
         finally:
             for lease in leases:
@@ -1368,8 +1358,19 @@ class _FullDataMeanField:
         return Pieces(self.member_blocks)
 
     @cached_property
-    def _correlations(self) -> tuple[np.ndarray, ...]:
-        return held_tables(self.gaussian.source, self.pieces, self.ties.group)
+    def _correlations(self) -> Callable[[int], np.ndarray]:
+        """What gives each piece's correlations on the host. One card has them all, and they come from there one at a time."""
+        source = self.gaussian.source
+        codes = self.card_codes(source)
+        return held_tables(source, self.pieces, self.ties.group).__getitem__ if codes is None else source.together(card_tables, codes)
+
+    @cached_property
+    def _spanned(self) -> F32Array:
+        """Each member's part in the covariates (``linked_effects``), with its sign where the correlations have it. They come when the prior's search is over and take less
+        than the states that it kept (``_KEPT_STATES``)."""
+        source = self.gaussian.source
+        parts = spanned_parts(source, self.gaussian.adjusted.directions)[self.ties.group]
+        return parts if self.card_codes(source) is None else self.sign[:, None].astype(np.float32) * parts
 
     def weigh(self, component: "_Component", model: int, coefficients: F64Array, log_factor: float) -> "_Component":
         """``component``, a solution of ``model`` under the prior of these ``coefficients`` with all variances times exp(``log_factor``), with what its ELBO leaves out for its
@@ -1378,9 +1379,9 @@ class _FullDataMeanField:
         def term() -> float:
             prior = replace(self.prior, log_variance_offset=self.prior.log_variance_offset + log_factor)
             variance, = self._law_moments(coefficients, component.omega, component.shift, ("variance",), prior)
-            shares, tables = np.minimum(variance * component.omega, DETERMINED), self._correlations
+            shares, table_of, spanned = np.minimum(variance * component.omega, DETERMINED), self._correlations, self._spanned
             with self.gaussian.source.apart():
-                return float(linked_effects(tables, self.pieces, shares, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
+                return float(linked_effects(table_of, self.pieces, shares, spanned, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
 
         if self.sites[model] is None:
             component.linked = once("linked effects", term, whole=True)
@@ -1987,7 +1988,7 @@ class _FullDataMeanField:
                     )
                     return mean_field_curvature(
                         moves, count, omega, (moments.mean, moments.variance, moments.shift), noise_response,
-                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance)[:2], room,
+                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance), room,
                     )
 
             try:

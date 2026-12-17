@@ -1,0 +1,198 @@
+"""Whether a trait has settled (``sv_pgs/settled.py``): against new people where the posterior is known, and on what the learner from samples does."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from benchmarks.averages import learn_on_genotypes
+from sv_pgs.effect_law import TRAIT
+from sv_pgs.law_learning import learn
+from sv_pgs.settled import DRIFT, LOSS, NATS, Explained, OnLogOdds, Verdict, _apart, verdict
+from tests.stores import SAMPLES
+from tests.test_learn_on_genotypes import cohort  # noqa: F401
+
+PEOPLE, RECORDS, CHAINS, READS = 400, 1_600, 4, 25
+
+
+def laws(told: float = 0.0, moved: float = 0.0) -> list[dict]:
+    """Two laws one step from each other that a trait tells apart by ``told`` nats."""
+    return [{"numbers": np.full(len(TRAIT), at), "matrix": np.zeros((len(TRAIT), len(TRAIT))), "linear": np.full(len(TRAIT), told / len(TRAIT)), "moved": [moved] * len(TRAIT)} for at in (0.0, 1.0)]
+
+
+class Known:
+    """A trait on unlinked records, where every record's effect is drawn from one normal law. ``share``: its heritability."""
+
+    def __init__(self, seed: int, share: float) -> None:
+        self.random = np.random.default_rng(seed)
+        columns, self.beyond = self.random.standard_normal((PEOPLE, RECORDS)), self.random.standard_normal((4_000, RECORDS))
+        effects = self.random.standard_normal(RECORDS) * np.sqrt(share / RECORDS)
+        self.target = columns @ effects + np.sqrt(1.0 - share) * self.random.standard_normal(PEOPLE)
+        self.values, self.vectors = np.linalg.eigh(columns @ columns.T)
+        self.columns = columns
+
+    def chains(self, share: float) -> np.ndarray:
+        """Residuals of independent draws from the posterior under a law of that heritability [reads, chains, people]."""
+        fitted = self.values / (self.values + RECORDS * (1.0 - share) / share)
+        drawn = fitted * (self.vectors.T @ self.target) + np.sqrt((1.0 - share) * fitted) * self.random.standard_normal((READS, CHAINS, PEOPLE))
+        return self.target - drawn @ self.vectors.T
+
+    def new(self, share: float) -> np.ndarray:
+        """The scores of new people under that law."""
+        return self.beyond @ self.columns.T @ (self.vectors @ (self.vectors.T @ self.target / (self.values + RECORDS * (1.0 - share) / share)))
+
+    def judged(self, first: float, second: float, told: float = 0.0, moved: float = 0.0) -> Verdict:
+        explained = Explained(self.target, 2, CHAINS)
+        for read in zip(self.chains(first), self.chains(second)):
+            explained.add(np.concatenate(read))
+        return verdict(("few", "wide"), explained, laws(told, moved))
+
+
+@pytest.mark.parametrize("shares", [(0.8, 0.2), (0.5, 0.05), (0.1, 0.01)])
+def test_what_two_starts_are_apart_is_what_new_people_lose(shares: tuple[float, float]) -> None:
+    """Though the people of the fit have their own values in their scores, by a share that the two laws set far apart."""
+    found = []
+    for seed in range(12):
+        trait = Known(seed, 0.5)
+        told = trait.judged(*shares)
+        found.append((told.apart, np.mean(np.square(trait.new(shares[0]) - trait.new(shares[1]))) / np.mean(shares), told.error))
+    apart, lost, error = np.array(found).T
+    print("apart", apart.round(4), "lost", lost.round(4), "error", error.round(4))
+    assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.sqrt(np.mean(error**2) / len(found))
+
+
+class YesNo:
+    """A yes/no trait on unlinked records, one normal law for all effects, ``size`` the variance they give the log odds together. Its posterior is drawn by elliptical slices (Murray et al. 2010)."""
+
+    def __init__(self, seed: int, size: float, level: float) -> None:
+        self.random, self.level = np.random.default_rng(seed), level
+        columns, beyond = (self.random.standard_normal((people, RECORDS)) / np.sqrt(RECORDS) for people in (PEOPLE, 2_000))
+        self.labels = (self.random.logistic(size=PEOPLE) < level + columns @ self.random.standard_normal(RECORDS) * np.sqrt(size)).astype(np.float64)
+        alike = columns @ columns.T
+        self.root, self.further = np.linalg.cholesky(alike), beyond @ columns.T @ np.linalg.inv(alike)
+
+    def chains(self, size: float) -> np.ndarray:
+        """The people's log odds [reads, chains, people]."""
+        signs, odds, reads = 2.0 * self.labels - 1.0, np.zeros((CHAINS, PEOPLE)), []
+
+        def height(at: np.ndarray) -> np.ndarray:
+            return -np.logaddexp(0.0, -signs * (self.level + at)).sum(axis=1)
+
+        for step in range(40 * (READS + 8)):
+            other, least = np.sqrt(size) * self.random.standard_normal((CHAINS, PEOPLE)) @ self.root.T, height(odds) - self.random.exponential(size=CHAINS)
+            angle = self.random.uniform(0.0, 2.0 * np.pi, CHAINS)
+            low, high, moving = angle - 2.0 * np.pi, angle.copy(), np.ones(CHAINS, dtype=bool)
+            while moving.any():
+                found = np.cos(angle)[:, None] * odds + np.sin(angle)[:, None] * other
+                moving = height(found) < least
+                low, high = np.where(moving & (angle < 0.0), angle, low), np.where(moving & (angle >= 0.0), angle, high)
+                angle = np.where(moving, self.random.uniform(low, high), angle)
+            odds = found
+            if step >= 320 and step % 40 == 39:
+                reads.append(self.level + odds)
+        return np.array(reads)
+
+
+@pytest.mark.parametrize("level", [0.0, -2.5])
+def test_a_yes_no_trait_s_scores_without_a_person_s_own_label_are_those_of_new_people(level: float) -> None:
+    """In how far two laws are apart, and in the genetic variance that each expects."""
+    sizes, found = (4.0, 0.5), []
+    for seed in range(8):
+        trait = YesNo(seed, 2.0, level)
+        reads, explained = [trait.chains(size) for size in sizes], OnLogOdds(trait.labels, np.ones((PEOPLE, 1)), np.ones(PEOPLE, dtype=bool), 2, CHAINS)
+        for read in zip(*reads):
+            explained.add(np.concatenate(read))
+        scores, genetic = explained.unseen()
+        new = [(own - level) @ trait.further.T for own in reads]
+        # A new person's effects beyond what the people of the fit span have the law's own variance.
+        rest = 1.0 - np.mean(np.sum(np.square(trait.further @ trait.root), axis=1))
+        expected = [np.mean(np.square(own)) + size * rest for own, size in zip(new, sizes)]
+        means = [own.mean(axis=0) for own in new]
+        found.append((_apart(*scores)[0] / PEOPLE, _apart(*means)[0] / means[0].shape[1], *(genetic / PEOPLE), *expected))
+    apart, lost, *found_sizes = np.array(found).T
+    print("apart", apart.round(3), "new people", lost.round(3), "genetic", np.mean(found_sizes, axis=1).round(3))
+    assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.std(apart - lost) / np.sqrt(len(found))
+    assert np.allclose(np.mean(found_sizes[:2], axis=1), np.mean(found_sizes[2:], axis=1), rtol=0.05)
+
+
+def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how_much() -> None:
+    found = [Known(seed, share).judged(law, law) for share, law in ((0.5, 0.5), (0.0, 0.02)) for seed in range(60)]
+    away = np.array([told.apart / told.error for told in found])
+    print("in errors: mean", away.mean().round(2), "spread", away.std().round(2), "largest", away.max().round(2))
+    assert abs(away.mean()) < 0.4 and 0.6 < away.std() < 1.6
+    assert all(told.settled and not told.reasons and not told.remark for told in found)
+
+
+def test_far_scores_are_named_and_so_is_a_number_that_moves() -> None:
+    apart = Known(1, 0.5).judged(0.8, 0.05, told=1.5 * NATS)
+    assert not apart.settled and len(apart.reasons) == 1 and "few and wide" in apart.reasons[0] and apart.apart > LOSS and not apart.remark
+    moving = Known(1, 0.5).judged(0.5, 0.5, moved=-2.5 * DRIFT)
+    assert not moving.settled and moving.drift == 2.5 * DRIFT and [TRAIT[0] in reason and "2.5 standard errors" in reason for reason in moving.reasons] == [True, True]
+
+
+def test_laws_that_the_trait_allows_alike_have_settled_with_a_remark() -> None:
+    told = Known(1, 0.5).judged(0.8, 0.05, told=-0.5 * NATS)
+    assert told.settled and not told.reasons and told.apart > LOSS and "few and wide" in told.remark and np.isclose(told.evidence, 0.5 * NATS)
+
+
+def test_the_evidence_between_two_laws_is_that_of_the_quadratic_that_tells_them_further_apart() -> None:
+    random, size = np.random.default_rng(4), len(TRAIT)
+    roots = random.standard_normal((2, size, size))
+    two = [{"numbers": random.standard_normal(size), "matrix": root @ root.T, "linear": random.standard_normal(size), "moved": [0.0] * size} for root in roots]
+    values = np.array([[law["linear"] @ at["numbers"] - 0.5 * at["numbers"] @ law["matrix"] @ at["numbers"] for at in two] for law in two])
+    explained = Explained(np.arange(5.0), 2, CHAINS)
+    explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)))
+    assert np.isclose(verdict(("few", "wide"), explained, two).evidence, np.abs(values[:, 0] - values[:, 1]).max())
+
+
+@pytest.mark.parametrize("where", ["a residual", "a number of the law"])
+def test_what_is_no_number_is_never_settled(where: str) -> None:
+    trait, two = Known(2, 0.5), laws()
+    explained, residuals = Explained(trait.target, 2, CHAINS), np.concatenate([trait.chains(0.5), trait.chains(0.5)], axis=1)
+    if where == "a residual":
+        residuals[3, 5, 7] = np.inf
+    else:
+        two[1]["moved"] = [0.0, 0.0, np.nan, 0.0]
+    for read in residuals:
+        explained.add(read)
+    told = verdict(("few", "wide"), explained, two)
+    assert not told.settled and len(told.reasons) == 1 and "wide" in told.reasons[0] and "finite" in told.reasons[0]
+
+
+def test_a_trait_that_no_effect_reaches_has_settled() -> None:
+    explained = Explained(np.arange(5.0), 2, CHAINS)
+    explained.add(np.tile(np.arange(5.0), (8, 1)))
+    assert verdict(("few", "wide"), explained, laws()) == Verdict(True, (), "", 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def nothing(trait: str, seed: int) -> np.ndarray:
+    """A trait of the same kind that no record has to do with."""
+    values = np.random.default_rng(seed).standard_normal(SAMPLES)
+    return values if trait == "made_up" else (values > np.quantile(values, 0.7)).astype(np.float64)
+
+
+def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: int, share: int, seed: int) -> Verdict:
+    """The verdict on a ``trait`` of ``folder``, or on others' ``values`` for it, after that many rounds from two far starts."""
+    told = []
+    with learn_on_genotypes.opened(folder, folder / "store", trait) as problem:
+
+        def work(engine: learn_on_genotypes.Engine) -> None:
+            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+            labels = engine.values[0] if learn_on_genotypes.yes_or_no(engine.values[0]) else None
+            told.append(learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=seed, rounds=rounds, share=share).verdict)
+
+        learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
+    print(told[0])
+    return told[0]
+
+
+def test_a_law_stopped_on_its_way_has_not_settled(cohort: Path) -> None:  # noqa: F811
+    told = of_the_learner(cohort, "made_up", None, 10, 1, 3)
+    assert not told.settled and any("start wide was still moving" in reason for reason in told.reasons)
+
+
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+@pytest.mark.parametrize("signal", ["with a signal", "without any"])
+def test_a_law_that_two_far_starts_find_has_settled(cohort: Path, trait: str, signal: str) -> None:  # noqa: F811
+    assert of_the_learner(cohort, trait, None if signal == "with a signal" else nothing(trait, 5), 60, 1, 3).settled

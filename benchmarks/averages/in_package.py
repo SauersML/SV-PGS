@@ -54,23 +54,21 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, inner: int, see
     """``chains`` chains of ``part``'s only model, one group after the other."""
     every = np.arange(chains)
     return kind(
-        main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
+        main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted], [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
         sets=every * groups // chains, passes=inner, seed=seed,
     )
 
 
 def _corrected(main: Any, part: Part, noise: np.ndarray, mean: np.ndarray, shift: np.ndarray, spread: np.ndarray) -> np.ndarray:
-    """[members], from the averages of the chains' conditional means, shifts and conditional variances in the pieces' order."""
-    source, members = main.gaussian.source, np.empty(mean.size)
-    members[main.pieces.members] = mean
-    held = part.held[0].copy()
-    held[_MEAN], held[[_KL, _SIZE, _VARIANCE]] = mean, 0.0
-    residual = main.projected_targets[0] - main._image(members[:, None], 0)[:, 0]
+    """[members], from the averages of the chains' conditional means, shifts and conditional variances."""
+    source, members, held = main.gaussian.source, main.pieces.members, part.held[0].copy()
+    held[_MEAN], held[[_KL, _SIZE, _VARIANCE]] = mean[members], 0.0
+    residual = main.projected_targets[0] - main._image(np.asarray(mean, dtype=np.float64)[:, None], 0)[:, 0]
     last = Corrected(source, main.ties.group, main.sign, main.gaussian.adjusted.values, [replace(part, held=(held,), residuals=residual[None, :])])
-    last.shift, last.spread, last.found = shift, spread, np.empty(mean.size)
+    last.shift, last.spread, last.found = shift[members], spread[members], np.empty(mean.size)
     source.together(_one_read, (last, noise))
     corrected = np.empty(mean.size)
-    corrected[main.pieces.members] = last.found
+    corrected[members] = last.found
     return corrected
 
 
@@ -85,10 +83,8 @@ def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int,
         main.gaussian.source.together(_one_read, (moving, np.repeat(noise, chains)))
     swept = time.perf_counter()
     mean, shift, spread = moving.averages()[0, AVERAGED]
-    members = np.empty(mean.size)
-    members[main.pieces.members] = mean
     corrected, ended = _corrected(main, part, noise, mean, shift, spread), time.perf_counter()
-    return {"mean": corrected, "uncorrected": members, "seconds": ended - began, "reads": burn + kept, "sampling": swept - began, "correction": ended - swept}
+    return {"mean": corrected, "uncorrected": mean, "seconds": ended - began, "reads": burn + kept, "sampling": swept - began, "correction": ended - swept}
 
 
 class Trace:
@@ -107,9 +103,7 @@ class Trace:
 
     def means(self, groups: slice, reads: slice) -> np.ndarray:
         """[members], the average of those groups over those reads."""
-        members = np.empty(self.sums.shape[-1])
-        members[self._main.pieces.members] = self.sums[reads, groups, 0].mean(axis=(0, 1), dtype=np.float64)
-        return members
+        return self.sums[reads, groups, 0].mean(axis=(0, 1), dtype=np.float64)
 
     def corrected(self, groups: slice, reads: slice) -> tuple[np.ndarray, float]:
         """The same with the correction, and its seconds."""
