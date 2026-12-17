@@ -1,6 +1,6 @@
-"""Stage 0's sums for the fit (``genotype_statistics._project_block``): each block's lag profile and its squared Grams'
-sums, taken while Stage 0 holds the block, are what their readers would take from the stored Grams, to the bit; and the
-EB start's moments from them are the dense design's."""
+"""Stage 0's sums for the fit (``genotype_statistics._project_block``): each block's squared Grams' sums, taken while
+Stage 0 holds the block, are what their reader would take from the stored Grams, to the bit; and the EB start's moments from
+them are the dense design's."""
 
 from __future__ import annotations
 
@@ -12,9 +12,8 @@ import pytest
 
 from sv_pgs import full_data_fit
 from sv_pgs.genotype_statistics import compute_genotype_statistics
-from sv_pgs.lag_profiles import LAG_PROFILE_ROWS
 from tests.budgets import cpu_budget
-from tests.stage0_support import InMemoryTileSource, mosaic_codes, stored_lag_profile
+from tests.stage0_support import InMemoryTileSource, mosaic_codes
 
 _SAMPLES = 160
 _BLOCK_CAP = 1024
@@ -42,13 +41,8 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     statistics = _statistics(tmp_path / "ld")
     ld = statistics.ld
     widths = np.diff(ld.block_boundaries)
-    assert widths.max() > LAG_PROFILE_ROWS and ld.block_count >= 3
+    assert ld.block_count >= 3
     assert len(statistics.tie_map.kept_indices) < len(statistics.active_rows)
-    # The lag profiles, as the stored Grams give them.
-    excess, pairs = ld.lag_profiles()
-    for block, width in enumerate(widths):
-        for kept, expected in zip((excess, pairs), stored_lag_profile(ld.read_gram(block), statistics.sample_count)):
-            assert np.array_equal(kept[block, :width], expected) and not kept[block, width:].any()
     # The squared Grams' sums, as the EB start squares them.
     for block in range(ld.block_count):
         square = ld.read_gram(block).astype(np.float64)
@@ -90,9 +84,7 @@ def test_the_eb_start_s_moments_are_those_of_the_dense_design(tmp_path: Path, mo
 
 
 def test_the_cuda_buffer_hands_a_host_array_back_from_to_host() -> None:
-    # Stage 0's lag profile is summed on the host (lag_profiles.lag_profile), and _project_block sends every array it
-    # returns through the buffer's to_host. CuPy's ascontiguousarray refuses a NumPy array, and so
-    # does the fake cupy here.
+    # CuPy's ascontiguousarray refuses a NumPy array, and so does the fake cupy here.
     from sv_pgs.genotype_buffers import CudaGenotypeBuffer
 
     def refuse(array):
