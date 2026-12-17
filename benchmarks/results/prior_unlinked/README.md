@@ -51,3 +51,5 @@ About 5 minutes for `before` and 10 for `every weight tried`, on 15 cores with l
     git fetch origin tag experiment/prior_unlinked/627546ed && git checkout 627546ed -- sv_pgs
     uv run python -m benchmarks.prior_study.unlinked --method 'every weight tried' --commit $(git rev-parse 627546ed) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 516 --workers 15
     git checkout HEAD -- sv_pgs
+
+All 720 rows were made again this way from the repository alone, and each came out the same but for its seconds (both tables are at commit 2b3c20bd).
