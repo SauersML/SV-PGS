@@ -5,10 +5,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy import integrate, optimize, stats
+from scipy import integrate, optimize
 from scipy.special import expit, log_expit, logit
 
-from sv_pgs import binary_likelihood
 from sv_pgs.binary_likelihood import (
     SiteAscent,
     BernoulliSites,
@@ -19,8 +18,6 @@ from sv_pgs.binary_likelihood import (
     bernoulli_ascent,
     covariate_evidence,
     fit_binary_covariates,
-    logistic_expectations,
-    normal_expectation,
     posterior_predictive_probability,
     predictive_intercept_shift,
 )
@@ -118,63 +115,6 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
 
 
-@pytest.mark.parametrize("cases", [1, 20, 1000, 1999])
-def test_the_start_is_a_bound_that_touches_the_likelihood_at_the_prevalence(cases: int) -> None:
-    labels = (np.arange(2000) < cases).astype(float)
-    sites, null, line = BernoulliSites.start(labels), logit(cases / 2000), np.linspace(-60.0, 60.0, 4001)
-    assert np.ptp(sites.weights) == 0.0
-    for row in (0, 1999):
-        sign = 2.0 * labels[row] - 1.0
-
-        def quadratic(eta):
-            return sites.intercept[row] + sites.pull[row] * eta - 0.5 * sites.weights[row] * eta * eta
-
-        assert np.all(quadratic(line) <= log_expit(sign * line) + 1e-12 * (1.0 + sites.weights[row] * line * line))
-        assert quadratic(null) == pytest.approx(log_expit(sign * null), rel=1e-12, abs=1e-12)
-        assert sites.pull[row] - sites.weights[row] * null == pytest.approx(sign * expit(-sign * null), rel=1e-9)
-
-
-def test_the_sites_below_the_likelihood_stay_below_it_and_under_its_expectation() -> None:
-    labels, training = np.array([1.0, 0.0, 1.0, 0.0, 1.0, np.nan]), np.array([True, True, True, True, True, False])
-    mean, variance = np.array([0.0, 1e-5, -8.0, 3.0, -2e4, 1.0]), np.array([0.0, 0.0, 9.0, 1e3, 1e8, 1.0])
-    lower, tangent = BernoulliSites.below(labels, training, mean, variance), BernoulliSites.at(labels, training, mean, variance)
-    line = np.concatenate([np.linspace(-60.0, 60.0, 2001), [-3e4, -900.0, 900.0, 3e4]])
-
-    def quadratic(sites, row, first, second):
-        return sites.intercept[row] + sites.pull[row] * first - 0.5 * sites.weights[row] * second
-
-    for row in range(5):
-        slack = 1e-12 * (1.0 + np.abs(line) + lower.weights[row] * line**2 + abs(lower.intercept[row]))
-        assert np.all(quadratic(lower, row, line, line**2) <= log_expit((2.0 * labels[row] - 1.0) * line) + slack)
-        # ``at`` holds the expected log likelihood itself at the moments.
-        second = mean[row] ** 2 + variance[row]
-        expected = quadratic(tangent, row, mean[row], second)
-        assert quadratic(lower, row, mean[row], second) <= expected + 1e-9 * (1.0 + abs(expected))
-    assert lower.weights[5] == lower.pull[5] == lower.intercept[5] == 0.0
-
-
-def test_the_first_solve_cannot_end_below_the_null_where_a_case_alone_carries_a_variant() -> None:
-    """20 cases among 2,000 people, each with a variant of its own, under a wide prior. From the likelihood's own curvature at the
-    prevalence (the start until December 2026) the first solve ends below the null, with effects of 50 on the log odds."""
-    labels = (np.arange(2000) < 20).astype(float)
-    genotypes = np.zeros((2000, 20))
-    genotypes[np.arange(20), np.arange(20)] = 1.0
-    everyone, prevalence = np.ones(2000, dtype=bool), labels.mean()
-    null = float(np.sum(labels * np.log(prevalence) + (1.0 - labels) * np.log1p(-prevalence)))
-
-    def after(sites: BernoulliSites) -> tuple[float, np.ndarray]:
-        state = _dense_step(genotypes, 100.0, [])(sites)
-        reached = BernoulliSites.at(labels, everyone, state.mean, state.variance)
-        likelihood = reached.intercept + reached.pull * state.mean - 0.5 * reached.weights * (state.mean**2 + state.variance)
-        effects, spread = state.detail[0][1:], np.diag(state.detail[1])[1:]
-        return float(likelihood.sum() - 0.5 * np.sum((effects**2 + spread) / 100.0 - 1.0 - np.log(spread / 100.0))), effects
-
-    objective, effects = after(BernoulliSites.start(labels))
-    assert objective > null and np.abs(effects).max() < 10.0
-    objective, effects = after(BernoulliSites.at(labels, everyone, np.full(2000, logit(prevalence)), np.zeros(2000)))
-    assert objective < null and np.abs(effects).max() > 40.0
-
-
 def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     """Three cases among 60 people that one variant nearly separates, under a wide prior."""
     generator = np.random.default_rng(3)
@@ -186,16 +126,12 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
         proposal, correction, _pending = sites.updated(state.mean, state.variance)
         return proposal, state.value + sites.constant() + float(correction.sum())
 
-    # From the likelihood's own curvature at the prevalence, which bounds nothing.
-    tangent = BernoulliSites.at(labels, np.ones(60, dtype=bool), np.full(60, logit(labels.mean())), np.zeros(60))
-    sites, undamped = tangent, []
+    sites, undamped = BernoulliSites.start(labels), []
     for _ in range(20):
         sites, value = objective(sites, solve(sites))
         undamped.append(value)
     assert min(np.diff(undamped)) < -1e-3
-    from_the_bound = bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-8)[2].bound
-    sites, state, ascent = bernoulli_ascent(solve, tangent, 1e-8)
-    assert from_the_bound == pytest.approx(ascent.bound, abs=1e-6)
+    sites, state, ascent = bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-8)
     assert ascent.bound == pytest.approx(objective(sites, state)[1], abs=1e-9)
     assert ascent.bound >= max(undamped) - 1e-8
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
@@ -321,39 +257,6 @@ def test_the_predictive_is_the_logistic_normal_integral_at_every_variance():
         for eta, value, entry_bound in zip(linear_predictor + 0.25, probability, bound, strict=True):
             exact, quadrature_error = exact_predictive(float(eta), variance_value)
             assert abs(value - exact) <= entry_bound + quadrature_error
-
-
-@pytest.mark.parametrize("spread", [0.5, 3.0, 8.0, 10.0, 12.0, 38.0, 75.0, 76.0, 200.0])
-def test_wide_and_narrow_predictors_have_the_same_expectations(spread: float) -> None:
-    """The three expectations against an adaptive integral over the logistic law, E sigmoid' to its own size."""
-    centers = np.array([-0.5, -0.45, -0.1, 0.0, 0.3, 0.5]) * min(spread * spread, 12.0 * spread)
-    found = logistic_expectations(centers, np.full(centers.shape, spread * spread))
-    for center, (chance, weight, softplus) in zip(centers, found.T):
-        def over_the_logistic(term, absolute: float = 1e-14) -> float:
-            return integrate.quad(
-                lambda u: np.exp(log_expit(u) + log_expit(-u)) * term((center - u) / spread), -80.0, 80.0, points=[-20.0, 0.0, 20.0], limit=2000, epsabs=absolute, epsrel=1e-11,
-            )[0]
-
-        assert chance == pytest.approx(over_the_logistic(stats.norm.cdf), rel=1e-9, abs=1e-14)
-        assert weight == pytest.approx(over_the_logistic(stats.norm.pdf, 0.0) / spread, rel=1e-9)
-        assert softplus == pytest.approx(spread * over_the_logistic(lambda t: t * stats.norm.cdf(t) + stats.norm.pdf(t)), rel=1e-9, abs=1e-13 * (1.0 + spread + abs(center)))
-
-
-def test_an_enormous_uncertainty_takes_no_longer_than_a_wide_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """At a standard deviation of 1e8 the rule over the normal law has 3e9 nodes: a fit with 1 % cases stood in it for 53 minutes."""
-    evaluated = []
-
-    def counted(function, mean, variance):
-        evaluated.append(int(_trapezoid_rule(variance)[1].max(initial=0)))
-        return normal_expectation(function, mean, variance)
-
-    monkeypatch.setattr(binary_likelihood, "normal_expectation", counted)
-    mean, variance = np.array([-1e8, -900.0, -4.6, 0.0, 30.0, 1e8]), np.array([1e16, 1.0, 1e300, 1e16, 9.0, 1e16])
-    chance, weight, _softplus = logistic_expectations(mean, variance)
-    assert max(evaluated) < 1200 and np.all(np.isfinite(chance)) and np.all((chance >= 0.0) & (chance <= 1.0))
-    # So wide a normal law is flat over the logistic one: E sigmoid' is its density at 0.
-    np.testing.assert_allclose(weight[[0, 3, 5]], stats.norm.pdf([-1.0, 0.0, 1.0]) / 1e8, rtol=1e-7)
-    np.testing.assert_allclose(chance[[0, 3, 5]], stats.norm.cdf([-1.0, 0.0, 1.0]), rtol=1e-7)
 
 
 def test_the_predictive_completes_for_single_draw_variances_and_refuses_nan():

@@ -31,7 +31,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -42,7 +42,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, ridge_fit, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED, acceptance
@@ -185,15 +185,13 @@ def _merged_certificate(certificates: Sequence[FitCertificate], groups: Sequence
 
 @dataclass(frozen=True)
 class _ModelFit:
-    """One model's fit: what ``fit_models`` collects per model. ``short``: its search ran out of memory, which another start may
-    have, so it is not kept as finished."""
+    """One model's fit: what ``fit_models`` collects per model."""
 
     scoring: ScoringModel
     noise: float
     hyperparameters: MixtureHyperparameters
     certificate: FitCertificate
     prior_digest: str
-    short: bool = False
 
 
 def _prior_schema_digest(
@@ -336,10 +334,6 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
     )
     certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
     return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
-
-
-_NO_FIT = (ArithmeticError, np.linalg.LinAlgError, MemoryError)
-"""What a model's fit raises where it has no solution or no room: it costs that model alone."""
 
 
 def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, reason: str) -> _ModelFit:
@@ -574,7 +568,7 @@ def _fit_group(
     A binary model's metric moves with its own sites, so binary models share Stage 0 and the codes, and each is then fitted as it
     is alone, one after the other. Each is saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one
     that is there already is not fitted again. One whose labels the covariates separate has no fit. Stage 0 runs on the sites at
-    the training prevalence p (every weight the same), where the lattice and the start of the empirical Bayes are exact.
+    the training prevalence p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
 
     - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
@@ -600,11 +594,10 @@ def _fit_group(
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates, targets[:, model]) for model in range(models.shape[0])]
     if covariate_fits[0].degrees <= 0:
-        return [_failed_model(
-            trait_type, covariates.shape[1], draw_count,
+        raise ValueError(
             f"{targets.shape[0]} training rows against covariates of rank {targets.shape[0] - covariate_fits[0].degrees} leave no "
-            "residual degrees of freedom, so the noise variance is not identified",
-        ) for _model in models]
+            "residual degrees of freedom, so the noise variance is not identified."
+        )
 
     def null_model(model: int, reason: str) -> _ModelFit:
         if binary:
@@ -676,11 +669,10 @@ def _fit_group(
     # sample-space buffer. Scoring still reads the original full store.
     fitted_samples = training_columns.size
     mask = np.ones((fitted_samples, count))
-    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
+    # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, highest) for target in range(count)]
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)]
 
     def start_prior(columns: Sequence[int]) -> ScaleMixturePrior:
         """The prior on one start lattice for the models ``columns`` (positions in ``genetic``)."""
@@ -759,11 +751,10 @@ def _fit_group(
     banded: set[int] = set()
     noted: dict[int, tuple[str, ...]] = {}
 
-    def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...], ridge: bool = False) -> None:
+    def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
         """The models ``columns`` (positions in ``genetic``) fitted together on one dual Gaussian with a column each, on
         the band route where ``on_band``, each with ``notes`` (why it is fitted apart from its group, or on the samples)
-        among its refusals; raises ``FloatingPointError`` where the fit has no certified start. ``ridge``: one model by
-        ``full_data_fit.ridge_fit`` instead, which has no search."""
+        among its refusals; raises ``FloatingPointError`` where the fit has no certified start."""
         view = statistics if len(columns) == count else _target_view(statistics, columns)
         fit_band = None
         if on_band:
@@ -790,21 +781,6 @@ def _fit_group(
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
         # The seconds of each ``finish``.
         closing: list[float] = []
-
-        def close(fit: EmpiricalBayesFit, fitted_prior: ScaleMixturePrior, ended: Sequence[int], open_checks: dict[int, str]) -> None:
-            """``finish`` with the modes of ``ended`` searched. A model whose search found nothing is ridge, unless ridge has no solution."""
-            kept = []
-            for model in ended:
-                if fit.nothing[model]:
-                    try:
-                        fitted([columns[model]], False, (*notes, "its search found no genetic variance: it is ridge instead, with one variance for every effect"), ridge=True)
-                        continue
-                    except _NO_FIT as error:
-                        log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: ridge has no solution, so its fit stands: {error}")
-                kept.append(model)
-            if kept:
-                finish(fit.search(kept), fitted_prior, kept, {model: open_checks[model] for model in kept if model in open_checks})
-
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
@@ -839,12 +815,6 @@ def _fit_group(
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
             closing.append(time.perf_counter() - started)
-
-        if ridge:
-            fit, one_node = ridge_fit(
-                gaussian=gaussian, statistics=view, prior=start_prior(columns), draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1), sites=fit_sites,
-            )
-            return finish(fit, one_node, [0], {})
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
@@ -885,7 +855,7 @@ def _fit_group(
                 moving = [model for model in pending if checks[model].refine or checks[model].extend]
                 passed = [model for model in pending if model not in moving]
                 if passed:
-                    close(fit, fit_prior, passed, {})
+                    finish(fit.search(passed), fit_prior, passed, {})
                 if not moving:
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
@@ -902,7 +872,7 @@ def _fit_group(
                     # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
                     # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
                     # the artifact never reads as a passed check.
-                    close(fit, fit_prior, moving, {
+                    finish(fit.search(moving), fit_prior, moving, {
                         model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
                         for model in moving
                     })
@@ -911,7 +881,7 @@ def _fit_group(
                 # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
                 if kept:
-                    close(fit, fit_prior, kept, {
+                    finish(fit.search(kept), fit_prior, kept, {
                         model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
                         + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
                         for model in kept
@@ -926,29 +896,20 @@ def _fit_group(
             banded.update(columns)
         noted.update({column: notes for column in columns})
 
-    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...], short: bool = False) -> None:
+    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...]) -> None:
         """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
-        certified start. With none it is ridge, and where that has no solution either its fit failed. The group's other models
-        keep theirs. ``short``: an attempt before ran out of memory."""
+        certified start. With none its fit failed, and the group's other models keep theirs."""
         model = genetic[column]
         for on_band in routes:
-            # What an attempt that ran out of memory held can be in cycles.
-            gc.collect()
             try:
                 return fitted([column], on_band, notes)
-            except _NO_FIT as error:
-                short = short or isinstance(error, MemoryError)
+            except (ArithmeticError, np.linalg.LinAlgError) as error:
                 log(f"stage2 wiring: model {int(models[model])}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
                 notes = (*notes, (
                     f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band
                     else f"alone on the sample route it had no certified start: {error}"
                 ))
-        try:
-            fitted([column], False, (*notes, "it is ridge instead, with one variance for every effect"), ridge=True)
-        except _NO_FIT as error:
-            short = short or isinstance(error, MemoryError)
-            results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join((*notes, f"ridge has no solution either: {error}")))
-        results[model] = dataclasses.replace(results[model], short=short)
+        results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join(notes))
 
     everyone = list(range(count))
     routes = [False] if band is None else [True, False]
@@ -964,7 +925,7 @@ def _fit_group(
     else:
         try:
             fitted(everyone, routes[0], ())
-        except _NO_FIT as error:
+        except FloatingPointError as error:
             if band is not None:
                 # Nothing after this reads the group's band (a model's own band-route fit has its own band, and the gate's
                 # refits run on the samples): its cache goes before the models' fits build theirs.
@@ -976,7 +937,7 @@ def _fit_group(
                 note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
             log(f"stage2 wiring: {note}")
             for column in everyone:
-                alone(column, routes, (note,), short=count == 1 and isinstance(error, MemoryError))
+                alone(column, routes, (note,))
     if band is not None:
         # The band route answers for a fit only where the release gate would accept it: a model it would quarantine is
         # fitted again alone on the sample route, the reference route both compute.
@@ -987,7 +948,7 @@ def _fit_group(
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:
                     fitted([column], False, (*noted[column], f"the band route's fit would be quarantined ({', '.join(codes)}), so it was fitted again alone on the sample route"))
-                except _NO_FIT as error:
+                except FloatingPointError as error:
                     # No sample-route fit either: the band-route fit stands, its fatal terms still quarantine this model
                     # alone, its refusals say the refit failed, and the group's other models keep their fits.
                     kept = results[genetic[column]]
@@ -1005,9 +966,8 @@ def _fit_group(
 
 
 def _keep(unit: Unit, fit: _ModelFit) -> None:
-    if not fit.short:
-        with unit.make() as folder:
-            save_fit(folder, fit)
+    with unit.make() as folder:
+        save_fit(folder, fit)
 
 
 def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
@@ -1119,10 +1079,11 @@ def fit_models(
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),
                     )
-            except _NO_FIT as error:
-                # It costs the group's models, not the request: every other group is fitted.
-                failed = _failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error))
-                group_fits = [dataclasses.replace(failed, short=isinstance(error, MemoryError)) for _model in group]
+            except FloatingPointError as error:
+                # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
+                # its own), so it costs its models, not the request: each is kept as failed like any finished one, and
+                # every other group is fitted.
+                group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error)) for _model in group]
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
                 if trait_types[first] == TraitType.QUANTITATIVE or unit.record() is None:
@@ -1145,10 +1106,6 @@ def fit_models(
                 fit, scoring=dataclasses.replace(fit.scoring, alpha=alpha, covariate_draws=covariate_draws, covariate_covariance=covariate_covariance),
             )
     finished = [fit for fit in fits if fit is not None]
-    short = [str(model) for model, fit in enumerate(finished) if fit.short]
-    if short and identity is not None and budget.device_kind == "cuda":
-        # The other models are kept, so a start on the processors, whose memory is larger, fits these alone.
-        raise MemoryError(f"models {', '.join(short)} had no room on the card; every other model is finished and kept")
     return FittedModels(
         scoring=[fit.scoring for fit in finished],
         noise_variance=np.array([fit.noise for fit in finished]),
