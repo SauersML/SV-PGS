@@ -50,12 +50,11 @@ def problem(slope: float, share: float, seed: int) -> tuple[list[engine.ScaleMix
 
 def fixed_points(prior: engine.ScaleMixturePrior, cavity: engine.Cavity, models: Sequence[engine.MixtureHyperparameters]) -> list[engine.FixedPoint]:
     """Without LD an effect's cavity is its own estimate, whatever the prior."""
-    posterior = engine.GaussianPosterior(cavity_response=lambda mean, second, _tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
     points = []
     for model in models:
         moments = engine.tilted_moments(prior, model, cavity, WORKING_BYTES)
         points.append(engine.FixedPoint(
-            cavity=cavity, posterior=posterior, mean=moments.mean, evidence_offset=0.0, effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            cavity=cavity, curvature=lambda _moves, count, _tolerance: (np.zeros((count, count)), 0.0), mean=moments.mean, evidence_offset=0.0, effective_effects=float(np.sum(cavity.precision * moments.variance)),
             precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
         ))
     return points
@@ -83,7 +82,7 @@ def fits(task: tuple[float, float, int], method: str, commit: str) -> list[dict[
         if name == "annotated":
             start = engine.embed_hyperparameters(priors[0], prior, start)
         began = time.perf_counter()
-        (fit,) = engine.fit_hyperparameters([prior], [start], partial(fixed_points, prior, cavity), WORKING_BYTES, TOLERANCE)
+        (fit,) = engine.fit_hyperparameters(prior, [start], partial(fixed_points, prior, cavity), WORKING_BYTES, TOLERANCE)
         seconds, start = time.perf_counter() - began, fit.hyperparameters
         weights = dict(zip(OWN[3:], map(float, start.log_smoothing)))
         rows.append(common | weights | scored(engine.tilted_moments(prior, start, cavity, WORKING_BYTES).mean) | {

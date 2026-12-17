@@ -42,6 +42,15 @@ It goes into the package if all of this holds, `base` to `learned`:
 
 If only the yes/no traits fail 1 or 2, it goes in for quantitative traits alone.
 
+If not every fit is done when it is judged (written on the evening of 16 December 2026, before any of the 82 had been read with a learned slope): a trait counts once both
+versions have finished it. It takes at least 24 of the 32 SV traits, three of the five seeds of each other kind, and in strong LD 12 of the 16 seeds at each true slope; with
+fewer nothing is decided. Slow fits finish last, so the seeds that every kind has finished are also counted by themselves, and rules 1 and 2 have to hold there too. Traits
+that aren't finished are named. What happens if the prior's change with length (`../prior_sv_class`) goes in as well is written there.
+
+Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
+quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
+together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must not be lower either.
+
 ## What is expected
 
 `predicted.tsv`, and: slopes from -1.1 to -.75 where the true one is -1; most of the 82 between -.6 and -.2; seven to ten solves more in the first stage, which takes three
@@ -53,5 +62,8 @@ slope back. The test of this step compares it with a full search.
 ## What this can't show
 
 - What real traits gain. All these effects follow one straight line in log Var(genotype), which is the form the fit looks for.
+- How large the gain is in real LD. Up to 100 kb, LD in the simulated people is close to that of 122 unrelated people from 1000 Genomes
+  (`../speed_100k` has the numbers; an earlier version of this page said that it reached too far, which was wrong). How the records of a strong LD region are chosen
+  hasn't been compared with real data.
 - A slope that bends or differs between classes of variants. The function of the allele frequency can still open later, as before.
 - Anything about many more people, where the data outweigh where a prior starts.

@@ -72,7 +72,7 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     device_like = SimpleNamespace(asarray=np.asarray, float64=np.float64, diag=lambda values: np.ascontiguousarray(np.diag(values)))
     with device_scope(device_like):
         read_all = moment_starts_read_all(statistics, prior)
-    assert moment_starts(statistics, [prior] * len(read_all)) == read_all
+    assert moment_starts(statistics, prior) == read_all
 
 
 @pytest.mark.parametrize("null_scale", [1.0, 1.3])
