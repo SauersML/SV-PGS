@@ -850,7 +850,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
 
 def _allow_open_files(required: int) -> None:
     """Raise the soft open-file limit to the hard one, which has to reach the store's ``required``. It is always raised, because more files are opened
-    later: every finished model of a fit keeps its own open (``saved_fit.load_fit``), and a usual soft limit is 1,024."""
+    later: every finished model of a fit keeps its own open (``saved_values.read``), and a usual soft limit is 1,024."""
     hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
     if hard != resource.RLIM_INFINITY and hard < required:
         raise RuntimeError(f"the store needs {required} open files but the hard limit is {hard}.")

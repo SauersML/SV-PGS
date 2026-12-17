@@ -100,7 +100,7 @@ def test_one_trait_alone_stays_as_it_is(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("fails", (False, True))
 def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
-    """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_fit.load_fit`` gives it, and the same afterwards."""
+    """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_values.read`` gives it, and the same afterwards."""
     fitted = _fitted(4, 500, 100, 0.9, np.random.default_rng(4))
     arrays = [array for model in fitted.scoring for array in (model.coefficients, model.alpha, model.covariate_draws, model.covariate_spread)]
     arrays += [array for people in fitted.people for array in (people.predictor, people.variance, people.weights)]
