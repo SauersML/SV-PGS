@@ -124,7 +124,17 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
         wanted[:, disease] = (rows**2).sum(axis=1)
         all_of_it[:, disease] = from_usual**2 @ weight / every.var(axis=1)
         exact = (variance[:, disease] @ rows**2 + (basis**2).sum(axis=1)) / weight
-        np.testing.assert_allclose(spread[disease, :PEOPLE].get(), exact, rtol=1e-5)
+        # The covariates' columns are in one piece, whose terms round by at most 2^-11 of themselves: the regressions b of all records at once, by the weights'
+        # columns, and then the products with v b. Of their root mean square six times as much is allowed, for thousands of people, and 1e-5 for all the rest.
+        lines = covariates[:, :PEOPLE].astype(float)
+        inverse = np.linalg.pinv((lines * weight) @ lines.T, rcond=1e-12, hermitian=True)
+        tile, slopes = from_usual / every.std(axis=1, keepdims=True), (design * weight) @ lines.T @ inverse
+        steps = 2.0 * variance[:, disease, None] * (design - slopes @ lines)
+        rounded = sum(line**2 * ((variance[:, disease] * slope) ** 2 @ tile**2) * 4.0 for line, slope in zip(lines, slopes.T))
+        for line, turned in zip(lines, inverse @ lines):
+            rounded += turned**2 * np.einsum("ji,ji->i", steps, ((tile * (weight * line) ** 2) @ tile.T) @ steps)
+        apart = np.abs(spread[disease, :PEOPLE].get() - exact) / (1e-5 * exact + 6.0 * 2.0**-11 / np.sqrt(3.0) * np.sqrt(rounded))
+        assert np.all(apart <= 1.0), f"{apart.max():.2f} times what is allowed"
     assert not out[9].any()
     wanted[9] = 0.0
     # What single precision rounds: a weight's two pieces of 11 digits by at most two units, the scale's square by one, the mean's part by a half, and each

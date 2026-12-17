@@ -147,7 +147,7 @@ class CardSolves:
         T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error E, and T - R Y comes from a product of its own in two parts. A column
         ends where that is below its disease's ``tolerance`` of the column's own entry, or where another round brings it no closer.
 
-        As many columns are solved at a time as the ledger has room for beside the genotypes: no column's result depends on it."""
+        As many columns are solved at a time as the ledger has room for beside the genotypes. That moves a column's result by rounding alone, within its error."""
         cupy, columns = self.cupy, right.shape[0]
         solution, residual, numbers = cupy.zeros(right.shape), right.copy(), np.empty((columns, _FOUND))
         each = _VECTORS * right.shape[1] * right.itemsize

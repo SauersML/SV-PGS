@@ -128,7 +128,7 @@ def test_each_request_is_answered_as_the_host_answers_it(monkeypatch: pytest.Mon
             assert found.error < 1e-4 and found.rank == own.columns.shape[1]
 
 
-def test_columns_solved_in_portions_give_the_same_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_columns_solved_in_portions_give_the_same_forms_to_their_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     solves, state, _grams, precision, squares, noise, _loadings, _middles, _weights = _problem()
     owner = np.array([0, 0, 1, 1, 1, 2, 2])
     right = cupy.asarray(np.random.default_rng(3).standard_normal((owner.size, BLOCKS * WIDTH)))
@@ -136,7 +136,10 @@ def test_columns_solved_in_portions_give_the_same_forms(monkeypatch: pytest.Monk
     whole = solves.forms(right, owner, np.full(DISEASES, 1e-7))
     monkeypatch.setattr(card_solves, "grantable", lambda _cupy, nbytes, evicting: 3 * nbytes // owner.size)
     for one, other in zip(whole, solves.forms(right, owner, np.full(DISEASES, 1e-7)), strict=True):
-        np.testing.assert_allclose(other.form, one.form, atol=1e-12 * np.abs(one.form).max())
+        # In the metric that the errors are in: the form's own, with the sizes of its eigenvalues.
+        values, axes = np.linalg.eigh(one.form)
+        turned = axes / np.sqrt(np.abs(values))
+        assert np.linalg.norm(turned.T @ (other.form - one.form) @ turned, 2) <= one.error + other.error < 1e-5
 
 
 def test_a_singular_precision_ends_and_says_how_far_it_came() -> None:
