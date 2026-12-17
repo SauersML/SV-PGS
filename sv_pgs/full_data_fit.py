@@ -284,11 +284,12 @@ class FitCertificate:
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
-    # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
-    # nats, a stage ended below an earlier place of its own, 0 where none did.
+    # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
+    # and how far, in nats, a stage ended below an earlier place of its own, 0 where none did.
     open_stages: I64Array
     penalty_weights: I64Array
     never_tried: I64Array
+    untried_weights: np.ndarray
     refused_releases: I64Array
     fell: F64Array
 
@@ -651,8 +652,6 @@ class _FullDataMeanField:
             if len(binary_columns) != sum(1 for key in gaussian.metric_key if key is not None):
                 raise ValueError("the likelihood's binary models must be this oracle's")
         self._install_metric()
-        factor = np.asarray(to_host(self.models.covariate_factor), dtype=np.float64)
-        self.covariate_rank = np.array([int(np.count_nonzero(np.any(factor[model] != 0.0, axis=0))) for model in range(model_count)], dtype=np.int64)
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
             raise ValueError("a model's training rows do not outnumber its covariates' rank")
@@ -796,15 +795,20 @@ class _FullDataMeanField:
         self.root = np.sqrt(self.weights)
         # The projector alone (unit noise): Xp and y_P do not move with the noise, which the sweeps update.
         self.models = DualModels(xp.asarray(self.weights), xp.zeros((self.gaussian.source.variant_count, self.model_count)), self.gaussian.covariates, xp)
+        factor = np.asarray(to_host(self.models.covariate_factor), dtype=np.float64)
+        self.covariate_rank = np.array([int(np.count_nonzero(np.any(factor[model] != 0.0, axis=0))) for model in range(self.model_count)], dtype=np.int64)
         self.member_squares = self.group_squares[self.ties.group]
         projected = np.asarray(to_host(self.models.complement(xp.asarray(self.root * self.targets), xp.arange(self.model_count))), dtype=np.float64)
         self.projected_targets = [np.ascontiguousarray(projected[:, model]) for model in range(self.model_count)]
         covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         self._bernoulli_offset = np.zeros(self.model_count)
         self._bernoulli_size = np.zeros(self.model_count)
+        # A binary model's expected log likelihood and minus its effects' divergence are at most zero, so no ELBO is above the entropy of its covariates.
+        self._bernoulli_ceiling = np.zeros(self.model_count)
         for model, model_sites in enumerate(self.sites):
             if model_sites is not None:
                 evidence = covariate_evidence(model_sites.weights, covariates)
+                self._bernoulli_ceiling[model] = evidence + 0.5 * int(self.covariate_rank[model])
                 self._bernoulli_offset[model] = model_sites.constant() + evidence
                 self._bernoulli_size[model] = model_sites.constant_size() + abs(evidence)
 
@@ -1194,6 +1198,11 @@ class _FullDataMeanField:
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
+        def back(state: _ModelState) -> None:
+            # What a device's sweeps hold belongs to the state that is given up.
+            self._fetch_moments()
+            self._rewind(state, model)
+
         while True:
             if pass_budget is not None and int(self.model_passes[model]) - passes_at_entry >= pass_budget:
                 raise _PassBudget()
@@ -1217,6 +1226,12 @@ class _FullDataMeanField:
             elbo = value
             if gain is not None and gain < -rounding:
                 raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
+            if self.sites[model] is not None:
+                shorter = ascent.overshot(value, float(self._bernoulli_ceiling[model]), back)
+                if shorter is not None:
+                    self._reweight(model, shorter)
+                    elbo, gain, previous_gain = ascent.bound, None, None
+                    continue
             self.elbo[model] = value
             if gain is None:
                 remaining = np.inf
@@ -1240,7 +1255,7 @@ class _FullDataMeanField:
                 self._fetch_moments()
                 following = ascent.advance(
                     model_sites, value, rounding, self._predictor_moments(model), remaining,
-                    lambda: self._state(model), lambda state: self._rewind(state, model),
+                    lambda: self._state(model), back,
                 )
                 if following is None:
                     self.noise_gain[model] = ascent.pending
@@ -2148,6 +2163,7 @@ def _searched_fit(
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
             never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
+            untried_weights=np.array([", ".join(sorted(names - course.tried)) for names, course in zip(infinite, courses)]),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
         ),

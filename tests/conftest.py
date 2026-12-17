@@ -5,7 +5,22 @@ import sys
 
 import pytest
 
-from sv_pgs.compute_budget import _try_import_cupy
+from sv_pgs.compute_budget import _cupy, _try_import_cupy
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip each ``cuda`` test that needs more cards than there are, one where it names no number. ``pytest -m cuda``, the check
+    on a card, ends with an error where no card can be used: a run of skipped tests would pass."""
+    needing = [(item, (*mark.args, 1)[0]) for item in items if (mark := item.get_closest_marker("cuda")) is not None]
+    if not needing:
+        return
+    cupy_module, obstacle = _cupy()
+    cards = 0 if cupy_module is None else int(cupy_module.cuda.runtime.getDeviceCount())
+    if not cards and config.option.markexpr == "cuda":
+        raise pytest.UsageError(f"no graphics card can be used: {obstacle}")
+    for item, count in needing:
+        if cards < count:
+            item.add_marker(pytest.mark.skip(reason=f"needs {count} CUDA device(s), {cards} can be used"))
 
 
 @pytest.fixture(autouse=True)

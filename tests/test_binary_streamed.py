@@ -92,10 +92,10 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
     algebra's, and no pass over the genotypes is made for it."""
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    size = moment_starts(statistics, prior)[0].mean_variance
+    size = moment_starts(statistics, [prior])[0].mean_variance
 
     def solved(mean_variance: float) -> _FullDataMeanField:
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         assert oracle([initial_hyperparameters(prior, mean_variance)])[0] is not None
         return oracle
 

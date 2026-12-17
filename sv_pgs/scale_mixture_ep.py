@@ -5190,12 +5190,13 @@ def fit_slope(
     spread = FREQUENCY_SLOPE[1]
 
     def shared_out(model: int, slope: float) -> tuple[float, float]:
-        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
+        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps.
+        At slope 0 it is the place found, to the last bit: every model then asks for the fixed point it holds, whichever others it is with."""
         prior = priors[model]
         annotation = prior.scale_design[:, 0]
         log_variances = prior.log_variance_offset + slope * annotation
         total = float(_log_sum_exp(log_variances, axis=0))
-        place = places[model] + float(_log_sum_exp(prior.log_variance_offset, axis=0)) - total
+        place = places[model] + (float(_log_sum_exp(prior.log_variance_offset, axis=0)) - total)
         held = float(np.clip(place, prior.log_variance_grid[0], prior.log_variance_grid[-1]))
         return held, -float(np.exp(log_variances - total) @ annotation) if held == place else 0.0
 

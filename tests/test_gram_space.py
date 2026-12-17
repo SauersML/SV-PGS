@@ -185,7 +185,7 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     samples = oracle_of([0, 1])
-    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
+    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, [prior] * 2, DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
     store = DosageStore.open(tmp_path / "store")
     signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :TRAINING].astype(np.float64) - 127.0
     codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
