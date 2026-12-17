@@ -436,6 +436,33 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     assert not restored.any()
 
 
+def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The densities' search from their own start raises before any fixed point: the fit is the one from one variance, with the failure in its refusals."""
+    from sv_pgs import full_data_fit
+
+    search, calls = full_data_fit._timed_hyperparameters, []
+
+    def failing(*arguments):
+        calls.append(arguments)
+        if len(calls) == 2:
+            raise FloatingPointError("no fixed point at the start")
+        return search(*arguments)
+
+    ended = {}
+    hyperparameters = full_data_fit._FullDataMeanField.restore_best
+
+    def recording(self, chosen, tolerance):
+        ended.update(chosen=chosen, elbo=self.elbo.copy())
+        return hyperparameters(self, chosen, tolerance)
+
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", failing)
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "restore_best", recording)
+    fit = trait_problem(tmp_path, 7).fit()
+    assert len(calls) >= 2 and np.all(np.isfinite(ended["elbo"]))
+    assert sum("no fixed point at the start" in refusal for refusal in fit.refusals) == 1
+    assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
+
+
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
     fit returns the start, uncertified, and says how much was lost."""

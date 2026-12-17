@@ -2144,16 +2144,25 @@ def fit_empirical_bayes(
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
         fixed_points, starts = one_variance(base)
-        before = deepcopy(courses)
+        before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
         fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
         # One variance is an edge of the densities, and their search doesn't always find the way from there to better ones: they are learned from a
         # start of their own as well, and each model keeps the end with more evidence.
         fixed_points._panel_grams.clear()
-        from_edge, courses[:] = list(courses), before
-        others, other_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
-        fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
-        courses[:] = [own if one else edge for own, edge, one in zip(courses, from_edge, taken)]
-        others._panel_grams.clear()
+        from_edge = list(courses), allowance.copy(), allowance_spent.copy()
+        # Each search has the sweeps and the notes of its own.
+        courses[:], allowance[:], allowance_spent[:] = before
+        try:
+            others, other_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        except FloatingPointError as error:
+            taken = np.zeros(gaussian.model_count, dtype=bool)
+            fixed_points.refusals.append(f"the densities' search from a start of their own failed, and the one from one variance stands alone: {error}")
+            log(f"eb starts: {fixed_points.refusals[-1]}")
+        else:
+            fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
+            others._panel_grams.clear()
+        courses[:] = [own if one else edge for own, edge, one in zip(courses, from_edge[0], taken)]
+        allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
