@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sv_pgs import product_statistics
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.product_statistics import PROBES, _borders, _copies, _moments, compute_product_statistics
@@ -69,6 +70,28 @@ def test_products_give_the_statistics_of_the_grams(tmp_path: Path) -> None:
     # each record's own estimate is its size times a chi-square of PROBES degrees over PROBES
     ratio = sizes / np.diag(square)
     assert 0.2 < ratio.min() and ratio.max() < 3.0
+    store.close()
+
+
+def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, training, covariates, targets = _problem(tmp_path / "store", 7)
+    rows = np.arange(store.n_variants)
+    whole = compute_product_statistics(store, rows, training, covariates, targets, tmp_path / "whole", 1)
+    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 32)
+    cut = compute_product_statistics(store, rows, training, covariates, targets, tmp_path / "cut", 1)
+    assert cut.ld.block_count == 1 + 10 + 6 and max(cut.ld.block_width(index) for index in range(17)) <= 32
+    for name in ("active_rows", "means", "scales"):
+        np.testing.assert_array_equal(getattr(cut, name), getattr(whole, name))
+    # a record and its far copy lie in two blocks now, so the cut pass keeps both
+    first, second = whole.tie_map.kept_indices, cut.tie_map.kept_indices
+    assert first.shape[0] < second.shape[0] and np.isin(first, second).all()
+    scores, crosses = (
+        [np.concatenate([getattr(found.ld.block(index), name) for index in range(found.ld.block_count)]) for found in (whole, cut)]
+        for name in ("projected_score", "covariate_cross")
+    )
+    shared = np.searchsorted(second, first)
+    np.testing.assert_allclose(scores[1][shared], scores[0], atol=1e-9)
+    np.testing.assert_allclose(crosses[1][shared], crosses[0], atol=1e-9)
     store.close()
 
 

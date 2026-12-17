@@ -39,8 +39,9 @@ from sv_pgs.phase_timer import timing
 from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.training_codes import TrainingCodes
 
-BLOCK_RECORDS = 2048
-"""The records of a block. A product's time a record is flat from here up; a block's codes are read whole."""
+BLOCK_RECORDS = 8192
+"""The records of a block, here and in the fit's own passes. Wider blocks make a product cheaper: with 100,000 people, 40,000 records and 16
+processors this pass took 10.5 s at 512, 5.3 s at 2,048 and 3.4 s at 8,192. A block's codes are read whole, so they set the memory too."""
 
 PROBES = 32
 """The random columns of the second pass. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
