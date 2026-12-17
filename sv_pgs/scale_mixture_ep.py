@@ -6342,10 +6342,11 @@ def fit_hyperparameters(
                 walks = previous_state is None and trial_state is None and anchors[model] is not None
                 if walks:
                     # A release's polish outside every basin. V judges the release (``settle_release``) and has no value at either end, so
-                    # the step stands on what has one: E - P, each end at its own fixed point, rises by more than the tolerance. It is
-                    # bounded above, so such a walk ends. The gradients alone are not enough: on them a walk took six steps while its
-                    # radius grew four-hundredfold, until a trial's dual solve did not fit. Any other step is refused and shortened.
-                    accepted = rise > tolerance
+                    # the step stands on what has one: E - P, each end at its own fixed point, rises, by more than the tolerance unless the
+                    # trust radius cut the step short. It is bounded above and the shorter rises have a budget, so such a walk ends. The
+                    # gradients alone are not enough: on them a walk took six steps while its radius grew four-hundredfold, until a
+                    # trial's dual solve did not fit. Any other step is refused and shortened.
+                    accepted = rise > (0.0 if cut else tolerance)
                     left = not accepted
             if accepted:
                 if departs:
@@ -6368,14 +6369,14 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
-                elif walks:
+                elif walks and rise > tolerance:
                     stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem
                 # moved its fixed point too little to tell from unmoved, and ended outside every basin). Every other
                 # step without a measured gain of V (a departure, a walk from one, a step into a basin) keeps it.
-                mode_gain, mode_rounding = (rise, tolerance) if walks else _inner_step_agreement(newton.gradient, gradient, proposal)
+                mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
                 grows = np.isfinite(inner_gain) or searching or walks
                 radii[model] = _next_radius(newton, proposal, entry.radius, length, mode_gain, mode_rounding) if grows else entry.radius
                 # A polishing step continues at the same weights; one that left a saddle leads to a new plan.
