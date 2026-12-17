@@ -306,7 +306,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
 def test_a_search_that_passed_a_state_of_higher_elbo_returns_the_better_of_the_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends: str) -> None:
     """From the certified maximum of V, steps up the ELBO alone, its penalty left out, reach rougher densities: a higher ELBO
     at a lower V. A search that passed there and ends at V's maximum keeps its end; one without a V at its end has only the ELBO to
-    go by. A search that passed V's maximum and fell back to its start returns to that maximum; as it ends uncertified, a second
+    go by. A search that fell back to its start, far below, returns to the highest state it passed; as it ends uncertified, a second
     search follows from another start, and the fit takes one of the two."""
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import _penalized_gradient
@@ -322,7 +322,7 @@ def test_a_search_that_passed_a_state_of_higher_elbo_returns_the_better_of_the_t
             (point,) = engine(starts)
             assert float(engine.elbo[0]) < found.evidence - 4.0 * tolerance
             point.restore()
-            better.append(found.hyperparameters)
+            better.append(engine.best[0][1])
             return [replace(found, hyperparameters=starts[0], evidence=float(engine.elbo[0]), certified=False)]
         _hyperparameters, _state, end = engine._held[0]
         unpenalized = np.full(found.hyperparameters.log_smoothing.shape, -np.inf)
