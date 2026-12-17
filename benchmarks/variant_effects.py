@@ -32,11 +32,13 @@ from sv_pgs.effects_by_type import ALL_STRUCTURAL, UNKNOWN, Layout, Tally, drawn
 WORKING_BYTES = 500_000_000
 SOURCE = ("ratio_to_small", "slope_with_frequency", "slope_with_length")
 """The quantities that are about where effects come from."""
+OVER_PEOPLE = ("genetic_variance", "share")
+"""How the names of the quantities begin that are variances over people."""
 THIRDS = ("weakest third", "middle third", "strongest third")
 COVARIATES = 0.2**2 + 0.2**2 / 4
 """The variance age and sex give a trait in ``drivers.simulate``."""
-SUMMARY = ("fit", "studies", "strength", "type", "quantity", "traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
-TRAITS = ("point", "seed", "fit", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
+SUMMARY = ("fit", "people", "studies", "strength", "type", "quantity", "traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
+TRAITS = ("point", "seed", "fit", "people", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
 
 
 class Row(NamedTuple):
@@ -45,6 +47,7 @@ class Row(NamedTuple):
     point: int
     seed: int
     fit: str
+    people: str
     trait: int
     settled: bool
     alike: bool
@@ -96,25 +99,26 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
             liability = outcome.std()
             size = 1.0 / liability
 
-        def genotypes(start: int, stop: int) -> np.ndarray:
-            codes = study.codes[fitted[start:stop], :training].astype(np.float32)
-            return (codes - codes.mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
-
         tally = drawn_tally(law, size * CODES_PER_ALLELE / scales, layout, records["quality"][fitted], WORKING_BYTES)
-        draws = quantities(tally, drawn_values(law, layout, genotypes, training, WORKING_BYTES), size)
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
-        values = np.zeros((len(layout.types), training))
-        for kind in range(len(layout.types)):
-            members = layout.index == kind
-            values[kind] = effects[members] @ study.genotypes[fitted[members], :training]
-        here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
-        source = known(layout, expected * study.spread[fitted], expected, values)
         strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
-        about = (line["point"], line["seed"], fit, trait, bool(line[fit][trait]["converged"]), knobs["sv_variance"] is None, strength, knobs["cases"])
-        for (kind, quantity), over_draws in draws.items():
-            found = finding(quantity, over_draws)
-            rows.append(Row(*about, kind, quantity, found.estimate, found.low, found.high, found.verdict, (source if quantity in SOURCE else here)[kind, quantity]))
+        about = (trait, bool(line[fit][trait]["converged"]), knobs["sv_variance"] is None, strength, knobs["cases"])
+        for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
+            count = study.genotypes[:, chosen].shape[1]
+
+            def genotypes(start: int, stop: int) -> np.ndarray:
+                codes = study.codes[fitted[start:stop], chosen].astype(np.float32)
+                return (codes - codes.mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
+
+            values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
+            here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
+            source = known(layout, expected * study.spread[fitted], expected, values)
+            for (kind, quantity), over_draws in quantities(tally, drawn_values(law, layout, genotypes, count, WORKING_BYTES), size).items():
+                if people == "new" and not quantity.startswith(OVER_PEOPLE):
+                    continue  # the others are sums over records alone
+                found, truth = finding(quantity, over_draws), (source if quantity in SOURCE else here)[kind, quantity]
+                rows.append(Row(line["point"], line["seed"], fit, people, *about, kind, quantity, found.estimate, found.low, found.high, found.verdict, truth))
     return rows
 
 
@@ -126,7 +130,7 @@ def summary(rows: Iterable[Row]) -> list[dict[str, object]]:
     groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
     for row in rows:
         for strength in ("all", THIRDS[int(np.searchsorted(edges, row.strength))]):
-            groups[row.fit, "SVs like small variants" if row.alike else "the others", strength, row.kind, row.quantity].append(row)
+            groups[row.fit, row.people, "SVs like small variants" if row.alike else "the others", strength, row.kind, row.quantity].append(row)
     made = []
     for key, members in sorted(groups.items()):
         held = defaultdict(list)
