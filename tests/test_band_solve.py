@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
+from sv_pgs.band_solve import ThinPreparation, inverse_form, inverse_form_in_portions, mean_field_curvature
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_starts
 from sv_pgs.memory_broker import TooLittleMemory
@@ -241,6 +241,26 @@ def test_a_quantitative_model_s_curvature_is_the_dense_one(tmp_path: Path, relea
     found = _curvature(prior, starts[0], point, point.curvature)
     expected = _curvature(prior, starts[0], point, _dense_curvature(oracle, _members_columns(tmp_path, oracle, statistics)))
     np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
+
+
+@pytest.mark.parametrize("negative", [0, 3])
+@pytest.mark.parametrize("width", [1, 4, 9, 40])
+def test_the_form_in_portions_is_the_dense_one(width: int, negative: int) -> None:
+    """Columns over six orders of magnitude, two of them the same: within the error it returns, in every direction, and within what was asked."""
+    generator = np.random.default_rng(width)
+    axes = np.linalg.qr(generator.standard_normal((300, 300)))[0]
+    values = np.geomspace(1.0, 1e3, 300)
+    values[:negative] *= -1.0
+    total = (axes * values) @ axes.T
+    diagonal = np.abs(np.diag(total)) + 1.0
+    right = generator.standard_normal((300, 24)) * np.geomspace(1.0, 1e-3, 24)
+    right = np.column_stack([right, right[:, 3]])
+    found = inverse_form_in_portions(lambda given: total @ given, lambda given: given / diagonal[:, None], right, 1e-6, width)
+    exact, size = right.T @ np.linalg.solve(total, right), right.T @ (axes / np.abs(values)) @ axes.T @ right
+    lengths, vectors = np.linalg.eigh(size)
+    whitened = vectors[:, lengths > 1e-13 * lengths[-1]] / np.sqrt(lengths[lengths > 1e-13 * lengths[-1]])
+    assert np.linalg.norm(whitened.T @ (found.form - exact) @ whitened, 2) <= 2e-6
+    assert found.error <= 1e-5
 
 
 def test_a_curvature_without_room_ends_the_fit_and_refuses_no_trial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

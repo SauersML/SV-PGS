@@ -89,7 +89,58 @@ class InverseForm(NamedTuple):
     negative: int
 
 
+class _Portion(NamedTuple):
+    """A solve's form with its solution X (groups x k), what that leaves S = T - R X, and the most that S'R^-1 S is taken to be (k x k)."""
+
+    found: InverseForm
+    solution: F64Array
+    remainder: F64Array
+    missed: F64Array
+
+
 def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> InverseForm:
+    """T'R^-1 T with all columns of ``right`` = T in one solve (``_solved``)."""
+    return _solved(product, solve, right, tolerance, with_solution=False).found
+
+
+def inverse_form_in_portions(
+    product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float, width: int,
+) -> InverseForm:
+    """T'R^-1 T with ``width`` columns of ``right`` = T at a time, whose blocks alone are kept while they are solved.
+
+    With R X_i = T_i - S_i for each portion, T_i'R^-1 T_j = T_i'X_j + X_i'S_j + S_i'R^-1 S_j: the last term is of second order in what the solves leave, as it is
+    in one solve of all. A portion's own is estimated by its solve, E_i, and with e_i its root size all of them together are at most the blocks E_i (e_1 + e_2 + ...) / e_i.
+    The columns are taken along the axes on which T'M^-1 T is diagonal, the largest first, so that portions have little in common and columns of like size are together."""
+    square = cross(right, solve(right))
+    lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
+    axes = axes[:, np.argsort(-lengths, kind="stable")]
+    count = right.shape[1]
+    turned = dense_product(right, axes)
+    spans = [slice(start, min(start + width, count)) for start in range(0, count, width)]
+    form, solutions, missed, sizes = np.zeros((count, count)), np.empty(right.shape), np.zeros((count, count)), np.zeros(len(spans))
+    rank = products = negative = 0
+    for index, span in enumerate(spans):
+        portion = _solved(product, solve, turned[:, span], tolerance / len(spans), with_solution=True)
+        solutions[:, span] = portion.solution
+        before = slice(0, span.start)
+        if span.start:
+            form[before, span] = cross(turned[:, before], portion.solution) + cross(solutions[:, before], portion.remainder)
+            form[span, before] = form[before, span].T
+        form[span, span], missed[span, span], sizes[index] = portion.found.form, portion.missed, np.sqrt(np.linalg.norm(portion.missed, 2))
+        rank, products, negative = rank + portion.found.rank, products + portion.found.products, max(negative, portion.found.negative)
+    for span, size in zip(spans, sizes, strict=True):
+        if size:
+            missed[span, span] *= float(np.sum(sizes)) / size
+    values, vectors = np.linalg.eigh(form)
+    seen = np.abs(values) > _EPSILON * count * np.max(np.abs(values), initial=0.0)
+    whitened = vectors[:, seen] / np.sqrt(np.abs(values[seen]))
+    error = float(np.linalg.norm(whitened.T @ missed @ whitened, 2)) if np.any(seen) else 0.0
+    return InverseForm(axes @ form @ axes.T, error, rank, products, negative)
+
+
+def _solved(
+    product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float, with_solution: bool,
+) -> _Portion:
     """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R: ``product`` is P -> R P and ``solve`` a positive
     definite preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the
     form itself where R is positive definite) in every direction, or where a step changes less than float64 resolves: its
@@ -130,7 +181,8 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     block, direction, scale = orthonormal(right)
     rank = scale.shape[0]
     if not rank:
-        return InverseForm(np.zeros((right.shape[1], right.shape[1])), 0.0, 0, 0, 0)
+        nothing = np.zeros((right.shape[1], right.shape[1]))
+        return _Portion(InverseForm(nothing, 0.0, 0, 0, 0), np.zeros(right.shape), right, nothing)
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
     while True:
@@ -154,7 +206,14 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
             error, change = (np.linalg.solve(size, np.linalg.solve(size, part).T) for part in (left.T @ left, form - earlier))
             reached, rounding = float(np.linalg.norm(error, 2) / np.min(sizes)), float(_EPSILON * rank * np.max(sizes) / np.min(sizes))
             if reached <= tolerance or np.linalg.norm(change, 2) <= rounding:
-                return InverseForm(scale.T @ form @ scale, max(reached, rounding), rank, products, int(np.count_nonzero(values < 0.0)))
+                found = InverseForm(scale.T @ form @ scale, max(reached, rounding), rank, products, int(np.count_nonzero(values < 0.0)))
+                if not with_solution:
+                    return _Portion(found, right[:, :0], right[:, :0], form[:0, :0])
+                answers, solution, stop = (vectors / values) @ first.T @ scale, np.zeros(right.shape), 0
+                for held, held_solved in blocks:
+                    start, stop = stop, stop + held.shape[1]
+                    solution += dense_product(held_solved, answers[start:stop])
+                return _Portion(found, solution, dense_product(block, -left @ scale) if left.shape[0] else np.zeros(right.shape), scale.T @ (left.T @ left) @ scale / np.min(sizes))
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 
