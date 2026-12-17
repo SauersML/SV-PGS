@@ -12,8 +12,6 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.shared_arrays import shared
-
 FORM, ARRAYS = "form.json", "arrays.bin"
 _PACKAGE = "sv_pgs."
 _COLLECTIONS = {kind.__name__: kind for kind in (tuple, list, set, frozenset)}
@@ -96,20 +94,21 @@ def write(folder: Path, value: Any) -> None:
         (folder / FORM).write_text(json.dumps(encode(value, keep)), encoding="utf-8")
 
 
-def read(folder: Path, in_memory: bool = False) -> Any:
-    """The value that ``write`` put in ``folder``. Unless they shall be ``in_memory``, its arrays stay in their file and are read where they are looked at, so
-    it takes no memory that another fit couldn't have. In memory, another process can map them (``shared_arrays``). It is one map, since every map keeps a
-    file open."""
-    size = (folder / ARRAYS).stat().st_size
-    if in_memory:
-        arrays = shared((size,), np.uint8)
-        with open(folder / ARRAYS, "rb") as file:
-            file.readinto(arrays)
-    else:
-        arrays = np.memmap(folder / ARRAYS, mode="r") if size else np.empty(0, dtype=np.uint8)
+def read(folder: Path, memory: Callable[[tuple[int, ...], Any], np.ndarray] | None = None) -> Any:
+    """The value that ``write`` put in ``folder``. ``memory`` makes room for each of its arrays, of a shape and a kind: ``np.empty``, or ``shared_arrays.shared`` where another process shall
+    map them. Without it they stay in their file and are read where they are looked at, so they take no memory that another fit couldn't have. That is one map, since every
+    map keeps a file open."""
+    place = folder / ARRAYS
+    with open(place, "rb") as file:
+        arrays = np.memmap(place, mode="r") if memory is None and place.stat().st_size else np.empty(0, dtype=np.uint8)
 
-    def array(place: list[Any]) -> np.ndarray:
-        start, kind, order, *shape = place
-        return np.ndarray(shape, dtype=kind, buffer=arrays, offset=start, order=order)
+        def array(kept: list[Any]) -> np.ndarray:
+            start, kind, order, *shape = kept
+            if memory is None:
+                return np.ndarray(shape, dtype=kind, buffer=arrays, offset=start, order=order)
+            values = memory(tuple(shape if order == "C" else reversed(shape)), kind)
+            file.seek(start)
+            file.readinto(values.reshape(-1).view(np.uint8))
+            return values if order == "C" else values.T
 
-    return decode(json.loads((folder / FORM).read_text(encoding="utf-8")), array)
+        return decode(json.loads((folder / FORM).read_text(encoding="utf-8")), array)

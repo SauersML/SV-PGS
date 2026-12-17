@@ -101,7 +101,8 @@ def clocked(cupy: Any, spent: dict[str, float], *others: Any) -> list[tuple[Any,
     for module, name, kernel in before[:-1]:
         setattr(module, name, lambda file, launched, kernel=kernel, **constants: timed(launched, kernel(file, launched, **constants)))
     product = CardGenotypes._product
-    CardGenotypes._product = lambda self, right, columns, records, back: timed("X'r by the library" if back else "X d by the library", product)(self, right, columns, records, back)
+    CardGenotypes._product = lambda self, right, columns, records, back, *people: timed("X'r by the library" if back else "X d by the library", product)(
+        self, right, columns, records, back, *people)
     return before
 
 
