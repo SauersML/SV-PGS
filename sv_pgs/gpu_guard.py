@@ -27,10 +27,15 @@ _REPORTED = False
 _CUDA_ERRORS = frozenset({"CUDARuntimeError", "CUDADriverError", "CUBLASError", "CUSOLVERError", "CUSPARSEError", "CURANDError", "NVRTCError"})
 
 
+def is_cuda_error(error: BaseException) -> bool:
+    """Whether CUDA or one of its libraries raised ``error``: by its class's name, since CuPy may not be importable."""
+    return any(kind.__name__ in _CUDA_ERRORS for kind in type(error).__mro__)
+
+
 def report(where: str, error: BaseException) -> None:
-    """Log the process's first CUDA error (named by its class: CuPy may not be importable) with the trail and the stack."""
+    """Log the process's first CUDA error with the trail and the stack."""
     global _REPORTED
-    if not any(kind.__name__ in _CUDA_ERRORS for kind in type(error).__mro__):
+    if not is_cuda_error(error):
         return
     with _LOCK:
         if _REPORTED:
