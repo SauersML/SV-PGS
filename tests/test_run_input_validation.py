@@ -61,9 +61,10 @@ def test_chromosome_aliases_cannot_duplicate_a_chromosome(workspace):
 
 
 def test_every_key_of_a_run_config_is_checked():
-    """A key is in ``CONFIG_VALUES`` once, or ``from_mapping`` treats it by name; the two popped sidecars become one field."""
+    """A key is in ``CONFIG_VALUES`` once, or ``from_mapping`` treats it by name; the two popped sidecars become one field,
+    and ``diseases`` gives the names and their definitions."""
     checked = [key for *_check, keys in CONFIG_VALUES for key in keys]
     fields = {field.name for field in dataclasses.fields(WorkspaceConfig)}
     assert len(checked) == len(set(checked))
     assert set(checked) - fields == {"strata_directory", "bubble_split"}
-    assert fields - set(checked) == {"imputed_halves", "popped", "direct_sv", "panel", "fit_region", "fit_regions"}
+    assert fields - set(checked) == {"disease_definitions", "imputed_halves", "popped", "direct_sv", "panel", "fit_region", "fit_regions"}
