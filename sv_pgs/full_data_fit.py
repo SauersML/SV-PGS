@@ -68,8 +68,12 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    fit_slope,
     initial_hyperparameters,
     embed_hyperparameters,
+    scale_mixture_prior,
+    AnnotationGroup,
+    FREQUENCY_SLOPE,
     without_annotations,
     log_scale,
     moment_start,
@@ -1568,6 +1572,43 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
             refusal=reason,
         ))
     return fits
+
+
+def frequency_slope(
+    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: float,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
+) -> float:
+    """One trait's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
+    (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
+
+    The full search can move from one variance per allele to a slope only by releasing a penalty weight, a step it often has no certified
+    evidence for, and in strong LD the densities learned first then hold effects of the wrong records. The slope learned here is a number of the
+    start: it frees no weight, and the annotated prior's frequency function is over it.
+
+    With one variance for every effect the classes are one, so this prior has one class and log Var(genotype) as its only annotation."""
+    tolerance = 0.5 / draw_count
+    shift = FREQUENCY_SLOPE[0] * log_genotype_variance
+    measure = offsets + shift - shift.max()
+    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, measure, tolerance, highest, int(gaussian.training_counts[0]))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=log_genotype_variance[:, None],
+        annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
+    )
+    moment, = moment_starts(statistics, prior, gaussian.training_counts)
+    if sites is not None:
+        moment = moments_on_log_odds(moment, sites)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
+    oracle.pass_allowance = np.array([EB_PASSES])
+    timed = TimedOracle(oracle)
+    try:
+        with device_scope(gaussian.array_module):
+            slope = FREQUENCY_SLOPE[0] + fit_slope(prior, [moment.mean_variance], timed, working_bytes, tolerance)[0]
+        log(f"frequency slope: the prior variance of an allele's effect starts from Var(genotype) to the power {slope:.3f}")
+        return slope
+    finally:
+        timed.close()
+        # The fit's oracle forms its own.
+        oracle._panel_grams.clear()
 
 
 def fit_full_data(**problem: Any) -> FullDataFit:
