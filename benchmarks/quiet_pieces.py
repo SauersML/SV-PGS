@@ -495,6 +495,7 @@ def main() -> None:
     parser.add_argument("--cap", type=int)
     parser.add_argument("--orders", type=int)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--trait", type=Path, help="a trait made elsewhere: trait, genetic and causal (records) in an .npz")
     given = parser.parse_args()
     from sv_pgs.cli import main as command
 
@@ -505,7 +506,7 @@ def main() -> None:
     training, test = np.flatnonzero(people["training"])[: given.people], np.flatnonzero(~people["training"])
     records = int(np.load(given.home / "cohort" / "records.npz")["position"].size)
     first = min(records, given.first or records)
-    trait = trait_of(given.home, stretches(min(first, given.within or first), given.among or given.every), given.causal, given.heritability, given.cases, given.seed)
+    trait = dict(np.load(given.trait)) if given.trait else trait_of(given.home, stretches(min(first, given.within or first), given.among or given.every), given.causal, given.heritability, given.cases, given.seed)
     kind = "quantitative" if given.cases is None else "binary"
     side = people["covariates"][training]
     np.savez(

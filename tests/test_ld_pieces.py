@@ -14,7 +14,7 @@ def test_strongest_correlation_across_each_cut():
         squares[one, other] = squares[other, one] = r * r
     background = 0.01
     found = strongest(squares - np.float32(background), background, np.array([0, 6, 12]))
-    assert found == {"median": 0.6, "upper_tenth": 0.6, "largest": 0.6, "over 0.5": 1.0, "over 0.9": 0.0, "over 0.97": 0.0}
-    assert strongest(squares - np.float32(background), background, np.array([0, 6, 9, 12]))["largest"] == 0.98
+    assert found == {"each": [0.6], "over 0.5": 1.0, "over 0.9": 0.0, "over 0.97": 0.0}
+    assert strongest(squares - np.float32(background), background, np.array([0, 6, 9, 12]))["each"] == [0.6, 0.98]
     cuts, _price = priced(cut_costs(squares - np.float32(background)), 12 * 6.0)
     np.testing.assert_array_equal(cuts, [0, 6, 12])

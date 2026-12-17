@@ -13,7 +13,7 @@ COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.pri
 and ``capped``, the engine's own rule: the least sum of C(k) with no piece wider than w (up to M w pairs).
 
 A row holds the share of the LD that lies between pieces and beyond neighbouring pieces; the strongest correlation of two records across a cut
-(``across``: its median, upper tenth and maximum over the cuts, and the share of the cuts with one above .5, .9 and .97); and, but with ``--only-cuts``, for each prior, the products with all the genotypes that
+(``across``: that of each cut, in rising order, and the share of the cuts with one above .5, .9 and .97); and, but with ``--only-cuts``, for each prior, the products with all the genotypes that
 conjugate gradients take when each piece's matrix (``alone``), or each piece's with its neighbours' (``linked``), prepares them; and how far the scores
 of the pieces solved alone are from the exact ones, as they are and after 1, 2 and 4 steps of conjugate gradients, beside the bound that one more product gives.
 """
@@ -105,12 +105,11 @@ def cut_costs(excess: np.ndarray) -> np.ndarray:
     return np.maximum(np.cumsum(change), 0.0)
 
 
-def strongest(excess: np.ndarray, background: float, cuts: np.ndarray) -> dict[str, float]:
-    """The largest |r| between two records on either side of a cut, at most REACH apart, over the cuts."""
+def strongest(excess: np.ndarray, background: float, cuts: np.ndarray) -> dict:
+    """The largest |r| between two records on either side of each cut, at most REACH apart."""
     squares = [float(excess[max(0, cut - REACH) : cut, cut : cut + REACH].max()) + background for cut in cuts[1:-1]]
-    across = np.sqrt(np.clip(squares, 0.0, 1.0))
-    found = {"median": np.median(across), "upper_tenth": np.quantile(across, 0.9), "largest": across.max()}
-    return {name: round(float(value), 3) for name, value in (found | {f"over {limit:g}": np.mean(across > limit) for limit in (0.5, 0.9, 0.97)}).items()}
+    across = np.sort(np.sqrt(np.clip(squares, 0.0, 1.0)))
+    return {"each": across.round(2).tolist()} | {f"over {limit:g}": round(float(np.mean(across > limit)), 3) for limit in (0.5, 0.9, 0.97)}
 
 
 class System:
