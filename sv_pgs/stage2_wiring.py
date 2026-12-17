@@ -10,8 +10,8 @@ held. A group's binary models are fitted one after the other, each on its quadra
 fails costs no other; a binary model's reported noise variance is that problem's known unit noise, which its predictive never
 reads.
 
-Every fit sweeps the genotypes and is made once. Stage 0's band serves the curvature of a quantitative model's evidence alone.
-A fit that misses its criterion returns its own state and says why.
+Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Stage 0's band
+only preconditions the curvature's solves of a quantitative model, where a timed pass over it is the cheaper one (``pass_costs``).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, summary_band
+from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
@@ -494,15 +494,19 @@ def _stage0(
     return unit
 
 
-def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str) -> BandStore:
-    """The summary band's unit in ``units`` (``gram_space.summary_band``, written whole), made where there is none: its facts are the
-    build of the Stage 0 unit it is cut from (whose lag profiles set its extents), the samples, the test's level, kappa and the
-    band's version."""
+def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str, make: bool) -> BandStore | None:
+    """The summary band's unit in ``units`` (``gram_space.summary_band``, written whole), made where there is none and
+    ``make`` asks (else None): its facts are the build of the Stage 0 unit it is cut from (whose lag profiles set its extents),
+    the samples, the test's level, kappa and the band's version. A fit whose curvature
+    takes no band prices a pass over one laid out in the group's scratch, with only what ``pass_costs`` reads written, and
+    releases it, so it neither writes nor mirrors a whole band; a restart lays it out again in seconds from the Stage 0 unit."""
     unit = Unit(units / "band", facts({
         "stage0": stage0, "samples": int(sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],
     }))
     if unit.record() is not None:
         log("stage2 wiring: summary band reused from its restart unit")
+    elif not make:
+        return None
     else:
         log(f"stage2 wiring: making the summary band: {unit.changed()}")
         with unit.make() as folder:
@@ -679,6 +683,7 @@ def _fit_group(
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
     # fit's first pass, the band's pass costs among them, is then a device pass.
     _fill_resident(source)
+    # Timing may choose what preconditions the curvature's solves, never another likelihood or other sweeps.
     band = None
     if not binary:
         started = time.perf_counter()
@@ -703,10 +708,27 @@ def _fit_group(
             log("stage2 wiring: far field: reused its restart unit")
         kappa, kappa_error, pairs = json.loads((far_field.place / "scale.json").read_text(encoding="utf-8"))
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
-        band_started = time.perf_counter()
-        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build)
+        # The curvature's band is read from its restart unit where an earlier run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
+        # pass_costs reads written, and made whole, as its restart unit, only where the curvature takes it.
+        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=False)
+        laid_out = band_store is None
+        if band_store is None:
+            band_store = summary_band(ld, statistics.sample_count, work_dir / "band", certificate_level(draw_count), kappa)
         band = GramBand(statistics, share, store=band_store)
-        log(f"stage2 wiring: the band for the curvature: {band.group_count:,} columns, {band.block_count:,} parts, width {band.band_width:,}, in {time.perf_counter() - band_started:.0f} s")
+        sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
+        log(
+            f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
+            f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
+            f"the curvature's solves {'are preconditioned by the band' if gram_seconds < sample_seconds else 'take no band'}"
+        )
+        if not gram_seconds < sample_seconds:
+            band.release()
+            band = None
+        elif laid_out:
+            band.release()
+            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=True)
+            discard(work_dir / "band")
+            band = GramBand(statistics, share, store=band_store)
 
     def fitted(columns: list[int], notes: tuple[str, ...]) -> None:
         """The models ``columns`` (positions in ``genetic``) fitted together on one dual Gaussian with a column each, each with
@@ -844,8 +866,9 @@ def _fit_group(
             together = False
             notes = (f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}",)
             log(f"stage2 wiring: {notes[0]}")
-            # Each model's own fit has a band of its own.
-            band.release()
+            if band is not None:
+                # Each model's own fit has a band of its own.
+                band.release()
     if not together:
         for column, model in enumerate(genetic):
             # A group of yes/no traits can be stopped between two of them.
