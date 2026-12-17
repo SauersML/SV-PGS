@@ -44,9 +44,9 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice, state_bytes, turn_bytes
+from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
@@ -179,15 +179,16 @@ class Memory(NamedTuple):
     order: int
 
 
-def host_memory(share: int, members: int, samples: int, covariates: int, orders: int, on_card: bool = False) -> Memory:
-    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders, on_card), order_bytes(members, samples, covariates, on_card))
+def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
+    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders), order_bytes(members, samples, covariates))
 
 
-def host_beside_card(size: FitSize, orders: int, columns: int, free: int) -> Memory:
-    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and one
-    curvature with so many ``columns``: it has the room for its turn whatever the fits beside it hold."""
-    taken = unasked_bytes(size) + turn_bytes(size.records, size.nodes, columns)
-    return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders, on_card=True)
+def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
+    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and one curvature: it has the room for its turn whatever the
+    fits beside it hold."""
+    left = free - unasked_bytes(size) - curvature_bytes(size, on_card=True)
+    further = order_bytes(size.records, size.people, size.covariates, on_card=True)
+    return Memory(max(left, HOST_PIECE_BYTES), HOST_PIECE_BYTES, modes_bytes(size, orders, on_card=True), further)
 
 
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
@@ -274,17 +275,15 @@ def request_size(
 
 
 def require_memory(size: FitSize | None, orders: int, budget: ComputeBudget) -> None:
-    """TooLittleMemory where the machine doesn't hold a fit of ``size`` (``fit_size``). On a card the host has to hold the genotypes, one model's
-    state and two pieces on their way to the card."""
-    if size is None:
-        return
-    if budget.device_kind == "cpu":
-        require(size, orders, budget.host_bytes)
-        return
-    free = budget.host_bytes
-    needed = size.genotypes + state_bytes(size.people, size.records, size.covariates) + 2 * 2 * size.people * min(size.records, PIECE)  # a person of a piece takes less than 2 bytes
-    if needed > free:
-        raise TooLittleMemory(f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of the host's memory beside the card, and {free / GB:.1f} GB are free")
+    """TooLittleMemory where the machine doesn't hold a fit of ``size`` (``fit_size``) whose search keeps what ``orders`` leave (``kept_orders``)."""
+    if size is not None:
+        require(size, orders, budget.host_bytes, on_card=budget.device_kind == "cuda")
+
+
+def kept_orders(orders: int, binary: bool) -> int:
+    """The orders whose solutions a model has to have room for. A yes/no trait has them at its fitted prior and again over the variances of each of the two
+    priors it is averaged over."""
+    return 3 * (2 + orders) - 2 if binary else orders
 
 
 def _share(budget: ComputeBudget, size: FitSize) -> int:
@@ -454,21 +453,20 @@ def _fit_group(
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
-    directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
+    directions = None if source.array_module is np else fitted_directions(source, covariates, statistics, _seed(seed, 0))
     lacking = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     missing = [column for column in lacking if now is None or now[genetic[column]]]
     seats, room, orders_beside = 1, share, 1
     orders = MODE_ORDERS if mode_orders is None else mode_orders
-    # What the search's solutions take. A yes/no trait has them at its fitted prior and again over the variances of each of the two priors it is averaged over.
-    kept_orders = 3 * (2 + orders) - 2 if binary else orders
+    kept_solutions = kept_orders(orders, binary)
     if budget.device_kind == "cpu":
-        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_orders)]
+        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
-        seats, orders_beside = places_within(size, budget.host_bytes, kept_orders, seats, orders_beside)
-        log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
+        seats, orders_beside = places_within(size, budget.host_bytes, kept_solutions, seats, orders_beside)
+        log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         columns = RANK + annotations.design.shape[1] + 1
-        memories = [host_beside_card(size, kept_orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
+        memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
@@ -699,7 +697,7 @@ def fit_models(
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     left = [group for group in groups if np.any(now[group] & ~there[group])]
     size = request_size(store, store_columns, covariate_columns, training, left, log_reliability, budget) if left else None
-    require_memory(size, MODE_ORDERS if mode_orders is None else mode_orders, budget)
+    require_memory(size, kept_orders(MODE_ORDERS if mode_orders is None else mode_orders, TraitType.BINARY in trait_types), budget)
     fits: list[ModelFit | None] = [None] * training.shape[1]
     for index, group in enumerate(groups):
         lead = int(group[0])

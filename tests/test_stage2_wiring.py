@@ -32,8 +32,8 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.fit_memory import FitSize, once_bytes, unasked_bytes
-from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes, turn_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, once_bytes, unasked_bytes
+from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.product_statistics import compute_product_statistics
@@ -981,14 +981,14 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
 @pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
 def test_fits_on_a_card_leave_a_turn_its_room_on_the_host(records: int) -> None:
     """Whatever the fits side by side hold and work with, the host has room for one curvature in its turn."""
-    size, orders, columns = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64, 181
+    size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64
     several = 0
     for models in (2, 19, 100):
         for free in (10**11, 10**12, 10**13):
-            host = host_beside_card(size, orders, columns, free)
+            host = host_beside_card(size, orders, free)
             seats, room, beside = fit_places([host], models, orders)
             if seats > 1:
                 several += 1
                 fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
-                assert unasked_bytes(size) + fits + turn_bytes(records, size.nodes, columns) <= free
+                assert unasked_bytes(size) + fits + curvature_bytes(size, on_card=True) <= free
     assert several
