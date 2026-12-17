@@ -1918,7 +1918,7 @@ def _ridge_mean(
     return mean
 
 
-MODE_ORDERS = 8
+MODE_ORDERS = 64
 """The random member orders a mode search tries beside the main fixed point and the ridge start. On one trait of 100,000 people and 100,000
 records with weights per place, 8 drawn from 64 gave an r2 of .442 (standard deviation .003 over 20 draws), all 64 .450, and 64 with one weight for a
 whole solution .425."""
