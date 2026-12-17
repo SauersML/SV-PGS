@@ -26,6 +26,7 @@ from sv_pgs.dosage_store import (
     encode_dosage_milli,
     open_column,
     variant_column_directory,
+    write_column,
     write_dosage_store,
 )
 from sv_pgs.genotype_buffers import FLOAT32_EXACT_ROWS, INT32_EXACT_ROWS, SIGNED_CODE_OFFSET
@@ -190,9 +191,10 @@ def test_a_shard_cut_short_is_refused_by_name(tmp_path: Path, codec: str, kept_b
 
 def test_open_checks_the_sites_md5(tmp_path: Path) -> None:
     write_store(tmp_path / "store", _two_half_dosage())
-    positions, _ = open_column(variant_column_directory(tmp_path / "store", "chr22", "pos"), writable=True)
+    directory = variant_column_directory(tmp_path / "store", "chr22", "pos")
+    positions = np.array(open_column(directory)[0])
     positions[5] += 1
-    positions.flush()
+    write_column(directory, positions)
     with pytest.raises(ValueError, match="md5"):
         DosageStore.open(tmp_path / "store")
 

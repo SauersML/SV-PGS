@@ -590,39 +590,22 @@ def _column_metadata(dtype: np.dtype[Any], length: int, attributes: Mapping[str,
     }
 
 
-def create_column(
-    directory: Path,
-    dtype: np.dtype[Any] | type,
-    length: int,
-    attributes: Mapping[str, Any] | None = None,
-) -> np.memmap[Any, Any]:
-    """Create a 1-D single-chunk Zarr v3 column and return a writable memmap of its values."""
-    column_dtype = np.dtype(dtype)
-    if column_dtype not in _ZARR_DATA_TYPES or length < 1:
-        raise ValueError(f"unsupported column dtype {column_dtype} or length {length}.")
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / _ZARR_METADATA_FILE).write_text(json.dumps(_column_metadata(column_dtype, length, attributes or {}), indent=1))
-    chunk_path = directory / "c" / "0"
-    chunk_path.parent.mkdir(parents=True, exist_ok=True)
-    return np.memmap(chunk_path, dtype=column_dtype.newbyteorder("<"), mode="w+", shape=(length,))
-
-
 def write_column(directory: Path, values: NDArray, attributes: Mapping[str, Any] | None = None) -> None:
-    if values.shape[0] == 0:
-        # No chunk holds an empty column's values, and np.memmap cannot map zero bytes.
-        column_dtype = np.dtype(values.dtype)
-        if column_dtype not in _ZARR_DATA_TYPES:
-            raise ValueError(f"unsupported column dtype {column_dtype}.")
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / _ZARR_METADATA_FILE).write_text(json.dumps(_column_metadata(column_dtype, 0, attributes or {}), indent=1))
-        return
-    column = create_column(directory, values.dtype, values.shape[0], attributes)
-    column[:] = values
-    column.flush()
+    """Write a 1-D Zarr v3 column of a single chunk; an empty column has none."""
+    if values.dtype not in _ZARR_DATA_TYPES:
+        raise ValueError(f"unsupported column dtype {values.dtype}.")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / _ZARR_METADATA_FILE).write_text(json.dumps(_column_metadata(values.dtype, values.shape[0], attributes or {}), indent=1))
+    if values.shape[0]:
+        (directory / "c").mkdir(exist_ok=True)
+        with open(directory / "c" / "0", "wb") as chunk:
+            values.astype(values.dtype.newbyteorder("<"), copy=False).tofile(chunk)
+            chunk.flush()
+            os.fsync(chunk.fileno())
 
 
-def open_column(directory: Path, *, writable: bool = False) -> tuple[np.memmap[Any, Any], dict[str, Any]]:
-    """Memory-map a column written by :func:`create_column`; return (values, attributes)."""
+def open_column(directory: Path) -> tuple[np.memmap[Any, Any], dict[str, Any]]:
+    """Memory-map a column written by :func:`write_column`, read-only; return (values, attributes)."""
     metadata = _read_metadata(
         directory, lambda found: _column_metadata(_NUMPY_DATA_TYPES[found["data_type"]], found["shape"][0], found["attributes"])
     )
@@ -630,7 +613,7 @@ def open_column(directory: Path, *, writable: bool = False) -> tuple[np.memmap[A
     dtype = _NUMPY_DATA_TYPES[metadata["data_type"]].newbyteorder("<")
     if length == 0:
         return np.zeros(0, dtype=dtype), metadata["attributes"]
-    values = np.memmap(directory / "c" / "0", dtype=dtype, mode="r+" if writable else "r", shape=(length,))
+    values = np.memmap(directory / "c" / "0", dtype=dtype, mode="r", shape=(length,))
     return values, metadata["attributes"]
 
 
@@ -814,6 +797,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
     reserved = set(REQUIRED_VARIANT_COLUMNS) | {_ID_BYTES_COLUMN, _ID_OFFSETS_COLUMN}
     annotation_names: list[str] | None = None
     parts: dict[str, list[NDArray]] = {}
+    annotation_parts: dict[str, list[NDArray]] = {}
     legends: dict[str, tuple[str, ...]] = {}
     chromosome_start = 0
     byte_start = 0
@@ -860,7 +844,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
         offsets, _ = open_column(variant_column_directory(root, chromosome, _ID_OFFSETS_COLUMN))
         if offsets.shape[0] != record_count + 1 or int(offsets[-1]) != ids.shape[0]:
             raise ValueError(f"variant ids of {chromosome} do not match its {record_count} records.")
-        half_totals = []
+        half_totals = {}
         for statistic in ("sum_code", "sum_code2"):
             total = np.zeros(record_count, dtype=np.uint64)
             for half in half_indices:
@@ -868,8 +852,8 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
                 if values.shape[0] != record_count:
                     raise ValueError(f"statistic {statistic} of half{half}/{chromosome} has {values.shape[0]} rows.")
                 total += values.astype(np.uint64)
-            half_totals.append(total)
-        chromosome_parts = {
+            half_totals[statistic] = total
+        for name, values in {
             "chromosome": np.full(record_count, chromosome_number(chromosome), dtype=np.int8),
             "position": columns["pos"].astype(np.int64),
             "genetic_position_cm": columns["cm"].astype(np.float64),
@@ -879,37 +863,20 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
             "codes_per_unit": codes_per_unit,
             "value_origin": value_origin,
             "group_first": group_first + chromosome_start,
-            "sum_code": half_totals[0],
-            "sum_code2": half_totals[1],
+            **half_totals,
             "id_bytes": np.asarray(ids),
             "id_offsets": offsets[:-1].astype(np.int64) + byte_start,
-        }
-        for name in names:
-            chromosome_parts["annotation:" + name] = (
-                columns[name].astype(np.int32) if name in legends else columns[name].astype(np.float64)
-            )
-        for name, values in chromosome_parts.items():
+        }.items():
             parts.setdefault(name, []).append(values)
+        for name in names:
+            annotation_parts.setdefault(name, []).append(columns[name].astype(np.int32 if name in legends else np.float64))
         chromosome_start += record_count
         byte_start += int(ids.shape[0])
     parts["id_offsets"].append(np.array([byte_start], dtype=np.int64))
-    merged = {name: np.concatenate(values) for name, values in parts.items()}
     return VariantTable(
-        chromosome=merged["chromosome"],
-        position=merged["position"],
-        genetic_position_cm=merged["genetic_position_cm"],
-        ref_length=merged["ref_length"],
-        alt_length=merged["alt_length"],
-        variant_class=merged["variant_class"],
-        codes_per_unit=merged["codes_per_unit"],
-        value_origin=merged["value_origin"],
-        group_first=merged["group_first"],
-        sum_code=merged["sum_code"],
-        sum_code2=merged["sum_code2"],
-        annotations={name.split(":", 1)[1]: values for name, values in merged.items() if name.startswith("annotation:")},
+        **{name: np.concatenate(values) for name, values in parts.items()},
+        annotations={name: np.concatenate(values) for name, values in annotation_parts.items()},
         annotation_legends=legends,
-        id_bytes=merged["id_bytes"],
-        id_offsets=merged["id_offsets"],
     )
 
 
@@ -1017,22 +984,6 @@ class DosageStore:
     @property
     def n_samples(self) -> int:
         return int(self.half_sample_starts[-1])
-
-    @property
-    def codecs(self) -> frozenset[str]:
-        """The inner-chunk codecs of the selected halves' arrays."""
-        return frozenset(array.layout.codec for arrays in self._arrays for array in arrays)
-
-    def statistic(self, name: str) -> I64Array:
-        """A per-record integer sidecar statistic summed over the store's halves, in store order."""
-        per_chromosome = []
-        for chromosome, record_count in zip(self.chromosomes, self.record_counts):
-            total = np.zeros(record_count, dtype=np.int64)
-            for half in self.half_indices:
-                values, _ = open_column(statistic_column_directory(self.root, half, chromosome, name))
-                total += values.astype(np.int64)
-            per_chromosome.append(total)
-        return np.concatenate(per_chromosome)
 
     def _chromosome_pieces(self, start: int, stop: int) -> Iterator[tuple[int, int, int, int]]:
         """Yield (chromosome_index, local_start, local_stop, out_row) covering a global row range."""
