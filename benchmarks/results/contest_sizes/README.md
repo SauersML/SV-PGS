@@ -28,7 +28,7 @@ One version and one setting each, for all sizes and traits. No setting is chosen
 | LDpred2-auto | bigsnpr 1.12.21 | its tutorial's: 3 cM windows, 30 chains, the chain filter; records from 1% frequency; yes/no traits on the log odds with the effective number of people |
 | BayesR | GMRM f561d2c4 | one group, two chains of 5,000 iterations, the last 2,000 averaged, records pruned at r2 0.8 |
 | Elastic net | LDAK 7.01 | defaults, all records |
-| MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated |
+| MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated, records from 0.5% frequency; with more than 10,000 people correlations from 5,000 random ones, as LDAK advises |
 | Lasso | bigstatsr 1.6.2 | defaults, all records; logistic for yes/no traits |
 | gVAMP | 44117e98 | its README's, 23 Gaussians, 2 inner steps, the same pruned records as BayesR |
 | Ridge, logistic ridge | this repository | one prior variance per allele, by restricted likelihood, all records |
