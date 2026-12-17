@@ -574,7 +574,7 @@ def _fit_group(
     if source.array_module is np:
         orders = draw_count if mode_orders is None else mode_orders
         components = 2 + orders
-        held = max(HOST_PIECE_BYTES, fit_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1], components, binary))
+        held = max(HOST_PIECE_BYTES, fit_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1], components))
         seats = max(1, min(len(missing), share // (2 * held)))
         room = share if seats == 1 else share // (2 * seats)
         further = max(HOST_PIECE_BYTES, order_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1]))
