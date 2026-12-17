@@ -34,10 +34,11 @@ the finishing driver's."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
-GROUP_PHASES = ("genotype_read", "stage0", "directions")
-"""The phases each fitted group runs once: its one read of the store, its Stage 0 and its people's directions (``stage2_wiring``)."""
-LOOP_PHASES = ("mean_field_solve", "eb")
-"""The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
+GROUP_PHASES = ("genotype_read",)
+"""The phase each fitted group runs once: its one read of the store (``stage2_wiring``)."""
+LOOP_PHASES = ("stage0", "mean_field_solve", "eb")
+"""The phases each fitted group runs at least once: a Stage 0, of all its people and of those of each set of covariates, a mean-field solve and
+an empirical Bayes loop."""
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
@@ -47,7 +48,7 @@ or from its edge, with the evidence it takes."""
 AROUND_PHASES = ("own_process", "fit_journal")
 """Beside a group's fit: how long the process that fits it takes to start or to be free again (``own_process``), and what a save of its state
 takes (``fit_journal``)."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, *EVIDENCE_PHASES, "mode_search", "prior_average", "closing", *AROUND_PHASES)
+ENGINE_PHASES = (*GROUP_PHASES, "stage0", "directions", "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, *EVIDENCE_PHASES, "mode_search", "prior_average", "closing", *AROUND_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill and the uploaded reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
