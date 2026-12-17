@@ -569,6 +569,8 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
         assert joint.posterior_draws.key == single.posterior_draws.key
+        # The learned slope over frequency sets a trait's lattice.
+        np.testing.assert_allclose(joint.posterior_draws.log_variance_grid, single.posterior_draws.log_variance_grid, rtol=0.0, atol=1e-9)
         np.testing.assert_allclose(joint.coefficients, single.coefficients, rtol=0.0, atol=1e-5 * np.std(single.coefficients), err_msg=f"model {model}")
         np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=1e-6)
         assert together.certificate.outer_criterion_met[model] == alone.certificate.outer_criterion_met[0]

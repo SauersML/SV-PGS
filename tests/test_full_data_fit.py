@@ -491,6 +491,38 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
+def test_the_slope_over_frequency_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
+    """``frequency_slope`` of two traits, against slopes from -2 to 1, each with the best one variance there from an oracle of its own:
+    no slope has more evidence with its own prior than the one returned, though the place was not searched again for it."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, frequency_slope
+    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, fit_place
+    from sv_pgs.stage2_wiring import _target_view
+
+    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
+    log_variance = 2.0 * np.log(statistics.scales)
+    assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
+    offsets = log_variance - log_variance.max()
+    for trait in range(2):
+        view, start = _target_view(statistics, trait), oracle_of([trait])
+
+        def evidence(slope: float) -> float:
+            """The trait's at the best place for ``slope``, with the slope's own prior."""
+            measure = offsets + slope * log_variance
+            sloped = replace(prior, log_variance_offset=measure - measure.max())
+            moment, = moment_starts(view, sloped)
+            oracle = _FullDataMeanField(start.gaussian, view, sloped, DRAWS, 1 << 22, 13, np.array([moment.noise]))
+            fit_place(sloped, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
+            return float(oracle.elbo[0]) - 0.5 * ((slope - FREQUENCY_SLOPE[0]) / FREQUENCY_SLOPE[1]) ** 2
+
+        found = frequency_slope(
+            gaussian=start.gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_variance, start_noise=float(start.noise[0]),
+            highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=None,
+        )
+        lost = max(evidence(slope) for slope in np.linspace(-2.0, 1.0, 13)) - evidence(found)
+        print("slope", found, "lost", lost)
+        assert lost <= 4.0 * 0.5 / DRAWS
+
+
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
     fit returns the start, uncertified, and says how much was lost."""
