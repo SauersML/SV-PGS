@@ -97,8 +97,9 @@ class Draw(NamedTuple):
     seed: int
 
 
-def drawn(setting: Setting, seed: int) -> Draw:
-    """One data set: people, a prior whose level gives the expected heritability, effects from it, and their trait."""
+def drawn(setting: Setting, seed: int, extra: np.ndarray | float = 0.0) -> Draw:
+    """One data set: people, a prior whose level gives the expected heritability, effects from it, and their trait. ``extra``: what else
+    is in the records' log variances per allele."""
     people = np.random.default_rng([SEED, seed])
     blocks, count = RECORDS // BLOCK, TRAINED + SCORED
     rare = np.arange(blocks) % 3 == 0
@@ -111,7 +112,7 @@ def drawn(setting: Setting, seed: int) -> Draw:
         dosage += latent < ndtri(frequency)[:, None]
     covariates = np.column_stack([np.ones(count), people.integers(2, size=count)]).astype(np.float64)
     variance = 2.0 * frequency * (1.0 - frequency)
-    log_scale = FREQUENCY_POWER * np.log(variance) + np.log(SV_FOLD) * is_sv
+    log_scale = FREQUENCY_POWER * np.log(variance) + np.log(SV_FOLD) * is_sv + extra
     genetic_variance = setting.heritability if setting.cases is None else np.pi**2 / 3.0 * setting.heritability / (1.0 - setting.heritability)
     level = np.log(genetic_variance / (setting.causal * np.sum(variance * np.exp(log_scale))))
     weights = np.zeros(NODES.size)
