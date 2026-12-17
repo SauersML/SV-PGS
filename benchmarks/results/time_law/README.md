@@ -55,12 +55,29 @@ stay in the table.
 
 So the 900 s show that the same trait takes the same path twice. They say little about a trait or a size that nobody has fitted.
 
-**100,000 people: the same recipe with less to copy.** Only four rounds were seen, and no finished fit of this size gave a path. Three assumptions
-carry it, and each can fail by itself:
+**100,000 people: 3,730 s predicted (2,700 to 5,100), 13,658 s observed. The prediction failed.** Reading and curvature came out as predicted. The prior
+and the search for other solutions took far longer, and the whole fit was done twice. It did not converge.
+
+| | predicted | observed |
+|---|---|---|
+| reading and LD | 260 | 260 |
+| curvature | 1,750 (1,300 to 2,400) | 1,986 |
+| prior | 650 (400 to 1,000) | 5,107 |
+| search for other solutions | 810 (500 to 1,400) | 3,091 |
+| the whole fit a second time | not foreseen | 2,740 |
+
+- *The prior* made nine plans instead of four or five, and they cost more: 283 s each without annotations, 1,135 s each with them, instead of 150 s.
+  Two of those with annotations took 3,370 s together.
+- *The search for other solutions* made about 355 solves instead of 65. Why is unknown.
+- *The second fit:* the finished one would have been rejected, so the model was fitted once more on the genotypes. That one was not accepted as converged either.
+- *Slow factors* cost at most 387 s, measured against 30 times the quickest one.
+
+The commit is older than several repairs of the search, so today's code may take another path. The fit had been predicted from four rounds, because no finished
+fit of this size gave a path. Three assumptions carried it:
 - *A sweep costs what it costs at 30,000 people.* That holds for a sweep over the stored LD. A sweep over the genotypes reads the people:
   0.60 s at 30,000 and 0.91 s at 100,000 (84a23460). The search for other solutions used the first kind of cost.
-- *The prior's plans cost the same at both sizes*, because no people occur in them. Their number may still grow with the people.
-- *About 22 forms.*
+- *The prior's plans cost the same at both sizes*, because no people occur in them. This is the one that failed.
+- *About 22 forms.* It was 30.
 
 ## Why the same factor takes 1 s one time and 70 s another
 
