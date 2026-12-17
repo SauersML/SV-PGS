@@ -94,9 +94,15 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, ho
         return np.stack([future.result() for future in futures])
 
 
+def component_shares(law: ProductMixtureDraws) -> F64Array:
+    """Each component's weight, averaged over the members."""
+    return np.asarray(law.weights, dtype=np.float64) @ np.bincount(law.place, minlength=law.weights.shape[1]) / law.shape[0]
+
+
 def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
     """The noise variance sigma_c^2 of each of the law's components, the main fixed point's first, from the mixture's
-    (``noise`` = sum_c w_c sigma_c^2, which a fit returns). A component's omega is its members' squared projected columns
+    (``noise``, taken for sum_c w_c sigma_c^2 with ``component_shares`` as w: exact at a genome of one place, and else but for what
+    the places' weights change in the fit to the samples, which a solve that starts there moves away). A component's omega is its members' squared projected columns
     over its own noise (``full_data_fit._mode_mixture``), so r_c = sigma_c^2 / sigma_0^2 is omega_0 / omega_c at every
     member (the median over the members where both are positive; one where none is), and sigma_0^2 = noise / sum_c w_c r_c."""
     omega = np.asarray(law.omega, dtype=np.float64)
@@ -105,7 +111,7 @@ def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
         usable = (omega[0] > 0.0) & (omega[component] > 0.0)
         if usable.any():
             ratios[component] = np.median(omega[0][usable] / omega[component][usable])
-    return ratios * (float(noise) / float(np.asarray(law.weights, dtype=np.float64) @ ratios))
+    return ratios * (float(noise) / float(component_shares(law) @ ratios))
 
 
 def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> dict[str, Seed]:
@@ -121,7 +127,7 @@ def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes
         seeds[name] = Seed(
             source=source, model_name=name, digest=digest, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
             signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), components=component_means(law, working_bytes, count, host_bytes, cpu_threads),
-            noises=component_noises(law, float(noise))[:count].copy(), weights=np.asarray(law.weights, dtype=np.float64)[:count].copy(),
+            noises=component_noises(law, float(noise))[:count].copy(), weights=component_shares(law)[:count],
         )
     return seeds
 

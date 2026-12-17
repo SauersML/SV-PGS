@@ -287,9 +287,9 @@ def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_on
     assert_the_same_mixture(beside, apart)
 
 
-def test_a_draw_s_covariates_are_those_of_its_own_component_s_sites(tmp_path: Path) -> None:
-    """Given effects b, the covariates' coefficients are (C'WC)^-1 C'W (z - X b) at the sites a component ended at: for each draw of the
-    effects at its own component's, and for a component at its own means."""
+def test_a_draw_s_covariates_are_those_of_the_fit_s_sites(tmp_path: Path) -> None:
+    """Given effects b, the covariates' coefficients are (C'WC)^-1 C'W (z - X b) at the sites of the main fixed point: for each draw
+    of the effects, and for the whole average at its means."""
     from sv_pgs.full_data_fit import fit_empirical_bayes, scoring_models
 
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
@@ -301,13 +301,13 @@ def test_a_draw_s_covariates_are_those_of_its_own_component_s_sites(tmp_path: Pa
 
     fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=[sites]).search([0])
     scoring, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
-    law, components = scoring.posterior_draws, [component[0] for component in fit.binary_components]
-    draws = law.tile(0, standardized.shape[1])
-    for draw, component in enumerate(law.components_of_draws()):
-        np.testing.assert_allclose(scoring.covariate_draws[:, draw], coefficients(components[component], draws[:, draw]), rtol=1e-8, atol=1e-10)
+    average, draws = fit.binary_components[0], scoring.posterior_draws.tile(0, standardized.shape[1])
+    for draw in range(DRAWS):
+        np.testing.assert_allclose(scoring.covariate_draws[:, draw], coefficients(average, draws[:, draw]), rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(average.alpha, coefficients(average, fit.member_mean[:, 0]), rtol=1e-8, atol=1e-10)
     main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     assert main([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])[0] is not None
-    component, final = main.binary_component(0), main.sites[0]
+    component, final = main.binary_component(0, main.mean[:, 0], main.variance[:, 0], np.zeros(rows.shape[0])), main.sites[0]
     weighted = final.weights[rows, None] * covariates[rows]
     np.testing.assert_allclose(component.anchor, np.linalg.solve(weighted.T @ covariates[rows], weighted.T @ final.response[rows]), rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(component.alpha, coefficients(component, main.mean[:, 0]), rtol=1e-8, atol=1e-10)
