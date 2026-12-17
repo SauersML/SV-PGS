@@ -4,10 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from benchmarks.factor_spread import Band
 from benchmarks.profile_log import Phase
 from benchmarks.time_law import BOTH, COUNTS, PARTS, VALUES, Knobs, covered, law, parts, rows_of
-from sv_pgs.band_solve import BandFactor
 
 LOG = """\
 [2026-01-01 00:00:10 | 10s | peak 100 MB | 90 MB] timing: stage0 9.0 s blocks=3 ld_gb=0.5 genotype_pass=8.0
@@ -48,11 +46,3 @@ def test_a_law_finds_the_exponents_it_was_made_with() -> None:
     found, _errors, spread = law(rows, "a factor")
     assert np.exp(found[0]) == pytest.approx(2.0) and spread == pytest.approx(0.0, abs=1e-9)
     assert dict(zip(VALUES, found[1:])) == pytest.approx({"people": 0.0, "records": 1.0, "width": 2.0, "share": 0.0, "traits": 0.0, "cores": -0.5}, abs=1e-9)
-
-
-def test_the_band_of_the_repeated_factor_is_one_the_package_factors_right() -> None:
-    band, omega = Band(blocks=2, width=30, people=400), np.full(60, 0.8)
-    whole = np.block([[band.within(0), band.cross(0)], [band.cross(0).T, band.within(1)]]).astype(np.float64)
-    factor, right = BandFactor(band, omega + 0.2, omega), np.random.default_rng(0).standard_normal((60, 2))
-    assert factor.coupling == 1.0
-    assert factor.solve(right) == pytest.approx(np.linalg.solve(0.2 * np.eye(60) + 0.8 * whole / np.sqrt(np.outer(band.squares, band.squares)), right), abs=1e-5)

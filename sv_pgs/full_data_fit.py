@@ -36,7 +36,7 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
-from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
+from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
@@ -47,8 +47,9 @@ from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
-from sv_pgs.phase_timer import GB, TimedOracle, timing
+from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
+from sv_pgs.thin_factors import CohortDirections, cohort_directions
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
     solve_key,
@@ -577,8 +578,8 @@ class _FullDataMeanField:
     # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
     # common ones: a subclass's own (``_GramMeanField``'s band).
     _siblings: dict = {}
-    # The band whose factor preconditions the curvature's solves (``band_solve``); None: the dual solver answers them.
-    solver_band: GramBand | None = None
+    # The cohort's directions, which prepare the curvature's solves (``band_solve``); None: the dual solver answers them.
+    directions: CohortDirections | None = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -702,6 +703,8 @@ class _FullDataMeanField:
         self.version = 0
         # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
         self._solve_starts = _SolveStarts()
+        # Each model's small matrix over the cohort's directions, with the metric it was made in.
+        self._middles: dict[int, tuple[DualModels, list[tuple[tuple[int, ...], F64Array]]]] = {}
         # Which state each model's column of the dual solver was last factored at (``_ensure``).
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
@@ -1093,29 +1096,21 @@ class _FullDataMeanField:
         """The residual at the model's current means."""
         return self._sample_residuals([model])[0]
 
-    def factor_band(self, band: GramBand) -> Lease | None:
-        """Precondition the curvature's solves by ``band``'s factor where host memory holds one; the charge for it, which the
-        caller ends with the outer loop: what is held of the fit after that asks for no curvature."""
-        size, lease = BandFactor.nbytes(band), None
-        if self._broker is not None:
-            if size > self._broker.reclaimable(HOST):
-                log(f"mean-field oracle: the band's factor needs {size / 1e9:.1f} GB, over what the host has left: the dual solver answers the curvature")
-                return None
-            lease = self._broker.reserve(HOST, size, "the band's factor")
-        self.solver_band = band
-        return lease
-
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
-        started, read_before = time.perf_counter(), self.solver_band.read_bytes
+        started = time.perf_counter()
         grouped = self.ties.sums(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
-        factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega)
-        factored = time.perf_counter()
         models, root = metric
+        assert self.directions is not None
+        if self._middles.get(model, (None,))[0] is not models:
+            self._middles[model] = models, self.directions.middles(models, model)
+        middles = [(blocks, middle / noise) for blocks, middle in self._middles[model][1]]
+        prepared = ThinPreparation(self.directions.loadings, middles, split.group_precision, group_omega)
+        factored = time.perf_counter()
         source, xp = self.gaussian.source, self.gaussian.array_module
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
@@ -1131,19 +1126,19 @@ class _FullDataMeanField:
 
         def product(values: F64Array) -> F64Array:
             if self._broker is not None:
-                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the curvature solve's blocks"))  # (Q, M^-1 Q) of this step
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
         try:
-            form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
+            form, rank, products = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
         finally:
             for lease in leases:
                 lease.release()
         timing(
-            "curvature_form", time.perf_counter() - started, factor=factored - started, read_gb=(self.solver_band.read_bytes - read_before) / GB,
-            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
+            "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.people.shape[1],
+            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
         return split.conditional_form(right) + form
 
@@ -1642,7 +1637,7 @@ class _FullDataMeanField:
             return float(np.sum(np.square(values[live]) / variance[live]))
 
         posterior = GaussianPosterior(cavity_response=cavity_response, reached=partial(_largest_error, reached))
-        if self.solver_band is not None:
+        if self.directions is not None:
             split = MemberSplit(self.ties, tau)
 
             def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
@@ -1985,6 +1980,19 @@ def fit_full_data(**problem: Any) -> FullDataFit:
     return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
+def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficientStatistics, seed: int) -> CohortDirections:
+    """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live. LD ends
+    where Stage 0's blocks are not linked."""
+    started, ld = time.perf_counter(), statistics.ld
+    boundaries = np.asarray(ld.block_boundaries, dtype=np.int64)
+    directions = cohort_directions(source, covariates, [int(boundaries[block]) for block in range(ld.block_count) if block == 0 or not ld.has_adjacent(block)], seed)
+    broker = current_broker()
+    if broker is not None:
+        broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
+    timing("directions", time.perf_counter() - started, directions=directions.people.shape[1], blocks=len(directions.loadings), groups=len(directions.groups))
+    return directions
+
+
 def fit_empirical_bayes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     sites: Sequence[BernoulliSites | None] | None = None,
@@ -1992,7 +2000,7 @@ def fit_empirical_bayes(
     start_noise: F64Array | None = None,
     start_mean: F64Array | None = None,
     band: GramBand | None = None,
-    solver_band: GramBand | None = None,
+    directions: CohortDirections | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
     courses: Sequence[Course] = (),
@@ -2005,6 +2013,7 @@ def fit_empirical_bayes(
     - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
       hyperparameters carried to this prior, in place of the nested search.
     - ``band``: sweep on the banded Gram (``_GramMeanField``).
+    - ``directions``: the cohort's (``fitted_directions``), made here where the caller has none to share between fits.
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
     The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
@@ -2073,7 +2082,7 @@ def fit_empirical_bayes(
         start_sites: Sequence[BernoulliSites | None],
     ):
         oracle = oracle_on(model_prior, noise, start_mean, start_sites)
-        factor = None if solver_band is None else oracle.factor_band(solver_band)
+        oracle.directions = directions
         try:
             with device_scope(device):
                 fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
@@ -2100,10 +2109,10 @@ def fit_empirical_bayes(
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
         finally:
-            if factor is not None:
-                factor.release()
             charge(oracle)
 
+    if directions is None:
+        directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, seed)
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
     if starts is not None:

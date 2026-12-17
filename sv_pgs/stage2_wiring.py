@@ -41,7 +41,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import acceptance
@@ -92,6 +92,9 @@ def _seed(seed: int, *keys: int) -> int:
 
 _FAR_FIELD_KEY = len(("dual solver", "fit", "scoring"))
 """The far-field scale's draws' seed key: after the dual solver's (0), the fit's (1) and the scoring's (2)."""
+
+_DIRECTIONS_KEY = _FAR_FIELD_KEY + 1
+"""The seed key of the cohort's directions (``thin_factors``)."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -747,6 +750,8 @@ def _fit_group(
             discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
+    # One for all fits of these training rows, whatever their models and lattices.
+    directions = fitted_directions(source, covariates, statistics, _seed(seed, _DIRECTIONS_KEY))
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
@@ -835,7 +840,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
+                sites=fit_sites, band=None, directions=directions, mode_orders=mode_orders,
             )
             if on_band:
                 # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band

@@ -1,93 +1,26 @@
-"""T'R^-1 T for the mean-field posterior's precision R = diag(t) + Xp'Xp / sigma^2, from the band of the Gram.
+"""T'R^-1 T for the mean-field posterior's precision R = diag(t) + Xp'Xp / sigma^2.
 
 A fixed point's curvature reads R^-1 only through this small matrix (``mean_field_curvature``). A block Krylov space
-of R started at the columns gives it with the square of their error, so few steps are enough, and the band's
-Cholesky factor (``BandFactor``) is a preconditioner that leaves them only the LD beyond the band. A step is one product
-with R whatever the band leaves out, so the answer is the full design's.
+of R started at the columns gives it with the square of their error, so few steps are enough, and a few directions of the
+people (``ThinPreparation``) leave them only the LD those miss. A step is one product with R whatever the preparation leaves out,
+so the answer is the full design's.
 
 R is a linear response's precision and can be indefinite: t = 1/v - omega is negative where a variant's posterior is wider
-than its likelihood, and two such variants in high LD leave R negative along their difference. The factor is then that of
-|t| in t's place, which is positive definite and leaves the preconditioned R's spectrum in [-1, 1].
+than its likelihood, and two such variants in high LD leave R negative along their difference. The preparation has |t| in t's
+place, which is positive definite.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable, Generator, Sequence
 
-import numba
 import numpy as np
-from scipy.linalg import blas, lapack, solve_triangular
+from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
-from sv_pgs.host_kernels import _blas, cross, product as dense_product, promoted_product, solve_lower
+from sv_pgs.host_kernels import cross, product as dense_product, promoted_product
 
 _EPSILON = float(np.finfo(np.float64).eps)
-
-
-class BandFactor:
-    """diag(t) + Xp'Xp / sigma^2 on the band = L L', for t >= 0, in units of its diagonal D = t + omega: I + F (C - I) F, C the
-    band's correlations and F = (omega / D)^1/2, block
-    tridiagonal over the band's parts and stored in float32, as the band is. The solves promote it a cache-sized piece at a time: it is then
-    one symmetric matrix to float64's rounding, which conjugate gradients need, where solves in float32 are not.
-
-    Leaving out the LD beyond the band can cost positive definiteness. The off-diagonal part is then halved
-    until the factor exists, which it does once the part's most negative eigenvalue is above -1.
-
-    The factor is BLAS calls on whole parts, on the fit's cores whatever the threads BLAS has elsewhere."""
-
-    def __init__(self, band: Any, diagonal: F64Array, omega: F64Array) -> None:
-        if not np.all(diagonal > 0.0):
-            raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no band factor")
-        self.band = band
-        self.scale = np.sqrt(1.0 / diagonal)
-        share = np.sqrt(np.where(band.squares > 0.0, omega / np.where(band.squares > 0.0, band.squares, 1.0), 0.0)) * self.scale
-        self.coupling = 1.0
-        with _blas().limit(limits=numba.get_num_threads(), user_api="blas"):
-            while not self._factored((share * np.sqrt(self.coupling)).astype(np.float32)):
-                self.coupling *= 0.5
-
-    @staticmethod
-    def nbytes(band: Any) -> int:
-        """The host bytes of ``band``'s factor."""
-        widths = [band.span(block).stop - band.span(block).start for block in range(band.block_count)]
-        return np.dtype(np.float32).itemsize * (sum(width * width for width in widths) + sum(a * b for a, b in zip(widths, widths[1:])))
-
-    def _factored(self, share: np.ndarray) -> bool:
-        band = self.band
-        self._lower: list[np.ndarray] = []
-        self._across: list[np.ndarray | None] = []
-        for block in range(band.block_count):
-            own = band.span(block)
-            core = np.asfortranarray(band.within(block) * share[own][:, None] * share[own][None, :])
-            np.fill_diagonal(core, 1.0)
-            across = band.cross(block - 1)
-            if across is not None:
-                scaled = np.asfortranarray(across * share[band.span(block - 1)][:, None] * share[own][None, :])
-                across = blas.strsm(1.0, self._lower[-1], scaled, lower=1, overwrite_b=1)
-                core = blas.ssyrk(-1.0, across, beta=1.0, c=core, trans=1, lower=1, overwrite_c=1)
-            lower, failed = lapack.spotrf(core, lower=1, overwrite_a=1)
-            if failed:
-                return False
-            self._lower.append(lower)
-            self._across.append(across)
-        return True
-
-    def solve(self, right: F64Array) -> F64Array:
-        """R_band^-1 right (groups x r)."""
-        if not right.shape[1]:  # BLAS takes no operand without columns
-            return np.zeros(right.shape)
-        values = self.scale[:, None] * right
-        spans = [self.band.span(block) for block in range(self.band.block_count)]
-        for block, own in enumerate(spans):
-            if self._across[block] is not None:
-                values[own] -= promoted_product(self._across[block].T, values[spans[block - 1]])
-            solve_lower(self._lower[block], values[own])
-        for block in reversed(range(len(spans))):
-            own = spans[block]
-            if block + 1 < len(spans) and self._across[block + 1] is not None:
-                values[own] -= promoted_product(self._across[block + 1].T, values[spans[block + 1]], transposed=True)
-            solve_lower(self._lower[block], values[own], transposed=True)
-        return self.scale[:, None] * values
 
 
 class ThinPreparation:
@@ -115,7 +48,7 @@ class ThinPreparation:
                 span, part = self.spans[block], np.asarray(loadings[block], dtype=np.float64)
                 held = np.einsum("ij,ij->i", dense_product(part, middle[own, own]), part)
                 # Weighed otherwise than where they were made, the directions can say more of a record than there is of it.
-                share = np.minimum(1.0, omega[span] / np.maximum(held, np.finfo(np.float64).tiny))
+                share = np.where(held > omega[span], omega[span] / np.where(held > 0.0, held, 1.0), 1.0)
                 kept = np.maximum(diagonal[span] - share * held, np.finfo(np.float32).eps * diagonal[span])
                 self.inverse[span], self.weight[span] = 1.0 / kept, np.sqrt(share) / kept
                 scaled = part * np.sqrt(share / kept)[:, None]

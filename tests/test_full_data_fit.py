@@ -597,19 +597,19 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
         fitted(1)
 
 
-@pytest.mark.parametrize("route", ["samples", "band"])
+@pytest.mark.parametrize("route", ["dual", "thin"])
 def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A trial of a higher ELBO is the best state only while its response can be solved: where the dual solver has no
-    factor there, or the band's curvature no solution, the best state is the one before it, which ``restore_best`` returns."""
+    factor there, or the curvature no solution, the best state is the one before it, which ``restore_best`` returns."""
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse
 
     oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
-    if route == "band":
-        from sv_pgs.gram_space import GramBand
+    if route == "thin":
+        from sv_pgs.full_data_fit import fitted_directions
 
-        oracle.solver_band = GramBand(statistics, 1 << 22)
-    answer, solver = ("curvature", "_inverse_form") if route == "band" else ("cavity_response", "_iterate")
+        oracle.directions = fitted_directions(oracle.gaussian.source, oracle.gaussian.covariates, statistics, 1)
+    answer, solver = ("curvature", "_inverse_form") if route == "thin" else ("cavity_response", "_iterate")
     moves = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
     (point,) = oracle(starts[:1])
     getattr(point.posterior, answer)(moves, moves, 1e-3)
