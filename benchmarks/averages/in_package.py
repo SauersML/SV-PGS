@@ -50,10 +50,10 @@ AVERAGED = [SUMS.index(name) for name in ("mean", "shift", "variance")]
 """What the correction takes of a set's sums."""
 
 
-def _chains(main: Any, part: Part, chains: int, groups: int, inner: int, seed: int) -> PieceChains:
+def chains_from(main: Any, part: Part, chains: int, groups: int, inner: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
     """``chains`` chains of ``part``'s only model, one group after the other."""
-    sets = np.repeat(np.arange(groups), chains // groups)
-    return PieceChains(main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], sets=sets, passes=inner, seed=seed)
+    sets = np.arange(chains) * groups // chains
+    return kind(main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], sets=sets, passes=inner, seed=seed)
 
 
 def _corrected(main: Any, part: Part, noise: np.ndarray, mean: np.ndarray, shift: np.ndarray, spread: np.ndarray) -> np.ndarray:
@@ -75,7 +75,7 @@ def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int,
     """The corrected average of ``chains`` chains from ``main``'s fixed point, its only model's: ``mean`` [members] and what it took."""
     began, noise = time.perf_counter(), np.asarray(main.noise[:1], dtype=np.float64)
     part = main._part({0: hyperparameters})
-    moving = _chains(main, part, chains, 1, inner, seed)
+    moving = chains_from(main, part, chains, 1, inner, seed)
     for turn in range(burn + kept):
         if turn == burn:
             moving.restart()
@@ -93,7 +93,7 @@ class Trace:
 
     def __init__(self, main: Any, hyperparameters: Any, chains: int, groups: int, inner: int, reads: int, seed: int) -> None:
         self._main, self._part, self._noise = main, main._part({0: hyperparameters}), np.asarray(main.noise[:1], dtype=np.float64)
-        moving = _chains(main, self._part, chains, groups, inner, seed)
+        moving = chains_from(main, self._part, chains, groups, inner, seed)
         self.chains, self.sums, self.seconds = chains, np.empty((reads, groups, len(AVERAGED), moving.sums.shape[-1]), dtype=np.float32), []
         for read in range(reads):
             began = time.perf_counter()

@@ -134,6 +134,25 @@ def test_the_evidence_along_a_walk_is_the_sum_over_unlinked_records():
         assert abs(height - (exact(laws[at]) - exact(laws[0]))) < 1.5 + 4.0 * sampling
 
 
+def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
+    """Records without a neighbour, so a sweep's slopes hold no chance: ``Nodes`` says in words of nodes what ``sampled`` calculates."""
+    rng, count = np.random.default_rng(6), 40
+    columns = np.stack([rng.standard_normal(count), rng.random(count) < 0.3], axis=1)
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.5, -1.0, 0.3, 0.8])
+    omega, shift = rng.uniform(2e3, 5e4, count), rng.normal(0.0, 400.0, count)
+    nodes, law = learn_law.nodes_of(numbers, columns), learn_law.each(numbers, columns)
+    slopes, _field, _mean = learn_law.sampled(np.diag(omega).astype(np.float32), shift, omega, 1.0, *law, np.zeros((0, 2), dtype=np.int64), np.zeros(count), 2, 0, 1)
+    seen = np.exp(nodes.log_scale[:, None] + nodes.log_variance) * omega[:, None]
+    share = seen / (1.0 + seen)
+    weight = np.exp(nodes.log_weight) * np.where(nodes.acts, nodes.acting[:, None], 1.0 - nodes.acting[:, None]) * np.sqrt(1.0 - share) * np.exp(0.5 * share * np.square(shift)[:, None] / omega[:, None])
+    weight /= weight.sum(axis=1, keepdims=True)
+    inner = 0.5 * share * ((1.0 - share) * np.square(shift)[:, None] / omega[:, None] - 1.0)
+    expected = np.stack([(weight * (rate + stretch * inner)).sum(axis=1) for rate, stretch in zip(nodes.rates, nodes.stretches)])
+    expected[0] -= nodes.acting
+    for half in slopes:
+        np.testing.assert_allclose(half, expected, rtol=2e-3, atol=1e-3)
+
+
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
     rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])

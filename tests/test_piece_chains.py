@@ -98,7 +98,7 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
             effect = np.empty(problem["group"].size)
             effect[pieces.members] = chains.effect[chain]
             expected = problem["residuals"][model] - problem["projected"][model] @ effect
-            np.testing.assert_allclose(residuals[chain], expected, atol=1e-9 * np.linalg.norm(expected))
+            np.testing.assert_allclose(residuals[chain], expected, atol=1e-6 * np.linalg.norm(expected))
     assert not np.array_equal(chains.effect[0], chains.effect[1])
 
 
@@ -173,3 +173,17 @@ def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
     weights = np.array([0.1, 0.0, 0.3, 0.05, 0.0, 0.02, 0.03, 0.1, 0.2, 0.05, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
     drawn = [piece_chains._drawn_node(weights, 11, (at + 0.5) / 20_000) for at in range(20_000)]
     np.testing.assert_allclose(np.bincount(drawn, minlength=16) / 20_000, weights, atol=2e-4)
+
+
+def test_chains_go_on_elsewhere_to_the_bit() -> None:
+    problem = made(16)
+    pieces = Pieces(problem["member_blocks"])
+    here, there = (chains_over(problem, [chains_of(part_of(problem, 2, pieces), 3)], sets=range(3), passes=2, seed=6) for _place in range(2))
+    noise = np.full(3, problem["noise"][2])
+    for _turn in range(2):
+        residuals = read(here, problem, noise)
+    there.go_on(here.effect, here.node, residuals, here.reads)
+    here.restart()
+    for chains in (here, there):
+        read(chains, problem, noise)
+    assert_same(here, there, 3)

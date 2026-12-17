@@ -1,10 +1,10 @@
-"""One sweep of the sampler for many yes/no traits on a card, and where its seconds go.
+"""One read of the sampler for many yes/no traits on a card, and where its seconds go.
 
     uv run --extra gpu python -m benchmarks.card_sampling > sampling.tsv
 
 People, genotypes and traits are those of ``benchmarks.card_sweeps``: every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
-seconds of one sweep, which reads the genotypes once and draws every effect ``rounds`` times, or, where the card is waited for after every launch, the
-seconds that one kernel took in a sweep. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations included."""
+seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
+kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included."""
 from __future__ import annotations
 
 import argparse
@@ -34,8 +34,8 @@ def main() -> None:
     parser.add_argument("--traits", type=int, nargs="+", default=[1, 100])
     parser.add_argument("--chains", type=int, default=1, help="of each trait")
     parser.add_argument("--beside", type=int, nargs="+", default=[1, 4], help="pieces from far apart that are drawn at once")
-    parser.add_argument("--rounds", type=int, nargs="+", default=[1, 4], help="inside a piece, for each read of the genotypes")
-    parser.add_argument("--sweeps", type=int, default=4)
+    parser.add_argument("--passes", type=int, nargs="+", default=[1, 10], help="inside a piece, for each read of the genotypes")
+    parser.add_argument("--reads", type=int, default=4)
     parser.add_argument("--fractions", type=float, default=0.02)
     given = parser.parse_args()
     people, padded, stream = given.people, -(-given.people // GROUP) * GROUP, cupy.cuda.get_current_stream()
@@ -50,20 +50,20 @@ def main() -> None:
     grid = np.linspace(-18.0, -2.0, NODES)
     density = np.exp(-0.5 * ((grid + 11.0) / 1.5) ** 2) + 0.03 * np.exp(-0.5 * (grid + 7.5) ** 2)
     adjusting = Covariates(cupy, on_card(made.covariates.T))
-    print("card\trecords\ttraits\tchains\tbeside\trounds\twhat\trepeat\tseconds", flush=True)
+    print("card\trecords\ttraits\tchains\tbeside\tpasses\twhat\trepeat\tseconds", flush=True)
     for records in given.records:
         source = Source(cupy, made.codes, records, made.means, made.scales)
         packed, classes = source.source.packed, cupy.asarray(made.host.integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, 1, first, beside) for first in (PIECE, PIECE // 2)]
+            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, adjusting, 1, first, beside) for first in (PIECE, PIECE // 2)]
             stream.synchronize()
             laid = time.perf_counter() - began
-            for traits, rounds in itertools.product(given.traits, given.rounds):
+            for traits, passes in itertools.product(given.traits, given.passes):
                 columns = traits * given.chains
 
                 def row(what: str, repeat: int, seconds: float) -> None:
-                    print(f"{name}\t{records}\t{traits}\t{given.chains}\t{beside}\t{rounds}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
+                    print(f"{name}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
 
                 row("layouts", 1, laid)
                 owner = np.repeat(np.arange(traits), given.chains)
@@ -74,25 +74,25 @@ def main() -> None:
                     squares(cupy, layouts[0], state), cupy.zeros((records, traits)), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
                     cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32), cupy.ones(traits),
                 )
-                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns)), np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), 1)
+                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns)), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1)
 
-                def sweep(number: int) -> float:
+                def read(sampler: CardSampler) -> float:
                     started = time.perf_counter()
-                    sampler.sweep(number, True, rounds)
+                    sampler.read()
                     stream.synchronize()
                     return time.perf_counter() - started
 
-                for number in range(given.sweeps):
-                    row("sweep", number + 1, sweep(number))
+                for number in range(given.reads):
+                    row("read", number + 1, read(sampler))
                 spent: dict[str, float] = defaultdict(float)
                 before = clocked(cupy, spent, card_sampler)
-                seconds = sweep(given.sweeps)
+                seconds = read(sampler)
                 for place, attribute, value in before:
                     setattr(place, attribute, value)
-                row("sweep, waited for", 1, seconds)
+                row("read, waited for", 1, seconds)
                 for what, own_seconds in sorted(spent.items(), key=lambda pair: -pair[1]):
                     row(what, 1, own_seconds)
-                assert bool(cupy.isfinite(sampler.averages()).all()), "a law is not finite"
+                assert bool(cupy.isfinite(sampler.sums).all()), "a law is not finite"
                 print(f"# {records} records, {columns} columns, {beside} beside: the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
                 del state, prior, sampler
                 cupy.get_default_memory_pool().free_all_blocks()
