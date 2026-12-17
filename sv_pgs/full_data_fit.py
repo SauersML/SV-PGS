@@ -37,11 +37,11 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
-from sv_pgs.device_plan import block_devices, native_blocks
+from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
+from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
@@ -530,17 +530,17 @@ def _member_solve(
 
 
 def _times(source: Any, values: F64Array) -> Any:
-    """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices (``map_reduce``)."""
+    """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices."""
     return source.together(_products, values)
 
 
-def _products(source: Any, wanted: list[F64Array]) -> list[Any]:
+def _products(source: Any, wanted: list[F64Array]) -> BlockWork:
     values = joined(np, wanted)
 
-    def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
-        tile.accumulate_matmat(source.array_module.asarray(values[start:stop]), image, 0.5 * _EPSILON)
+    def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any) -> None:
+        tile.accumulate_matmat(rows["values"], image, 0.5 * _EPSILON)
 
-    return shares(source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1])), wanted)
+    return BlockWork(block=block, rows={"values": values}, images=(values.shape[1],), answers=lambda image: shares(image, wanted))
 
 
 def _transposed_times(source: Any, samples: Any) -> F64Array:
@@ -548,35 +548,33 @@ def _transposed_times(source: Any, samples: Any) -> F64Array:
     return source.together(_transposed_products, samples)
 
 
-def _transposed_products(source: Any, wanted: list[Any]) -> list[F64Array]:
+def _transposed_products(source: Any, wanted: list[Any]) -> BlockWork:
     samples = joined(source.array_module, wanted)
     back = np.empty((source.variant_count, samples.shape[1]))
 
-    def write(start: int, stop: int, tile: Any, shared: dict, _rows: dict, _image: Any) -> None:
+    def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
         if "operand" not in shared:
             shared["operand"] = tile.sample_operand(shared["samples"], 0.5 * _EPSILON)
         back[start:stop] = to_host(tile.rmatmat(shared["operand"]))
 
-    source.map_reduce(write, {"samples": source.array_module.asarray(samples)}, {}, (1,))  # the products are rows: no sum
-    return shares(back, wanted)
+    return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))
 
 
-def _variance_sums(source: Any, wanted: list[tuple[Any, F64Array]]) -> list[tuple[Any, Any, Any]]:
-    """For each (group variances V, the groups' regressions b on the host): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and
-    I + sum_g V_g b_g b_g' (k x k)."""
-    xp = source.array_module
-    widths = [held for _variances, held in wanted]
-    squares, moments = [xp.zeros(source.sample_count) for _own in wanted], [xp.eye(int(own.shape[1])) for own in widths]
-    image = xp.zeros((source.sample_count, sum(int(own.shape[1]) for own in widths)))
-    for start, stop, tile in source.blocks():
-        scaled = []
-        for number, (variances, held) in enumerate(wanted):
-            regressions = xp.asarray(held[start:stop])
-            scaled.append(variances[start:stop, None] * regressions)
-            squares[number] += tile.weighted_row_squares(variances[start:stop])
-            moments[number] += regressions.T @ scaled[number]
-        tile.accumulate_matmat(joined(xp, scaled), image, 0.5 * _EPSILON)
-    return list(zip(squares, shares(image, widths), moments, strict=True))
+def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array]]) -> BlockWork:
+    """For each (group variances V, the groups' regressions b): sum_g V_g x_g^2 (n) and sum_g x_g V_g b_g' (n x k)."""
+    regressions = [own for _variances, own in wanted]
+
+    def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any, squares: Any) -> None:
+        for number in range(len(wanted)):
+            squares[:, number] += tile.weighted_row_squares(rows["variances", number])
+        scaled = [rows["variances", number][:, None] * rows["regressions", number] for number in range(len(wanted))]
+        tile.accumulate_matmat(joined(source.array_module, scaled), image, 0.5 * _EPSILON)
+
+    return BlockWork(
+        block=block, images=(sum(own.shape[1] for own in regressions), len(wanted)),
+        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions"), request, strict=True)},
+        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), strict=True)),
+    )
 
 
 class _PassBudget(Exception):
@@ -640,19 +638,32 @@ class _Swept:
         return self.requests.keys() == requests.keys() and all(self.requests[model] is requests[model] for model in requests)
 
 
-def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
-    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order go
-    through the codes together."""
+def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
+    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order share
+    their sweeps' launches."""
     orders: dict[bytes, list[int]] = {}
     for position, (oracle, _requests) in enumerate(asked):
         orders.setdefault(oracle.visits, []).append(position)
-    answers: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    for positions in orders.values():
-        answers |= zip(positions, _sweep_together(source, [asked[position] for position in positions]), strict=True)
-    return [answers[position] for position in range(len(asked))]
+    begun = [(positions, _begun_together(source, [asked[position] for position in positions])) for positions in orders.values()]
+
+    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for _positions, held in begun:
+            held[0].sweeps.step(start, tile)
+
+    def answers() -> list[tuple[np.ndarray, np.ndarray]]:
+        found: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        for positions, held in begun:
+            residuals, totals = held[0].sweeps.end()
+            for position, swept in zip(positions, held, strict=True):
+                asked[position][0]._swept = swept
+                found[position] = residuals[swept.rows], totals[swept.rows]
+        return [found[position] for position in range(len(asked))]
+
+    return BlockWork(block=block, answers=answers, in_order=True)
 
 
-def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
+def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
+    """The sweeps of these oracles' models, begun: the ones the oracles hold, where they go on, or else new ones."""
     oracles, xp = [oracle for oracle, _requests in asked], source.array_module
     held = [oracle._swept for oracle in oracles]
     rows = [(oracle, model, requests[model]) for oracle, requests in asked for model in sorted(requests)]
@@ -690,11 +701,8 @@ def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
     # A sweep that fails leaves the oracles' moments and residuals where they were, never the devices' half-swept ones.
     for oracle in oracles:
         oracle._swept = None
-    with contextlib.closing(native_blocks(source, xp)) as tiles:
-        residuals, totals = held[0].sweeps.sweep(tiles, np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
-    for oracle, swept in zip(oracles, held):
-        oracle._swept = swept
-    return [(residuals[swept.rows], totals[swept.rows]) for swept in held]
+    held[0].sweeps.begin(np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
+    return held
 
 
 class _FullDataMeanField:
@@ -993,12 +1001,15 @@ class _FullDataMeanField:
         xp = self.gaussian.array_module
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
-        variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
-        squares, image, moment = self.gaussian.source.together(_variance_sums, (variances, held))
+        variances = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
+        moment = np.eye(held.shape[1])
+        for start, stop in self.gaussian.source.block_bounds:
+            moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
+        squares, image = self.gaussian.source.together(_variance_sums, (variances, held))
         self.gaussian.count.note(1, 0.0, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
-        variance = squares + xp.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+        variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
         return mean, np.where(rows, np.asarray(to_host(variance), dtype=np.float64), 0.0)
 
     # state

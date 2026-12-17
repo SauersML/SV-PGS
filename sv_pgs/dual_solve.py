@@ -38,8 +38,9 @@ from __future__ import annotations
 
 import contextlib
 import time
+import traceback
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterator, Protocol, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
 import numpy as np
 
@@ -97,8 +98,32 @@ class DualTile(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class BlockWork:
+    """What one kind of work does in a read of the genotypes, for the requests of one fit or of several.
+
+    ``block(start, stop, tile, shared, rows, *images)`` runs for every block: ``shared`` are the arrays that every block uses, in which it
+    may keep what it prepares once, ``rows`` the block's rows of variant-side arrays, and ``images`` arrays of n rows and these numbers of
+    columns, zero at first, into which it adds. A source over several devices runs its blocks on all of them at once, each with
+    its own copies and images, and sums the images in a fixed order; what is no such sum a block writes into arrays on the host. Work
+    ``in_order`` has no images, and there each block, on its own device, waits for the one before.
+
+    ``answers(*images)`` are the requests' answers, in their order, once every block has run. Work without a ``block`` needs no genotypes."""
+
+    answers: Callable[..., Sequence[Any]]
+    block: Callable[..., None] | None = None
+    shared: Mapping[str, Any] = field(default_factory=dict)
+    rows: Mapping[Any, Any] = field(default_factory=dict)
+    images: tuple[int, ...] = ()
+    in_order: bool = False
+
+
+Work = Callable[[Any, list[Any]], BlockWork]
+"""work(source, requests): what answers each of ``requests`` as it is answered alone, but for rounding."""
+
+
 class DualTileSource(Protocol):
-    """The genotypes in blocks. An implementation derives from this class for ``together``."""
+    """The genotypes in blocks. An implementation derives from this class for ``read`` and ``together``."""
 
     array_module: Any
     sample_count: int
@@ -109,18 +134,60 @@ class DualTileSource(Protocol):
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
         ...
 
-    def map_reduce(self, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
-        """sum over blocks of what work(start, stop, tile, shared, rows_b, image) adds into a zero image.
+    def read(self, works: Sequence[BlockWork]) -> list[Any]:
+        """All of ``works`` in one read, each block's one after the other: each one's images, or the exception that ended it alone."""
+        return run_blocks(self.array_module, self.sample_count, works, self.blocks(), self.array_module.asarray)
 
-        `shared` holds sample-side arrays every block reads (work may cache per-device state in it),
-        `rows` variant-side arrays of which each block gets its rows. A source over several devices
-        runs its blocks on all of them at once and sums the devices' images in a fixed order.
-        """
-        ...
-
-    def together(self, work: Callable[[Any, list[Any]], Sequence[Any]], request: Any) -> Any:
+    def together(self, work: Work, request: Any) -> Any:
         """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does."""
-        return work(self, [request])[0]
+        outcome, = one_read(self, [(work, [request])])
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome[0]
+
+
+def _tried(function: Callable[..., Any], *arguments: Any) -> Any:
+    """``function(*arguments)``, or the exception it raised, which no longer holds the arrays it was raised over."""
+    try:
+        return function(*arguments)
+    except Exception as error:
+        traceback.clear_frames(error.__traceback__)
+        return error.with_traceback(error.__traceback__.tb_next)
+
+
+def run_blocks(
+    array_module: Any, sample_count: int, works: Sequence[BlockWork], blocks: Iterator[tuple[int, int, Any]], placed: Callable[[Any], Any],
+) -> list[Any]:
+    """``DualTileSource.read`` of these ``blocks`` on one device, on which ``placed`` puts an array."""
+
+    def begun(work: BlockWork) -> tuple[dict, list[Any]]:
+        return {name: placed(values) for name, values in work.shared.items()}, [array_module.zeros((sample_count, columns)) for columns in work.images]
+
+    def step(work: BlockWork, start: int, stop: int, tile: Any, shared: dict, images: list[Any]) -> None:
+        work.block(start, stop, tile, shared, {name: placed(values[start:stop]) for name, values in work.rows.items()}, *images)
+
+    states = [_tried(begun, work) for work in works]
+    with contextlib.closing(blocks):
+        for start, stop, tile in blocks:
+            for number, work in enumerate(works):
+                if not isinstance(states[number], Exception):
+                    states[number] = _tried(step, work, start, stop, tile, *states[number]) or states[number]
+            if all(isinstance(state, Exception) for state in states):
+                break
+    return [state if isinstance(state, Exception) else state[1] for state in states]
+
+
+def one_read(source: DualTileSource, asked: Sequence[tuple[Work, list[Any]]]) -> list[Any]:
+    """Every (work, requests) of ``asked`` in one read of the genotypes: its answers, or the exception that ended it alone."""
+    works = [_tried(work, source, requests) for work, requests in asked]
+    reading = [work for work in works if isinstance(work, BlockWork) and work.block is not None]
+    images = iter(source.read(reading) if reading else ())
+
+    def answers(work: Any) -> Any:
+        own = work if isinstance(work, Exception) else next(images) if work.block is not None else ()
+        return own if isinstance(own, Exception) else _tried(work.answers, *own)
+
+    return [answers(work) for work in works]
 
 
 def joined(array_module: Any, columns: Sequence[Any], axis: int = 1) -> Any:
@@ -141,15 +208,6 @@ def _checked_bounds(block_bounds: list[tuple[int, int]], variant_count: int) -> 
     ):
         raise ValueError("blocks must cover every variant once, in order.")
     return bounds
-
-
-def sequential_map_reduce(source: DualTileSource, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
-    """map_reduce on one device: every block in order into one image."""
-    image = source.array_module.zeros(image_shape)
-    device_shared = dict(shared)
-    for start, stop, tile in source.blocks():
-        work(start, stop, tile, device_shared, {name: values[start:stop] for name, values in rows.items()}, image)
-    return image
 
 
 class StreamedDualSource(DualTileSource):
@@ -177,9 +235,6 @@ class StreamedDualSource(DualTileSource):
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
             yield start, stop, tile
-
-    def map_reduce(self, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
-        return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
@@ -304,14 +359,17 @@ def apply_operator(source: DualTileSource, models: DualModels, values: Any, colu
     return image
 
 
-def _operator_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any, float]]) -> list[Any]:
+def _operator_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any, float]]) -> BlockWork:
     """X D_m X' L for each (L, its columns' models m, the models' D, relative error), to the smallest of the errors."""
     xp = source.array_module
     lefts, column_models, variances, relative_errors = zip(*wanted)
     firsts = np.cumsum([0, *(values.shape[1] for values in variances[:-1])]).tolist()
     left = joined(xp, lefts)
-    shared = {"left": left, "column_models": joined(xp, [models + first for models, first in zip(column_models, firsts, strict=True)], axis=0)}
-    return shares(source.map_reduce(_operator_block(min(relative_errors)), shared, {"variances": joined(xp, variances)}, tuple(left.shape)), lefts)
+    return BlockWork(
+        block=_operator_block(min(relative_errors)), images=(int(left.shape[1]),), rows={"variances": joined(xp, variances)},
+        shared={"left": left, "column_models": joined(xp, [models + first for models, first in zip(column_models, firsts, strict=True)], axis=0)},
+        answers=lambda image: shares(image, lefts),
+    )
 
 
 def _solve_columns(source: DualTileSource, columns: int, charged: int) -> tuple[Any, Any]:
@@ -384,54 +442,73 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
     return squares
 
 
-def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> list[Any]:
+def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> BlockWork:
     xp = source.array_module
     own_weights = [models.weights for models, _regressions in wanted]
     weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
     weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
-    squares = xp.zeros((source.variant_count, int(weights.shape[1])))
+    squares = np.empty((source.variant_count, int(weights.shape[1])))
     rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
-    for start, stop, tile in source.blocks():
-        cross = tile.rmatmat(weighted_covariates).reshape(stop - start, *factor.shape[:2])
+
+    def block(start: int, stop: int, tile: DualTile, shared: dict, _rows: dict) -> None:
+        factor = shared["factor"]
+        cross = tile.rmatmat(shared["weighted_covariates"]).reshape(stop - start, *factor.shape[:2])
         whitened = xp.einsum("vma,mab->vmb", cross, factor)
-        whole, spanned = tile.weighted_column_squares(weights), xp.sum(whitened * whitened, axis=2)
-        squares[start:stop] = xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0)
+        whole, spanned = tile.weighted_column_squares(shared["weights"]), xp.sum(whitened * whitened, axis=2)
+        squares[start:stop] = to_host(xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0))
         for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
             if regressions is not None:
                 regressions[start:stop] = to_host(own)
-    return shares(squares, own_weights)
+
+    shared = {"weights": weights, "factor": factor, "weighted_covariates": weighted_covariates}
+    return BlockWork(block=block, shared=shared, answers=lambda: shares(xp.asarray(squares), own_weights))
 
 
-def _images_and_columns(source: DualTileSource, wanted: list[tuple[Any, np.ndarray]]) -> list[tuple[Any, list[Any]]]:
-    """For each (V, sites): X V, and the columns X[:, sites] in pieces."""
+def _images_and_columns(source: DualTileSource, wanted: list[tuple[Any, np.ndarray]]) -> BlockWork:
+    """For each (V, ascending sites): X V and X[:, sites]."""
     xp = source.array_module
-    values = joined(xp, [own for own, _sites in wanted])
-    image, pieces = xp.zeros((source.sample_count, int(values.shape[1]))), [[] for _own in wanted]
-    for start, stop, tile in source.blocks():
-        for own, (_values, sites) in zip(pieces, wanted, strict=True):
-            if sites.size:
-                own.append(tile.columns(sites[(sites >= start) & (sites < stop)] - start))
-        tile.accumulate_matmat(values[start:stop], image, np.finfo(np.float64).eps / 2)
-    return list(zip(shares(image, [own for own, _sites in wanted]), pieces, strict=True))
+    rights = [values for values, _sites in wanted]
+    values = joined(xp, rights)
+
+    def block(start: int, stop: int, tile: DualTile, _shared: dict, rows: dict, image: Any, *columns: Any) -> None:
+        for own, (_values, sites) in zip(columns, wanted, strict=True):
+            first, last = np.searchsorted(sites, (start, stop))
+            if first < last:
+                own[:, first:last] = tile.columns(sites[first:last] - start)
+        tile.accumulate_matmat(rows["values"], image, np.finfo(np.float64).eps / 2)
+
+    return BlockWork(
+        block=block, rows={"values": values}, images=(int(values.shape[1]), *(int(sites.size) for _values, sites in wanted)),
+        answers=lambda image, *columns: list(zip(shares(image, rights), columns, strict=True)),
+    )
 
 
-def _effects_and_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any]]) -> list[tuple[Any, Any]]:
+def _effects_and_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any]]) -> BlockWork:
     """For each (L, d, V), V for L's last columns: B = d (X'L + V), of which those last columns are returned, and X B."""
     xp = source.array_module
     lefts = [left for left, _variances, _values in wanted]
-    left, solutions = joined(xp, lefts), [xp.empty(values.shape) for _left, _variances, values in wanted]
-    image, operand = xp.zeros(left.shape), None
-    for start, stop, tile in source.blocks():
-        operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
+    left, solutions = joined(xp, lefts), [np.empty(values.shape) for _left, _variances, values in wanted]
+
+    def block(start: int, stop: int, tile: DualTile, shared: dict, rows: dict, image: Any) -> None:
+        if "operand" not in shared:
+            shared["operand"] = tile.sample_operand(shared["left"], np.finfo(np.float64).eps / 2)
         effects = []
-        for products, (_left, variances, values), solution in zip(shares(tile.rmatmat(operand), lefts), wanted, solutions, strict=True):
-            own = variances[start:stop, None] * products
+        for number, (products, solution) in enumerate(zip(shares(tile.rmatmat(shared["operand"]), lefts), solutions, strict=True)):
+            variances, values = rows["variances", number][:, None], rows["values", number]
+            own = variances * products
             last = own[:, own.shape[1] - values.shape[1] :]
-            last += variances[start:stop, None] * values[start:stop]
-            solution[start:stop] = last
+            last += variances * values
+            solution[start:stop] = to_host(last)
             effects.append(own)
         tile.accumulate_matmat(joined(xp, effects), image, np.finfo(np.float64).eps / 2)
-    return list(zip(solutions, shares(image, lefts), strict=True))
+
+    rows = {
+        (name, number): own for number, (_left, variances, values) in enumerate(wanted) for name, own in (("variances", variances), ("values", values))
+    }
+    return BlockWork(
+        block=block, shared={"left": left}, rows=rows, images=(int(left.shape[1]),),
+        answers=lambda image: list(zip(map(xp.asarray, solutions), shares(image, lefts), strict=True)),
+    )
 
 
 def solve_bytes(source: DualTileSource) -> tuple[int, int]:
@@ -1018,9 +1095,9 @@ class DualGaussian:
         column_models = array_module.full(columns, model)
         weighted = state["bulk_variances"][:, model, None] * bulk_values
         unsolved = sites.size > 0 and model not in state["blocks"]
-        image, pieces = self.source.together(_images_and_columns, (weighted, sites if unsolved else sites[:0]))
+        image, own_columns = self.source.together(_images_and_columns, (weighted, sites if unsolved else sites[:0]))
         self.count.note(columns + (sites.size if unsolved else 0), 0.0, "posterior:start")
-        design = models.design_to_sample(array_module.concatenate(pieces, axis=1), array_module.full(sites.size, model)) if unsolved else None
+        design = models.design_to_sample(own_columns, array_module.full(sites.size, model)) if unsolved else None
         return values, bulk_values, resolved, column_models, models.design_to_sample(image, column_models), design
 
     def posterior_solve(self, right: Any, model: int, error_bound: Any, start: Any = None) -> tuple[Any, Any, Any]:
