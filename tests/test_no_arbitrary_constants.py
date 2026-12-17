@@ -149,7 +149,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('window_rounds.py', '_SETTLED'): ('derived', frozenset({0.01}), "the share of a round's gain below which its inner sweeps wait for the next read; the solve's own end is the draws' tolerance"),
     ('window_rounds.py', '_MEANS'): ('derived', frozenset({1e-9}), "the root of the rounding of a mean's square: a law that misses its mean by more is an error, never a result"),
     ('window_rounds.py', '_ROUNDING'): ('derived', frozenset({1e-13}), 'rounding of a sum of a million terms by numpy, which adds in pairs: below 500 units in the last place'),
-    ('window_rounds.py', '_PIVOT'): ('derived', frozenset({1e-3}), 'far above the rounding of single precision, 1e-7, and below what LD between neighbours leaves; it changes the number of rounds alone'),
+    ('window_rounds.py', '_LINKED'): ('derived', frozenset({0.01}), 'links of two windows that move at once by which the bound over the windows could fall by at most a hundredth of a step; a round is measured exactly at its end'),
     ('window_rounds.py', '_STEPS'): ('derived', frozenset({200}), 'three times the 64 halvings that close any interval of doubles; a law not found by then is an error'),
     ('window_rounds.py', '_PASSES'): ('derived', frozenset({4}), 'passes of a window before its neighbours move again; it changes the time alone'),
     ('window_rounds.py', '_SWEEPS'): ('derived', frozenset({50}), 'halvings to the last of the 52 bits of a share, and visits that a round may take before it reads again; it changes the time alone'),
