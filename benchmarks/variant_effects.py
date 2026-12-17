@@ -44,7 +44,6 @@ TAGGED = "best_r2_with_a_small_variant"
 LINKS = (0.0, 0.2, 0.5, 0.8, 1.0)
 """The bins of a variant's largest r2 with one of the other kind: an SV's or a repeat's with an SNV or short indel, and theirs with an SV. They
 don't depend on which variants have an effect, so a posterior that is right has no bias in any."""
-SMALL_TOGETHER = "small"
 BIAS = 0.1
 """The largest bias that is allowed."""
 REAL = "real haplotypes"
@@ -139,9 +138,8 @@ def linked(layout: Layout, nearest: np.ndarray) -> tuple[Layout, dict[tuple[str,
     bin and in all (-1), as well as the SVs, the small variants and all records together."""
     bins = len(LINKS) - 1
     sets, index = np.unique(layout.index * bins + np.searchsorted(LINKS[1:-1], nearest, side="right"), return_inverse=True)
-    small = [place for place, name in enumerate(layout.types) if name in SMALL]
     groups = {(ALL, -1): np.arange(sets.size)}
-    for kind, places in (layout.groups() | {SMALL_TOGETHER: small}).items():
+    for kind, places in layout.groups().items():
         here = np.isin(sets // bins, places)
         groups |= {(kind, link): np.flatnonzero(here & ((link < 0) | (sets % bins == link))) for link in range(-1, bins)}
     return replace(layout, types=tuple(map(str, sets)), index=index), {key: members for key, members in groups.items() if members.size}
