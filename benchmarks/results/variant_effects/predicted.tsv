@@ -16,8 +16,3 @@ coverage of the 90% interval of the SVs' share, weakest third of the studies	0.2
 coverage of the 90% interval of the SVs' share, third of the traits whose SVs small variants tell worst	0.7	0.5	0.9
 coverage of the 90% interval of the SVs' share, third of the traits whose SVs small variants tell best	0.4	0.1	0.7
 effective number of variants, strongest third: median of estimated over true	1.2	0.9	2.0
-real haplotypes, share of all SVs, bias for variants with an r2 below 0.2	-0.1	-0.25	0.05
-real haplotypes, share of all SVs, bias for variants with an r2 from 0.2 to 0.5	-0.15	-0.3	0
-real haplotypes, share of all SVs, bias for variants with an r2 from 0.5 to 0.8	-0.25	-0.45	-0.05
-real haplotypes, share of all SVs, bias for variants with an r2 above 0.8	-0.4	-0.65	-0.15
-real haplotypes, share of the small variants, bias	0.08	0	0.15

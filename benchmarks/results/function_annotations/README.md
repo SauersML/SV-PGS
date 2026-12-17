@@ -1,37 +1,14 @@
 # How much could it help a score to know what each variant does to the genome?
 
+*Written before any trait was drawn or fitted for this question.*
+
 **Question.** `sv-pgs annotate` says for each SNV, indel and SV which genes, conserved bases and regulatory elements it changes. If the effects on a
 trait follow function as strongly as published studies say, how much better does a score get when the prior knows these annotations? How much of it reaches
 people of other ancestries, and what do useless annotations cost?
 
-**Answer.** If effects follow function as strongly as published, the annotations can raise r2 by 5.5% (standard error 0.8) at 10,000 people, which is four fifths
-of what the true prior gives. That is the exact limit, in traits where three very large SVs hold about half of the expected variance; in the small variants' part
-of the score alone it is 6.9% (0.9). Whether the package's own fit gets there isn't known yet.
-
-## The exact limit
-
-Exact posterior means on 32 traits, each with three given priors. The gain in r2 is over a prior that knows only the average share with an effect and the
-average variance, once for SVs and once for small variants. In brackets the standard error over the traits:
-
-| Traits | Annotations, 10,000 people of all ancestries | True prior, same people | Annotations, 99,999 people, heritability .007 |
-|---|---|---|---|
-| an SV acts through its elements | +5.5% (0.8) | +6.8% (1.0) | +4.2% (0.5) |
-| the same, function raises the size of effects | +3.9% (0.7) | +5.2% (0.7) | +3.0% (0.4) |
-| an SV's elements count ten times | +3.9% (0.8) | +4.3% (0.9) | +2.8% (0.4) |
-
-**Other ancestries.** Trained on 10,000 Europeans, r2 rises by .026 (.003) in Europeans and by .022 (.004) in admixed Africans. As a share of the r2 without
-annotations that is 3.4% and 4.0%. So the annotations help both about equally, and don't close the gap between them.
-
-**The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
-other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain
-in Europeans is .85 (.10); expected was 1.5, between 1.0 and 2.5. **That one was wrong:** we thought that the right variant would matter more for them.
-
-The annotations were made before two repairs of the gene table: a change of the stop codon counted as untranslated, and some replacements of several bases at the
-start of an exon had the wrong name. The traits don't depend on them, because their truth comes from other tables.
+**Answer.** Not known yet.
 
 ## How the traits are drawn
-
-*This part and all that follows was written before any trait was drawn or fitted, except where it says otherwise.*
 
 Real haplotypes of chromosome 22 with their SVs, as in the other studies here. Each stretch of functional sequence is an element, and an element matters for
 the trait with a probability that follows its published enrichment, which is the heritability of common SNVs in such sequence over their number:
@@ -91,14 +68,6 @@ ancestries, for whom the right variant matters more than a good tag.
   change in expression mostly from the share of a gene's exons that is removed.
 - We found no polygenic score with a functional prior for SVs, and no published split of the heritability of SVs by function. That is what we found, and no
   claim to be the first.
-
-## Make it again
-
-    uv run python -m benchmarks.function_prior describe --help
-    uv run python -m benchmarks.function_prior limit --cohort COHORT --function FUNCTION --people 10000 --heritability 0.05 --out LIMIT.tsv
-
-`describe` writes FUNCTION from the cohort and the public tables. `limit` takes about 5 minutes on 16 cores and 7.2 GB. `--european` trains on Europeans alone.
-The rows here come from a173cbb7, whose sampler also holds an effect that is certain.
 
 ## What this can't show
 

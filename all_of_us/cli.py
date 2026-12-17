@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
@@ -11,6 +12,7 @@ from all_of_us.run import STEP_NAMES
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.content_identity import mounted
+from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,6 +93,8 @@ def build_parser() -> argparse.ArgumentParser:
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "workspace-run":
+        if os.environ.get(QUIET_STACK_SECONDS):
+            sample_quiet_stacks(float(os.environ[QUIET_STACK_SECONDS]))
         summaries = run_pipeline(
             WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
             fit_arms=args.fit_arm, finish=args.finish, refit=args.refit,

@@ -1,49 +1,30 @@
-"""The progress lines: the memory they show, and the step they name after a silent stretch."""
+"""A driver's progress lines: the memory they show, and where the main thread is in a silent stretch."""
 from __future__ import annotations
 
 import mmap
 import re
-import subprocess
-import sys
+import time
 
 import numpy as np
 
 from sv_pgs import progress
 
 
-LONG_STEP = """
-import sys
-import time
-from pathlib import Path
-
-from sv_pgs import progress
+def _waiting_in_a_named_function(seconds: float) -> None:
+    time.sleep(seconds)
 
 
-def long_step():
-    time.sleep(1.0)
-
-
-progress._QUIET_SECONDS, progress._PACKAGE = 0.1, Path(sys.argv[1]).resolve()
-progress.log("start")
-long_step()
-"""
-
-
-def test_a_long_step_is_named_in_the_log_and_only_while_the_package_is_at_work(tmp_path) -> None:
-    program, elsewhere = tmp_path / "step.py", tmp_path / "elsewhere"
-    program.write_text(LONG_STEP)
-    elsewhere.mkdir()
-
-    def lines(package) -> list[str]:
-        ran = subprocess.run([sys.executable, str(program), str(package)], capture_output=True, text=True, check=True)
-        assert "start" in ran.stderr
-        return [line for line in ran.stderr.splitlines() if "still at" in line]
-
-    named = lines(tmp_path)
-    assert named and all("still at step.py:" in line and "long_step" in line for line in named)
-    # Each report is itself a line, so a silent stretch is named once a period.
-    assert len(named) <= 1.0 / 0.1
-    assert lines(elsewhere) == []
+def test_a_quiet_stretch_logs_the_main_thread_s_innermost_frame_and_a_line_resets_it(capsys) -> None:
+    progress.log("start")
+    stop = progress.sample_quiet_stacks(0.05)
+    try:
+        _waiting_in_a_named_function(0.4)
+    finally:
+        stop.set()
+    lines = [line for line in capsys.readouterr().err.splitlines() if "quiet" in line]
+    assert lines and all("main thread at test_progress.py:" in line and "_waiting_in_a_named_function" in line for line in lines)
+    # Each report is itself a line, so a silent stretch is sampled once per period, not on every check.
+    assert len(lines) <= 0.4 / 0.05
 
 
 def _peak_and_held() -> tuple[int, int]:

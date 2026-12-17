@@ -44,8 +44,7 @@ little less in new crosses, because effects that depend on the rest of the genom
 ```
 uv run python -m benchmarks.yeast_crosses build DATA COHORTS
 uv run python -m benchmarks.yeast_crosses ridge COHORTS FITS > benchmarks/results/yeast_crosses/expected.tsv
-uv run --with msprime==1.4.5 python -m benchmarks.contest fit --cohort COHORTS/* --methods svpgs --traits '*' --commit COMMIT --limit SECONDS --out FITS
+uv run python -m benchmarks.contest fit --cohort COHORTS/* --methods svpgs --traits '*' --commit COMMIT --limit SECONDS --out FITS
 ```
 
-The first fetches 0.8 GB, checks it and writes five cohorts of about 4 GB each, in five minutes. The second fits all traits of a cohort from one decomposition: 13 minutes for
-the five cohorts on 16 cores, where BLAS may use them all.
+The first fetches 0.8 GB, checks it and writes five cohorts of about 4 GB each. The second fits all traits of a cohort from one decomposition.

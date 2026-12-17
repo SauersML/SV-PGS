@@ -124,6 +124,14 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
     return prior, cavity
 
 
+_FLAT_REASON = (
+    "not solved yet: at these weights the search ends with a block's weight far down its range "
+    "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
+    "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
+    "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
+)
+
+
 def _hyperparameters(prior, seed: int, log_smoothing: float | None = None) -> MixtureHyperparameters:
     """The start density with a random perturbation of every coefficient, and random or given penalty weights."""
     generator = np.random.default_rng(seed)
@@ -3144,12 +3152,13 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
     maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
     about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so the first that does is enough."""
+    Rounding decides which of these eight problems end so, so one is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    def ended_so(seed):
+    ended_so = []
+    for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
@@ -3157,6 +3166,82 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         )
         infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
         annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        return fit.certified and annotations and annotations <= infinite - course.tried
+        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
+        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
+    assert any(ended_so)
 
-    assert any(ended_so(seed) for seed in range(19, 27))
+
+def test_a_search_over_the_range_finds_a_rise_behind_a_fall():
+    """The function falls from its lower end, where a search uphill stays, and rises to its maximum further on."""
+    lowest, highest, tolerance = -0.4, 4.2, _EVIDENCE_TOLERANCE
+
+    def function(place):
+        bump = 5.0 * np.exp(-np.square((place - 3.0) / 0.8))
+        return bump - 0.1 * place, -2.0 * (place - 3.0) / 0.64 * bump - 0.1
+
+    def reached(search):
+        asked, values = next(search), []
+        while asked is not None:
+            assert lowest <= asked <= highest
+            values.append(function(asked))
+            try:
+                asked = search.send(values[-1])
+            except StopIteration:
+                asked = None
+        return max(values)[0]
+
+    best = max(function(place)[0] for place in np.linspace(lowest, highest, 100_001))
+    assert reached(engine._uphill(lowest, lowest, highest, 0.35, tolerance)) < best - 1.0
+    assert reached(engine._over_range(lowest, highest, 0.7, tolerance)) >= best - tolerance
+
+
+@pytest.mark.parametrize("share", [0.05, 1.0], ids=["few effects", "one variance"])
+def test_the_first_stage_widens_its_density_where_that_has_more_evidence(share):
+    """600 independent effects, 5% of them not zero, or all from one normal. The evidence over a log-normal's place and width is known at
+    every pair. The first stage ends no lower than any width one spacing wide or more with its own mean; with few effects that is nats above
+    the best single variance, where V has no value: the evidence curves upwards along the width there. At what is returned V has one. Every
+    fixed point is asked for from the highest before it, and the oracle is left at the one returned."""
+    generator = np.random.default_rng(31)
+    count, precision = 600, 200.0
+    effects = np.where(generator.random(count) < share, generator.normal(0.0, 0.05 / np.sqrt(share), count), 0.0)
+    cavity = Cavity(precision=np.full(count, precision), shift=precision * effects + np.sqrt(precision) * generator.standard_normal(count))
+    nodes = np.linspace(np.log(1e-6), np.log(4.0), 40)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    spacing = float(nodes[1] - nodes[0])
+    solved, oracle_at = [], [None]
+
+    def value(model):
+        return engine._data_value(prior, model.coefficients, cavity, _WORKING_BYTES)
+
+    def points(models):
+        (model,) = models
+        assert not solved or value(oracle_at[0]) == max(solved)
+        solved.append(value(model))
+        oracle_at[0] = model
+        return [replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0, restore=lambda: oracle_at.__setitem__(0, model))]
+
+    def evidence(centre, width):
+        return value(engine.log_normal_hyperparameters(prior, centre, width))
+
+    def state(model):
+        point = replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0)
+        return engine._outer_state(prior, model, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+
+    (found,) = engine.fit_place(prior, [0.0025], points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert oracle_at[0] is found
+    square, linear, _constant = np.polyfit(nodes, class_log_density(prior, found.coefficients)[0], 2)
+    width = (-2.0 * square) ** -0.5
+    mean, reached = linear * width * width + 0.5 * width * width, value(found)
+    places = np.arange(nodes[0], nodes[-1], 0.1 * spacing)
+    singles = [evidence(place, spacing) for place in places]
+    widths = np.geomspace(spacing, nodes[-1] - nodes[0], 60)
+    assert width >= spacing * (1.0 - 1e-6)
+    assert reached >= max(evidence(mean - 0.5 * wide * wide, wide) for wide in widths) - 2.0 * _EVIDENCE_TOLERANCE
+    assert reached >= max(singles) - 2.0 * _EVIDENCE_TOLERANCE
+    if share < 1.0:
+        assert width > 2.0 * spacing and reached > max(singles) + 1.0
+        assert state(engine.log_normal_hyperparameters(prior, float(places[int(np.argmax(singles))]), spacing)) is None
+        assert state(found) is not None

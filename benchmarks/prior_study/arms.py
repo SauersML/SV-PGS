@@ -552,7 +552,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
-    keep_start, take_better = full_data_fit._FullDataMeanField.keep_start, full_data_fit._FullDataMeanField.take_better
+    keep_start = full_data_fit._FullDataMeanField.keep_start
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -576,15 +576,6 @@ def learning_watched() -> Iterator[list[Stage]]:
             stages[-1].evidence[model] = float(oracle.best[model][0].elbo)
         return kept
 
-    def one_of_two(oracle, other, fits, others, tolerance):
-        """Two searches of one stage, from two starts, are one entry: of each model the one that is kept."""
-        kept, taken = take_better(oracle, other, fits, others, tolerance)
-        if len(stages) > 1:
-            second, first = stages.pop(), stages.pop()
-            chosen = {name: [getattr(second if one else first, name)[model] for model, one in enumerate(taken)] for name in ("outcomes", "unresolved", "untried", "bounds", "evidence")}
-            stages.append(Stage(seconds=first.seconds + second.seconds, **chosen))
-        return kept, taken
-
     def begun(**arguments):
         if arguments.get("starts") is None:
             stages.clear()
@@ -594,7 +585,6 @@ def learning_watched() -> Iterator[list[Stage]]:
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
         replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, keep_start=started_better),
-        replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
     ):
         yield stages
 
