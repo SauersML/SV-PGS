@@ -151,7 +151,7 @@ def test_the_linked_effects_go_by_the_card_s_own_correlations(tmp_path: Path, mo
         shares = np.random.default_rng(6).uniform(0.0, 0.95, sign.size)
         terms = [linked_effects(table_of, pieces, shares, TRAINING - 2, None, 1e-6).term for table_of in (found, host._correlations)]
         assert terms[1] > 1.0 and terms[0] == pytest.approx(terms[1], rel=1e-3)
-        assert not device.gaussian.source.kept()
+        assert list(device.gaussian.source.kept()) == [wide_sweeps.CardCodes]
 
 
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
