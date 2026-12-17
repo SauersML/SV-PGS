@@ -7,7 +7,8 @@ from itertools import product
 import numpy as np
 import pytest
 from scipy.integrate import quad
-from scipy.special import logsumexp
+from scipy.special import logsumexp, softmax
+from scipy.stats import entropy
 
 from sv_pgs import place_weights
 from sv_pgs.code_products import CodeBlockTile
@@ -73,6 +74,24 @@ class _Case:
         rest = self.outcome - self.projected @ self.means[chosen, rows]
         divergence = sum(_divergence(self.shift[c, j], self.omega[c, j]) for j, c in enumerate(chosen))
         return -float(rest @ rest + self.variances[chosen, rows] @ self.squares) / (2.0 * NOISE) - divergence
+
+    def gains(self, members: np.ndarray, before: np.ndarray) -> np.ndarray:
+        """Each solution's evidence at the place of ``members``, less the first one's, where the average's move elsewhere is ``before`` (samples)."""
+        moves = self.projected[:, members] @ (self.means[:, members] - self.means[0, members]).T
+        rest = self.outcome - self.projected @ self.means[0] - before
+        own = self.variances[:, members] @ self.squares[members] / (2.0 * NOISE)
+        own += [sum(_divergence(self.shift[c, j], self.omega[c, j]) for j in members) for c in range(self.shift.shape[0])]
+        return -(np.sum((rest[:, None] - moves) ** 2, axis=0) - rest @ rest) / (2.0 * NOISE) - own + own[0]
+
+    def move(self, weights: np.ndarray, members: np.ndarray) -> np.ndarray:
+        return self.projected[:, members] @ (weights @ self.means[:, members] - self.means[0, members])
+
+    def bound(self, found: PlaceWeights) -> float:
+        """The evidence of the average, less the first solution's: every place's own gain and entropy, less what the moves of two places share."""
+        places = [np.flatnonzero(found.place == place) for place in range(found.weights.shape[1])]
+        moves = np.array([self.move(weights, members) for weights, members in zip(found.weights.T, places)])
+        gained = sum(weights @ self.gains(members, np.zeros(SAMPLES)) + entropy(weights) for weights, members in zip(found.weights.T, places))
+        return float(gained - (np.sum(moves.sum(axis=0) ** 2) - np.sum(moves**2)) / (2.0 * NOISE))
 
     def weighed(self, only: np.ndarray, resolution: float = 0.0) -> PlaceWeights:
         source = DenseDualSource(self.design, [(0, self.design.shape[1])])
@@ -148,20 +167,45 @@ def test_linked_neighbours_share_their_weights(monkeypatch: pytest.MonkeyPatch) 
     assert average[3] + average[4] == pytest.approx(0.7, abs=0.1) and min(found.weights[:, 0]) > 0.01
 
 
+def _linked(seed: int, records: int, solutions: int) -> _Case:
+    """Records in linkage from end to end, and solutions that differ at all of them."""
+    generator = np.random.default_rng([11, seed])
+    design = generator.normal(size=(SAMPLES, records))
+    for record in range(1, records):
+        design[:, record] = 0.8 * design[:, record - 1] + 0.6 * design[:, record]
+    return _Case(design, generator.normal(scale=0.15, size=records), generator.normal(scale=20.0, size=(solutions, records)), seed)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_each_place_is_weighed_beside_the_average_of_those_before_it(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signal that linkage shares between two places counts once. So the average's evidence is never below the first solution's."""
+    monkeypatch.setattr(place_weights, "STRETCH", 2)
+    case = _linked(seed, 12, 4)
+    found = case.weighed(np.zeros((4, 0), dtype=bool))
+    before = np.zeros(SAMPLES)
+    for place, weights in enumerate(found.weights.T):
+        members = np.flatnonzero(found.place == place)
+        np.testing.assert_allclose(weights, softmax(case.gains(members, before)), atol=1e-9)
+        before = before + case.move(weights, members)
+    np.testing.assert_allclose(found.move, before, atol=1e-9)
+    assert case.bound(found) >= 0.0
+
+
 def test_the_error_is_the_jackknife_over_the_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each order left out takes the solutions along that nothing else found, at the same places. The average itself keeps them all, the last order's too."""
-    monkeypatch.setattr(place_weights, "STRETCH", 4)
-    case = _apart(1)
-    only = np.array([[False, False, False], [True, False, False], [False, False, True]])
+    """Each order left out takes the solutions along that nothing else found, at the same places, and every later place follows. The average itself
+    keeps them all, the last order's too."""
+    monkeypatch.setattr(place_weights, "STRETCH", 2)
+    case = _linked(1, 12, 4)
+    only = np.array([[False, False, False], [True, False, False], [False, False, True], [False, False, False]])
     found = case.weighed(only)
-    np.testing.assert_array_equal(found.weights, case.weighed(np.zeros((3, 0), dtype=bool)).weights)
-    assert np.all(found.weights.max(axis=1) > 0.0)
-    without = []
-    for order in range(3):
-        weights = np.where(only[:, [order]], 0.0, found.weights)
-        without.append(case.projected @ np.sum((weights / weights.sum(axis=0))[:, found.place] * case.means, axis=0))
-    without = np.array(without)
-    assert found.error == pytest.approx(2.0 / 3.0 * np.sum((without - without.mean(axis=0)) ** 2), rel=1e-9)
+    np.testing.assert_array_equal(found.weights, case.weighed(np.zeros((4, 0), dtype=bool)).weights)
+    assert found.weights.shape[1] > 1
+    without = np.zeros((3, SAMPLES))
+    for order, move in enumerate(without):
+        for place in range(found.weights.shape[1]):
+            members = np.flatnonzero(found.place == place)
+            move += case.move(softmax(np.where(only[:, order], -np.inf, case.gains(members, move))), members)
+    assert found.error == pytest.approx(2.0 / 3.0 * np.sum((without - without.mean(axis=0)) ** 2), rel=1e-7)
 
 
 def test_a_repeat_takes_no_second_share(monkeypatch: pytest.MonkeyPatch) -> None:

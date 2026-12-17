@@ -4,8 +4,10 @@ A mean-field ascent ends in one of many solutions (``full_data_fit._mode_mixture
 one somewhere. One weight for a whole solution puts nearly everything on the one or two with the most evidence in total. So the
 posterior is averaged place by place: q = prod_b sum_c w_cb prod_(j in b) q_cj.
 
-With d_c a solution's means less the first solution's, r that one's residual y - Xp m and everything in its metric and at its noise
-sigma^2, solution c raises the evidence at place b, the others left as they are, by
+The places are weighed in turn along the genome, each beside the average of those before it, and the ones behind it still have the
+first solution: one round of the ascent of the evidence over all weights. With d_c a solution's means less the first solution's, r the
+residual y - Xp m of that average and everything in the first solution's metric and at its noise sigma^2, solution c raises the evidence at
+place b by
 
     E_cb = r'Xp_b d_c / sigma^2 - |Xp_b d_c|^2 / (2 sigma^2) - sum_(j in b) [|xp_j|^2 (v_cj - v_0j) / (2 sigma^2) + KL_cj - KL_0j],
 
@@ -176,6 +178,7 @@ class _Reading:
     def _add(self, new: _Place) -> None:
         """The next stretch joins the current place, or closes it and begins one."""
         held, resolution, weights = self.every, self.asked.resolution, np.empty(self.every.shape[0])
+        new.evidence -= new.moves.T @ self.move / self.asked.noise
         if self.current is not None:
             old = self.current
             shared = old.moves.T @ new.moves / self.asked.noise
@@ -186,10 +189,11 @@ class _Reading:
                 old.moves += new.moves
                 self.current = _Place(old.members + new.members, old.variances + new.variances, evidence, old.moves, squares)
                 return
-            self._close()
+            new.evidence -= self._close() @ shared
         self.current = new
 
-    def _close(self) -> None:
+    def _close(self) -> F64Array:
+        """The current place's weights, now that its last stretch is read; without an order, they follow its own average of the places before."""
         place, only = self.current, self.asked.only
         assert place is not None
         weights, members = np.empty(self.every.shape[0]), np.concatenate(place.members)
@@ -197,13 +201,14 @@ class _Reading:
         self.place[members] = len(self.weights)
         self.variance[members] = weights @ np.concatenate(place.variances, axis=1)
         self.weights.append(weights)
+        fewer, beside = np.empty(only.shape[::-1]), place.evidence + (self.move[:, None] - self.without).T @ place.moves / self.asked.noise
+        for order, own in enumerate(fewer):
+            _weigh(beside[order], place.squares, ~only[:, order], self.asked.resolution, own)
+        self.without += place.moves @ fewer.T
         average = place.moves @ weights
         self.move += average
         self.spread += np.maximum(place.moves**2 @ weights - average**2, 0.0)
-        fewer = np.empty(only.shape[::-1])
-        for order, own in enumerate(fewer):
-            _weigh(place.evidence, place.squares, ~only[:, order], self.asked.resolution, own)
-        self.without += place.moves @ fewer.T
+        return weights
 
     def ended(self) -> PlaceWeights:
         self._close()
