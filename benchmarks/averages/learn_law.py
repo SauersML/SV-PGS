@@ -1,6 +1,6 @@
 """A law of the effects learned from samples of them, with no bound: steps along the exact log evidence's slope, on regions of a large cohort.
 
-    python -m benchmarks.averages.learn_law COHORT OUT [--take 1] [--rounds 60] [--sweeps 40] [--starts few many main]
+    python -m benchmarks.averages.learn_law COHORT OUT [--data all alone clean] [--take 1] [--rounds 60] [--sweeps 40] [--starts few many main]
 
 The regions are those that ``law_slopes regions`` wrote. A record acts with chance p and its effect then has a variance per standard deviation that is log-normal; otherwise its variance is one
 small number. Four numbers say this for the trait: p, the middle and the width of the log-normal, and the small variance. Every column of the records (frequency, classes, annotations)
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.averages.law_slopes import Region, beyond, columns_of, true_law
+from benchmarks.averages.law_slopes import Region, beyond, columns_of, read_regions, true_law
 from sv_pgs.compiled import compiled
 
 SPREAD = np.arange(-3.0, 3.01, 0.5)
@@ -128,13 +128,13 @@ def slopes_of(parts: np.ndarray, columns: np.ndarray) -> np.ndarray:
     return np.add.reduceat(whole, borders, axis=1)
 
 
-def information(slopes: list[np.ndarray]) -> np.ndarray:
-    """From the pieces' slopes, neighbours in a region counted together, each half of the sweeps against the other."""
+def information(slopes: list[np.ndarray], halves: bool) -> np.ndarray:
+    """From the pieces' slopes, neighbours in a region counted together. ``halves``: one half of the sweeps against the other, which leaves the sampling error out."""
     size = slopes[0].shape[2]
     found, pieces = np.zeros((size, size)), sum(own.shape[1] for own in slopes)
     middle = sum(own.sum(axis=1) for own in slopes) / pieces
     for own in slopes:
-        first, second = own[0] - middle[0], own[1] - middle[1]
+        first, second = own - middle[:, None] if halves else (own - middle[:, None]).mean(axis=0)[None].repeat(2, axis=0)
         found += first.T @ second + 0.5 * (first[1:].T @ second[:-1] + first[:-1].T @ second[1:])
     values, vectors = np.linalg.eigh(0.5 * (found + found.T))
     return (vectors * np.maximum(values, 0.0)) @ vectors.T
@@ -177,7 +177,7 @@ def learn(regions: list[Region], columns: np.ndarray, name: str, rounds: int, sw
     numbers = start(name, level(regions), count)
     centre = np.concatenate([[np.log(0.01 / 0.99), numbers[1], 0.0, numbers[3]], np.zeros(2 * count)])
     base, spread, effects = PRIOR_SPREAD**-2.0, np.full(count, 1.0), [np.zeros(region.rows.size) for region in regions]
-    matrix, late, way = None, [], []
+    matrix, late, exact, way = None, [], [], []
     for turn in range(rounds):
         def one(at: int) -> np.ndarray:
             region = regions[at]
@@ -186,7 +186,7 @@ def learn(regions: list[Region], columns: np.ndarray, name: str, rounds: int, sw
             return slopes_of(sampled(region.gram, region.products, region.omega, chance, middle, width, small, region.pairs, effects[at], burn + sweeps, burn, seed + 1000 * turn + at)[1], own[at])
 
         slopes = list(pool.map(one, range(len(regions))))
-        fresh, slope = information(slopes), sum(part.sum(axis=1).mean(axis=0) for part in slopes)
+        fresh, slope = information(slopes, False), sum(part.sum(axis=1).mean(axis=0) for part in slopes)
         matrix = fresh if matrix is None else 0.7 * matrix + 0.3 * fresh
         spread = widths(matrix, slope + matrix @ (numbers - centre), base, count, spread)
         prior = np.concatenate([base, np.tile(spread**-2.0, 2)])
@@ -196,9 +196,10 @@ def learn(regions: list[Region], columns: np.ndarray, name: str, rounds: int, sw
         numbers = numbers + step
         if turn >= rounds // 2:
             late.append(numbers)
+            exact.append(information(slopes, True))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
             way.append({"round": turn, "promised": round(gain, 2), "numbers": np.round(numbers[:4], 2).tolist()})
-    return {"numbers": np.mean(late, axis=0), "covariance": np.linalg.inv(matrix + np.diag(prior)), "widths": spread, "way": way, "seconds": round(time.perf_counter() - began, 1)}
+    return {"numbers": np.mean(late, axis=0), "covariance": np.linalg.inv(np.mean(exact, axis=0) + np.diag(prior)), "widths": spread, "way": way, "seconds": round(time.perf_counter() - began, 1)}
 
 
 def told(found: dict, names: list[str]) -> dict:
@@ -214,10 +215,25 @@ def told(found: dict, names: list[str]) -> dict:
     return row
 
 
+def judged(regions: list[Region], people, law: tuple[np.ndarray, np.ndarray, float, np.ndarray], sweeps: int, pool: ThreadPoolExecutor) -> tuple[float, ...]:
+    """The r2 that the effects' means under ``law`` have outside the fit: of two chains together, and of each."""
+    chance, middle, width, small = law
+
+    def one(work: tuple[int, int]) -> np.ndarray:
+        region, rows = regions[work[1]], regions[work[1]].rows
+        seed = 7_000_000 + 1000 * work[0] + work[1]
+        return sampled(region.gram, region.products, region.omega, chance[rows], middle[rows], width, small[rows], region.pairs, np.zeros(rows.size), sweeps, sweeps // 5, seed)[0] @ region.held_out
+
+    parts = list(pool.map(one, [(copy, at) for copy in (0, 1) for at in range(len(regions))]))
+    scores = [beyond(people["basis"], sum(parts[copy * len(regions) :][: len(regions)])) for copy in (0, 1)]
+    return tuple(round(float(np.corrcoef(score, people["genetic"])[0, 1] ** 2), 4) for score in (scores[0] + scores[1], *scores))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--data", nargs="+", choices=("all", "alone", "clean"), default=["all"], help="as in law_slopes")
     parser.add_argument("--take", type=int, nargs="+", default=[1])
     parser.add_argument("--rounds", type=int, default=60)
     parser.add_argument("--sweeps", type=int, default=40)
@@ -228,38 +244,22 @@ def main() -> None:
     records, people = dict(np.load(given.cohort / "records.npz")), np.load(given.out / "people.npz")
     named = columns_of(records)
     names, columns = list(named), np.stack(list(named.values()), axis=1)
-    regions = [Region.read(given.out / f"region{number}.npz", False) for number in range(sum(1 for _ in given.out.glob("region*.npz")))]
-    print("READ", len(regions), "regions", f"{time.perf_counter() - began:.0f} s", flush=True)
-
-    def judged(law: tuple[np.ndarray, np.ndarray, float, np.ndarray], pool: ThreadPoolExecutor) -> tuple[float, list[float]]:
-        """The r2 that the effects' means under ``law`` have outside the fit, for both chains together and each."""
-        chance, middle, width, small = law
-
-        def one(work: tuple[int, int]) -> np.ndarray:
-            copy, at = work
-            region = regions[at]
-            rows = region.rows
-            mean, _slopes = sampled(region.gram, region.products, region.omega, chance[rows], middle[rows], width, small[rows], region.pairs, np.zeros(rows.size), given.last, given.last // 5, 7_000_000 + 1000 * copy + at)
-            return mean @ region.held_out
-
-        parts = list(pool.map(one, [(copy, at) for copy in (0, 1) for at in range(len(regions))]))
-        scores = [beyond(people["basis"], sum(parts[copy * len(regions) :][: len(regions)])) for copy in (0, 1)]
-        return tuple(round(float(np.corrcoef(score, people["genetic"])[0, 1] ** 2), 4) for score in (scores[0] + scores[1], *scores))
-
+    chance, variance = true_law(records, np.load(given.out / "records.npz")["deviation"], float(people["scale"]))
+    size = np.log(np.maximum(variance, 1e-30))
+    truth = np.clip(chance, 1e-12, 1.0 - 1e-12), size, 1e-3, size - 16.0
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-        chance, variance = true_law(records, np.load(given.out / "records.npz")["deviation"], float(people["scale"]))
-        size = np.log(np.maximum(variance, 1e-30))
-        print("TRUE", json.dumps({"r2": judged((np.clip(chance, 1e-12, 1.0 - 1e-12), size, 1e-3, size - 16.0), pool)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
-        for take in given.take:
-            for name in given.starts:
-                found = learn(regions[take // 2 :: take], columns, name, given.rounds, given.sweeps, pool, 11)
-                law = each(found["numbers"], columns)
-                expected = law[0] * np.exp(law[1]) * float(SHARES @ np.exp(law[2] * SPREAD)) + (1.0 - law[0]) * np.exp(law[3])
-                print("LEARNED", json.dumps({
-                    "from one in": take, "start": name, "r2": judged(law, pool), "seconds": found["seconds"], "variance": round(float(expected.sum()), 4), "acting": round(float(law[0].sum())),
-                    **told(found, names), "way": found["way"],
-                }), f"[{time.perf_counter() - began:.0f} s]", flush=True)
-                np.savez(given.out / f"learned-{take}-{name}.npz", names=np.array(names), numbers=found["numbers"], covariance=found["covariance"])
+        for data in given.data:
+            regions = read_regions(records, given.out, data, 1, pool)
+            print("TRUE", data, json.dumps({"r2": judged(regions, people, truth, given.last, pool)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
+            for take in given.take:
+                for name in given.starts:
+                    found = learn(regions[take // 2 :: take], columns, name, given.rounds, given.sweeps, pool, 11)
+                    law = each(found["numbers"], columns)
+                    expected = law[0] * np.exp(law[1]) * float(SHARES @ np.exp(law[2] * SPREAD)) + (1.0 - law[0]) * np.exp(law[3])
+                    print("LEARNED", data, json.dumps({
+                        "from one in": take, "start": name, "r2": judged(regions, people, law, given.last, pool), "seconds": found["seconds"], "variance": round(float(expected.sum()), 4),
+                        "acting": round(float(law[0].sum())), **told(found, names), "way": found["way"],
+                    }), f"[{time.perf_counter() - began:.0f} s]", flush=True)
     print("DONE", f"{time.perf_counter() - began:.0f} s", flush=True)
 
 

@@ -1,7 +1,7 @@
 """Whether the exact evidence prefers one law of the effects to another, and where its slope points, from samples: regions of a large cohort.
 
     python -m benchmarks.averages.law_slopes regions COHORT OUT [--regions 64]
-    python -m benchmarks.averages.law_slopes compare COHORT OUT PRIORS [--take 8] [--sweeps 1500] [--pairs main/true ...]
+    python -m benchmarks.averages.law_slopes compare COHORT OUT [--data all|alone|clean] [--take 8] [--sweeps 1500] [--pairs main/true ...]
 
 COHORT is a cohort of ``simulate.py`` with its own trait. ``regions`` writes what each region of as many records in a row says about the trait beyond the covariates: the records' products
 with each other and with the trait, and the records of the people outside the fit. ``compare`` samples the effects of every ``--take``-th region with the law held.
@@ -13,12 +13,12 @@ slope for every record's log variance, 1/2 (E[effect^2 / variance] - 1), and so 
 A slope has two errors: that of the sampling, from the halves of each chain, and that of the data, from how much the regions differ. A one-step estimate is the slope over the square of the
 second, with one over the second as its standard error; it holds where the law is nearly right and the step small.
 
-The laws: ``main`` and ``eighth`` are saved priors of the package (PRIORS/1-0.npz, learned on all records, and PRIORS/8-2.npz, on an eighth of them), ``true`` is what the trait was drawn from,
-``act.3``, ``act1`` and ``act3`` let that percentage of the records act, all with one variance per standard deviation and with the true law's variance in all. ``normal:PLACE:WIDTH`` is a log-normal
-with this middle and width of the log variance per standard deviation, on the nodes of ``main``. A name with ``*noise`` has the
+The laws: ``normal:PLACE:WIDTH`` is a log-normal with this middle and width of the log variance per standard deviation, ``main`` the one that the package learned, ``true`` is what the trait was drawn from,
+``act.3``, ``act1`` and ``act3`` let that percentage of the records act, all with one variance per standard deviation and with the true law's variance in all. A name with ``*noise`` has the
 variances of a fifth of the records, drawn at random, multiplied by 5, and all by what keeps their mean.
 
-The noise of a region holds what the other regions explain. With ``--alone`` the true effects of all other regions are taken off first."""
+The noise of a region holds what the other regions explain. ``--data alone``: the true genetic value less this region's own part is taken off first. ``--data clean``: the trait is drawn anew in each region from the
+same effects of the same dosages, so that nothing but the model is in it: no other regions, no linked record outside, no genotype that a dosage misses."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +33,6 @@ import numpy as np
 
 from benchmarks import simulate
 from sv_pgs.compiled import compiled
-from sv_pgs.scale_mixture_ep import class_log_density, prior_second_moment, scale_mixture_prior
 
 TINY = 1e-7
 """A variance below this over a record's information is no effect."""
@@ -41,6 +40,9 @@ POINTS = 12
 STRUCTURAL = 4
 """The first structural class of ``simulate.CLASSES``."""
 LINK = 0.3
+CLEAN_NOISE = 0.95
+MAIN = (-21.4, 4.2)
+NODES = np.arange(-44.0, -2.0, 1.0)
 SEED = 20261217
 
 Law = tuple[np.ndarray, np.ndarray]
@@ -136,14 +138,20 @@ class Region:
     """[records, people outside the fit], in the training people's standard deviations."""
 
     @classmethod
-    def read(cls, file: Path, alone: bool) -> Region:
+    def read(cls, file: Path, data: str, effects: np.ndarray) -> Region:
+        """``effects``: every record's true one, per standard deviation."""
         kept = np.load(file)
-        noise = float(kept["noise_alone" if alone else "noise"])
         gram = kept["gram"]
+        if data == "clean":
+            noise, rows, whole = CLEAN_NOISE, kept["rows"], gram.astype(np.float64)
+            root = np.linalg.cholesky(whole + 1e-4 * np.diag(np.diag(whole)))
+            products = whole @ effects[rows] + np.sqrt(noise) * root @ np.random.default_rng([SEED, 9, int(rows[0])]).standard_normal(rows.size)
+        else:
+            products, noise = (kept[name + ("_alone" if data == "alone" else "")] for name in ("products", "noise"))
         diagonal = np.diag(gram).astype(np.float64)
         first, second = np.nonzero(np.triu(np.abs(gram) > LINK * np.sqrt(diagonal[:, None] * diagonal), 1))
         held_out = (kept["codes"].astype(np.float32) - kept["centre"][:, None]) / kept["deviation"][:, None]
-        return cls(kept["rows"], np.ascontiguousarray(gram / noise, np.float32), kept["products_alone" if alone else "products"] / noise, diagonal / noise, np.stack([first, second], axis=1), held_out)
+        return cls(kept["rows"], np.ascontiguousarray(gram / np.float32(noise), np.float32), products / noise, diagonal / noise, np.stack([first, second], axis=1), held_out)
 
 
 def training_basis(covariates: np.ndarray) -> np.ndarray:
@@ -195,19 +203,9 @@ def true_law(records: dict[str, np.ndarray], deviation: np.ndarray, scale: float
     return chance, np.square(simulate.EFFECT_SCALE[kind] * scale * deviation) * power
 
 
-def saved_law(file: Path, count: int) -> Law:
-    """A saved prior of the package, over all records; one that it left out has no effect."""
-    kept = np.load(file)
-    prior = scale_mixture_prior(
-        class_index=kept["class_index"], log_variance_offset=kept["offset"], annotation_design=np.zeros((kept["rows"].size, 0)), annotation_groups=(), nodes=kept["nodes"],
-        floor=float(kept["reach"][0]), top=float(kept["reach"][1]),
-    )
-    density = np.exp(class_log_density(prior, kept["coefficients"][: prior.coefficient_size]))
-    variance, weight = np.full((count, kept["nodes"].size), 1e-30), np.full((count, kept["nodes"].size), 1.0 / kept["nodes"].size)
-    variance[kept["rows"]], weight[kept["rows"]] = np.exp(kept["offset"][:, None] + kept["nodes"]), density[kept["class_index"]]
-    second = (variance * weight).sum(axis=1)[kept["rows"]]
-    print("SAVED", file.name, json.dumps({"records": int(kept["rows"].size), "mean variance x records": float(second.sum()), "largest difference from the saved variance": float(np.abs(second / kept["variance"] - 1.0).max())}), flush=True)
-    return variance, weight
+def normal_law(middle: float, width: float, count: int) -> Law:
+    weight = np.exp(-0.5 * np.square((NODES - middle) / width))
+    return np.tile(np.exp(NODES), (count, 1)), np.tile(weight / weight.sum(), (count, 1))
 
 
 def acting_law(chance: np.ndarray, variance: np.ndarray) -> Law:
@@ -226,23 +224,23 @@ def columns_of(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     return {name: values.astype(np.float64) - values.mean() for name, values in columns.items()}
 
 
-def laws(cohort: Path, out: Path, priors: Path, asked: set[str]) -> tuple[dict[str, Law], dict[str, np.ndarray]]:
+def read_regions(records: dict[str, np.ndarray], out: Path, data: str, take: int, pool: ThreadPoolExecutor) -> list[Region]:
+    effects = float(np.load(out / "people.npz")["scale"]) * records["effect"] * np.load(out / "records.npz")["deviation"]
+    return list(pool.map(lambda number: Region.read(out / f"region{number}.npz", data, effects), range(take // 2, sum(1 for _ in out.glob("region*.npz")), take)))
+
+
+def laws(cohort: Path, out: Path, asked: set[str]) -> tuple[dict[str, Law], dict[str, np.ndarray]]:
     """The laws over all records, and the columns whose slopes are asked for."""
     records, scale = dict(np.load(cohort / "records.npz")), float(np.load(out / "people.npz")["scale"])
     count, rng = records["kind"].size, np.random.default_rng([SEED, 7])
     chance, variance = true_law(records, np.load(out / "records.npz")["deviation"], scale)
     noise = rng.random(count) < 0.2
-    found = {"main": saved_law(priors / "1-0.npz", count), "eighth": saved_law(priors / "8-2.npz", count), "true": acting_law(chance, np.maximum(variance, 1e-30))}
+    found = {"main": normal_law(*MAIN, count), "true": acting_law(chance, np.maximum(variance, 1e-30))}
     whole = float(chance @ variance)
     print("TRUE", json.dumps({"expected variance": whole, "acting": float(chance.sum()), "scale": scale}), flush=True)
     for name, share in (("act.3", 0.003), ("act1", 0.01), ("act3", 0.03)):
         found[name] = acting_law(np.full(count, share), np.full(count, whole / count / share))
-    nodes = np.load(priors / "1-0.npz")["nodes"]
-    for name in asked:
-        if name.startswith("normal:"):
-            middle, width = map(float, name.split(":")[1:])
-            weight = np.exp(-0.5 * np.square((nodes - middle) / width))
-            found[name] = np.tile(np.exp(nodes), (count, 1)), np.tile(weight / weight.sum(), (count, 1))
+    found |= {name: normal_law(*map(float, name.split(":")[1:]), count) for name in asked if name.startswith("normal:")}
     for name in ("main", "true"):
         found[f"{name}*noise"] = found[name][0] * np.where(noise, 5.0, 1.0)[:, None] / np.where(noise, 5.0, 1.0).mean(), found[name][1]
     return found, {"level": np.ones(count), **columns_of(records)}
@@ -270,13 +268,13 @@ def told(parts: np.ndarray) -> dict:
     return {"slope": round(total, 2), "error": round(error, 2), "over it": round(total / error, 1), "step": round(total / error**2, 3), "step's error": round(1.0 / error, 3)}
 
 
-def compare(cohort: Path, out: Path, priors: Path, take: int, sweeps: int, pairs: list[tuple[str, str]], alone: bool, workers: int) -> None:
+def compare(cohort: Path, out: Path, data: str, take: int, sweeps: int, pairs: list[tuple[str, str]], workers: int) -> None:
     began = time.perf_counter()
-    every, columns = laws(cohort, out, priors, {name for pair in pairs for name in pair})
-    files = [out / f"region{number}.npz" for number in range(take // 2, sum(1 for _ in out.glob("region*.npz")), take)]
-    regions = [Region.read(file, alone) for file in files]
+    every, columns = laws(cohort, out, {name for pair in pairs for name in pair})
+    with ThreadPoolExecutor(8) as pool:
+        regions = read_regions(dict(np.load(cohort / "records.npz")), out, data, take, pool)
     people = np.load(out / "people.npz")
-    print("READ", len(regions), "regions,", sum(region.rows.size for region in regions), "records,", f"{time.perf_counter() - began:.0f} s", flush=True)
+    print("READ", data, len(regions), "regions,", sum(region.rows.size for region in regions), "records,", f"{time.perf_counter() - began:.0f} s", flush=True)
     middle = (np.arange(POINTS) + 0.5) / POINTS
     ladder = [(1e-9, 0.0), (1.0 - 1e-9, 0.0), *zip(3.0 * middle**2 - 2.0 * middle**3, 6.0 * middle * (1.0 - middle) / POINTS)]
     burn = sweeps // 5
@@ -305,7 +303,7 @@ def compare(cohort: Path, out: Path, priors: Path, take: int, sweeps: int, pairs
             for at, name in ((0, f"slope at {a}"), (1, f"slope at {b}")):
                 ends = np.array([[found[number, a, b, at, copy][2].mean() for copy in (0, 1)] for number in range(len(regions))])
                 row[name] = {**told(ends.mean(axis=1)), "sampling error": round(float(np.sqrt(np.square((ends[:, 0] - ends[:, 1]) / 2.0).sum())), 2)}
-            print("PAIR", f"{a} to {b}", json.dumps(row), f"[{time.perf_counter() - began:.0f} s]", flush=True)
+            print("PAIR", data, f"{a} to {b}", json.dumps(row), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for at, name in ((0, a), (1, b)):
                 if name in shown:
                     continue
@@ -314,11 +312,11 @@ def compare(cohort: Path, out: Path, priors: Path, take: int, sweeps: int, pairs
                 means = [[own[0] for own in chain] for chain in ends]
                 size = [0.5 * (0.5 * (first[1] + second[1]) - 1.0) for first, second in zip(*ends)]
                 slopes = {column: told(np.array([own @ values[region.rows] for own, region in zip(size, regions)])) for column, values in columns.items()}
-                print("LAW", name, json.dumps({"r2": scored([0.5 * (x + y) for x, y in zip(*means)]), "of each chain": [scored(chain) for chain in means], "log variance": slopes}), flush=True)
+                print("LAW", data, name, json.dumps({"r2": scored([0.5 * (x + y) for x, y in zip(*means)]), "of each chain": [scored(chain) for chain in means], "log variance": slopes}), flush=True)
     print("DONE", f"{time.perf_counter() - began:.0f} s", flush=True)
 
 
-PAIRS = ("main/true", "main/act1", "main/act3", "main/act.3", "main/main*noise", "true/true*noise", "main/eighth")
+PAIRS = ("main/true", "main/act1", "main/act3", "main/act.3", "main/main*noise", "true/true*noise", "main/normal:-17.1:3", "main/normal:-19.9:4.2", "main/normal:-18.4:4.2", "main/normal:-15.6:3", "main/normal:-18.6:3")
 
 
 def main() -> None:
@@ -326,17 +324,17 @@ def main() -> None:
     parser.add_argument("step", choices=("regions", "compare"))
     parser.add_argument("cohort", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("priors", type=Path, nargs="?")
     parser.add_argument("--regions", type=int, default=64)
     parser.add_argument("--take", type=int, default=1)
     parser.add_argument("--sweeps", type=int, default=1500)
     parser.add_argument("--pairs", nargs="+", default=PAIRS)
-    parser.add_argument("--alone", action="store_true")
+    parser.add_argument("--data", nargs="+", choices=("all", "alone", "clean"), default=["all"])
     given = parser.parse_args()
     if given.step == "regions":
         write_regions(given.cohort, given.out, given.regions)
     else:
-        compare(given.cohort, given.out, given.priors, given.take, given.sweeps, [tuple(pair.split("/")) for pair in given.pairs], given.alone, len(os.sched_getaffinity(0)))
+        for data in given.data:
+            compare(given.cohort, given.out, data, given.take, given.sweeps, [tuple(pair.split("/")) for pair in given.pairs], len(os.sched_getaffinity(0)))
 
 
 if __name__ == "__main__":
