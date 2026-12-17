@@ -70,9 +70,9 @@ def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
     # Exercise the log-space fallback as well as ordinary finite scales.
     scales[:2], slopes[:2] = [700., -760.], 0.
     args = (density, scales, slopes, steps, grid, precision, shift, _LOST_BELOW)
-    expected, actual = np.empty((rows, steps.size)), np.empty((rows, steps.size))
-    bad = _moving_line_rows(*args, expected)
-    assert row_kernel(_moving_line_rows, rows * steps.size * grid.size, *args, actual) == bad
+    expected, actual = np.empty((3, rows, steps.size)), np.empty((3, rows, steps.size))
+    bad = _moving_line_rows(*args, *expected)
+    assert row_kernel(_moving_line_rows, rows * steps.size * grid.size, *args, *actual) == bad
     np.testing.assert_array_equal(actual, expected)
 
     density -= np.logaddexp.reduce(density, axis=1)[:, None]
@@ -304,12 +304,11 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     matrix = rng.standard_normal((rows, across)).astype(np.float32)
     wide = (matrix.T if transposed else matrix).astype(np.longdouble)
     values = rng.standard_normal((wide.shape[1], columns))
-    product, size = host_kernels.promoted_product(matrix, values, transposed, absolute=True)
-    np.testing.assert_array_equal(host_kernels.promoted_product(matrix, values, transposed), product)
+    product = host_kernels.promoted_product(matrix, values, transposed)
     # n eps |A| |B|: what any order of summing n rounded products stays within
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
-    assert product.shape == size.shape == bound.shape
-    assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
+    assert product.shape == bound.shape
+    assert np.all(np.abs(product - wide @ values) <= bound)
 
 
 def test_no_dense_product_goes_by_the_number_of_threads():

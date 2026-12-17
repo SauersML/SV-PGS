@@ -89,7 +89,7 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(hap
     scale, count = study.codes[:, :1_000].std(axis=1)[rows], rows.size
     law = ProductMixtureDraws(  # one normal prior and one posterior for every record: variance .01 and .005, mean .02
         class_index=np.zeros(count, dtype=np.int64), log_scale=np.zeros(count), log_density=np.zeros((1, 1)), log_variance_grid=np.array([np.log(0.01)]),
-        shift=np.full((3, count), 4.0), omega=np.full((3, count), 100.0), weights=np.array([0.1, 0.2, 0.7]), key=(1, 2), draw_count=64,
+        shift=np.full((3, count), 4.0), omega=np.full((3, count), 100.0), weights=np.array([[0.1], [0.2], [0.7]]), place=np.zeros(count, dtype=np.int64), key=(1, 2), draw_count=64,
     )
     scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64)
     told = drivers.by_side(study, 0, scoring)
@@ -143,13 +143,16 @@ def test_the_measured_traits_sampler_is_the_ceilings():
 
 
 @pytest.mark.parametrize("cases", [0.0, 0.3])
-def test_the_expected_r2_is_the_mean_over_the_posteriors_draws(haplotypes, cases):
+def test_the_expected_r2_is_the_mean_over_the_posteriors_draws(haplotypes, cases, tmp_path):
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "traits": 1, "sv_variance": 0.3, "heritability": 0.4, "causal": 0.02, "cases": cases}, 2)
     assert "expected_r2" not in drivers.judged(study, 0, study.genetic[-drivers.TEST:, 0])
-    found = drivers.references(study)
+    found = drivers.references(study, tmp_path / "kept.npz")
     covariates = np.column_stack([np.ones(drivers.TEST), study.covariates[-drivers.TEST:]])
     score = study.genetic[-drivers.TEST:, 0] + np.random.default_rng(1).normal(size=drivers.TEST)
     each = [accuracy(truth, score, covariates)[0] for truth in study.likely[0].T]
+    kept = np.load(tmp_path / "kept.npz")["trait0_effects"]
+    assert kept.shape == (len(each), study.causal.size) and found["best"][0]["r2"] == pytest.approx(accuracy(study.genetic[-drivers.TEST:, 0], kept.mean(axis=0) @ study.genotypes[:, -drivers.TEST:], covariates)[0], abs=0.03)
+    assert np.mean(np.var(kept @ study.genotypes, axis=1)) == pytest.approx(np.var(study.genetic[:, 0]), rel=0.5)  # in the units of the true effects
     assert len(each) == drivers.CHAINS * drivers.SWEEPS // drivers.EVERY
     assert drivers.judged(study, 0, score)["expected_r2"] == pytest.approx(np.mean(each))
     best, ridge = found["best"][0], found["ridge"][0]

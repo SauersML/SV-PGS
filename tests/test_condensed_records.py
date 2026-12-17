@@ -1,6 +1,7 @@
 """The condensed records' sums against direct sums over every record, in long double or by the passes that visit each record."""
 from __future__ import annotations
 
+import numba
 import numpy as np
 import pytest
 
@@ -106,6 +107,20 @@ def test_the_objective_over_condensed_records_is_the_pass_over_every_record(monk
     assert not np.any(gradient_alone.hessian)
 
 
+@pytest.mark.parametrize("count, nodes", [(1, 1), (7, 9), (16, 24), (803, 99)])
+def test_the_weighted_squares_have_the_same_bits_on_any_number_of_threads(count, nodes):
+    generator = np.random.default_rng(count)
+    weight, rows = generator.standard_normal(count), generator.random((count, nodes))
+    found = engine._weighted_squares(weight, rows)
+    np.testing.assert_allclose(found, np.tril((weight[:, None] * rows).T @ rows), rtol=0.0, atol=count * _EPSILON * np.sum(np.abs(weight)))
+    threads = numba.get_num_threads()
+    numba.set_num_threads(1)
+    try:
+        np.testing.assert_array_equal(engine._weighted_squares(weight, rows), found)
+    finally:
+        numba.set_num_threads(threads)
+
+
 def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_every_record():
     prior, cavity, hyperparameters = _plain_problem()
     x, mapping = hyperparameters.coefficients, prior.coefficient_map
@@ -136,6 +151,26 @@ def test_the_lines_over_condensed_records_are_the_passes_over_every_record(monke
                 direct = engine._host_objective(prior, point, cavity, False)
                 penalty = engine._penalty_value(prior, log_smoothing, point)[0]
                 assert abs(value - (direct.value - penalty)) <= 1e-12 * (direct.magnitude + abs(penalty)) + direct.rounding
+
+
+def test_the_means_moves_over_condensed_records_are_the_sums_over_every_record():
+    prior, cavity, hyperparameters = _plain_problem()
+    x, mapping, generator = hyperparameters.coefficients, prior.coefficient_map, np.random.default_rng(65)
+    center = mapping @ x
+    start = engine._start_at(prior, center, cavity, _WORKING_BYTES)
+    derivatives = engine._variant_derivatives(prior, x, cavity, _WORKING_BYTES)
+    first_order, every = np.empty((prior.variant_count, center.shape[0])), np.eye(center.shape[0])
+    engine._DensityMoves(lambda: derivatives, prior, every).columns(every, np.ones(prior.variant_count), first_order)
+    metric = (first_order / derivatives.variance[:, None]).T @ first_order
+    np.testing.assert_allclose(start.metric, metric, rtol=1e-6, atol=1e-6 * np.max(np.abs(metric)))
+    for length in (0.01, 1.0, 100.0):
+        place = x + length * generator.standard_normal(x.shape[0])
+        moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(place, hyperparameters.log_smoothing), cavity, _WORKING_BYTES)
+        moves, away = moments.mean - derivatives.mean, mapping @ place - center
+        sums = engine._move_sums(prior, place, away, cavity, _WORKING_BYTES, start)[0]
+        first = first_order @ away
+        wanted = [np.sum(moves**2 / derivatives.variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / derivatives.variance), np.sum(cavity.precision * moves**2)]
+        np.testing.assert_allclose(sums, wanted, rtol=1e-6)
 
 
 def test_a_hyper_step_of_many_records_is_certified():

@@ -47,6 +47,9 @@ def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     save_fit(tmp_path, fit)
     loaded = load_fit(tmp_path)
     _equal(fit, loaded)
+    # Held in its file, not in memory, and nobody can write there.
+    law = loaded.scoring.posterior_draws
+    assert not any(array.flags.owndata or array.flags.writeable for array in (law.shift, law.omega, loaded.scoring.coefficients))
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):

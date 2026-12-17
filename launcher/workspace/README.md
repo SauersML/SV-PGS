@@ -21,6 +21,8 @@ person decides whether to stage, submit or follow anything, never an agent.**
     RUN_ID=<run> BUDGET_SLOT=prepare THROUGH=direct_sv python3 launcher/workspace/submit.py store
 
 with a machine, its disk and its hours from the settings that `submit.py` lists, after `stage.sh` has staged the run. It needs no GPU.
+The log ends with the memory that the fits take on processors, however many diseases there are. For 100,000 people that count is still too
+low, by about a quarter in the one case measured (100,000 records), so don't choose the fits' machine by it alone yet.
 With `BASE_RUN` it takes the steps that another run has finished, such as its store. A later commit makes none of these steps again
 because its fit has changed, so they can be run before the commit for the fits is chosen. A round then names this run as its traits' `base_run`.
 
