@@ -299,12 +299,14 @@ def test_a_disease_with_one_case_in_a_hundred_ends_with_a_fit(tmp_path: Path) ->
 
 def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_one_after_another(tmp_path: Path) -> None:
     """To the bit: each order moves its own sites, and none sees another's."""
-    from sv_pgs.full_data_fit import _mode_mixture
+    from sv_pgs.full_data_fit import _mode_mixture, fitted_directions
+    from sv_pgs.linked_effects import cohort_links
     from tests.test_full_data_fit import assert_the_same_mixture
 
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
     main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     assert main([start])[0] is not None
-    apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
+    links = cohort_links(gaussian.source, gaussian.covariates, fitted_directions(gaussian.source, gaussian.covariates, statistics, 1))
+    apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), links, beside=number) for number in (1, DRAWS))
     assert_the_same_mixture(beside, apart)

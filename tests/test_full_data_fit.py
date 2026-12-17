@@ -10,6 +10,7 @@ import dataclasses
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.linked_effects import LinkedEffects, cohort_links
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.warm_seeds import component_mean
@@ -316,6 +318,11 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
     assert certificate.remaining_gain[0] <= 0.5 / DRAWS
+
+
+def _links(oracle):
+    """The links of the records an oracle's fit is on."""
+    return cohort_links(oracle.gaussian.source, oracle.gaussian.covariates, oracle.directions)
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
@@ -749,10 +756,11 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
 
     main = oracle_of([0, 1])
     assert all(point is not None for point in main(list(starts)))
+    links = _links(main)
     monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
-    mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
+    mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), links)
     assert orders == list(range(1, MODE_ORDERS + 1)) and solving == [[0, 1]] * MODE_ORDERS
     for model in range(2):
         count, weights = int(mixture.counts[model]), mixture.weights[model]
@@ -790,10 +798,10 @@ def test_the_orders_beside_each_other_give_the_mixture_they_give_one_after_anoth
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     main = oracle_of([0, 1])
     assert all(point is not None for point in main(list(starts)))
-    found, needed = {}, {}
+    found, needed, links = {}, {}, _links(main)
     for beside in (1, 2, DRAWS):
         reads.clear()
-        found[beside] = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), beside=beside)
+        found[beside] = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), links, beside=beside)
         needed[beside] = len(reads)
     for beside in (2, DRAWS):
         assert_the_same_mixture(found[beside], found[1])
@@ -821,7 +829,10 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
         return full_data_fit._Average(components[0].mean, weights, np.zeros(1, dtype=np.int64), 1.0, None, 0.0)
 
     monkeypatch.setattr(full_data_fit, "_average", average)
-    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (None, None), **search), weighed
+    monkeypatch.setattr(full_data_fit, "linked_effects", lambda *_arguments: LinkedEffects(0.0, np.zeros(1)))
+    monkeypatch.setattr(full_data_fit, "LEVELS", np.asarray(search.pop("levels", (0.0,))))
+    monkeypatch.setattr(full_data_fit, "at_level", lambda _prior, level: level)
+    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (None, None), None, **search), weighed
 
 
 class _TwoModels:
@@ -838,7 +849,8 @@ class _TwoModels:
         self.unresolved = np.zeros(2, dtype=np.int64)
         self.sites = [None, None]
         self._panel_grams = {}
-        self.shift = self.mean.copy()
+        self.shift, self.variance, self.draw_count = self.mean.copy(), np.zeros((1, 2)), 1
+        self.ties = SimpleNamespace(group=np.zeros(1, dtype=np.int64))
 
     def _solved(self, hyperparameters, solving):
         self.calls.append((self.order_seed, list(solving)))
@@ -881,6 +893,25 @@ def test_the_mode_mixture_holds_each_mode_once_with_the_orders_that_ended_in_it(
     assert mixture.components[2][0].tolist() == [[9.0, 0.0]]
 
 
+def test_the_orders_take_the_levels_in_turn_and_no_mode_repeats_one_of_another_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every order ends where the main fixed point is. Only those at its level are that solution again; the other level has one of its own."""
+    class Oracle(_TwoModels):
+        calls, priors = [], []
+
+        def __init__(self, *arguments, **keywords):
+            super().__init__(*arguments, **keywords)
+            if arguments:
+                self.priors.append(arguments[2])
+
+        def ends(self):
+            return (0.0, 0.0), (0.0, 0.0)
+
+    mixture, weighed = _searched(monkeypatch, Oracle(), draws=16, orders=5, levels=(0.0, -0.7))
+    assert Oracle.priors == [0.0, -0.7, 0.0, -0.7, 0.0]
+    assert [[orders for _mean, _elbo, orders in one] for one in weighed] == [[{None, 1, 3, 5}, {2, 4}]] * 2
+    assert [level.tolist() for level in mixture.levels] == [[0.0, -0.7]] * 2
+
+
 def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each start is solved from its own mean, whatever became of the one before it, and held once per distinct mode at its highest
     evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
@@ -898,7 +929,7 @@ def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.Monke
 
     starts = [mean for mean in ends if mean]
     start = MixtureStart(
-        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), counts=np.array([len(starts), 1]),
+        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), levels=(0.0,) * len(starts), counts=np.array([len(starts), 1]),
     )
     mixture, weighed = _searched(monkeypatch, Oracle(), draws=2, start=start, orders=1)
     assert Oracle.calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
@@ -916,7 +947,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     def mixture(columns: list[int]):
         oracle = oracle_of(columns)
         assert all(point is not None for point in oracle([starts[column] for column in columns]))
-        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
+        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns), _links(oracle))
 
     together = mixture([0, 1])
     for column in range(2):

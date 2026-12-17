@@ -129,7 +129,7 @@ def test_unlinked_places_have_the_weights_of_every_combination_of_solutions(seed
     for place in range(2):
         expected = np.array([sum(share[index] for index, pair in enumerate(pairs) if pair[place] == solution) for solution in range(3)])
         np.testing.assert_allclose(found.weights[:, place], expected, atol=1e-9 + 2.0 * linked)
-    assert np.isnan(found.error)
+    assert found.without.shape == (SAMPLES, 0)
 
 
 def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,7 +202,7 @@ def test_each_place_is_weighed_beside_the_average_elsewhere(seed: int, monkeypat
     assert found.weights.shape[1] > 1 and case.bound(found) >= case.bound(found._replace(weights=begin))
 
 
-def test_the_error_is_the_jackknife_over_the_orders(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_average_without_an_order_lacks_what_only_that_order_found(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each order left out takes the solutions along that nothing else found, from the first weights on, at the same places. The average itself keeps them
     all, the last order's too."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
@@ -210,8 +210,8 @@ def test_the_error_is_the_jackknife_over_the_orders(monkeypatch: pytest.MonkeyPa
     only = np.array([[False, False, False], [True, False, False], [False, False, True], [False, False, False]])
     found = case.weighed(only)
     np.testing.assert_allclose(found.weights, case.weighed(np.zeros((4, 0), dtype=bool)).weights, atol=1e-12)
-    without = np.array([_in_turn(case, found.place, ~only[:, order])[1] for order in range(3)])
-    assert found.error == pytest.approx(2.0 / 3.0 * np.sum((without - without.mean(axis=0)) ** 2), rel=1e-7)
+    for order in range(3):
+        np.testing.assert_allclose(found.without[:, order], _in_turn(case, found.place, ~only[:, order])[1], atol=1e-9)
 
 
 def test_a_repeat_takes_no_second_share(monkeypatch: pytest.MonkeyPatch) -> None:
