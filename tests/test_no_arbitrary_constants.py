@@ -168,6 +168,8 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
     ('device_sweep.py', 'MAX_THREADS'): ('spec', frozenset({1024}), "CUDA's maximum threads per block (CUDA C++ Programming Guide, maxThreadsPerBlock = 1024 for every compute capability >= 2.0), a power of two as the tree reduction needs"),
     ('piece_sweeps.py', 'PIECE'): ('derived', frozenset({1024}), 'the records with one correlation for all orders and traits: 2 kB a record, which stays in a core\'s share of the third-level cache. The solution does not depend on it'),
+    ('piece_sweeps.py', '_PRODUCTS'): ('derived', frozenset({10.0}), 'measured: a visit\'s products with the genotypes took 4 to 23 passes over its members at 100,000 people, 2.5 to 4.4 at 12,000. Another value changes the time: 3 took 2 to 3 % more, and solves ended no lower with either'),
+    ('linked_effects.py', '_SIDE'): ('derived', frozenset({64}), 'the records eliminated at once, whose columns stay in a core\'s second-level cache; it changes the time alone'),
     ('piece_sweeps.py', '_SQUARE'): ('derived', frozenset({128}), 'the records on a side of a matrix product, whose result fits in the second-level cache, and the members of a task; it changes the time alone'),
     ('piece_sweeps.py', '(_LN2_HIGH, _LN2_LOW)'): ('math', frozenset({0.693147180369123816490, 1.90821492927058770002e-10}), 'log 2 split after 32 bits (fdlibm, e_exp.c)'),
     ('piece_sweeps.py', '_ROUNDS'): ('definitional', frozenset({1.5, 52}), 'the bits of a double after its first: from 2^52 on, doubles are whole numbers'),
@@ -272,6 +274,9 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_ascend_evidence'): (frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
     ('full_data_fit.py', 'EB_PASSES'): (frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture: derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
     ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): (frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
+    ('fit_memory.py', 'PROCESS_BYTES'): (frozenset({30}), "1 GB: measured (benchmarks.held_memory --plain); replaced once the process's own memory is read before a fit and its compiled kernels' is counted"),
+    ('fit_memory.py', 'CURVATURE_NUMBERS'): (frozenset({3032}), "the most of 2,449 measured solves; replaced by the room itself once a curvature is solved in portions that keep to one"),
+    ('fit_memory.py', 'NODES'): (frozenset({300}), "twice the most that a fit began with; replaced once the derivatives are made in pieces and no longer held at every node"),
     ('memory_broker.py', 'HOST_PIECE_BYTES'): (frozenset({25}), "32 MB, a quarter of the least memory a fit is tested with: where a sum is cut has to be one number for all, and no number is the right one"),
     ('memory_broker.py', 'DEVICE_PIECE_BYTES'): (frozenset({28}), "256 MB, so that a card has thousands of records at once: where a sum is cut has to be one number for all, and no number is the right one"),
     ('scale_mixture_ep.py', 'PLAN_PASSES'): (frozenset({50_000}), "a work allowance for one plan of an empirical Bayes, whose loops end in exact arithmetic but after no known number of rounds, seven times the most that a traced plan which ended by itself has taken (7,275 [sim]): bound each loop's rounds by what its next round can gain instead"),
@@ -298,7 +303,7 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('genotype_statistics.py', 'plan_genotype_pass'): (frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
     ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): (frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
     ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): (frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
-    ('annotation_design.py', 'spline_basis'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
+    ('annotation_design.py', '_INTERIOR_KNOTS'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
     ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
