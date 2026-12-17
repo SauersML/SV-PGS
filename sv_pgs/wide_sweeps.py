@@ -41,13 +41,17 @@ class CardCodes:
     def __init__(self, cupy: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, covariates: Any) -> None:
         """``group`` and ``sign`` as ``device_sweep.SweepLayout`` takes them; ``covariates`` [person][covariate]."""
         self.cupy, self._pieces, self._group, self._sign = cupy, pieces, group, sign
-        self._covariates = np.asarray(to_host(covariates), dtype=np.float64)
-        self.people = self._covariates.shape[0]
+        basis, singular, directions = column_space(np.asarray(to_host(covariates), dtype=np.float64))
+        self.people = basis.shape[0]
+        # On the card the covariates are ``_basis`` B [covariate][person], B B' / people = 1. Coefficients c for the given ones are ``basis_of`` c for B.
+        self._basis, self.basis_of = basis.T * np.sqrt(self.people), singular[:, None] * directions.T / np.sqrt(self.people)
         # Blocks that step together lie side by side: the positions follow the groups, not the genome.
         self._groups = far_apart(sum(pieces.of_block), min(_BESIDE, max(1, self.people // _PEOPLE_A_BLOCK)))
         self._order = [number for group_blocks in self._groups for number in group_blocks]
         self.places = np.concatenate([np.arange(*pieces.bounds[number : number + 2]) for number in self._order])
         self.members = pieces.members[self.places]
+        self.variants, self.signs, self.stands = group[self.members], sign[self.members], np.zeros(self.members.size, dtype=bool)
+        self.stands[np.unique(self.variants, return_index=True)[1]] = True  # one member for each variant
         self._sweeps: CardSweeps | None = None
         self._solves: tuple[CohortDirections, CardSolves] | None = None
 
@@ -64,17 +68,27 @@ class CardCodes:
             self._solves = directions, CardSolves(self.cupy, sweeps.genotypes, sweeps.covariates, directions.loadings, directions.middles)
         return self._solves[1]
 
+    def on_card(self, values: np.ndarray) -> Any:
+        """Values [.][person] in single precision, 0 past the last person."""
+        placed = self.cupy.zeros((values.shape[0], -(-self.people // GROUP) * GROUP), dtype=np.float32)
+        placed[:, : self.people] = self.cupy.asarray(values)
+        return placed
+
+    def weighted(self, source: Any, weights: np.ndarray) -> tuple[CardGenotypes, People]:
+        """The genotypes, and people with ``weights`` [model][person] and no residuals."""
+        sweeps, on_card = self._held(source), self.on_card(weights)
+        return sweeps.genotypes, People(self.cupy, sweeps.covariates, on_card, on_card[:0], np.arange(0))
+
     def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
             self._sweeps = self._loaded(source)
         return self._sweeps
 
     def _loaded(self, source: Any) -> CardSweeps:
-        cupy, people = self.cupy, self.people
-        basis = column_space(self._covariates)[0].T * np.sqrt(people)
+        cupy, people, basis = self.cupy, self.people, self._basis
         store, pieces, lengths = source.source, self._pieces, np.diff(self._pieces.bounds)
         genotypes = CardGenotypes(cupy, people, store.packed, store.means, store.scales, PIECE * max(map(len, self._groups)), 1 + basis.shape[0])
-        genotypes.arrange([lengths[list(numbers)] for numbers in self._groups], self._group[self.members], self._sign[self.members])
+        genotypes.arrange([lengths[list(numbers)] for numbers in self._groups], self.variants, self.signs)
         covariates = cupy.zeros((basis.shape[0], genotypes.people), dtype=np.float32)
         exact = cupy.asarray(basis)
         covariates[:, :people] = exact
@@ -111,6 +125,46 @@ def card_forms(source: Any, wanted: Sequence[tuple[CardCodes, CohortDirections, 
     """Each request's T'R^-1 T, with products over its codes: all of them are the same genotypes, in one order or another, and share the first one's."""
     codes, directions, _own = wanted[0]
     return BlockWork(answers=lambda: codes.solves(source, directions).each([own for _codes, _directions, own in wanted]))
+
+
+def card_squares(source: Any, wanted: Sequence[tuple[CardCodes, np.ndarray, np.ndarray]]) -> BlockWork:
+    """``dual_solve.column_squares`` of each (codes, weights W, F with F F' = (C'WC)^+): every variant's x'Wx without the covariates' part, and its
+    x'WCF, from the first one's codes, in single precision's digits."""
+    codes = wanted[0][0]
+
+    def answers() -> list[tuple[np.ndarray, np.ndarray]]:
+        genotypes, state = codes.weighted(source, np.stack([weights for _codes, weights, _factor in wanted]))
+        # The card's regressions b are for B: x'WCF = b'(B W B') S with S = ``basis_of`` F.
+        ways = [gram @ codes.basis_of @ factor for gram, (_codes, _weights, factor) in zip(state.grams, wanted, strict=True)]
+        squares, regressions = np.empty((len(wanted), source.variant_count)), [np.empty((source.variant_count, way.shape[1])) for way in ways]
+        for here, found, slopes in genotypes.squares(state):
+            variants, own = codes.variants[here], to_host(slopes) * codes.signs[here, None, None]
+            squares[:, variants] = to_host(found).T
+            for number, (way, held) in enumerate(zip(ways, regressions, strict=True)):
+                held[variants] = own[:, number] @ way
+        return list(zip(squares, regressions, strict=True))
+
+    return BlockWork(answers=answers)
+
+
+def card_spreads(source: Any, wanted: Sequence[tuple[CardCodes, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> BlockWork:
+    """Each person's variance of the linear predictor, 0 without a weight, for each (codes, W, F, the variants' variances, their x'WCF): over the
+    effects and the covariates' coefficients, from the first one's codes, in single precision's digits."""
+    codes = wanted[0][0]
+
+    def answers() -> list[np.ndarray]:
+        genotypes, state = codes.weighted(source, np.stack([weights for _codes, weights, *_laws in wanted]))
+        ways = [codes.basis_of @ factor for _codes, _weights, factor, *_laws in wanted]
+
+        def laws(here: slice) -> tuple[Any, Any]:
+            variants, signs = codes.variants[here], codes.signs[here, None]
+            variances = np.column_stack([np.where(codes.stands[here], variance[variants], 0.0) for *_metric, variance, _held in wanted])
+            slopes = np.stack([signs * (held[variants] @ way.T) for way, (*_metric, held) in zip(ways, wanted, strict=True)], axis=1)
+            return codes.cupy.asarray(variances), codes.cupy.asarray(slopes, dtype=np.float32)
+
+        return list(to_host(genotypes.spread(state, laws))[:, : codes.people])
+
+    return BlockWork(answers=answers)
 
 
 @dataclass(frozen=True)
@@ -153,17 +207,9 @@ def entering(
 ) -> Part:
     """Models as they enter their first sweep, with one order's ``turns`` (``Pieces``): ``weights`` W and ``residuals`` W^1/2 (z - X m - C g) [model][person], the others [member][model].
     Their laws have no divergence yet, so after one sweep the objective is that of all of them."""
-    cupy, people = codes.cupy, codes.people
-    padded = -(-people // GROUP) * GROUP
-
-    def of_people(values: np.ndarray) -> Any:
-        placed = cupy.zeros((values.shape[0], padded), dtype=np.float32)
-        placed[:, :people] = cupy.asarray(values)
-        return placed
-
-    shape = codes.members.shape[0], weights.shape[0]
+    cupy, shape = codes.cupy, (codes.members.shape[0], weights.shape[0])
     return Part(
-        weights=of_people(weights), residuals=of_people(residuals * np.sqrt(weights)),
+        weights=codes.on_card(weights), residuals=codes.on_card(residuals * np.sqrt(weights)),
         turns=cupy.repeat(cupy.asarray(turns[codes.places], dtype=np.uint16)[:, None], shape[1], axis=1), variance=cupy.zeros(shape), shift=cupy.zeros(shape),
         divergence=cupy.full(shape, np.nan, dtype=np.float32), objective=cupy.asarray(0.5 * np.einsum("ij,ij->i", residuals, residuals) / noise), noise=np.array(noise),
         log_density=log_density, grid=grid, **{name: cupy.asarray(np.ascontiguousarray(values[codes.members])) for name, values in (("squares", squares), ("log_scale", log_scale), ("mean", mean))},

@@ -140,9 +140,10 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
     card = _card(codes, beside, 11)
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((3, PADDED), dtype=np.float32), np.arange(3))
     out, regressions = cupy.full((2 * WIDTH, 3), np.nan), cupy.empty((2 * WIDTH, 3, 4), dtype=np.float32)
-    card.squares(state, out, regressions)
-    variance, spread = rng.gamma(0.1, 0.01, (2 * WIDTH, 3)), cupy.empty((3, PADDED))
-    card.spread(state, cupy.asarray(variance), regressions, spread)
+    for here, found, slopes in card.squares(state):
+        out[here], regressions[here] = found, slopes
+    variance = rng.gamma(0.1, 0.01, (2 * WIDTH, 3))
+    spread = card.spread(state, lambda here: (cupy.asarray(variance[here]), regressions[here]))
     every = np.concatenate(codes)[:, :PEOPLE].astype(float)
     design = (every - every.mean(axis=1, keepdims=True)) / every.std(axis=1, keepdims=True)
     wanted, all_of_it, spanned = (np.empty(out.shape) for _array in range(3))

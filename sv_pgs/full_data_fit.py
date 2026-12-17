@@ -54,7 +54,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, entering as entering_card
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, card_spreads, card_squares, entering as entering_card
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -742,6 +742,7 @@ class _FullDataMeanField:
             binary_columns = [model for model, model_sites in enumerate(self.sites) if model_sites is not None]
             if len(binary_columns) != sum(1 for key in gaussian.metric_key if key is not None):
                 raise ValueError("the likelihood's binary models must be this oracle's")
+        self._codes: Any = None  # the visiting order's genotypes on a card (``card_codes``)
         self._install_metric()
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
@@ -775,8 +776,7 @@ class _FullDataMeanField:
         self._swept: _Swept | None = None
         # What rounding beyond float64's moves the models' objectives by from sweep to sweep (``wide_sweeps``), and by how much they were off where a solve last ended.
         self.single_rounding, self.single_offset = np.zeros(model_count), np.zeros(model_count)
-        # The visiting order's genotypes on a card (``card_codes``), and each model's last sweep there with its laws in double and its exact residual.
-        self._codes: Any = None
+        # Each model's last sweep on a card, with its laws in double and its exact residual.
         self._exact: dict[int, tuple[float, float, float, float]] = {}
         self.version = 0
         # Per model, 1 once its allowance is spent (the reason is in refusals).
@@ -846,9 +846,15 @@ class _FullDataMeanField:
             return entry[1]
         xp = self.gaussian.array_module
         single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
-        regressions = np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
-        squares = np.asarray(to_host(column_squares(self.gaussian.source, single, self.gaussian.count, regressions)), dtype=np.float64)[:, 0]
-        columns = squares, regressions[:, 0], single.covariate_factor[0]
+        factor, codes = single.covariate_factor[0], self.card_codes(self.gaussian.source)
+        if codes is None:
+            across = np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
+            squares = np.asarray(to_host(column_squares(self.gaussian.source, single, self.gaussian.count, across)), dtype=np.float64)[:, 0]
+            regressions = across[:, 0]
+        else:
+            squares, regressions = self.gaussian.source.together(card_squares, (codes, model_sites.weights, np.asarray(to_host(factor), dtype=np.float64)))
+            self.gaussian.count.note(1 + regressions.shape[1], "column-squares")
+        columns = squares, regressions, factor
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
         for stale, (sites, _values, lease) in list(self._square_cache.items()):
             if sites() is None:
@@ -943,14 +949,20 @@ class _FullDataMeanField:
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
         variances = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
-        moment = np.eye(held.shape[1])
-        for start, stop in self.gaussian.source.block_bounds:
-            moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
-        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(self.mean[:, model])))
+        source, means = self.gaussian.source, self._group_values(self.mean[:, model])
+        codes = self.card_codes(source)
+        if codes is None:
+            moment = np.eye(held.shape[1])
+            for start, stop in source.block_bounds:
+                moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
+            squares, image, fitted = source.together(_variance_sums, (variances, held, means))
+            variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
+        else:
+            variance = source.together(card_spreads, (codes, sites.weights, np.asarray(to_host(factor), dtype=np.float64), variances, held))
+            fitted = _times(source, means[:, None])[:, 0]
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
-        variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
         mean = fitted + basis @ (basis.T @ (xp.asarray(sites.pull) - xp.asarray(sites.weights) * fitted))
         return *(np.where(rows, np.asarray(to_host(values), dtype=np.float64), 0.0) for values in (mean, variance)), fitted
 
