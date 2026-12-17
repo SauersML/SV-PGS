@@ -20,12 +20,12 @@
 // Every disease visits a block's records in turns of its own; the correlation is the same for all of them. The turns are cut in STRETCHES equal
 // stretches, one a warp has: the records at one place of all of them step together. A walk over
 // the nodes, for all records side by side, gives each law near its z (``law_at``); a step then costs ten operations, and a walk only where z
-// moved far.
+// moved far, which the stretch's warp then shares.
 //
 // One block of 256 threads a disease and block of records. Bytes a round: 4 WIDTH^2 read, less what steps below ``least`` skip: at 1,024 records the correlation is
 // 4 MB and stays in the card's cache. Operations: 25 NODES WIDTH for a walk, 2 WIDTH^2 a round.
 //
-// Constants from the caller: WIDTH (a multiple of 256: the most records of a block), STRETCHES (at most 256), NODES.
+// Constants from the caller: WIDTH (a multiple of 256: the most records of a block), STRETCHES (at most 8), NODES.
 // Shapes: products, steps [disease][record of the group]; correlation [block of the group][WIDTH][WIDTH]; starts [block of the group + 1]: their first
 // records; turns [record][disease]: which record of its block a disease visits at each place; walked [5][record][disease]: t, m, z, variance and log Z after
 // the walk; record arrays [record][disease] from the group's first record on; classes [record]; density [disease][class][NODES]; node_exp [disease][NODES];
@@ -102,7 +102,7 @@ extern "C" __global__ void chain(
     __shared__ float t[WIDTH], m[WIDTH], z[WIDTH], odds[WIDTH];
     __shared__ float step_of[STRETCHES], most_of[STRETCHES];
     __shared__ unsigned short turn[WIDTH];
-    const int disease = blockIdx.x, thread = threadIdx.x, start = starts[blockIdx.y], records = starts[blockIdx.y + 1] - start;
+    const int disease = blockIdx.x, thread = threadIdx.x, warp = thread / 32, lane = thread % 32, start = starts[blockIdx.y], records = starts[blockIdx.y + 1] - start;
     const int from = first[disease] - start, to = last[disease] - start;
     const long long all = (long long)group * diseases;
     const double* const given = products + (long long)disease * group + start;
@@ -130,20 +130,28 @@ extern "C" __global__ void chain(
         if (thread < STRETCHES) most_of[thread] = 0.0f;
         __syncthreads();
         for (int place = 0; place < PLACES; ++place) {
-            if (thread < STRETCHES) {
-                const int record = turn[thread * PLACES + place];
+            if (warp < STRETCHES) {
+                const int record = turn[warp * PLACES + place];
                 float step = 0.0f;
                 if (odds[record] > 0.0f) {
-                    const float now = t[record] + m[record], a = now * now;
-                    if (!(fabsf(a - laws[record].at) <= NEAR)) laws[record] = law_at(a, odds[record], densities + classes[start + record] * NODES, lattice, NODES);
+                    const float held = m[record], now = t[record] + held, a = now * now;
+                    Law law = laws[record];
+                    const bool far = !(fabsf(a - law.at) <= NEAR);
+                    if (far) law = law_by_warp(a, odds[record], densities + classes[start + record] * NODES, lattice, NODES);
                     float spread;
-                    const float moved = now * share_near(laws[record], a, &spread);
-                    step = moved - m[record];
-                    m[record] = moved;
-                    z[record] = now;
+                    const float moved = now * share_near(law, a, &spread);
+                    step = moved - held;
+                    __syncwarp();  // every lane has read what the first one now writes
+                    if (lane == 0) {
+                        if (far) laws[record] = law;
+                        m[record] = moved;
+                        z[record] = now;
+                    }
                 }
-                step_of[thread] = step;
-                most_of[thread] = fmaxf(most_of[thread], fabsf(step));
+                if (lane == 0) {
+                    step_of[warp] = step;
+                    most_of[warp] = fmaxf(most_of[warp], fabsf(step));
+                }
             }
             __syncthreads();
             float moved[OWN];
