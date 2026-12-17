@@ -110,7 +110,7 @@ def stage0_lattice(
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
     ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     single_precision = (statistics.sample_count if rows is None else rows) * statistics.diagonal / noise
     single_shift = statistics.score[:, target_index] / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
@@ -132,12 +132,9 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
     entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     weights = np.zeros(ties.group_count)
     np.add.at(weights, ties.group, np.exp(prior.log_variance_offset))
-    covariate_count = statistics.covariate_rank
-    fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
-    target_square = np.diag(statistics.target_gram) - np.diag(fitted)
     score_square = np.sum(np.square(statistics.score), axis=0)
     diagonal = statistics.diagonal * statistics.sample_count
     gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
@@ -147,13 +144,13 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     def start(target: int, count: int) -> MomentStart:
         share = count / statistics.sample_count
         return moment_start(
-            target_square=float(target_square[target]), residual_dimension=float(count - covariate_count), score_square=float(score_square[target]),
+            target_square=float(statistics.target_square[target]), residual_dimension=float(count - statistics.covariate_rank), score_square=float(score_square[target]),
             gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal,
             weighted_square=share * share * weighted_square + share * (1.0 - share) * float(weights @ spread),
             gram_square=share * share * gram_square + share * (1.0 - share) * float(spread.sum()),
         )
 
-    counts = np.full(target_square.shape[0], statistics.sample_count) if rows is None else rows
+    counts = np.full(statistics.score.shape[1], statistics.sample_count) if rows is None else rows
     return [start(target, int(count)) for target, count in enumerate(counts)]
 
 
@@ -727,7 +724,7 @@ class _FullDataMeanField:
         self.prior = prior
         self.draw_count = int(draw_count)
         self.working_bytes = int(working_bytes)
-        self.ties = TieGroups.from_tie_map(statistics.tie_map)
+        self.ties = statistics.ties
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self.statistics = statistics
@@ -799,6 +796,7 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
+        self._ended: _Swept | None = None  # the last sweeps, their state on the host already: until the next one its models can look beyond them (``_onward``)
         # What rounding beyond float64's moves the models' objectives by from sweep to sweep (``wide_sweeps``), and by how much they were off where a solve last ended.
         self.single_rounding, self.single_offset = np.zeros(model_count), np.zeros(model_count)
         # Each model's last sweep on a card, with its laws in double and its exact residual.
@@ -1263,6 +1261,7 @@ class _FullDataMeanField:
         for model in models:
             self._exact.pop(model, None)
         squares, totals, self.single_rounding[models] = self.gaussian.source.together(_sweep_each, (self, requests))
+        self._ended = None
         # A model whose sweep is not finite is refused, and its check says nothing.
         if self._checks_sweeps and not isinstance(self._swept.sweeps, WideSweeps):
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
@@ -1287,16 +1286,20 @@ class _FullDataMeanField:
         """The moments and residuals of the models swept on the devices, on the host: before anything there reads or moves
         them (a solve's end, a binary model's site update)."""
         if self._swept is not None:
-            swept, self._swept = self._swept, None
-            models = sorted(swept.requests)
-            wide = isinstance(swept.sweeps, WideSweeps)
-            moments, totals = swept.sweeps.moments(self._kernels, swept.rows) if wide else (swept.sweeps.moments(swept.rows), None)
-            for name, values in moments.items():
-                getattr(self, name)[:, models] = values
-            for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
-                self.residual[model] = values
-            if wide:
-                self._renew({model: total for model, total in zip(models, totals) if all(np.isfinite(values).all() for values in (self.mean[:, model], self.residual[model]))})
+            self._ended, self._swept = self._swept, None
+            self._fetch(self._ended, sorted(self._ended.requests))
+
+    def _fetch(self, swept: _Swept, models: list[int]) -> None:
+        """Of ``models``, which stand side by side in ``swept``."""
+        first = swept.rows.start + sorted(swept.requests).index(models[0])
+        rows, wide = slice(first, first + len(models)), isinstance(swept.sweeps, WideSweeps)
+        moments, totals = swept.sweeps.moments(self._kernels, rows) if wide else (swept.sweeps.moments(rows), None)
+        for name, values in moments.items():
+            getattr(self, name)[:, models] = values
+        for model, values in zip(models, swept.sweeps.residuals(rows)):
+            self.residual[model] = values
+        if wide:
+            self._renew({model: total for model, total in zip(models, totals) if all(np.isfinite(values).all() for values in (self.mean[:, model], self.residual[model]))})
 
     def _renew(self, totals: dict[int, F64Array]) -> None:
         """The exact residuals at the means that sweeps in single precision left, in place of those they carried, and each model's ``_exact`` sweep with
@@ -1404,17 +1407,23 @@ class _FullDataMeanField:
                         sweeps[model] += 1
         finally:
             self._fetch_moments()
+            self._ended = None
         self._check_residuals(models)
         return [outcomes[model] for model in models]
 
     @part("onward")
     def _onward(self, model: int, tolerance: float) -> float:
         """How much further the ELBO rises from where ``model``'s last sweep left it, its state moved there if that may be more than the ``tolerance``
-        (``PieceSweeps.onward``). A card's sweeps don't look."""
-        swept = self._swept  # None where sweeps in single precision have brought their state here already (``_exact_sweep``)
-        if swept is None or not isinstance(swept.sweeps, PieceSweeps):
+        (``PieceSweeps.onward``). Panels, on several cards, don't look."""
+        swept = self._swept or self._ended
+        if swept is None:
+            raise RuntimeError("a look beyond a sweep needs the sweep")
+        if not isinstance(swept.sweeps, (PieceSweeps, WideSweeps)):
             return 0.0
-        return swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance)
+        onward = swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance)
+        if onward > 0.0 and swept is self._ended:
+            self._fetch(swept, [model])
+        return onward
 
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
@@ -1546,6 +1555,8 @@ class _FullDataMeanField:
             if onward > tolerance:
                 # The noise that waits is the best one of the state before.
                 previous_gain, pending_noise = None, None
+                if single:  # nor is the next sweep's ELBO compared with this one, which is exact
+                    settled, elbo = value, None
                 continue
             model_sites = self.sites[model]
             if model_sites is None:
@@ -1879,18 +1890,13 @@ class _FullDataMeanField:
         )
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
-        """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
-        ``mean``: the mixture's), with C'X from Stage 0; a binary model's, in its metric (W = diag(omega) and y its
-        working response z), takes a read of the store."""
+        """alpha = (C'WC)^+ C'W (y - X m) for the scoring model, m this fixed point's mean, or ``mean``: the mixture's. W counts the
+        trait's own training rows; a binary model's is its metric diag(omega), and y its working response z. It takes a read of the store."""
         xp = self.gaussian.array_module
         covariates = self.weights[:, model:model + 1] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
-        right = covariates.T @ self.targets[:, model]
-        if self.sites[model] is None:
-            for block in self.statistics.blocks():
-                right -= self.statistics.covariate_cross[block].T @ grouped[block]
-        else:
-            right -= covariates.T @ np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
+        fitted = np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
+        right = covariates.T @ self.targets[:, model] - covariates.T @ fitted
         return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
 
 
@@ -2019,7 +2025,7 @@ def fit_empirical_bayes(
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
-    if statistics.target_gram.shape[0] != gaussian.model_count:
+    if statistics.score.shape[1] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
     moments = moment_starts(statistics, prior, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
@@ -2280,7 +2286,7 @@ def _ridge_mean(
     """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
     gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
     group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
     variances = np.array([float(moment.mean_variance) for moment in moments])
     precision = 1.0 / (offsets[:, None] * variances[None, :])
@@ -2780,7 +2786,7 @@ def scoring_models(
     when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
     conditional means per draw take one read of the store: a quantitative model's alpha - (C'WC)^+ C'W X (b_k - m), W its training mask and m its means; a
     binary model's anchor - (C'WC)^+ C'W X b_k in the metric W of its ``BinaryComponent``."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []

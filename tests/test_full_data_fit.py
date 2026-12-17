@@ -306,7 +306,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # scores are the untied route's in every respect the test above checks.
     problem = trait_problem(tmp_path, 7, tied=True)
     member_count = problem.prior.variant_count
-    assert int(np.asarray(problem.statistics.tie_map.kept_indices).shape[0]) < member_count
+    assert int(np.asarray(problem.statistics.ties.kept).shape[0]) < member_count
     fit = problem.fit()
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
@@ -326,10 +326,10 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     np.testing.assert_allclose(np.column_stack([scoring[0].alpha, scoring[0].covariate_draws]), expected, rtol=1e-8, atol=1e-10)
 
 
-def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
+def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 0):
     """Two traits on the same training rows (a group's models, ``stage2_wiring.model_groups``), Stage 0 over both: a
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
-    the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise."""
+    the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise. The second trait lacks the first ``missing`` people."""
     from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions
     from sv_pgs.scale_mixture_ep import initial_hyperparameters
 
@@ -342,6 +342,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     member_count = statistics.active_rows.shape[0]
     mask = np.zeros((SAMPLES, 2))
     mask[:TRAINING] = 1.0
+    mask[:missing, 1] = 0.0
     offsets = np.zeros(member_count)
     noise = covariate_residual_variance(traits, mask, store_covariates)
     nodes, floor, top = stage0_lattice(statistics, 0, float(noise[0]), offsets, 0.5 / DRAWS)
@@ -415,8 +416,15 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
     assert falls > 0
 
 
-def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("fetched", (False, True))
+def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fetched: bool) -> None:
+    """Also where another trait's end has ``fetched`` what the sweeps they share left."""
+    from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.piece_sweeps import PieceSweeps
+
+    onward = _FullDataMeanField._onward
+    if fetched:
+        monkeypatch.setattr(_FullDataMeanField, "_onward", lambda self, *asked: (self._fetch_moments(), onward(self, *asked))[1])
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     looked, found = PieceSweeps.onward, []
@@ -1127,21 +1135,22 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
 
 def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
     """Against the standardized training codes X and least squares: ||Xp d||^2 from the residuals a solve starts and ends with,
-    and the covariates' coefficients of y - X m from Stage 0's X'C."""
+    and the covariates' coefficients of y - X m, each over the trait's own people."""
     from sv_pgs.dosage_store import DosageStore
 
-    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
+    missing = 40
+    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path, missing=missing)
     oracle = oracle_of([0, 1])
     store = DosageStore.open(tmp_path / "store")
     signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :TRAINING].astype(np.float64) - 127.0
     codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
     covariates, targets = (np.asarray(values)[:TRAINING] for values in (oracle.gaussian.covariates, oracle.gaussian.targets))
-    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
     assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
-    for model in range(2):
-        dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
+    for model, first in enumerate((0, missing)):
+        own, design = covariates[first:], codes[first:]
+        dense = float(np.sum(((design - own @ np.linalg.lstsq(own, design, rcond=None)[0]) @ oracle.mean[:, model]) ** 2))
         assert dense > 1.0
         image = oracle._in_metric(oracle._predictor(oracle.residual[model], model)[:, None], [model])
         np.testing.assert_allclose(np.sum(np.square(image)), dense, rtol=1e-6)
-        alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
+        alpha = np.linalg.lstsq(own, targets[first:, model] - design @ oracle.mean[:, model], rcond=None)[0]
         np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)

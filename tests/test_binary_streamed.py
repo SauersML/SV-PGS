@@ -289,7 +289,7 @@ def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_
     """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the main fixed point, against dense algebra,
     copies of a variant and negated ones among the records and draws of several modes; and at the average's means, its ``alpha``."""
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
-    assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
+    assert statistics.ties.kept.shape[0] < statistics.active_rows.shape[0]
 
     def fitted(component, effects: np.ndarray) -> np.ndarray:
         weighted = component.weights[:, None] * covariates

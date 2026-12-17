@@ -56,7 +56,7 @@ class _Case:
     def __init__(self, design: np.ndarray, effects: np.ndarray, shift: np.ndarray, seed: int, ties: TieGroups | None = None) -> None:
         generator = np.random.default_rng(seed)
         self.design, self.shift = design, shift
-        self.ties = TieGroups(np.arange(design.shape[1]), np.ones(design.shape[1]), design.shape[1]) if ties is None else ties
+        self.ties = TieGroups(np.arange(design.shape[1]), np.arange(design.shape[1]), np.ones(design.shape[1])) if ties is None else ties
         columns = design[:, self.ties.group] * self.ties.sign
         covariates = np.column_stack([np.ones(SAMPLES), generator.normal(size=SAMPLES)])
         self.basis = np.linalg.qr(covariates)[0]
@@ -137,7 +137,7 @@ def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPat
     record 1, one of them negated, and copies lie in one place."""
     monkeypatch.setattr(place_weights, "STRETCH", 4)
     generator = np.random.default_rng(5)
-    ties = TieGroups(np.array([0, 1, 2, 3, 4, 1, 5, 6]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0]), 7)
+    ties = TieGroups.of_representatives(np.array([0, 1, 2, 3, 4, 1, 6, 7]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0]))
     case = _Case(generator.normal(size=(SAMPLES, 7)), generator.normal(scale=0.2, size=8), generator.normal(scale=6.0, size=(3, 8)), 5, ties)
     found = case.weighed()
     assert found.place[1] == found.place[5] and np.all(np.diff(found.place[np.argsort(ties.group, kind="stable")]) >= 0)
