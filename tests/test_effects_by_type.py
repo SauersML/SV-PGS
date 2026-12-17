@@ -10,7 +10,7 @@ import pytest
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
 )
 
@@ -91,6 +91,7 @@ def test_shares_are_covariances_and_add_up_to_one(study) -> None:
         total = total + found[name, "share"]
     np.testing.assert_allclose(total, 1.0, rtol=1e-12)
     np.testing.assert_allclose(found[ALL, "genetic_variance"], whole.var(axis=0), rtol=1e-9)
+    np.testing.assert_allclose(found[ALL_SMALL, "share"], sum(found[name, "share"] for name in SMALL), rtol=1e-9)
     small = sum(found[name, "share"] for name in (*SMALL, REPEAT))
     np.testing.assert_allclose(found[ALL_STRUCTURAL, "share"], 1.0 - small, rtol=1e-9)
 

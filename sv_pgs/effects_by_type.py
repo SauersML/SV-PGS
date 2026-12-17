@@ -33,7 +33,7 @@ from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 SNV, SHORT_INDEL, REPEAT, COPY_NUMBER = VariantClass.SNV.value, "short_indel", VariantClass.STR_VNTR_REPEAT.value, VariantClass.COPY_NUMBER.value
 SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
-ALL, ALL_STRUCTURAL = "all", "all_structural"
+ALL, ALL_STRUCTURAL, ALL_SMALL = "all", "all_structural", "small"
 """Every record; and every one of 50 bp or more outside repeats with every copy number."""
 LEVEL = 0.9
 """The level of every interval."""
@@ -121,9 +121,9 @@ class Layout:
         )
 
     def groups(self) -> dict[str, list[int]]:
-        """Each type, and the structural ones together, as places in ``types``."""
-        structural = [place for place, name in enumerate(self.types) if name not in (*SMALL, REPEAT)]
-        return {name: [place] for place, name in enumerate(self.types)} | ({ALL_STRUCTURAL: structural} if structural else {})
+        """Each type, the structural ones together, and the SMALL ones together, which the data often can't tell apart; as places in ``types``."""
+        together = {ALL_STRUCTURAL: [place for place, name in enumerate(self.types) if name not in (*SMALL, REPEAT)], ALL_SMALL: [place for place, name in enumerate(self.types) if name in SMALL]}
+        return {name: [place] for place, name in enumerate(self.types)} | {name: places for name, places in together.items() if places}
 
 
 class Tally:
@@ -228,9 +228,9 @@ def quantities(tally: Tally, values: F64Array, size: float = 1.0) -> dict[tuple[
             for effect in SIZES:
                 found[name, f"above_{effect:g}"] = tally.above(group, effect / size) / count
             found[name, "slope_with_frequency"] = tally.slope("frequency", group)
-        if name not in (*SMALL, COPY_NUMBER):
+        if name not in (*SMALL, ALL_SMALL, COPY_NUMBER):
             found[name, "ratio_to_small"] = tally.ratio(group)
-        if name not in (*SMALL, REPEAT, COPY_NUMBER):
+        if name not in (*SMALL, ALL_SMALL, REPEAT, COPY_NUMBER):
             found[name, "slope_with_length"] = tally.slope("length", group)
     return found
 
