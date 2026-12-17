@@ -75,6 +75,11 @@ Until 1 to 3 hold, every row of the report says "experimental, interval not cali
 the posterior that the draws come from states .39 to .81 of the real squared error of single effects. Averaging over the fit's solutions doesn't repair it.
 This comes from a separate check that isn't in this repository yet.
 
+For traits with many small effects the learned prior is the problem, because the draws take it as known. In `prior_sweeps`, 90% intervals for people's genetic values held .76
+of the true values with the fit's own draws and .75 with draws that respect LD, both under the fixed prior. They held .88 when the noise and one overall variance of the
+effects moved too (means of five traits; on traits whose effects follow the annotations .72, .75 and .80). So better draws alone won't make the intervals here right. For
+shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
+
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
 
