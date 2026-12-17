@@ -1993,7 +1993,9 @@ def frequency_slopes(
     timed = TimedOracle(oracle)
     try:
         with device_scope(gaussian.array_module):
-            return FREQUENCY_SLOPE[0] + np.array(fit_slope(priors, [moment.mean_variance for moment in moments], timed, working_bytes, tolerance))
+            slopes = FREQUENCY_SLOPE[0] + np.array(fit_slope(priors, [moment.mean_variance for moment in moments], timed, working_bytes, tolerance))
+        log("frequency slope: the prior variance of an allele's effect starts from Var(genotype) to the power " + ", ".join(f"{slope:.3f}" for slope in slopes))
+        return slopes
     finally:
         timed.close()
         # The fit's oracle forms its own.
