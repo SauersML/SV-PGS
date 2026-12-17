@@ -44,8 +44,6 @@ _SETTLED = 0.01
 """The sweeps between two reads end where one gains less than this share of the first, or of what the solve may miss: below that they only turn over rounding."""
 _PASSES, _SWEEPS = 4, 50
 """At most so many passes over a window at a visit, and so many visits of all windows between two reads."""
-_ROUNDING = 1e-12
-"""A slope of the bound below this share of its terms' sizes is rounding: the round began at a fixed point."""
 
 
 @dataclass
@@ -175,16 +173,16 @@ class Problem(NamedTuple):
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _taken(row, directions):
-    total = np.float32(0.0)
+    total = 0.0
     for index in range(row.shape[0]):
-        total += row[index] * directions[index]
-    return np.float64(total)
+        total += np.float64(row[index]) * directions[index]
+    return total
 
 
 @compiled(nogil=True)
 def _give(row, step, directions):
     for index in range(row.shape[0]):
-        directions[index] += np.float32(step) * row[index]
+        directions[index] += step * np.float64(row[index])
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -246,7 +244,7 @@ def _sweep(
         window = colour + 2 * np.int64(task)
         rank, first, last = ranks[window], edges[window], edges[window + 1]
         own = directions[direction_starts[window] : direction_starts[window + 1]]
-        around = np.zeros(rank, dtype=np.float32)
+        around = np.zeros(rank)
         if joined[window]:
             other = directions[direction_starts[window - 1] : direction_starts[window]]
             overlap = beside[beside_starts[window] : beside_starts[window + 1]].reshape((joined[window], rank))
@@ -256,7 +254,7 @@ def _sweep(
             other = directions[direction_starts[window + 1] : direction_starts[window + 2]]
             overlap = beside[beside_starts[window + 1] : beside_starts[window + 2]].reshape((rank, ranks[window + 1]))
             for index in range(rank):
-                around[index] += np.float32(_taken(overlap[index], other))
+                around[index] += _taken(overlap[index], other)
         gained[window] = _visit(
             window, first, order[begins[window] : begins[window + 1]], record, sign,
             loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, rank)), own, around, remainders, place, root, left, squares, noise,
@@ -305,7 +303,7 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
     """The sweeps between two reads, from ``laws``' means with every record's product ``products`` there: the new laws, each record's move, and the visits."""
     count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
     loading_starts, direction_starts, beside_starts = windows.starts
-    moved, pushed, directions = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1]), dtype=np.float32)
+    moved, pushed, directions = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1]))
     wide = wide_records(windows, members, problem, laws).tolist()
     place, sizes = np.full(count, -1, dtype=np.int64), [windows.remainders[record].shape[0] for record in wide]
     place[wide] = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if wide else []
@@ -342,13 +340,14 @@ def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array
 
 
 def shortened(
-    problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array,
+    problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array, tolerance: float,
 ) -> tuple[float, Laws]:
     """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the bound is no lower at its end and still rises, or else to
     the first place found where its slope turns, which is never below the start. ``before`` and ``after`` are the records' products at both ends, and in between a
     straight line; the move takes ``image`` from ``residual``.
 
-    The bound isn't concave along the line: a law can have two modes. At the start it rises, since every record's own step goes towards the best mean it can have there."""
+    The bound isn't concave along the line: a law can have two modes. At the start it rises, since every record's own step goes towards the best mean it can have there; where it
+    doesn't, by more than ``tolerance``, the windows' form of the LD is wrong for these laws, and that is an error."""
     record, sign = members.record, members.sign
     step, square = end.mean - begin.mean, problem.squares[members.record]
     straight, bend = float(residual @ image), float(image @ image)
@@ -376,6 +375,6 @@ def shortened(
             low, best = share, laws
         if low > 0.0 and halving >= 11:
             break
-    if not low > 0.0 and slope(0.0, first) < -_ROUNDING * divergence(problem, first, record)[2]:
-        raise FloatingPointError("a round's move leads down from where it began")
+    if not low > 0.0 and slope(0.0, first) < -tolerance:
+        raise FloatingPointError(f"a round's move leads down from where it began: {slope(0.0, first):.3g} nats at the start's slope")
     return low, best
