@@ -21,7 +21,7 @@ uv sync --extra gpu    # NVIDIA GPU, CUDA 12
 uv run sv-pgs version
 ```
 
-A GPU is used when one is present. Expect to need one for a whole-genome cohort.
+A GPU is used when one is present. Whether that makes a whole fit faster or cheaper has not been measured yet.
 
 ## Fit and score
 
@@ -61,11 +61,13 @@ disequilibrium and every finished group of traits; the traits that were being fi
 |---|---|
 | [`docs/model.md`](docs/model.md) | the model and the equations the code solves |
 | [`docs/formats.md`](docs/formats.md) | input and output files |
+| [`docs/what_drives_accuracy.md`](docs/what_drives_accuracy.md) | what the experiments say about when a score is good, and what costs accuracy |
+| [`docs/when_svs_help.md`](docs/when_svs_help.md) | when structural variants improve a score, and by how much |
 | `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
 | `examples/` | the simulated data above |
-| `sv_pgs/` | the library |
+| `sv_pgs/` | the library: the store, the fit, the model and its scores |
 | `all_of_us/` | the biobank pipeline, one module per step; the library imports nothing of it |
-| `launcher/workspace/` | that pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
+| [`launcher/workspace/`](launcher/workspace/README.md) | that pipeline as Google Batch jobs, under one cost limit |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 
@@ -77,8 +79,8 @@ In the library, a fit goes through these modules in this order:
 4. `stage2_wiring` and `full_data_fit` fit the effects under it, with `mean_field`, `dual_solve` and `binary_likelihood`.
 5. `artifact` and `fast_scoring` save the model and score people.
 
-`compute_budget` and `memory_broker` say what of the machine a fit may use. `all_of_us/pipeline.py` lists the biobank
-pipeline's steps in their order.
+`compute_budget` and `memory_broker` say what of the machine a fit may use. Two modules serve only the biobank pipeline:
+`sv_pgs.all_of_us` makes its phenotypes, and `cohort` chooses its people and their folds.
 
 ## Tests
 

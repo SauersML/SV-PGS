@@ -66,7 +66,7 @@ def test_covariates_align_by_name_and_families_join_the_cohort():
     out = aligned_covariates(["intercept", "PC1"], values, ["intercept", "trait:sex=2", "PC1"])
     np.testing.assert_array_equal(out, [[1.0, 0.0, 2.0], [3.0, 0.0, 4.0]])
     # Old people's components 0, 1; new people: one in component 1 (joins family 7), two sharing a new component.
-    families = joined_families(["a", "b"], np.array([3, 7]), ["c", "d", "e"], np.array([0, 1, 1, 2, 2]))
+    families = joined_families(np.array([3, 7]), np.array([0, 1, 1, 2, 2]))
     np.testing.assert_array_equal(families, [7, 8, 8])
 
 
