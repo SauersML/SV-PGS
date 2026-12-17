@@ -625,7 +625,8 @@ def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monke
 
 
 def test_a_solve_that_does_not_end_is_refused_and_takes_no_other_model_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """One solve gets ``EB_PASSES`` sweeps. The model that is still moving then has no fixed point there; the other one has its own."""
+    """A solve gets what is left of ``EB_PASSES`` sweeps, the first one all of them. The model that is still moving then has no fixed
+    point there; the other one has its own."""
     from sv_pgs import full_data_fit
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
@@ -642,7 +643,9 @@ def test_a_solve_that_does_not_end_is_refused_and_takes_no_other_model_with_it(t
     points = oracle(list(starts))
     assert points[0] is None and points[1] is not None
     assert oracle.model_passes[0] == 200 and oracle.model_passes[1] < 200
-    assert oracle.refusals == ["FloatingPointError: model 0: no fixed point within 200 mean-field sweeps"]
+    assert oracle.refusals == ["FloatingPointError: model 0: no fixed point within the 200 sweeps of an empirical Bayes"]
+    oracle.pass_allowance = np.array([250, 250])
+    assert oracle(list(starts))[0] is None and oracle.model_passes[0] == 250
 
 
 def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

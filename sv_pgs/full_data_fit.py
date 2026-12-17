@@ -83,8 +83,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
-work; past this the model is refused every new trial and returns its best state, uncertified. No single solve gets more
-either, so a stage passes its allowance by one solve at most."""
+work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them; a
+stage's first solve, and the one that puts the oracle back at the state a fit returns, get them all."""
 
 
 def stage0_lattice(
@@ -698,6 +698,8 @@ class _FullDataMeanField:
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
+        # The count of passes at which a model's running solve is refused (``_solved``).
+        self._last_pass = np.full(model_count, EB_PASSES, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
         self.allowance_spent = np.zeros(model_count, dtype=bool)
         metered = gaussian.array_module is np or self._device_pool() is not None
@@ -1283,7 +1285,8 @@ class _FullDataMeanField:
         sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded (a binary model's where the covariates do not separate its labels:
-        ``assert_no_separation``), so the sweeps end. That says nothing about when: a solve of ``EB_PASSES`` sweeps is refused.
+        ``assert_no_separation``), so the sweeps end. That says nothing about when: a solve is refused at its call's
+        last sweep (``_solved``).
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
@@ -1307,8 +1310,8 @@ class _FullDataMeanField:
         while True:
             if pass_budget is not None and int(self.model_passes[model]) - passes_at_entry >= pass_budget:
                 raise _PassBudget()
-            if sweeps >= EB_PASSES:
-                raise FloatingPointError(f"model {model}: no fixed point within {EB_PASSES} mean-field sweeps")
+            if int(self.model_passes[model]) >= int(self._last_pass[model]):
+                raise FloatingPointError(f"model {model}: no fixed point within the {EB_PASSES} sweeps of an empirical Bayes")
             if pending_noise is not None:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
@@ -1446,6 +1449,8 @@ class _FullDataMeanField:
         skipped: list[int] = []
         for model in solving:
             self._at[model] = None
+            left = 0 if first or self.pass_allowance is None else int(self.pass_allowance[model]) - int(self.model_passes[model])
+            self._last_pass[model] = int(self.model_passes[model]) + (left if left > 0 else EB_PASSES)
         for cold in ((False,) if first else (False, True)):
             running: list[int] = []
             for model in solving:
