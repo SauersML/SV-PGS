@@ -759,8 +759,11 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.residual = list(-self.mean.T)
             return dict.fromkeys(solving)
 
-        def _move_square(self, move, residual_move, model):
-            np.testing.assert_array_equal(residual_move, -move)
+        def _predictor(self, residual, model):
+            return -residual
+
+        def _move_square(self, move, predictor_move, model):
+            np.testing.assert_array_equal(predictor_move, move)
             return float(move @ move)
 
     mixture = _mode_mixture(Oracle(), None, None, None, len(orders), 1 << 22, 13, (None, None))
@@ -817,11 +820,11 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
             self.residual = list(-self.mean.T)
             return dict.fromkeys(solving)
 
-        def _fitted_square(self, move, model):
-            return float(move @ move)
+        def _predictor(self, residual, model):
+            return -residual
 
-        def _move_square(self, move, residual_move, model):
-            np.testing.assert_array_equal(residual_move, -move)
+        def _move_square(self, move, predictor_move, model):
+            np.testing.assert_array_equal(predictor_move, move)
             return float(move @ move)
 
     start = MixtureStart(

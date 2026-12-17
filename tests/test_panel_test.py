@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from all_of_us import held_out_comparison as comparison, output_tables
 from all_of_us import report
 from all_of_us.config import PanelInputs, WorkspaceConfig
-from sv_pgs import held_out_comparison as comparison, output_tables
+from all_of_us.output_tables import read_table
+from all_of_us.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 from sv_pgs.config import TraitType
-from sv_pgs.output_tables import read_table
-from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 
 
 def test_hommel_matches_its_closed_form_and_never_falls_below_the_raw_p_value():
