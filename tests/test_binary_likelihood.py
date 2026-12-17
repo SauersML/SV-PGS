@@ -9,6 +9,7 @@ from scipy import integrate, optimize
 from scipy.special import expit, log_expit, logit
 
 from sv_pgs.binary_likelihood import (
+    SiteAscent,
     BernoulliSites,
     GaussianStep,
     SeparatedLabels,
@@ -136,6 +137,44 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
     rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
+
+
+def test_the_ascent_goes_on_where_a_full_step_leaves_no_weight() -> None:
+    """Three cases among 3,000 people, all the carriers of one variant among them, under a wide prior: the first solve puts the cases' predictors near 1,000."""
+    labels = np.zeros(3_000)
+    labels[:3] = 1.0
+    solve = _dense_step(labels[:, None], 1e6, [])
+    start = BernoulliSites.start(labels)
+    first = solve(start)
+    assert start.updated(first.mean, first.variance)[0].rounding() == np.inf
+    sites, state, ascent = bernoulli_ascent(solve, start, 1e-8)
+    assert np.all(np.isfinite(state.mean)) and np.isfinite(ascent.bound)
+    rebuilt = BernoulliSites.at(labels, np.ones(3_000, dtype=bool), state.mean, state.variance)
+    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-2, atol=1e-6)
+    # Nobody gains from a bound below the one at no effect.
+    assert ascent.bound >= bernoulli_ascent(_dense_step(labels[:, None], 1e-6, []), start, 1e-8)[2].bound
+
+
+def test_a_solver_that_stops_early_does_not_shorten_the_steps_for_ever() -> None:
+    """The same three cases, by a solver whose value is up to ``remaining`` below its maximum, by another amount at each solve, as sweeps end."""
+    generator = np.random.default_rng(3)
+    genotype = generator.normal(size=(60, 1))
+    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
+    solve, tolerance = _dense_step(genotype, 1e4, []), 1e-2
+    _sites, _state, exact = bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-8)
+    for seed in range(20):
+        short, ascent, sites = np.random.default_rng(seed), SiteAscent(tolerance), BernoulliSites.start(labels)
+        for _solve in range(200):
+            state, remaining = solve(sites), 0.5 * tolerance * short.random()
+            following = ascent.advance(
+                sites, state.value + sites.constant() - remaining, 1e-9, (state.mean, state.variance), remaining, lambda: None, lambda _state: None,
+            )
+            if following is None:
+                break
+            sites = following
+        else:
+            pytest.fail(f"seed {seed}: no end after 200 solves, at a step length of {ascent._length:.3g}")
+        assert exact.bound - 5.0 * tolerance <= ascent.bound <= exact.bound + 1e-8
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
