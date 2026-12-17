@@ -52,7 +52,7 @@ def _both(codes, place=None):
 
 
 @pytest.mark.parametrize("imputed", [False, True])
-@pytest.mark.parametrize("exceptions", [0.0, 0.002, 0.02, 0.05, 0.1, 0.3])
+@pytest.mark.parametrize("exceptions", [0.0, 0.002, 0.02, 0.05, 0.1, 0.3, 0.6])
 def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, imputed):
     codes, rng = _cohort(exceptions, imputed), np.random.default_rng(5)
     dense, shared = _both(codes)
@@ -127,6 +127,13 @@ def test_a_column_has_the_same_bits_alone_and_beside_others(others):
         shared.accumulate(right[:, [column]], alone)
         np.testing.assert_array_equal(shared.back(left[:, [column]])[:, 0], together[:, column])
         np.testing.assert_array_equal(alone[:, 0], image[:, column])
+
+
+def test_dosages_that_nobody_shares_take_no_more_than_a_byte_each():
+    codes = _cohort(0.9, True)
+    _, shared = _both(codes)
+    assert (shared.packed.arrays.line >= 0).sum() > VARIANTS / 2
+    assert shared.packed.nbytes < 1.1 * codes.nbytes
 
 
 def test_people_who_share_haplotypes_take_little_room():

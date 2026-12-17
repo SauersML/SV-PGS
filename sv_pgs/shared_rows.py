@@ -1,7 +1,7 @@
 """The products with genotypes held by what people share (``shared_codes``).
 
 A product adds the people of a row, then the rows of a part, and multiplies only the parts' small tables. Then come the lists, whose
-entries say how far a person's code lies from the record's rule."""
+entries say how far a person's code lies from the record's rule. A record held as its codes is multiplied by them."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, workers_for
 from sv_pgs.shared_codes import GROUP, PART, PARTS, Shared, SharedCodes, stretch
 
@@ -49,7 +50,8 @@ def _part(form: Shared, place: NDArray[np.int64]) -> Part:
 
 @compiled(nogil=True)
 def _whole(code):
-    return -127 if code <= -64 else 127 if code >= 64 else 0
+    """The whole genotype nearest to a signed code."""
+    return -CODES_PER_DOSAGE if 2 * code < -CODES_PER_DOSAGE else CODES_PER_DOSAGE if 2 * code > CODES_PER_DOSAGE else 0
 
 
 @compiled(nogil=True)
@@ -115,6 +117,26 @@ def _take_list(person, code, in_run, base, squared, value, tile, lanes):
 
 
 @compiled(nogil=True, fastmath=_FAST)
+def _add_codes(row, squared, tile, total, lanes):
+    """total += the codes of a block's people, or their squares, times their rows of the tile."""
+    for i in range(row.shape[0]):
+        code = np.float64(row[i])
+        value = code * code if squared else code
+        for k in range(len(lanes)):
+            total[k] += value * tile[i, k]
+
+
+@compiled(nogil=True, fastmath=_FAST)
+def _take_codes(row, squared, value, tile, lanes):
+    """Each person's row of the tile += their code, or its square, times ``value``."""
+    for i in range(row.shape[0]):
+        code = np.float64(row[i])
+        by = code * code if squared else code
+        for k in range(len(lanes)):
+            tile[i, k] += by * value[k]
+
+
+@compiled(nogil=True, fastmath=_FAST)
 def _scale(target, value, source, lanes):
     for k in range(len(lanes)):
         target[k] += value * source[k]
@@ -141,7 +163,9 @@ def _back_group(form, part, g, squared, left, whole, shift, factor, column, out,
         e = form.begin[group, b]
         for j in range(GROUP):
             end = e + np.int64(form.counts[group, b, j])
-            if mine[j] >= 0:
+            if mine[j] >= 0 and form.line[low + j] >= 0:
+                _add_codes(form.plain[form.line[low + j], start:stop], squared, tile, total[j], lanes)
+            elif mine[j] >= 0:
                 _add_list(form.person[e:end], form.code[e:end], form.in_run[low + j], form.base[low + j], squared, tile, total[j], lanes)
             e = end
     for r in range(part.start[g], part.start[g + 1]):
@@ -190,9 +214,11 @@ def _forward_block(form, part, b, squared, right, whole, factor, column, values,
         e = form.begin[group, b]
         for j in range(GROUP):
             end = e + np.int64(form.counts[group, b, j])
-            if end > e and mine[j] >= 0:
+            if mine[j] >= 0 and (end > e or form.line[group * GROUP + j] >= 0):
                 for k in range(columns):
                     value[k] = right[mine[j], column + k] * factor[mine[j]]
+                if form.line[group * GROUP + j] >= 0:
+                    _take_codes(form.plain[form.line[group * GROUP + j], start:stop], squared, value, tile, lanes)
                 _take_list(form.person[e:end], form.code[e:end], form.in_run[group * GROUP + j], form.base[group * GROUP + j], squared, value, tile, lanes)
             e = end
     for i in range(stop - start):
@@ -219,11 +245,11 @@ def _back(form, part, squared, left, whole, shift, factor, wide, out):
     groups = part.groups.shape[0]
     for task in numba.prange(groups * wide.shape[0]):
         g, column, width = np.int64(task) // wide.shape[0], wide[np.int64(task) % wide.shape[0], 0], wide[np.int64(task) % wide.shape[0], 1]
-        if width == 64:
+        if width == len(_L64):
             _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L64)
-        elif width == 16:
+        elif width == len(_L16):
             _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L16)
-        elif width == 4:
+        elif width == len(_L4):
             _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L4)
         else:
             _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L1)
@@ -235,12 +261,12 @@ def _values(form, part, squared, right, factor, wide, at, values):
     for task in numba.prange(part.runs.shape[0] * wide.shape[0]):
         r, c = np.int64(task) // wide.shape[0], np.int64(task) % wide.shape[0]
         column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
-        if width == 64:
-            _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, 64)), _L64)
-        elif width == 16:
-            _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, 16)), _L16)
-        elif width == 4:
-            _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, 4)), _L4)
+        if width == len(_L64):
+            _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, len(_L64))), _L64)
+        elif width == len(_L16):
+            _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, len(_L16))), _L16)
+        elif width == len(_L4):
+            _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, len(_L4))), _L4)
         else:
             _run_values(form, part, r, squared, right, factor, column, held.reshape((-1, 1)), _L1)
 
@@ -250,12 +276,12 @@ def _forward(form, part, squared, right, whole, factor, wide, at, values, image)
     for task in numba.prange(form.counts.shape[1] * wide.shape[0]):
         b, c = np.int64(task) // wide.shape[0], np.int64(task) % wide.shape[0]
         column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
-        if width == 64:
-            _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, 64)), image, _L64)
-        elif width == 16:
-            _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, 16)), image, _L16)
-        elif width == 4:
-            _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, 4)), image, _L4)
+        if width == len(_L64):
+            _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, len(_L64))), image, _L64)
+        elif width == len(_L16):
+            _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, len(_L16))), image, _L16)
+        elif width == len(_L4):
+            _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, len(_L4))), image, _L4)
         else:
             _forward_block(form, part, b, squared, right, whole, factor, column, held.reshape((-1, 1)), image, _L1)
 
