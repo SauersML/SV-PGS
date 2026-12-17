@@ -4,11 +4,12 @@
     python -m benchmarks.prior_study.real_relations part --cohort COHORT --parts PARTS --seeds 0
     python -m benchmarks.prior_study.real_relations sums --cohort COHORT --parts PARTS --seeds 0 --scenario share_50
     python -m benchmarks.prior_study.real_relations known --cohort COHORT --parts PARTS --seeds 0
+    python -m benchmarks.prior_study.real_relations data_first --cohort COHORT --parts PARTS --seeds 0
     python -m benchmarks.prior_study.real_relations join --parts PARTS --out fits.tsv
 
 ``table`` picks the diseases from the public results of the UK Biobank (Neale lab, second round, 2018), estimates their genetic correlations by LD score regression and
 writes ``real_relations.tsv`` beside this file. ``part`` simulates and fits one sixtieth of
-a genome. ``known``, once all parts are there, does what MTAG does, and ``join`` compares every way, wMT-SBLUP among them (``known_ways``). With ``--scenario``
+a genome. ``known``, once all parts are there, does what MTAG does, ``data_first`` the same with our own relations, and ``join`` compares every way, wMT-SBLUP among them (``known_ways``). With ``--scenario``
 the published ways see the traits of ``shared_effects``; ``sums`` makes what they need from its parts.
 """
 
@@ -30,7 +31,7 @@ import numpy as np
 
 from benchmarks.prior_study import known_ways, shared_effects
 from benchmarks.prior_study.related_diseases import (
-    HERITABILITY, Study, alone, combined, joined, matrices, observed, odds_per_liability, pairs_of, parts_of, posterior, report, scored)
+    HERITABILITY, Study, alone, combined, correlations, joined, matrices, observed, odds_per_liability, pairs_of, parts_of, posterior, report, scored)
 from benchmarks.prior_study.shared_effects import CASES, SCENARIOS, TRAITS, Sources, told
 from benchmarks.prior_study.shared_places import ACTIVE, COPIES, SEED, Region
 
@@ -127,6 +128,20 @@ def known(region: Region, folder: Path, name: str, study: Study, share: np.ndarr
         weights, curvature = known_ways.added_associations(correlation, errors, odds_per_liability(share), tag)
         result[f"mtag{kind}"] = posterior(region.gram, study.score.astype(np.float64) @ weights.T, np.arange(TRAITS), np.diag(curvature), HERITABILITY * np.eye(TRAITS), curvature,
                                           ACTIVE * region.share, region.variance, seed)
+    return scored(region, study, result)
+
+
+def data_first(region: Region, folder: Path, name: str, study: Study, share: np.ndarray, seed: int) -> dict[str, np.ndarray]:
+    """The traits' data are added up with MTAG's weights before anything is shrunk, and each sum is fitted like one trait. Who is related is taken from the finished scores of the first
+    round (``correlations``), or told."""
+    parts, slope, result = list(parts_of(folder, name).values()), odds_per_liability(share), {}
+    errors, tag = np.mean([values["errors"] for values in parts], axis=0), float(np.mean(known_ways.tagged(region)))
+    for kind, correlation in (("", correlations(pairs_of(parts))), ("_told", true_correlation(name))):
+        given = known_ways.positive(correlation)
+        weights, curvature = known_ways.added_associations(given, errors, slope, tag)
+        noise, spread, passed = known_ways.of_the_sum(given, errors, slope, weights, curvature)
+        result[f"data_first{kind}"] = passed[:, None] * posterior(region.gram, study.score.astype(np.float64) @ weights.T, np.arange(TRAITS), np.diag(noise), HERITABILITY * np.diag(spread), curvature,
+                                                                  ACTIVE * region.share, region.variance, seed)
     return scored(region, study, result)
 
 
@@ -234,7 +249,7 @@ def table(folder: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("step", choices=("table", "part", "sums", "known", "join"))
+    parser.add_argument("step", choices=("table", "part", "sums", "known", "data_first", "join"))
     parser.add_argument("--scenario", choices=(NAME, *SCENARIOS), default=NAME)
     parser.add_argument("--parts", type=Path)
     parser.add_argument("--cohort", type=Path)
@@ -264,8 +279,8 @@ def main() -> None:
             if args.step == "sums":
                 np.savez(path, **dict(np.load(path)) | known_ways.regression_sums(region, study, odds_per_liability(share)))
             else:
-                (args.parts / "known").mkdir(exist_ok=True)
-                np.savez(args.parts / "known" / path.name, **known(region, args.parts, name, study, share, seed))
+                (args.parts / args.step).mkdir(exist_ok=True)
+                np.savez(args.parts / args.step / path.name, **{"known": known, "data_first": data_first}[args.step](region, args.parts, name, study, share, seed))
         print(f"{name} {args.step} {seed}: {time.time() - started:.0f} s", flush=True)
 
 
