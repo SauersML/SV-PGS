@@ -1,0 +1,5 @@
+scenario	heritability	trained	people	scored	measure	what	predicted	commit
+rare	0.05	all	2000	all	r2	best	0.035	
+rare	0.05	all	2000	all	r2	gblup	0.025	
+rare	0.05	all	2000	all	r2	logistic_ridge	0.025	
+rare	0.05	all	2000	all	r2	svpgs	0.018	
