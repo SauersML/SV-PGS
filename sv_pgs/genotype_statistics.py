@@ -639,7 +639,10 @@ class LdGramStore:
     def has_adjacent(self, block_index: int) -> bool:
         """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block, and none where
         Stage 0 kept no Gram)."""
-        return block_index > 0 and "adjacent_offset" in self._blocks[block_index] and self._blocks[block_index - 1]["chromosome"] == self._blocks[block_index]["chromosome"]
+        return "adjacent_offset" in self._blocks[block_index] and not self.starts_chromosome(block_index)
+
+    def starts_chromosome(self, block_index: int) -> bool:
+        return block_index == 0 or self._blocks[block_index - 1]["chromosome"] != self._blocks[block_index]["chromosome"]
 
     def read_gram(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
         """``projected_gram`` of block ``block_index`` read from the file into ``out`` (a new array by default), not mapped:

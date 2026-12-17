@@ -1,5 +1,5 @@
 """Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), those of dense blocks of
-sample-side columns (``cross``, ``product``, ``complement``) and those of stored float32 matrices (``promoted_product``, ``solve_lower``)."""
+sample-side columns (``cross``, ``product``, ``complement``) and that of a stored float32 matrix (``promoted_product``)."""
 from __future__ import annotations
 
 import math
@@ -16,7 +16,6 @@ import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
 from numpy.typing import NDArray
-from scipy.linalg.blas import dtrsm
 from threadpoolctl import ThreadpoolController
 
 from sv_pgs.compiled import compiled
@@ -34,59 +33,9 @@ _schedules = _Schedules()
 _LAUNCH = threading.Lock()
 
 
-_set_affinity = numba.types.ExternalFunction("sched_setaffinity", numba.types.int32(numba.types.int32, numba.types.uintp, numba.types.uintp))
-
-
-@compiled(parallel=True, nogil=True)
-def _keep(masks):
-    """Each worker stays on the processors whose bits are set in its row of ``masks``."""
-    for _ in numba.prange(masks.shape[0]):
-        _set_affinity(0, masks.shape[1], masks[numba.get_thread_id()].ctypes.data)
-
-
-class _Kept(threading.local):
-    """The workers that the calling thread's last launch had, the processors it may use, and those that are the other workers' own."""
-
-    workers = 0
-    processors: tuple[int, ...] = ()
-    taken: frozenset[int] = frozenset()
-
-
-_kept = _Kept()
-
-
-@cache
-def _libc() -> ctypes.CDLL:
-    return ctypes.CDLL(None)
-
-
-def _place_workers() -> None:
-    """A processor of its own for each worker of the next launch, where that leaves at most one of the process's processors free. The
-    workers wait for each other at every launch and compute while they wait, so two that the system puts on one processor hold
-    up all the others. With more processors than that it finds them room, and two fits that share the processors do not
-    choose the same ones.
-
-    The workers stay where they are; another number of them can mean new threads, so all are placed again. The calling thread, itself
-    a worker, only moves off a processor that is another's: the threads it starts may use every processor."""
-    workers = numba.get_num_threads()
-    if workers == 1:
-        return
-    if _kept.workers != workers:
-        _kept.workers, _kept.processors, _kept.taken = workers, tuple(sorted(os.sched_getaffinity(0))), frozenset()
-        if workers <= len(_kept.processors) <= workers + 1:
-            own = np.array(_kept.processors[:workers])[:, None]
-            _keep(np.packbits(np.arange(own[-1, 0] + 1) == own, axis=1, bitorder="little"))
-            os.sched_setaffinity(0, _kept.processors)
-            _kept.taken = frozenset(_kept.processors[1:workers])
-    elif _kept.taken and _libc().sched_getcpu() in _kept.taken:
-        os.sched_setaffinity(0, _kept.processors[:1])
-        os.sched_setaffinity(0, _kept.processors)
-
-
 def launch(kernel, *arguments):
     """``kernel(*arguments)`` with no other parallel kernel running in the process."""
     with _LAUNCH:
-        _place_workers()
         return kernel(*arguments)
 
 
@@ -131,7 +80,6 @@ def _launch_blas(kernel, *arguments):
     """``launch`` for a kernel whose workers call BLAS, on one thread each."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with _LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
-        _place_workers()
         kernel(*arguments)
 
 
@@ -153,9 +101,9 @@ def workers_for(products: int) -> Iterator[None]:
 @contextmanager
 def one_processor_free() -> Iterator[None]:
     """From four processors up, one fewer than the process may use for all that follows Numba's number of threads: the parallel
-    kernels, and the BLAS calls of the band's factor. Their threads wait for each other many times a call, so with one on every
-    processor all of them wait whenever anything else needs one. On 16 processors that factor took 6 s alone, with 16 threads as
-    with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
+    kernels, and the BLAS calls on as many threads. Their threads wait for each other many times a call, so with one on every
+    processor all of them wait whenever anything else needs one. On 16 processors a Cholesky factor of LD blocks took 6 s alone,
+    with 16 threads as with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
     workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
     numba.set_num_threads(min(workers, processors - 1) if processors >= 4 else workers)
     try:
@@ -768,17 +716,3 @@ def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool 
     with workers_for(matrix.size * values.shape[1]):
         _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
     return (out, magnitude) if absolute else out
-
-
-def solve_lower(lower: NDArray[np.float32], values: NDArray[np.float64], transposed: bool = False) -> None:
-    """values = L^-1 values in place (L'^-1 values where ``transposed``) for values [n, K], in float64 with the stored float32 L (its
-    lower triangle): a cache-sized corner at a time, and what lies beside it by ``promoted_product``."""
-    size, side, upper = lower.shape[0], _block_side(), lower.T
-    for first in range(0, size, side)[:: -1 if transposed else 1]:
-        last = min(first + side, size)
-        beside = upper[first:last, last:]
-        if transposed and last < size:
-            values[first:last] -= promoted_product(beside, values[last:])
-        values[first:last] = dtrsm(1.0, lower[first:last, first:last].astype(np.float64), values[first:last], lower=1, trans_a=int(transposed))
-        if not transposed and last < size:
-            values[last:] -= promoted_product(beside, values[first:last], transposed=True)

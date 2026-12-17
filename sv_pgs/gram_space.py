@@ -24,9 +24,9 @@ the band. True LD between blocks two apart is what Stage 0's partition cuts at t
 data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
+over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField``):
 the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
-solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
+solve in place of one per sweep. The far field's size at the fitted state is logged
 (``far_field_ratio``).
 
 Memory. The band is read block by block from Stage 0's files, never mapped whole (``LdGramStore.read_gram``); each
@@ -52,7 +52,7 @@ from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import promoted_product, row_kernel
 from sv_pgs.mean_field import law_moments, node_terms
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_bytes, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
@@ -261,8 +261,8 @@ class GramBand:
         rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
         out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
         magnitude = xp.zeros_like(out) if absolute else None
-        # As many rows as the fit's working set and the device hold in float64, with their magnitudes where those are read.
-        step = max(1, grantable(xp, self.working_bytes) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
+        # As many rows as one piece holds in float64, with their magnitudes where those are read.
+        step = max(1, piece_bytes(xp, grantable(xp, self.working_bytes)) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
         for first in range(0, rows, step):
             last = min(first + step, rows)
             # The promoted rows (and their magnitudes) are transient: reserved on their own and returned when freed.

@@ -39,19 +39,19 @@ from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.dual_solve import DualGaussian, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
-from sv_pgs.memory_broker import memory_scope
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_bytes, state_digest
+from sv_pgs.memory_broker import HOST, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
-from sv_pgs.product_statistics import compute_product_statistics
+from sv_pgs.product_statistics import BLOCKS_READ, block_borders, compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
@@ -86,8 +86,8 @@ def _seed(seed: int, *keys: int) -> int:
     return int(np.random.SeedSequence([seed, *keys]).generate_state(1, dtype=np.uint64)[0])
 
 
-_STAGE0_KEY = len(("dual solver", "fit", "scoring"))
-"""The seed key of Stage 0's random columns: after the dual solver's (0), the fit's (1) and the scoring's (2)."""
+_STAGE0_KEY = len(("directions", "fit", "scoring"))
+"""The seed key of Stage 0's random columns: after the cohort's directions' (0), the fit's (1) and the scoring's (2)."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -407,6 +407,25 @@ and in no other: the facts hold no source code, so a restarted fit would go on f
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
+def _require_memory(store: DosageStore, candidates: I64Array, people: int, on_host: bool) -> None:
+    """MemoryError, before a record is read, where the host can't hold what one model's fit of all the candidates takes at the
+    least: the codes of the blocks at work, and beside two of them the fit's state and, ``on_host``, the likelihood's arrays. Smaller
+    blocks would fit, and be another fit."""
+    broker = current_broker()
+    if broker is None:
+        return
+    borders, records = block_borders(DosageStoreTileSource(store, candidates)), candidates.shape[0]
+    widest = int(np.concatenate([np.diff(cuts) for cuts in borders.values()]).max())
+    block = people * widest
+    needed = max(BLOCKS_READ * block, 2 * block + state_bytes(people, records) + (likelihood_bytes(people, records) if on_host else 0))
+    free = broker.reclaimable(HOST)
+    if needed > free:
+        raise MemoryError(
+            f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free "
+            f"(one block of {widest:,} records takes {block / 1e9:.3f} GB)"
+        )
+
+
 def _stage0(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array, units: Path, store_key: str,
     seed: int, keep: Callable[[], TrainingCodes | None],
@@ -511,7 +530,7 @@ def _fit_group(
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")
-    # The models with a residual to fit, the columns of Stage 0's targets and of the dual solver.
+    # The models with a residual to fit, the columns of Stage 0's targets and of the likelihood.
     genetic = [model for model, result in enumerate(results) if result is None]
 
     def without_genetic_column(reason: str) -> list[_ModelFit]:
@@ -522,6 +541,7 @@ def _fit_group(
     candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
+    _require_memory(store, candidates, training_columns.size, budget.device_kind == "cpu")
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
@@ -596,6 +616,8 @@ def _fit_group(
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
     # fit's first pass is then a device pass.
     _fill_resident(source)
+    # One for all fits of these training rows, whatever their models and lattices.
+    directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
 
     def fitted(columns: list[int], notes: tuple[str, ...]) -> None:
         """The models ``columns`` (positions in ``genetic``) fitted together on one dual Gaussian with a column each, each with
@@ -661,7 +683,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                sites=fit_sites, mode_orders=mode_orders, **start,
+                sites=fit_sites, directions=directions, mode_orders=mode_orders, **start,
             )
 
         # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
@@ -761,7 +783,7 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
     """The request's models as the groups with one Stage 0 (``_fit_group``), each in model order and the groups in the
     order of their first models: the models whose training rows (as store columns), adjusted covariates and trait type
     are the same. Stage 0's sums, the candidates and the prior's schema read the rows, the covariates and the
-    records, never a target, so these models share them, and quantitative ones the dual solver's passes."""
+    records, never a target, so these models share them."""
     columns = np.asarray(store_columns, dtype=np.int64)
     groups: dict[tuple, list[int]] = {}
     for model, trait_type in enumerate(trait_types):
@@ -772,6 +794,24 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
         )
         groups.setdefault(key, []).append(model)
     return [np.array(models, dtype=np.int64) for models in groups.values()]
+
+
+def _merged_certificate(certificates: Sequence[FitCertificate], groups: Sequence[I64Array]) -> FitCertificate:
+    """One certificate over the request's models (one certificate each, in model order), fitted a group at a time:
+    per-model terms stacked, whole-fit counts summed over the groups (each model of a group carries its group's, which
+    are counted once), refusals joined with their model's index."""
+    values = {}
+    for field in dataclasses.fields(FitCertificate):
+        parts = [getattr(certificate, field.name) for certificate in certificates]
+        if field.name == "refusals":
+            values[field.name] = tuple(f"model {model}: {reason}" for model, part in enumerate(parts) for reason in part)
+        elif isinstance(parts[0], tuple):
+            values[field.name] = tuple(entry for part in parts for entry in part)
+        elif np.ndim(parts[0]) == 0:
+            values[field.name] = sum(int(parts[int(group[0])]) for group in groups)
+        else:
+            values[field.name] = np.concatenate([np.asarray(part) for part in parts])
+    return FitCertificate(**values)
 
 
 # OpenBLAS's threads stay awake after a call and take the processors from Numba's kernels, so BLAS has one thread for
