@@ -5,9 +5,11 @@ related, and what else makes diseases occur together, is the scenario's. Three s
 
     python -m benchmarks.prior_study.related_diseases part --cohort COHORT --parts OUT --seeds 0
     python -m benchmarks.prior_study.related_diseases join --parts OUT --out fits.tsv
+    python -m benchmarks.prior_study.related_diseases cost
 
 ``part`` simulates and fits one sixtieth of a genome. ``join`` learns from all parts who is related and adds up the finished
-effects of the relatives (``combined``). It needs a few matrices of diseases x diseases from every part and no genotypes.
+effects of the relatives (``combined``). It needs a few matrices of diseases x diseases from every part and no genotypes. ``cost``
+times what that adds to separate fits, on random numbers of a real study's size.
 """
 
 from __future__ import annotations
@@ -178,17 +180,16 @@ def part(region: Region, name: str, scenario: Scenario, seed: int) -> dict[str, 
     return result
 
 
-def combined(covariance: np.ndarray, cross: np.ndarray, overlap: np.ndarray, correlation: np.ndarray, share: np.ndarray, genetic: float,
+def combined(covariance: np.ndarray, cross: np.ndarray, overlap: np.ndarray, correlation: np.ndarray, share: np.ndarray,
              sweeps: int = 4000) -> tuple[np.ndarray, np.ndarray]:
     """The weights [targets, diseases] that turn finished effects into better ones, and how likely each disease is a relative.
 
-    ``covariance``, ``cross`` and ``overlap`` are those of ``part``, summed over the genome; ``genetic`` is the prior's expectation of
-    b'G b for the true effects b. The finished effects are posterior means, so that b_e'G(true effects of e) is b_e'G b_e on average.
+    ``covariance``, ``cross`` and ``overlap`` are those of ``part``, summed over the genome. The finished effects are posterior means, so that b_e'G(true effects of e) is b_e'G b_e on average.
     Then b_e's_e says how much chance error of e went into b_e, and the correlation of the diseases how much of that is in the score of d.
-    Without it, b_e's_d is k_d b_e'G(true effects of d) plus noise. Its regression on all b_e gives the prior mean m of d's effects.
+    Without it, b_e's_d is k_d b_e'G(true effects of d) plus noise. Its regression on all b_e gives m, what the others say about d.
 
-    With the prior mean m instead of 0 the finished effects of d become b_d + (1 - w) m, w the part of a change that d's own data
-    pass on. That is the reliability of its score, b_d'G b_d / ``genetic``."""
+    b_d and m overlap, because the relatives' effects lie where d's own do and because of shared chance errors. The two are added with
+    the weights that solve their normal equations; both are posterior means, so the right side is b_d'G b_d and m'G m."""
     curvature, slope = share * (1.0 - share), odds_per_liability(share)
     own = np.diag(covariance)
     errors = correlation * np.sqrt(np.outer(curvature, curvature))
@@ -212,8 +213,10 @@ def combined(covariance: np.ndarray, cross: np.ndarray, overlap: np.ndarray, cor
         found = chances[0].sum()
         often = (found + 1.0) / (others.sum() + DISEASES)
         square = (np.sum(squares[0] / own) + 0.25) / (found + 1.0)
-    passed = np.minimum(own / genetic, 1.0)
-    return np.eye(len(share)) + (1.0 - passed)[:, None] * mean[0] / size, chances[0]
+    said = mean[0]
+    strength, both = np.einsum("de,ef,df->d", said, unit, said), size * np.einsum("de,de->d", unit, said)
+    alone = 1.0 - both**2 / (own * strength)
+    return np.diag((1.0 - both / own) / alone) + ((1.0 - both / strength) / alone)[:, None] * said / size, chances[0]
 
 
 def rows_of(name: str, seed: int, arm: str, scores: np.ndarray, truth: np.ndarray, genetic: np.ndarray, commit: str) -> list[dict[str, object]]:
@@ -235,15 +238,15 @@ def join(folder: Path, commit: str) -> list[dict[str, object]]:
         parts = {int(path.stem.rsplit("_", 1)[1]): dict(np.load(path)) for path in sorted(folder.glob(f"{name}_[0-9]*.npz"))}
         if not parts:
             continue
-        keys, genetic = ("covariance", "cross", "overlap"), HERITABILITY * 99_999
+        keys = ("covariance", "cross", "overlap")
         whole = [sum(values[key] for values in parts.values()) for key in keys]
         started = time.time()
-        learned, chances = combined(*whole, np.mean([values["correlation"] for values in parts.values()], axis=0), share, genetic * len(parts))
+        learned, chances = combined(*whole, np.mean([values["correlation"] for values in parts.values()], axis=0), share)
         kin = np.equal.outer(scenario.related, scenario.related) & ~np.eye(DISEASES, dtype=bool)
         print(f"{name}: {len(parts)} parts, weights in {time.time() - started:.0f} s; expected relatives {chances.sum():.1f}, true ones {kin.sum() if scenario.correlation else 0}, "
               f"of which found {chances[kin].sum() if scenario.correlation else 0:.1f}", flush=True)
         for seed, values in parts.items():
-            weights = {"relatives": learned, "relatives_part": combined(*(values[key] for key in keys), values["correlation"], share, genetic)[0]}
+            weights = {"relatives": learned, "relatives_part": combined(*(values[key] for key in keys), values["correlation"], share)[0]}
             for arm in ("nothing", "told"):
                 if f"{arm}_scores" in values:
                     rows += rows_of(name, seed, arm, np.diag(values[f"{arm}_scores"]), np.diag(values[f"{arm}_truth"]), values["genetic"], commit)
@@ -252,16 +255,47 @@ def join(folder: Path, commit: str) -> list[dict[str, object]]:
     return rows
 
 
+def cost(records: int = 10_000_000, block: int = 8000) -> None:
+    """Seconds for a hundred diseases whose fits have ended: the sums over blocks of LD, the weights, and adding the effects."""
+    rng = np.random.default_rng(SEED)
+    ld = rng.standard_normal((block, block), dtype=np.float32)
+    effects, score = rng.standard_normal((2, block, DISEASES), dtype=np.float32)
+    share, blocks = case_counts() / 100_000, records // block
+    seconds = {}
+    started = time.time()
+    for _block in range(blocks):
+        product = ld @ effects
+        covariance, cross, overlap = effects.T @ product, effects.T @ score, np.sum(product**2, axis=0)
+    seconds["sums over blocks of LD"] = time.time() - started
+    covariance = np.eye(DISEASES) * 100.0
+    curvature, slope = share * (1.0 - share), odds_per_liability(share)
+    cross = covariance * curvature + 10.0 * rng.standard_normal(covariance.shape) * np.sqrt(curvature) / slope
+    for call in ("weights, with compiling", "weights"):
+        started = time.time()
+        weights, _chances = combined(covariance, cross, 0.01 * np.diag(covariance), np.eye(DISEASES), share)
+        seconds[call] = time.time() - started
+    started = time.time()
+    for _block in range(blocks):
+        effects = effects @ weights.T.astype(np.float32)
+    seconds["adding the effects"] = time.time() - started
+    print(f"{DISEASES} diseases, {records} records in {blocks} blocks of {block}, {numba.get_num_threads()} threads: "
+          + ", ".join(f"{what} {taken:.1f} s" for what, taken in seconds.items())
+          + f"; one block of LD {ld.nbytes / 1e6:.0f} MB, all effects {records * DISEASES * 4 / 1e6:.0f} MB, all scores of 100,000 people {100_000 * DISEASES * 4 / 1e6:.0f} MB", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("step", choices=("part", "join"))
-    parser.add_argument("--parts", type=Path, required=True)
+    parser.add_argument("step", choices=("part", "join", "cost"))
+    parser.add_argument("--parts", type=Path)
     parser.add_argument("--cohort", type=Path)
     parser.add_argument("--seeds", type=int, nargs="+", default=[])
     parser.add_argument("--scenarios", nargs="+", choices=tuple(scenarios()), default=tuple(scenarios()))
     parser.add_argument("--out", type=Path)
     parser.add_argument("--commit", default="")
     args = parser.parse_args()
+    if args.step == "cost":
+        cost()
+        return
     if args.step == "part":
         region = Region(args.cohort)
         args.parts.mkdir(parents=True, exist_ok=True)

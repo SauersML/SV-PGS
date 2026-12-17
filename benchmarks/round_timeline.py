@@ -34,15 +34,15 @@ the finishing driver's."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
-GROUP_PHASES = ("stage0", "directions")
-"""The phases each fitted group runs once: its Stage 0 and its people's directions (``stage2_wiring``)."""
+GROUP_PHASES = ("genotype_read", "stage0", "directions")
+"""The phases each fitted group runs once: its one read of the store, its Stage 0 and its people's directions (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
-"""The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
+"""The engine's phases, which belong inside the fit step; the resident fill and the uploaded reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
@@ -267,7 +267,7 @@ def run_fixture(directory: Path) -> str:
     log = io.StringIO()
     os.environ.update(patched)
     # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
-    phenotypes.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
+    phenotypes.fit_occasion_model = lambda occasions: fit_at_exponent(occasions, 1.0)
     try:
         with contextlib.redirect_stderr(log):
             run_pipeline(config, bindings, BUDGET)

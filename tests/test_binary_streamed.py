@@ -22,7 +22,7 @@ from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_latti
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store, write_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_request, trait_store, write_store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -51,7 +51,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
         annotation_design=np.zeros((member_count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     store_covariates = np.column_stack([np.ones(SAMPLES), covariate])
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], covariates=store_covariates,
         sample_weights=sites.weights[:, None],
@@ -147,7 +147,7 @@ def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path,
     oracle.mean[:, 0] = generator.normal(scale=0.1, size=oracle.mean.shape[0])
     far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
     oracle._move_sites(0, far)
-    oracle.residual[0] = oracle._residual_of(0)
+    oracle.residual[0] = oracle._sample_residuals([0])[0]
     mean, _variance, fitted = oracle._predictor_moments(0)
     plain, own = standardized[rows] @ oracle.mean[:, 0], covariates[rows]
     alpha = np.linalg.solve(own.T @ (far.weights[rows, None] * own), own.T @ (far.pull[rows] - far.weights[rows] * plain))
@@ -155,7 +155,7 @@ def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path,
     before = [label for label, _columns in gaussian.count.records].count("residual")
     oracle._reweight(0, sites, fitted)
     assert [label for label, _columns in gaussian.count.records].count("residual") == before
-    residual = oracle._residual_of(0)
+    residual = oracle._sample_residuals([0])[0]
     np.testing.assert_allclose(oracle.residual[0], residual, rtol=0.0, atol=1e-13 * np.linalg.norm(residual))
 
 
