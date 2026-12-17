@@ -20,12 +20,15 @@ _SINGLE_SUMS = 74
 
 @dataclass(frozen=True)
 class CardBlock:
-    """Records ``first`` to ``last``: their codes, at 2 bits where ``unit`` is 127 and at 8 where it is 1, and their mean and scale in codes."""
+    """Records ``first`` to ``last``: the whole genotypes' ``words`` at 2 bits and the others' ``codes`` at 8, each with its rows in the tile, and
+    every record's mean and scale in the tile's units."""
 
     first: int
     last: int
-    unit: int
+    words: Any
+    word_rows: Any
     codes: Any
+    code_rows: Any
     means: Any
     scales: Any
 
@@ -61,18 +64,22 @@ class CardGenotypes:
         self.moved_peaks, self.centres = cupy.empty(columns, dtype=np.float32), cupy.empty(columns)
 
     def load(self, first: int, codes: Any, means: Any, scales: Any) -> None:
-        """The next block, its int8 codes [record][person] on the card: kept at 2 bits if every one is -127, 0 or 127."""
+        """The next block: its int8 codes [record][person] on the card, 0 for the people past the last, and their means and scales on the host."""
         cupy, records, row_words = self.cupy, codes.shape[0], self.people // 16
         words, dosage = cupy.empty((records, row_words), dtype=np.uint32), cupy.zeros(records, dtype=np.int32)
         kernel("genotypes", "pack", COVARIATES=1)((-(-words.size // _THREADS),), (_THREADS,), (codes, words, dosage, np.int64(words.size), np.int32(row_words)))
-        whole = not bool(dosage.any())
+        kept = dosage.get() != 0
+        whole, others = (cupy.asarray(np.flatnonzero(rows), dtype=np.int32) for rows in (~kept, kept))
+        unit = np.where(kept, 128.0, 127.0)
         self.blocks.append(CardBlock(
-            first, first + records, 127 if whole else 1, words if whole else codes, cupy.asarray(means, dtype=np.float32), cupy.asarray(scales, dtype=np.float32),
+            first, first + records, words[whole], whole, codes[others], others, cupy.asarray(means / unit, dtype=np.float32), cupy.asarray(scales / unit, dtype=np.float32),
         ))
 
     def open(self, block: CardBlock) -> None:
-        name, count = ("decode_whole", block.codes.size) if block.unit == 127 else ("decode_bytes", block.codes.size // 4)
-        kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (block.codes, self.tile, np.int64(count)))
+        for name, codes, rows, wide in (("decode_whole", block.words, block.word_rows, 16), ("decode_bytes", block.codes, block.code_rows, 4)):
+            count, row = rows.size * (self.people // wide), self.people // wide
+            if count:
+                kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (codes, rows, self.tile, np.int64(count), np.int32(row)))
 
     def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
         """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
@@ -108,14 +115,14 @@ class CardGenotypes:
         state.steps[...] = 0.0
         self._product(self.pieces, 2 * columns, records, True)
         kernel("genotypes", "join_records", COVARIATES=own)((-(-records * columns // _THREADS),), (_THREADS,), (
-            self.sums, state.peaks, state.totals, block.means, block.scales, np.float32(block.unit), np.int32(records), np.int32(columns), products,
+            self.sums, state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products,
         ))
 
     def there(self, block: CardBlock, steps: Any, state: People) -> None:
         """r = r - W X d for the open block's steps d [column][record], in float64."""
         columns, records = state.residuals.shape[0], block.last - block.first
         kernel("genotypes", "cut_records", COVARIATES=1)((columns,), (_THREADS,), (
-            steps, block.means, block.scales, np.float32(block.unit), np.int32(records), self.pieces, self.moved_peaks, self.centres,
+            steps, block.means, block.scales, np.int32(records), self.pieces, self.moved_peaks, self.centres,
         ))
         self._product(self.pieces, 2 * columns, records, False)
         self._move(state)

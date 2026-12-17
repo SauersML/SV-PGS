@@ -23,7 +23,7 @@ def _problem():
         fresh = rng.random(2 * PADDED) < rng.uniform(0.05, 0.5)
         alleles[record] = fresh if record % 20 == 0 else np.where(rng.random(2 * PADDED) < 0.9, alleles[record - 1], fresh)
     codes = 127 * (alleles[:, ::2] + alleles[:, 1::2] - 1)
-    codes[512:] = np.clip(codes[512:] + rng.integers(-20, 21, codes[512:].shape), -127, 127)
+    codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
     codes = codes.astype(np.int8)
     codes[:, PEOPLE:] = 0
     covariates = np.concatenate([np.ones((1, PADDED)), rng.standard_normal((2, PADDED))]).astype(np.float32)
@@ -75,7 +75,7 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(rounds: int) -> No
     genotypes = CardGenotypes(cupy, PADDED, WIDTH, DISEASES)
     for first in range(0, RECORDS, WIDTH):
         genotypes.load(first, cupy.asarray(codes[first : first + WIDTH]), means[first : first + WIDTH], scales[first : first + WIDTH])
-    assert [block.unit for block in genotypes.blocks] == [127, 127, 1]
+    assert sum(block.code_rows.size for block in genotypes.blocks) == RECORDS // 5
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
     sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), PEOPLE, WIDTH, 8, DISEASES)
     shape = (RECORDS, DISEASES)

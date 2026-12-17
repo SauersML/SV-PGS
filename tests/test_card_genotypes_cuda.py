@@ -18,6 +18,7 @@ def _problem():
     rng = np.random.default_rng(5)
     whole = 127 * (rng.binomial(2, rng.uniform(0.02, 0.5, (WIDTH, 1)), (WIDTH, PADDED)) - 1)
     dosages = np.clip(127 * (rng.binomial(2, 0.2, (WIDTH, PADDED)) - 1) + rng.integers(-30, 31, (WIDTH, PADDED)), -127, 127)
+    dosages[::3] = whole[::3]
     codes = [part.astype(np.int8) for part in (whole, dosages)]
     covariates = np.concatenate([np.ones((1, PADDED)), rng.standard_normal((3, PADDED))]).astype(np.float32)
     weights = rng.uniform(0.001, 0.25, (3, PADDED)).astype(np.float32)
@@ -42,13 +43,13 @@ def _run(codes, covariates, weights, residuals, steps, owner):
         card.there(block, cupy.asarray(step), state)
         curvatures.append(state.curvatures.get())
     card.back(card.blocks[-1], state, out)
-    return [block.unit for block in card.blocks], products, curvatures, out.get(), state.residuals.get()
+    return [block.code_rows.size for block in card.blocks], products, curvatures, out.get(), state.residuals.get()
 
 
 def test_the_products_are_the_dense_ones() -> None:
     codes, covariates, weights, residuals, steps = _problem()
-    units, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER)
-    assert units == [127, 1]
+    kept, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER)
+    assert kept == [0, WIDTH - WIDTH // 3]
     designs = [(part - part[:, :PEOPLE].mean(axis=1, keepdims=True)) / part[:, :PEOPLE].std(axis=1, keepdims=True) for part in codes]
     for column, disease in enumerate(OWNER):
         weight, own = weights[disease].astype(float), covariates.astype(float)

@@ -51,7 +51,7 @@ class CardSweeps:
             genotypes.back(block, plain, cross)
             found = cupy.empty((width, width), dtype=np.float32)
             kernel("chain", "correlate", WIDTH=width, STRETCHES=stretches, NODES=1)((-(-width // _THREADS), width), (_THREADS,), (
-                genotypes.squares(block), block.means, block.scales, np.float32(block.unit), whiten @ cross, np.int32(own), np.float64(people), np.int32(records), found,
+                genotypes.squares(block), block.means, block.scales, whiten @ cross, np.int32(own), np.float64(people), np.int32(records), found,
             ))
             self.correlations.append(found)
         self.products, self.steps = cupy.empty(diseases * width), cupy.empty(diseases * width)

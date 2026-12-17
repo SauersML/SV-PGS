@@ -131,10 +131,10 @@ extern "C" __global__ void chain(
     }
 }
 
-// correlation [WIDTH][WIDTH] of a block's records without the covariates' part, from the sums of the products of their codes over the people.
+// correlation [WIDTH][WIDTH] of a block's records without the covariates' part, from the sums of the products of their tile's rows over the people.
 // ``cross`` [covariate][record] = L^-1 C x with C C' = L L'. Records past the last, and those without variation, get zeros.
 extern "C" __global__ void correlate(
-    const float* const sums, const float* const means, const float* const scales, const float unit, const double* const cross, const int covariates,
+    const float* const sums, const float* const means, const float* const scales, const double* const cross, const int covariates,
     const double people, const int records, float* const correlation)
 {
     const int row = blockIdx.y, column = blockIdx.x * blockDim.x + threadIdx.x;
@@ -145,7 +145,7 @@ extern "C" __global__ void correlate(
         double value[3];
         for (int i = 0; i < 3; ++i) {
             const int one = pairs[i][0], other = pairs[i][1];
-            const double codes = (double)unit * (double)unit * (double)sums[(long long)one * records + other] - people * (double)means[one] * (double)means[other];
+            const double codes = (double)sums[(long long)one * records + other] - people * (double)means[one] * (double)means[other];
             value[i] = codes / ((double)scales[one] * (double)scales[other]);
             for (int k = 0; k < covariates; ++k) value[i] -= cross[(long long)k * records + one] * cross[(long long)k * records + other];
         }

@@ -1,20 +1,19 @@
 // The genotypes of one block of records times many columns, there (X d) and back (X' r), with every column's own weights of the people.
 //
-// The codes stay on the card at 2 bits (whole genotypes) or 8 (dosages). A block is decoded once a pass into ``tile`` [record][person], float16, and
-// multiplied both ways by cuBLAS: CUDA C has no instruction for the tensor cores. A code is exact in float16, and the other factor goes in two whole
-// numbers of 11 bits: value = peak 2^-10 (high + 2^-11 low). The sums of whole genotypes are whole numbers too, exact in float32 below 2^24, so a
-// column's result doesn't depend on the columns beside it.
+// The codes stay on the card, each record at 2 bits (whole genotypes) or 8 (dosages, copy numbers). A block is decoded once a pass into ``tile``
+// [record][person], float16, and multiplied both ways by cuBLAS: CUDA C has no instruction for the tensor cores. A code is exact in float16, and the
+// other factor goes in two whole numbers of 11 bits: value = peak 2^-10 (high + 2^-11 low). The sums of whole genotypes are whole numbers too, exact
+// in float32 below 2^24, so there a column's result doesn't depend on the columns beside it.
 //
 // Shapes: people arrays [column][person], record arrays [column][record], pieces and sums [2 column + piece][.]; N people in whole GROUPs of 512,
-// those past the last with weight 0. X = (UNIT code - mean) / scale, with UNIT = 127 for 2 bits (codes -1, 0, 1) and 1 for 8.
+// those past the last with weight 0. X = (tile - mean) / scale, where the tile holds -1, 0 and 1 of a whole genotype and code / 128 of a dosage.
 //
-// Bytes for a block of B records and D columns: decode N B / 4 or N B in, 2 N B out; ``move`` 20 N D in, 4 N D out; ``cut_people`` 8 N D in, 8 N D
+// Bytes for a block of B records and D columns: decode N B / 4 to N B in, 2 N B out; ``move`` 20 N D in, 4 N D out; ``cut_people`` 8 N D in, 8 N D
 // out. The products read 2 N B each. At 128 columns the 1,024 multiply-adds of two pieces both ways stand against 6 bytes a genotype.
 //
 // COVARIATES is a constant of the caller, the only one.
 
 #define GROUP 512
-#define FINE 2048.0f  // high's unit in low's
 #define WHOLE 2097152.0f  // 2^21: a column's peak in low's unit
 
 __device__ __forceinline__ unsigned short half_of(const int value)  // exact for |value| <= 2048
@@ -31,7 +30,7 @@ __device__ __forceinline__ void cut(const float value, const float per_peak, uns
 }
 
 // Person 512 g + 32 i + l is in word 32 g + l at bit 2 i, so a warp reads neighbouring words and writes neighbouring people.
-// ``dosage[record]`` becomes 1 where a code is not a whole genotype: such a block keeps its 8 bits.
+// ``dosage[record]`` becomes 1 where a code is not a whole genotype: such a record keeps its 8 bits.
 extern "C" __global__ void pack(const signed char* const codes, unsigned* const words, int* const dosage, const long long count, const int row_words)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
@@ -49,12 +48,14 @@ extern "C" __global__ void pack(const signed char* const codes, unsigned* const 
     if (!whole) dosage[at / row_words] = 1;
 }
 
-extern "C" __global__ void decode_whole(const unsigned* const words, unsigned short* const tile, const long long count)
+// The records of ``words`` into the tile's ``rows``.
+extern "C" __global__ void decode_whole(const unsigned* const words, const int* const rows, unsigned short* const tile, const long long count, const int row_words)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= count) return;
     const unsigned word = words[at];
-    unsigned short* const people = tile + (at >> 5) * GROUP + (at & 31);
+    const int place = (int)(at % row_words);
+    unsigned short* const people = tile + (long long)rows[at / row_words] * row_words * 16 + (place >> 5) * GROUP + (place & 31);
     #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const unsigned code = (word >> (2 * i)) & 3u;
@@ -62,18 +63,24 @@ extern "C" __global__ void decode_whole(const unsigned* const words, unsigned sh
     }
 }
 
-extern "C" __global__ void decode_bytes(const char4* const codes, ushort4* const tile, const long long count)
+__device__ __forceinline__ unsigned short dosage_of(const int code)  // code / 128, exact
+{
+    return code == 0 ? 0 : half_of(code) - (7u << 10);
+}
+
+// The same for records of bytes, four people a thread.
+extern "C" __global__ void decode_bytes(const char4* const codes, const int* const rows, ushort4* const tile, const long long count, const int row_fours)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= count) return;
     const char4 four = codes[at];
-    tile[at] = make_ushort4(half_of(four.x), half_of(four.y), half_of(four.z), half_of(four.w));
+    tile[(long long)rows[at / row_fours] * row_fours + at % row_fours] = make_ushort4(dosage_of(four.x), dosage_of(four.y), dosage_of(four.z), dosage_of(four.w));
 }
 
-// The steps d of the block's records as the factor of X d: pieces of UNIT d / scale, their peak, and the column's centre = sum of mean d / scale.
+// The steps d of the block's records as the factor of X d: pieces of d / scale, their peak, and the column's centre = sum of mean d / scale.
 // One block a column.
 extern "C" __global__ void cut_records(
-    const double* const steps, const float* const means, const float* const scales, const float unit, const int records,
+    const double* const steps, const float* const means, const float* const scales, const int records,
     unsigned short* const pieces, float* const peaks, double* const centres)
 {
     __shared__ double centre_of[32];
@@ -85,7 +92,7 @@ extern "C" __global__ void cut_records(
     for (int record = thread; record < records; record += blockDim.x) {
         const double share = given[record] / (double)scales[record];
         centre += share * (double)means[record];
-        peak = fmaxf(peak, fabsf((float)share * unit));
+        peak = fmaxf(peak, fabsf((float)share));
     }
     #pragma unroll
     for (int apart = 16; apart > 0; apart /= 2) {
@@ -99,7 +106,7 @@ extern "C" __global__ void cut_records(
     const float per_peak = peak > 0.0f ? WHOLE / peak : 0.0f;
     unsigned short* const high = pieces + (2LL * column) * records;
     for (int record = thread; record < records; record += blockDim.x)
-        cut((float)(given[record] / (double)scales[record]) * unit, per_peak, high + record, high + records + record);
+        cut((float)(given[record] / (double)scales[record]), per_peak, high + record, high + records + record);
     if (thread == 0) { peaks[column] = peak; centres[column] = centre; }
 }
 
@@ -199,7 +206,7 @@ extern "C" __global__ void cut_people(
 
 // products [column][record] = x'r from the sums of the pieces and r's own sum.
 extern "C" __global__ void join_records(
-    const float* const sums, const float* const peaks, const double* const totals, const float* const means, const float* const scales, const float unit,
+    const float* const sums, const float* const peaks, const double* const totals, const float* const means, const float* const scales,
     const int records, const int columns, double* const products)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
@@ -207,5 +214,5 @@ extern "C" __global__ void join_records(
     const int column = (int)(at / records), record = (int)(at % records);
     const float* const high = sums + (2LL * column) * records + record;
     const double found = (double)peaks[column] / 1024.0 * ((double)high[0] + (double)high[records] / 2048.0);
-    products[at] = ((double)unit * found - (double)means[record] * totals[column]) / (double)scales[record];
+    products[at] = (found - (double)means[record] * totals[column]) / (double)scales[record];
 }
