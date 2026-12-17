@@ -1,0 +1,494 @@
+"""Fits side by side in one sampler on the cards: a read there takes hardly longer for many traits than for one.
+
+Each fit goes its own way, as on the processors: it learns its laws in rounds (``law_learning``), and its chains go on for the posterior (``posterior_chains``). ``CardStarts`` and
+``CardChains`` stand there for ``law_learning.Starts`` and ``piece_chains.PieceChains``. What they want of the cards they ask of the fit's source, which has it done for all fits that ask at once
+(``side_by_side``). Those that take their places together have one ``_Shared``; they are at the same read then, and it is one for all.
+
+A fit has the same bits whatever stands beside it. Its random numbers go by its own seed, starts, chains and reads, and its chains move at its own reads alone: where one has gone on from a stop and
+the others are a round ahead, there are two reads. A fit that ends early leaves its chains standing.
+
+On several cards each has some of the people (``card_shares``) and draws the pieces of its own stretch of the genome. What is told of all people or records is put together on the host."""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from sv_pgs import effect_law
+from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.card_genotypes import People
+from sv_pgs.card_law import NUMBERS, CardLaws
+from sv_pgs.card_sampler import CardSampler, LaidOut, Own, Prior
+from sv_pgs.card_shares import Share
+from sv_pgs.dual_solve import BlockWork
+from sv_pgs.memory_broker import to_host
+from sv_pgs.piece_chains import NO_EFFECT
+from sv_pgs.posterior_chains import CHAINS
+
+
+class _Asked(NamedTuple):
+    """A place for a measured ``trait`` (``law_learning.Trait``) and what else ``CardStarts`` takes."""
+
+    trait: Any
+    columns: F64Array
+    base: F64Array
+    count: int
+    chains: int
+    passes: int
+    before: int
+    seed: int
+
+    def beside(self, other: _Asked) -> bool:
+        """Whether one sampler can have both: all but the people's values is the same."""
+        def told(own: _Asked) -> tuple[Any, ...]:
+            main = own.trait.main
+            return own.columns, own.base, own.trait.own, own.trait.left, main.ties.group, main.sign, to_host(main.gaussian.covariates)
+
+        return self[3:] == other[3:] and all(one is another or np.array_equal(one, another) for one, another in zip(told(self), told(other), strict=True))
+
+
+@dataclass
+class _OnCard:
+    """What one card has of the fits: the traits' ``targets`` and records' ``squares``, by law, the ``laws``, and the chains: those that learn, until all fits have copied them, and those that sample."""
+
+    targets: Any
+    squares: Any
+    laws: CardLaws
+    learning: CardSampler | None
+    means: Any
+    """Of the reads that are kept, while there are chains that learn [1][kept record][set]."""
+    sampling: CardSampler | None = None
+
+
+class _Laws(NamedTuple):
+    """A fit's laws: their ``numbers``, or as they were ``given``."""
+
+    numbers: tuple[F64Array, ...] = ()
+    given: tuple[effect_law.Nodes, ...] = ()
+
+
+class _Read(NamedTuple):
+    """A read under a fit's ``laws`` at its ``noise`` [law]. The first layout's ``groups`` move, and the effects' means count if it ``keeps`` them."""
+
+    laws: _Laws
+    noise: F64Array
+    groups: tuple[int, ...]
+    keeps: bool
+
+
+class _Shared:
+    """The chains of the fits that ``asked`` together, on all cards of their ``source``. Every call is for some of these, by their ``places``, with an argument of each, and gives an answer to each.
+
+    What goes wrong with one call is told to all that ask from then on: nobody knows where the chains stand."""
+
+    broken: Exception | None = None
+
+    def __init__(self, source: Any, asked: Sequence[_Asked]) -> None:
+        first, cupy = asked[0], source.array_module
+        main, count, each, self._count = first.trait.main, first.count, first.chains, first.count
+        covariates = np.asarray(to_host(main.gaussian.covariates), dtype=np.float64)
+        self._cupy, self._asked = cupy, asked
+        self.laid = LaidOut(cupy, source.held_records(), main.ties.group, main.sign, covariates, len(asked) * max(count * each, CHAINS))
+        self._law, chain = np.divmod(np.arange(len(asked) * count * each), each)
+        self._learning: list[_Laws | None] = [None] * len(asked)
+        self._sampling: list[_Laws | None] = [None] * len(asked)
+        self._noise, sets = np.ones((len(asked), count)), 2 * self._law + 2 * chain // each
+        self._still_learn = set(range(len(asked)))
+        base = np.where(first.trait.own, first.base - np.log(first.trait.left), NO_EFFECT)
+
+        def seated(share: Share) -> _OnCard:
+            own, layouts = self.laid.on_card[share.number]
+
+            def of_people(values: Callable[[Any], np.ndarray]) -> Any:
+                return share.placed(cupy, np.repeat(np.stack([values(one.trait.main) for one in asked]), count, axis=0))
+
+            targets = of_people(lambda main: main.root[:, 0] * main.projected_targets[0])
+            state = People(cupy, [own] * len(targets), of_people(lambda main: main.weights[:, 0]), targets[cupy.asarray(self._law)], self._law, share)
+            squares = cupy.repeat(cupy.asarray(np.stack([one.trait.main.member_squares[:, 0] for one in asked], axis=1), dtype=np.float32), count, axis=1)
+            learning = CardSampler(
+                cupy, layouts, state, None, cupy.zeros((base.size, self._law.size), dtype=np.float32), names=np.column_stack([self._law % count, chain]), sets=sets,
+                passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
+            )
+            laws = CardLaws(cupy, first.columns, base, layouts[0], self._law, sets, first.passes, effect_law.pieces_of(len(self.stretches)))
+            return _OnCard(targets, squares, laws, learning, cupy.zeros((1, layouts[0].kept.size, sets[-1] + 1), dtype=np.float32))
+
+        self._cards = self.laid.shares.run(seated)
+
+    @cached_property
+    def pieces(self) -> list[I64Array]:
+        """The members of each piece of the first layout, by its number."""
+        layout = self.laid.on_card[0][1][0]
+        within = {
+            piece: members[start:stop]
+            for pieces, members, group in zip(layout.pieces, layout.numbers, layout.genotypes.groups, strict=True)
+            for piece, start, stop in zip(pieces, group.starts[:-1], group.starts[1:], strict=True)
+        }
+        return [within[piece] for piece in range(len(within))]
+
+    @cached_property
+    def stretches(self) -> dict[int, I64Array]:
+        """What each piece has of the traits' own records, if any."""
+        own = self._asked[0].trait.own
+        return {piece: members[own[members]] for piece, members in enumerate(self.pieces) if own[members].any()}
+
+    @property
+    def groups(self) -> list[list[int]]:
+        """The numbers of the pieces in each group that is drawn at once."""
+        return [list(group) for group in self.laid.on_card[0][1][0].pieces]
+
+    def rounds(self, share: int) -> list[range]:
+        return self._cards[0].learning.rounds(share)
+
+    def _on_each(self, work: Callable[[_OnCard, Share], Any]) -> list[Any]:
+        return self.laid.shares.run(lambda share: work(self._cards[share.number], share))
+
+    def _learns(self, place: int) -> Own:
+        each = self._law.size // len(self._asked)
+        return Own(slice(place * each, (place + 1) * each), slice(2 * self._count * place, 2 * self._count * (place + 1)))
+
+    def _samples(self, place: int) -> Own:
+        return Own(slice(place * CHAINS, (place + 1) * CHAINS), slice(2 * place, 2 * place + 2))
+
+    def _moving(self, places: Sequence[int], chains: int) -> BoolArray:
+        return np.repeat(np.isin(np.arange(len(self._asked)), places), chains)
+
+    def learn(self, places: Sequence[int], reads: Sequence[_Read]) -> list[tuple[F64Array, dict[int, list[F64Array]]]]:
+        """Each fit's new noise [law], what its chains leave on average, and by piece the slopes of each law."""
+        found = {}
+        for own, read in zip(places, reads, strict=True):
+            self._learning[own], self._noise[own] = read.laws, read.noise
+        for part in dict.fromkeys((read.groups, read.keeps) for read in reads):
+            found |= self._learned([own for own, read in zip(places, reads, strict=True) if (read.groups, read.keeps) == part], *part)
+        return [found[own] for own in places]
+
+    def _learned(self, places: Sequence[int], groups: tuple[int, ...], keeps: bool) -> dict[int, tuple[F64Array, dict[int, list[F64Array]]]]:
+        noise, moves = np.repeat(self._noise.ravel(), self._asked[0].chains), self._moving(places, self._law.size // len(self._asked))
+        learns = bool(self._learning[places[0]].numbers)
+
+        def read(card: _OnCard, share: Share) -> tuple[np.ndarray, dict[int, list[list[F64Array]]]]:
+            sampler, layout = card.learning, card.learning.layouts[0]
+            sampler.prior = self._prior(card, self._learning)
+
+            def gather(_layout: Any, group: int, laws: Any) -> None:
+                if learns:
+                    card.laws.gather(layout, group, laws)
+                if keeps:
+                    sampler.add_up(layout, group, laws, card.means)
+
+            sampler.read(noise, groups, gather, moves)
+            drawn = [piece for group in groups for piece in layout.pieces[group][layout.own[group]]]
+            slopes = card.laws.slopes(drawn) if drawn and learns else []
+            return sampler.measured(card.targets)[0], {piece: [of_law[at] for of_law in slopes] for at, piece in enumerate(drawn if slopes else [])}
+
+        found = self._on_each(read)
+        slopes, left = {piece: own for _left, of_card in found for piece, own in of_card.items()}, found[0][0].reshape(len(self._asked), self._count, -1).mean(axis=2)
+        return {
+            own: (left[own] / self._asked[own].trait.main.residual_dimension[0], {piece: of_law[own * self._count : (own + 1) * self._count] for piece, of_law in slopes.items()})
+            for own in places
+        }
+
+    def _prior(self, card: _OnCard, of_fits: Sequence[_Laws | None]) -> Prior:
+        """What all chains draw from. A fit that hasn't told its laws yet doesn't move, and another's stand in for them."""
+        some = next(own for own in of_fits if own is not None)
+        held = [own or some for own in of_fits]
+        if some.numbers:
+            return card.laws.at(np.concatenate([np.stack(own.numbers) for own in held]), card.squares)
+        cupy, trait, laws = self._cupy, self._asked[0].trait, [law for own in held for law in own.given]
+        most = max(law.log_weight.size for law in laws)
+
+        def of_nodes(values: Callable[[effect_law.Nodes], np.ndarray]) -> Any:
+            """[law][...][node], with a weight of 0 for the nodes past a law's last."""
+            found = [np.asarray(values(law), dtype=np.float32) for law in laws]
+            return cupy.asarray(np.stack([np.pad(own, [(0, 0)] * (own.ndim - 1) + [(0, most - own.shape[-1])]) for own in found]))
+
+        def of_records(values: Callable[[effect_law.Nodes], np.ndarray]) -> Any:
+            return cupy.asarray(np.stack([values(law) for law in laws], axis=1), dtype=np.float32)
+
+        return Prior(
+            card.squares, of_records(lambda law: np.where(trait.own, law.log_scale - np.log(trait.left), NO_EFFECT)), cupy.zeros(trait.own.size, dtype=np.int32),
+            of_nodes(lambda law: np.exp(law.log_weight)[None]), of_nodes(lambda law: np.exp(law.log_variance)), of_records(lambda law: law.acting),
+            of_nodes(lambda law: law.acts), of_nodes(lambda law: law.rates), of_nodes(lambda law: law.stretches),
+        )
+
+    def _residuals(self, own: Own) -> np.ndarray:
+        """[column][person] of everybody."""
+        return np.concatenate(self._on_each(lambda card, share: to_host(card.learning.state.residuals[own.columns, : len(share.people)])), axis=1)
+
+    def explained(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
+        return [self._residuals(self._learns(own)) for own in places]
+
+    def means(self, places: Sequence[int], ends: Sequence[bool]) -> list[np.ndarray]:
+        """The sums of the means [set][record] over the chains and passes of the reads that were kept; where a fit ``ends`` them, they begin again."""
+        def told(own: int, end: bool) -> np.ndarray:
+            sets = self._learns(own).sets
+
+            def of_card(card: _OnCard, _share: Share) -> np.ndarray:
+                found = to_host(card.means[0, :, sets]).T
+                if end:
+                    card.means[:, :, sets] = 0.0
+                return found
+
+            return self.laid.together(self._on_each(of_card))
+
+        return [told(own, end) for own, end in zip(places, ends, strict=True)]
+
+    def held(self, places: Sequence[int], sampling: Sequence[bool]) -> list[dict[str, np.ndarray]]:
+        """All that a fit's chains need to go on from elsewhere, on however many cards."""
+        def of(own: int, samples: bool) -> dict[str, np.ndarray]:
+            parts = self._on_each(lambda card, _share: card.sampling.held(self._samples(own)) if samples else card.learning.held(self._learns(own)))
+            whole = {"residuals": np.concatenate([part["residuals"] for part in parts], axis=1)}
+            return parts[0] | whole | ({"sums": self.laid.together([part["sums"] for part in parts])} if "sums" in parts[0] else {})
+
+        return [of(own, samples) for own, samples in zip(places, sampling, strict=True)]
+
+    def go_on(self, places: Sequence[int], held: Sequence[tuple[bool, Mapping[str, np.ndarray], np.ndarray | None]]) -> list[None]:
+        """From what chains that sampled or learned ``held``, these with their ``means``."""
+        def on(card: _OnCard, _share: Share) -> None:
+            for own, (samples, chains, means) in zip(places, held, strict=True):
+                if samples:
+                    card.sampling.go_on(chains, self._samples(own))
+                    continue
+                card.learning.go_on(chains, self._learns(own))
+                card.means[0, :, self._learns(own).sets] = self._cupy.asarray(means[:, card.learning.kept].T)
+
+        self._on_each(on)
+        return [None] * len(places)
+
+    def copy(self, places: Sequence[int], asked: Sequence[tuple[_Laws, int]]) -> list[None]:
+        """The chains that sample begin where those stand that have learned, ``CHAINS`` of each fit, as ``law_learning.Starts.copied`` has it: under these laws, with so many passes."""
+        cupy, count, each = self._cupy, self._count, self._asked[0].chains
+        copies, rest = divmod(CHAINS, count * each)
+        if not copies or rest:
+            raise ValueError(f"{CHAINS} chains aren't as many copies of each of {count * each}")
+        place, chain = np.divmod(np.arange(len(self._asked) * CHAINS), CHAINS)
+        start, number = np.divmod(chain // copies, each)
+        names, origin = np.column_stack([start, each + copies * number + chain % copies]), place * count * each + chain // copies
+
+        self._still_learn -= set(places)
+
+        def on(card: _OnCard, _share: Share) -> None:
+            learning = card.learning
+            if card.sampling is None:
+                state = learning.state.beside(cupy, count * place + start)
+                card.sampling = CardSampler(
+                    cupy, learning.layouts, state, None, cupy.zeros((learning.effect.shape[0], place.size), dtype=np.float32), names=names, sets=2 * place + 2 * number // each,
+                    passes=asked[0][1], seed=self._asked[0].seed,
+                )
+            for own in places:
+                columns = self._samples(own).columns
+                taken = cupy.asarray(origin[columns])
+                card.sampling.effect[:, columns] = learning.effect[:, taken]
+                card.sampling.state.residuals[columns] = learning.state.residuals[taken]
+            if not self._still_learn:
+                card.learning = card.means = None
+
+        for own, (laws, _passes) in zip(places, asked, strict=True):
+            self._sampling[own] = laws
+        self._on_each(on)
+        return [None] * len(places)
+
+    def sizes(self, place: int) -> np.ndarray:
+        return self._cards[0].sampling.sizes[self._samples(place).columns]
+
+    def sample(self, places: Sequence[int], noises: Sequence[np.ndarray]) -> list[None]:
+        noise = np.ones(len(self._asked) * CHAINS)
+        for own, values in zip(places, noises, strict=True):
+            noise[self._samples(own).columns] = values
+        turns = [int(self._cards[0].sampling.reads[own * CHAINS]) % 2 for own in places]
+        for turn in dict.fromkeys(turns):
+            moves = self._moving([own for own, at in zip(places, turns, strict=True) if at == turn], CHAINS)
+
+            def read(card: _OnCard, _share: Share) -> None:
+                card.sampling.prior = self._prior(card, self._sampling)
+                card.sampling.read(noise, moves=moves)
+
+            self._on_each(read)
+        return [None] * len(places)
+
+    def measured(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
+        found = self._on_each(lambda card, _share: card.sampling.measured(card.targets))[0]
+        return [found[:, self._samples(own).columns] for own in places]
+
+    def resize(self, places: Sequence[int], factors: Sequence[np.ndarray]) -> list[None]:
+        every = np.ones(len(self._asked) * CHAINS)
+        for own, values in zip(places, factors, strict=True):
+            every[self._samples(own).columns] = values
+        self._on_each(lambda card, _share: card.sampling.resize(every, card.targets))
+        return [None] * len(places)
+
+    def restart(self, places: Sequence[int], _nothing: Sequence[None]) -> list[None]:
+        self._on_each(lambda card, _share: [card.sampling.restart(self._samples(own)) for own in places])
+        return [None] * len(places)
+
+    def averages(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
+        return [self.laid.together(self._on_each(lambda card, _share: card.sampling.averages(self._samples(own)))) for own in places]
+
+    def _of_effects(self, places: Sequence[int], what: Callable[[CardSampler, Own], np.ndarray]) -> list[np.ndarray]:
+        """Every card has all effects, and the first one tells them."""
+        return self._on_each(lambda card, share: [what(card.sampling, self._samples(own)) for own in places] if share.number == 0 else [])[0]
+
+    def states(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
+        return self._of_effects(places, CardSampler.states)
+
+    def above(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
+        return self._of_effects(places, CardSampler.above)
+
+
+def _seated(source: Any, asked: list[_Asked]) -> BlockWork:
+    """The places of fits that begin together: each one's ``_Shared`` and its number there."""
+
+    def answers() -> list[tuple[_Shared, int]]:
+        found, left = {}, list(range(len(asked)))
+        while left:
+            together = [own for own in left if asked[left[0]].beside(asked[own])]
+            shared = _Shared(source, [asked[own] for own in together])
+            found |= {own: (shared, place) for place, own in enumerate(together)}
+            left = [own for own in left if own not in found]
+        return [found[own] for own in range(len(asked))]
+
+    return BlockWork(answers=answers)
+
+
+def _called(_source: Any, calls: list[tuple[_Shared, str, int, Any]]) -> BlockWork:
+    """The answers of each call's ``_Shared``, one method after the other and each once for all that call it. An error is an answer, too: raised here, all would be asked for again."""
+
+    def answers() -> list[Any]:
+        found = {}
+        for shared, name in dict.fromkeys(call[:2] for call in calls):
+            own = [at for at, call in enumerate(calls) if call[0] is shared and call[1] == name]
+            try:
+                told = [shared.broken] * len(own) if shared.broken else getattr(shared, name)([calls[at][2] for at in own], [calls[at][3] for at in own])
+            except Exception as error:
+                shared.broken = error.with_traceback(None)  # which would hold on to what filled the card
+                told = [shared.broken] * len(own)
+            found |= dict(zip(own, told, strict=True))
+        return [found[at] for at in range(len(calls))]
+
+    return BlockWork(answers=answers)
+
+
+class _Fit:
+    """A fit's place."""
+
+    def __init__(self, source: Any, shared: _Shared, place: int) -> None:
+        self._source, self._shared, self._place = source, shared, place
+
+    def _call(self, name: str, argument: Any = None, last: bool = False) -> Any:
+        """``last``: a read waits for the others, who may still be at what comes before it."""
+        found = self._source.together(_called, (self._shared, name, self._place, argument), last=last)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+
+class CardStarts(_Fit):
+    """``law_learning.Starts`` of a measured trait whose genotypes are on cards. Its stretches are the pieces of the cards' first layout, and only that one is read."""
+
+    def __init__(self, trait: Any, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
+        source = trait.main.gaussian.source
+        super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
+        self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()
+        self.noise, self.seconds, self._visits, self._often = np.full(count, trait.noise), 0.0, np.zeros(trait.own.size), passes * chains // 2
+        self._pieces, self.stretches = list(self._shared.stretches), list(self._shared.stretches.values())
+        self._slopes: dict[int, list[F64Array]] = {}
+        self._nodes: Sequence[effect_law.Nodes] = ()
+        self._parts = effect_law.pieces_of(len(self.stretches))
+        self._sets: dict[tuple[int, ...], tuple[int, ...]] = {tuple(range(len(self.stretches))): tuple(range(len(self._shared.groups)))}
+
+    @property
+    def laws(self) -> Sequence[effect_law.Nodes]:
+        """On the host, made when they are asked for: while they are learned nobody does."""
+        self._nodes = self._nodes or self._laws.given or [effect_law.nodes_of(own, self._columns, self._base) for own in self._laws.numbers]
+        return self._nodes
+
+    def turn(self) -> None:
+        """The likelihood of a measured trait is the same about any effects."""
+
+    def hold(self, laws: Sequence[effect_law.Nodes]) -> None:
+        self._laws, self._nodes = _Laws(given=tuple(laws)), ()
+
+    def hold_at(self, numbers: Sequence[F64Array]) -> None:
+        self._laws, self._nodes = _Laws(numbers=tuple(np.array(own) for own in numbers)), ()
+
+    def rounds(self, share: int) -> list[list[int]]:
+        """The stretches in ``share`` sets, or as many as there are groups that are drawn at once."""
+        found, at = [], {piece: number for number, piece in enumerate(self._pieces)}
+        for groups in self._shared.rounds(share):
+            found.append([at[piece] for group in groups for piece in self._shared.groups[group] if piece in at])
+            self._sets[tuple(found[-1])] = tuple(groups)
+        return found
+
+    def read(self, stretches: Sequence[int] | None = None, keep: bool = False) -> None:
+        began, moved = time.perf_counter(), range(len(self.stretches)) if stretches is None else stretches
+        groups = self._sets[tuple(moved)]
+        self.noise, self._slopes = self._call("learn", _Read(self._laws, self.noise, groups, keep), last=True)
+        self.seconds += time.perf_counter() - began
+        if keep:
+            self._visits[np.concatenate([self._shared.pieces[piece] for group in groups for piece in self._shared.groups[group]])] += 1.0
+
+    def explained(self) -> np.ndarray:
+        return self._call("explained")
+
+    def slopes(self, moved: Sequence[int], parts: int) -> list[list[F64Array]]:
+        if parts != self._parts:
+            raise ValueError(f"the slopes were added up in {self._parts} parts a stretch, not {parts}")
+        return [[self._slopes[self._pieces[at]][start] for at in moved] for start in range(self.count)]
+
+    def means(self) -> np.ndarray:
+        found = self._call("means", True).reshape(self.count, 2, -1) / (self._often * np.where(self.trait.own, self._visits, 1.0))
+        self._visits[:] = 0.0
+        return found
+
+    def copied(self, chains: int, passes: int) -> CardChains:
+        if chains != CHAINS:
+            raise ValueError(f"the cards have room for {CHAINS} chains of a fit, not {chains}")
+        self._call("copy", (self._laws, passes))
+        return CardChains(self._source, self._shared, self._place)
+
+    def held(self) -> dict[str, Any]:
+        return {"chains": self._call("held", False), "noise": self.noise, "total": self._call("means", False), "visits": self._visits, "seconds": self.seconds}
+
+    def go_on(self, chains: Mapping[str, np.ndarray], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float) -> None:
+        self._call("go_on", (False, chains, total))
+        self.noise, self.seconds, self._visits[:] = np.array(noise), seconds, visits
+
+
+class CardChains(_Fit):
+    """``PieceChains`` of a fit that has learned its laws on cards. Where these take ``targets`` they go by those that the cards have."""
+
+    model_count = CHAINS
+
+    @property
+    def sizes(self) -> np.ndarray:
+        return self._shared.sizes(self._place)
+
+    def read(self, noise: np.ndarray) -> None:
+        self._call("sample", noise, last=True)
+
+    def measured(self, _targets: Sequence[np.ndarray]) -> np.ndarray:
+        return self._call("measured")
+
+    def resize(self, factors: np.ndarray, _targets: Sequence[np.ndarray]) -> None:
+        self._call("resize", factors)
+
+    def restart(self) -> None:
+        self._call("restart")
+
+    def averages(self) -> np.ndarray:
+        return self._call("averages").astype(np.float64)
+
+    def states(self) -> np.ndarray:
+        return self._call("states")
+
+    def above(self) -> np.ndarray:
+        return self._call("above")
+
+    def held(self) -> dict[str, np.ndarray]:
+        return self._call("held", True)
+
+    def go_on(self, **chains: np.ndarray) -> None:
+        self._call("go_on", (True, chains, None))

@@ -9,7 +9,7 @@ import pytest
 
 from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
+from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Own, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
@@ -113,7 +113,7 @@ def _sampled(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarr
             score = sampler.effect[:, trait * chains : (trait + 1) * chains].T @ own
             scores[0, trait] += score
             scores[1, trait] += score**2
-    assert sampler.visits.tolist() == [PASSES * kept] * records
+    assert np.all(sampler.visits() == PASSES * kept)
     assert _drift(problem, sampler) <= 1e-5
     return np.moveaxis(sampler.averages(), 0, 2).reshape(-1, records, TRAITS, chains), scores.get() / kept
 
@@ -289,7 +289,7 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     assert _drift(problem, sampler) <= 1e-5
     held = sampler.held()
     other, _targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
-    other.go_on(**held)
+    other.go_on(held)
     for one in (sampler, other):
         for _read in range(3):
             one.read(noise)
@@ -309,7 +309,42 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     other.read(noise, gather=gather)
     np.testing.assert_array_equal(other.states(), sampler.states())
     np.testing.assert_allclose(gathered, sampler.sums.get(), rtol=1e-6)
-    assert "sums" not in other.held() and not other.visits.any()
+    assert "sums" not in other.held() and not other.visits().any()
+
+
+def test_a_fit_s_chains_move_and_are_kept_by_themselves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two fits whose reads come one after the other, and one that is taken up again beside another, have what they have in common reads."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, noise = _problem(1_100, 6), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3])
+    laws = np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100)
+    (together, _targets), (apart, _targets) = (_chains(problem, *laws, 4, 2, 2) for _which in range(2))
+    fits = [Own(slice(0, 4), slice(0, 2)), Own(slice(4, 8), slice(2, 4))]
+    columns = [np.isin(np.arange(8), np.arange(8)[own.columns]) for own in fits]
+    for part in (None, None, together.rounds(2)[1]):
+        together.read(noise, part)
+        for moves in columns:
+            before = apart.states()[~moves]
+            apart.read(noise, part, moves=moves)
+            np.testing.assert_array_equal(apart.states()[~moves], before)
+    for own in fits:
+        for (name, values), expected in zip(apart.held(own).items(), together.held(own).values(), strict=True):
+            np.testing.assert_array_equal(values, expected, err_msg=name)
+        np.testing.assert_array_equal(apart.averages(own), together.averages(own))
+        np.testing.assert_array_equal(apart.above(own), together.above(own))
+    # The first one begins again from after two reads, while the other has gone on.
+    kept = together.held(fits[0])
+    together.read(noise)
+    expected = together.held(fits[0])
+    apart.read(noise, moves=columns[1])
+    apart.go_on(kept, fits[0])
+    with pytest.raises(ValueError, match="different layouts"):
+        apart.read(noise)
+    apart.read(noise, moves=columns[0])
+    for name, values in apart.held(fits[0]).items():
+        np.testing.assert_array_equal(values, expected[name], err_msg=name)
+    np.testing.assert_array_equal(apart.states(), together.states())
+    together.restart(fits[0])
+    assert not together.visits(fits[0]).any() and together.visits(fits[1]).any()
 
 
 @pytest.mark.parametrize("devices", [(0, 0), (0, 0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])

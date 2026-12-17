@@ -131,7 +131,7 @@ extern "C" __global__ void draw(
     const float* __restrict__ acting, const float* __restrict__ acts, const float* __restrict__ rates, const float* __restrict__ stretches,
     const float* __restrict__ terms, const float* __restrict__ far, const float* __restrict__ masses, const int* __restrict__ law_of, const int own_records,
     const int* __restrict__ bounds, const short* __restrict__ partners, const float* __restrict__ effect, double* __restrict__ steps, float* const laws,
-    const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int turn, const unsigned long long seed)
+    const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int* __restrict__ turns, const unsigned long long seed)
 {
     __shared__ float t[WIDTH], m[WIDTH], roots[WIDTH], odds[WIDTH];
     // One a thread, for the next 256 places or proposals: with less shared memory a block, more blocks run at once.
@@ -146,10 +146,17 @@ extern "C" __global__ void draw(
     #endif
     __shared__ float step_of, other_step_of;
     __shared__ int traded;
-    const int column = blockIdx.x, trait = owner[column], thread = threadIdx.x, warp = thread / 32, lane = thread % 32;
+    const int column = blockIdx.x, trait = owner[column], thread = threadIdx.x, warp = thread / 32, lane = thread % 32, turn = turns[column];
     const int start = starts[blockIdx.y], count = starts[blockIdx.y + 1] - start;
     const long long first_of_column = (long long)column * group + start;
     const int* const own_members = members + start;
+    if (turn < 0) {  // the chain stays as it is: ``take`` finds no step
+        for (int record = thread; record < count; record += 256) {
+            steps[first_of_column + record] = (double)effect[(long long)own_members[record] * columns + column];
+            for (int law = 0; law < SUMS; ++law) laws[((long long)law * columns + column) * group + start + record] = 0.0f;
+        }
+        return;
+    }
     const short* const own_correlation = correlation + (long long)blockIdx.y * WIDTH * WIDTH;
     const float *const lattice = node_exp + (long long)trait * NODES, *const densities = density + (long long)trait * class_count * NODES;
 

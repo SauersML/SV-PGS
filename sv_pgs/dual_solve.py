@@ -44,6 +44,7 @@ from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
 from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.shared_covariates import Adjusted
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
@@ -106,7 +107,7 @@ class BlockWork:
     its own copies and images, and sums the images in a fixed order; what is no such sum a block writes into arrays on the host. Work
     ``in_order`` has no images, and there each block, on its own device, waits for the one before.
 
-    ``answers(*images)`` are the requests' answers, in their order, once every block has run. Work without a ``block`` needs no genotypes."""
+    ``answers(*images)`` are the requests' answers, in their order, once every block has run. Work without a ``block`` needs none read for it."""
 
     answers: Callable[..., Sequence[Any]]
     block: Callable[..., None] | None = None
@@ -133,6 +134,10 @@ class DualTileSource(Protocol):
     def kept(self) -> dict[Any, Any]:
         """What its readers keep for as long as it lives, whichever fit they read for."""
         return vars(self).setdefault("_kept", {})
+
+    def held_records(self) -> HeldRecords:
+        """The genotypes behind the blocks, for work that has a place of its own for them on the cards."""
+        ...
 
     def apart(self) -> contextlib.AbstractContextManager[None]:
         """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
@@ -162,9 +167,9 @@ class DualTileSource(Protocol):
         """All of ``works`` in one read, each block's one after the other: each one's images, or the exception that ended it alone."""
         return run_blocks(self.array_module, self.sample_count, works, self.blocks(), self.array_module.asarray)
 
-    def together(self, work: Work, request: Any) -> Any:
-        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does. MemoryError where the process has
-        taken more than the ledger has: not every array has a lease, and a fit is to end here and not in the kernel's hands."""
+    def together(self, work: Work, request: Any, last: bool = False) -> Any:
+        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does. ``last``: it gains so much from being shared that it waits until no fit
+        beside asks for anything else. MemoryError where the process has taken more than the ledger has: not every array has a lease, and a fit is to end here and not in the kernel's hands."""
         if (broker := current_broker()) is not None:
             broker.make_room(HOST, 0, "the next read of the genotypes")
         outcome, = one_read(self, [(work, [request])])
@@ -258,6 +263,9 @@ class StreamedDualSource(DualTileSource):
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
             yield start, stop, tile
+
+    def held_records(self) -> HeldRecords:
+        return self.source.held_records()
 
 
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:

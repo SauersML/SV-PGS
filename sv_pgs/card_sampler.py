@@ -8,7 +8,7 @@ cards take every step. So the draws are one card's."""
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -17,13 +17,14 @@ import numpy as np
 
 from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, People, far_apart
 from sv_pgs.card_log_odds import LogOdds
-from sv_pgs.card_shares import CHUNK, Share, alone, by_chunk
+from sv_pgs.card_shares import CHUNK, Share, Shares, alone, by_chunk
 from sv_pgs.card_sweep import correlate
 from sv_pgs.cuda import kernel
-from sv_pgs.memory_broker import to_host
+from sv_pgs.memory_broker import current_broker, device_pool, to_host
 from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
 from sv_pgs.piece_chains import LINKED, SUMS
 from sv_pgs.piece_sweeps import _UNIT, PIECE
+from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
 
 _THREADS = 256
@@ -55,7 +56,7 @@ def _on_a_card(people: int, records: int, cards: int) -> tuple[int, int, int]:
 
 
 def laid_out_bytes(people: int, records: int, covariates: int, columns: int, cards: int = 1) -> int:
-    """The bytes of ``two_layouts`` on each of ``cards``, for all samplers with these people and ``covariates``. The genotypes aren't in it, which give way, nor the partners for
+    """The bytes of a ``LaidOut`` on each of ``cards``, for all samplers with these people and ``covariates``. The genotypes aren't in it, which give way, nor the partners for
     trades: the data decide how many there are."""
     whole, long, short, half, single, double = _bytes(np.int32, np.int64, np.int16, np.float16, np.float32, np.float64)
     own, width, parts = _on_a_card(people, records, cards)
@@ -148,6 +149,32 @@ def two_layouts(
     share's, or everybody's."""
     genotypes = CardGenotypes(cupy, people, packed, means, scales, PIECE * _abreast(group.size, beside), max(columns, covariates.count))
     return [Layout(genotypes, group, sign, covariates, first, beside, share or alone(people)) for first in (PIECE, PIECE // 2)]
+
+
+class LaidOut:
+    """A fit's members in pieces for samplers of so many ``columns``, on every card of its source: ``on_card`` has for each of ``shares.cards`` its ``covariates``, given as
+    [person][covariate], and two layouts, the second one's borders in the middle of the first one's pieces. ``group`` and ``sign`` are as in ``Layout``."""
+
+    def __init__(self, cupy: Any, held: HeldRecords, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, columns: int) -> None:
+        self.shares, broker, beside = Shares(cupy, held.devices, held.codes.people), current_broker(), drawn_at_once(group.size, held.codes.people)
+
+        def lay(share: Share) -> tuple[Covariates, list[Layout]]:
+            packed = held.packed
+            if packed is None:
+                # What the source has on this card, some records for all people, is there again when it is asked for.
+                broker.evict_idle(device_pool(int(cupy.cuda.runtime.getDevice())))
+                packed = PackedGenotypes(cupy, broker, held.codes, held.places, held.borders, share.people)
+            own = Covariates(cupy, share.placed(cupy, covariates.T))
+            return own, two_layouts(cupy, len(share.people), packed, held.means, held.scales, group, sign, own, columns, beside, share)
+
+        self.on_card = self.shares.run(lay)
+
+    def together(self, parts: Sequence[np.ndarray]) -> np.ndarray:
+        """What each card's sampler has for the records that it keeps, ``parts`` [card][...][kept record], as [...][record]."""
+        whole = np.empty((*parts[0].shape[:-1], sum(part.shape[-1] for part in parts)), dtype=parts[0].dtype)
+        for part, (_covariates, layouts) in zip(parts, self.on_card, strict=True):
+            whole[..., layouts[0].kept] = part
+        return whole
 
 
 def _take_covariates_out(cupy: Any, starts: Sequence[int], tables: Any, squares: Any, regressions: Any, gram: np.ndarray) -> None:
@@ -243,12 +270,24 @@ class Prior:
     likelihoods: Likelihoods | None = None
 
 
+class Own(NamedTuple):
+    """What a fit has of a sampler."""
+
+    columns: slice
+    sets: slice
+
+
+EVERY = Own(slice(None), slice(None))
+
+
 class CardSampler:
     """Chains over ``layouts``, which take turns, from the effects [record][column], in float32, whose residuals ``state`` holds: ``piece_chains.PieceChains`` on a card.
 
     ``names`` [column][2] are each column's trait and chain: with the ``seed`` they alone decide its random numbers. ``sets`` [column]: the set of ``sums`` that it adds to,
     [``SUMS`` and then the law's ``numbers``][kept record][set]. At a read a chain goes ``before`` times through a piece and then ``passes`` times more, which count. ``sizes``
     [column] is what a chain adds to the log variance of all its effects. The ``prior`` may be another one at every read.
+
+    Fits side by side have a run of columns each, and of sets: ``Own`` names them. What a fit is told or changes is then its own, and its columns move only at its own reads.
 
     Where ``state`` has one card's share of the people, every card has such a sampler of its own, and all are called together with the same numbers. The sums are of the records ``kept`` here: all, on one card."""
 
@@ -259,9 +298,9 @@ class CardSampler:
         self.layouts, self.state, self.prior, self.effect, self.sizes = layouts, state, prior, effect, np.zeros(effect.shape[1])
         self._owner = to_host(state.owner)
         self._names, self._sets, self._chains = cupy.asarray(names, dtype=np.int32), cupy.asarray(sets, dtype=np.int32), np.bincount(sets)
-        self.kept, self.visits = layouts[0].kept, np.zeros(effect.shape[0], dtype=np.int64)
-        """How often each of a set's chains has added a record's laws, on whichever card."""
-        self._cupy, self._before, self._passes, self._numbers, self._seed, self.reads = cupy, before, passes, numbers, seed, 0
+        self.kept, self._visits = layouts[0].kept, [np.zeros((len(layout.members), self._chains.size), dtype=np.int64) for layout in layouts]
+        """How often each of a set's chains has added the laws of a layout's group, on whichever card."""
+        self._cupy, self._before, self._passes, self._numbers, self._seed, self.reads = cupy, before, passes, numbers, seed, np.zeros(effect.shape[1], dtype=np.int64)
         longest = effect.shape[1] * max(members.size for layout in layouts for members in layout.members)
         self._products, self._steps, self._laws = cupy.empty(longest), cupy.empty(longest), cupy.empty((len(SUMS) + numbers) * longest, dtype=np.float32)
 
@@ -270,36 +309,55 @@ class CardSampler:
         """Made when a read first adds to them: with many traits they are most of what a sampler holds."""
         return self._cupy.zeros((len(SUMS) + self._numbers, self.kept.size, self._chains.size), dtype=np.float32)
 
-    def restart(self) -> None:
-        """The sums begin again: what came before was the way there."""
-        vars(self).pop("sums", None)
-        self.visits[:] = 0
+    def visits(self, own: Own = EVERY) -> np.ndarray:
+        """How often each of a set's chains has added a record's laws [set][record]."""
+        found = np.zeros((self._visits[0][:, own.sets].shape[1], self.effect.shape[0]), dtype=np.int64)
+        for layout, visits in zip(self.layouts, self._visits, strict=True):
+            for members, count in zip(layout.numbers, visits[:, own.sets], strict=True):
+                found[:, members] += count[:, None]
+        return found
 
-    def averages(self) -> np.ndarray:
+    def restart(self, own: Own = EVERY) -> None:
+        """The sums begin again: what came before was the way there."""
+        if own == EVERY:
+            vars(self).pop("sums", None)
+        elif "sums" in vars(self):
+            self.sums[:, :, own.sets] = 0.0
+        for visits in self._visits:
+            visits[:, own.sets] = 0
+
+    def averages(self, own: Own = EVERY) -> np.ndarray:
         """[set][``SUMS`` and then the law's numbers][kept record], on the host: the sums over the passes since ``restart``. A record that no read has moved has none."""
         with np.errstate(invalid="ignore"):
-            return np.moveaxis(to_host(self.sums), 2, 0) / (self._chains[:, None, None] * self.visits[self.kept]).astype(np.float32)
+            return np.moveaxis(to_host(self.sums[:, :, own.sets]), 2, 0) / (self._chains[own.sets, None] * self.visits(own)[:, self.kept]).astype(np.float32)[:, None]
 
-    def states(self, own: slice = slice(None)) -> np.ndarray:
-        """The effects as they stand of every chain, or of its ``own`` [column][record], on the host."""
-        return to_host(self.effect[:, own]).T
+    def states(self, own: Own = EVERY) -> np.ndarray:
+        """The effects as they stand of every chain [column][record], on the host."""
+        return to_host(self.effect[:, own.columns]).T
 
-    def above(self, own: slice = slice(None)) -> np.ndarray:
-        """How many of the chains, or of its ``own``, have each effect above 0 [record], on the host."""
-        return to_host(self._cupy.count_nonzero(self.effect[:, own] > 0.0, axis=1))
+    def above(self, own: Own = EVERY) -> np.ndarray:
+        """How many of the chains have each effect above 0 [record], on the host."""
+        return to_host(self._cupy.count_nonzero(self.effect[:, own.columns] > 0.0, axis=1))
 
-    def held(self) -> dict[str, np.ndarray]:
-        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
-        on_card = {"effect": self.effect, "residuals": self.state.residuals}
+    def held(self, own: Own = EVERY) -> dict[str, np.ndarray]:
+        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit. Of several cards each has its own people's ``residuals`` [column][person] and its own records'
+        ``sums`` [number][set][kept record]."""
+        found = {"effect": self.states(own), "residuals": to_host(self.state.residuals[own.columns, : len(self.state.share.people)])}
         if "sums" in vars(self):
-            on_card["sums"] = self.sums
-        return {name: to_host(values) for name, values in on_card.items()} | {"sizes": self.sizes.copy(), "visits": self.visits.copy(), "reads": np.array(self.reads)}
+            found["sums"] = to_host(self.sums[:, :, own.sets]).swapaxes(1, 2)
+        visits = {f"visits of layout {number}": values[:, own.sets].copy() for number, values in enumerate(self._visits)}
+        return found | visits | {"sizes": self.sizes[own.columns].copy(), "reads": self.reads[own.columns].copy()}
 
-    def go_on(self, effect: np.ndarray, residuals: np.ndarray, sizes: np.ndarray, visits: np.ndarray, reads: int, sums: np.ndarray | None = None) -> None:
-        self.restart()
-        for own, values in ((self.effect, effect), (self.state.residuals, residuals), *([] if sums is None else [(self.sums, sums)])):
-            own[...] = self._cupy.asarray(values)
-        self.sizes[:], self.visits[:], self.reads = sizes, visits, int(reads)
+    def go_on(self, held: Mapping[str, np.ndarray], own: Own = EVERY) -> None:
+        """From what chains like the ``own`` ones ``held``, with the residuals of everybody and the sums of all records."""
+        self.restart(own)
+        self.effect[:, own.columns] = self._cupy.asarray(held["effect"].T)
+        self.state.residuals[own.columns] = self.state.share.placed(self._cupy, held["residuals"])
+        if "sums" in held:
+            self.sums[:, :, own.sets] = self._cupy.asarray(held["sums"][:, :, self.kept].swapaxes(1, 2))
+        for number, visits in enumerate(self._visits):
+            visits[:, own.sets] = held[f"visits of layout {number}"]
+        self.sizes[own.columns], self.reads[own.columns] = held["sizes"], held["reads"]
 
     def rounds(self, share: int) -> list[range]:
         """The first layout's groups in so many sets, or as many as there are groups, each spread over the genome: a ``part`` for one read each."""
@@ -357,14 +415,29 @@ class CardSampler:
             if keeping == share.number:
                 laws[:, :, here] = came[drawing]
 
-    def read(self, noise: np.ndarray, part: Sequence[int] | None = None, gather: Callable[[Layout, int, Any], None] | None = None) -> None:
-        """Every chain's effects drawn anew at its ``noise`` [column], and the residuals that they leave. Only a ``part`` of the first layout's groups moves, or all.
+    def add_up(self, layout: Layout, number: int, laws: Any, sums: Any) -> None:
+        """Adds what ``read`` gives to a ``gather`` to ``sums`` [number][kept record][set], as many of the numbers as these have."""
+        members = layout.members[number].size
+        self._launch("add_up")((-(-members // _THREADS), sums.shape[0]), (_THREADS,), (
+            laws, layout.seats[number], self._sets, sums, np.int64(self.kept.size), np.int32(members), np.int32(self.sizes.size), np.int32(self._chains.size),
+        ))
+
+    def read(
+        self, noise: np.ndarray, part: Sequence[int] | None = None, gather: Callable[[Layout, int, Any], None] | None = None, moves: np.ndarray | None = None,
+    ) -> None:
+        """Every chain's effects drawn anew at its ``noise`` [column], and the residuals that they leave. Only a ``part`` of the first layout's groups moves, or all. Only the chains move that
+        ``moves`` [column] names, or all: whole sets, all after equally many reads or in a ``part``. The others stay as they are, to the bit.
 
         ``gather`` takes what the sums and the visits else would count: the layout, the number of a group in it, and the sums of that group's laws over the passes,
-        [``SUMS`` and then the law's numbers][column][record of the group], which the next group's replace. They are 0 at the records whose sums another card keeps."""
-        layout, state, prior = self.layouts[self.reads % len(self.layouts) if part is None else 0], self.state, self.prior
+        [``SUMS`` and then the law's numbers][column][record of the group], which the next group's replace. They are 0 at the records whose sums another card keeps, and for chains that stay."""
+        moving = np.ones(self.sizes.size, dtype=bool) if moves is None else moves
+        turn = np.zeros(1, dtype=np.int64) if part is not None else np.unique(self.reads[moving] % len(self.layouts))
+        if turn.size != 1:
+            raise ValueError("the chains that move at a read are at different layouts")
+        layout, state, prior = self.layouts[int(turn[0])], self.state, self.prior
         genotypes, columns, turns, laws = layout.genotypes, self.sizes.size, self._before + self._passes, len(SUMS) + self._numbers
-        noises, sizes, set_count = self._cupy.asarray(noise, dtype=np.float64), self._cupy.asarray(self.sizes), np.int32(self._chains.size)
+        noises, sizes = self._cupy.asarray(noise, dtype=np.float64), self._cupy.asarray(self.sizes)
+        first_pass, counted = self._cupy.asarray(np.where(moving, self.reads * turns, -1), dtype=np.int32), np.bincount(to_host(self._sets), moving, self._chains.size) > 0.0
         nowhere = np.uint64(0)
         more = [nowhere if values is None else values for values in (prior.acting, prior.acts, prior.rates, prior.stretches)]  # an address, or none
         points, told = (0, (nowhere, nowhere, nowhere, nowhere)), None
@@ -395,19 +468,17 @@ class CardSampler:
                 self._launch("draw", points[0])((columns, own.stop - own.start), (_THREADS,), (
                     products, layout.correlations[number], group.places[own.start :], members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises,
                     sizes, state.owner, self._names, *more, *points[1], np.int32(here.size), *layout.partners[number], self.effect, steps, drawn, count, np.int32(columns),
-                    np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]), np.int32(self._before), np.int32(self._passes), np.int32(self.reads * turns), np.uint64(self._seed),
+                    np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]), np.int32(self._before), np.int32(self._passes), first_pass, np.uint64(self._seed),
                 ))
             if strays := layout.strays[number]:
                 self._hand_over(drawn, strays)
             if gather is not None:
                 gather(layout, number, drawn)
             else:
-                self._launch("add_up")((-(-members.size // _THREADS), laws), (_THREADS,), (
-                    drawn, layout.seats[number], self._sets, self.sums, np.int64(self.kept.size), count, np.int32(columns), set_count,
-                ))
-                self.visits[layout.numbers[number]] += self._passes
+                self.add_up(layout, number, drawn, self.sums)
+                self._visits[int(turn[0])][number, counted] += self._passes
             state.share.hand_round(steps, spans)
             self._launch("take")((columns,), (_THREADS,), (members, group.scales, self.effect, steps, count, np.int32(columns)))
             genotypes.there(group, steps, state)
         genotypes.settle(state, 0)
-        self.reads += 1
+        self.reads[moving] += 1

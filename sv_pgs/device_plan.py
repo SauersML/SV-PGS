@@ -24,6 +24,7 @@ from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context
 from sv_pgs.dual_solve import BlockWork, DualTileSource, run_blocks
 from sv_pgs.progress import log
+from sv_pgs.shared_codes import HeldRecords
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +275,18 @@ class ShardedDualSource(DualTileSource):
         with ThreadPoolExecutor(len(self._shards), thread_name_prefix=name) as pool:
             running = [pool.submit(contextvars.copy_context().run, on_device, position) for position in range(len(self._shards))]
         return [device.result() for device in running]
+
+    def held_records(self) -> HeldRecords:
+        """The records of all blocks in their order, whichever card has them."""
+        shards = [shard.held_records() for shard in self._shards]
+        parts, following = [], [0] * len(shards)
+        for position in self.plan.block_devices.tolist():
+            shard, number = shards[position], following[position]
+            following[position] += 1
+            here = slice(*shard.borders[number : number + 2].tolist())
+            parts.append((shard.places[here], shard.means[here], shard.scales[here]))
+        places, means, scales = (np.concatenate(values) for values in zip(*parts, strict=True))
+        return HeldRecords(shards[0].codes, places, np.array([0, *(stop for _start, stop in self.block_bounds)]), means, scales, self.plan.device_ids, None)
 
     def fill(self) -> bool:
         """Every shard's genotypes read now, all devices at once (``StoreGenotypeBlockSource.fill``); whether every device keeps its own. A

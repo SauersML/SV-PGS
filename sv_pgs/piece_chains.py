@@ -41,6 +41,9 @@ SUMS = ("mean", "square of the mean", "variance", "shift")
 LINKED = 0.3
 """Members with a correlation above this, beside the covariates, may trade places."""
 
+NO_EFFECT = float(np.log(np.finfo(np.float64).tiny))
+"""The log variance of a record without an effect. Its draws are 0 in the chains' single precision, and no other record trades effects with it."""
+
 _WORD = np.iinfo(np.uint64).bits
 """A member's partners are bits, so many to a word (``links``)."""
 
