@@ -59,7 +59,7 @@ __device__ __forceinline__ double law_change(const End& from, const End& to, con
         *rounding = 2.0 * SINGLE * fabs(dm) * (fabs(to.z) + fabs(to.m));
         return 0.5 * dm * (from.z + to.z - from.m - to.m) + dz * dz * (to.v - from.v) / 12.0;
     }
-    *rounding = 2.0 * SINGLE * fabs(to.z * to.m);
+    *rounding = 2.0 * SINGLE * (1.0 + fabs(to.z * to.m));  // log Z is the logarithm of a sum near 1
     return own - held;
 }
 
