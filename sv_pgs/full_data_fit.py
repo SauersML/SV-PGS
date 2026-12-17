@@ -39,7 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
@@ -86,16 +86,16 @@ work; past this the model is refused every new trial and returns its best state,
 
 
 def stage0_lattice(
-    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float
+    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float, highest: float = np.inf,
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows)."""
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
     single_precision = statistics.sample_count * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
-    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
+    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
 
 
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
@@ -155,6 +155,17 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
         )
         for target in range(target_square.shape[0])
     ]
+
+
+def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentStart:
+    """A yes/no trait's start from the ``moment`` of its sites' response: a share h^2 of the variance of zeros and ones is, to first
+    order in the effects, a genetic variance of h^2 / (p (1 - p)) on the log odds, p the training prevalence.
+
+    It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
+    the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
+    prevalence = training_prevalence(sites.labels[sites.training])
+    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), np.pi**2 / 3.0)
+    return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
 def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
@@ -227,12 +238,12 @@ class FitCertificate:
     # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
-    # search's solves that ended unresolved, one where it tried all its orders without settling, and one where the
+    # search's solves that ended unresolved, one where the halves of all its orders never agreed, and one where the
     # empirical Bayes spent its allowance of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's
     # solve is in ``unresolved`` only, since the state returned is one whose own solve converged);
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
-    # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
-    # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing);
+    # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled without a seed
+    # (``_mode_mixture``: two halves of its orders had the same average);
     # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
     restored_best: BoolArray
     budget_unresolved: I64Array
@@ -2032,6 +2043,7 @@ def fit_empirical_bayes(
         raise ValueError("Stage 0's targets must be the models, in order")
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
+    moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples, the
     # dual solver's solves).
     gram_route = band is not None
@@ -2133,7 +2145,7 @@ def fit_empirical_bayes(
             fixed_points, starts = one_variance(base)
             before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
             fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if False:
+            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
                 # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
                 # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
                 fixed_points._panel_grams.clear()
@@ -2345,10 +2357,12 @@ def _mode_mixture(
     member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one with
     ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least half their weight, so their average
     moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of one mode can be that far
-    apart. No more than K orders are tried, since the scorer's K draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
-    order that moved nothing left which mode a fit scores to the chance of its first orders. After them the search is
-    settled where its last admitted order moved the model's weighted fitted values within the resolution, and else ends
-    unresolved, as it does with no admitted order. A refused order spends its attempt.
+    apart. No more than K orders are tried, since the scorer's K draws represent no more components. A model's search ends after a
+    quarter, half or all of them, where the average over what every other order reached and the average over what the rest reached (each
+    with the components that need no order) are as close as the K draws tell apart: their fitted values differ by at most 1/K of the
+    posterior's own variance (``apart``). The average over both halves is nearer to the whole one than they are to each other. The last order's move alone says little: it is
+    nothing whenever that order repeats a mode, whatever the others missed. A search that ends its K orders without this is unresolved, and so is one with fewer
+    than a quarter of them admitted. A refused order spends its attempt.
 
     A binary model's components each start from the main fixed point's sites and move their own; a move of the fitted
     values is measured in the main fixed point's metric at its known unit noise.
@@ -2376,20 +2390,27 @@ def _mode_mixture(
     moves: list[list[float]] = [[] for _model in range(count)]
     gains: list[list[float]] = [[] for _model in range(count)]
     noises: list[list[float]] = [[] for _model in range(count)]
-    columns = (means, residuals, parts, elbos, binaries, moves, gains, noises)
+    # The posterior's variance of the fitted values within a component, in units of the noise variance.
+    within: list[list[float]] = [[] for _model in range(count)]
+    columns = (means, residuals, parts, elbos, binaries, moves, gains, noises, within)
+    # Per model, per component: which halves of the orders have it. One that needed no order is in both.
+    halves: list[list[set[int]]] = [[] for _model in range(count)]
+    admitted = np.zeros(count, dtype=np.int64)
+
     def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
         return (
             oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
             np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
-            float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
+            float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]), float(oracle.effective[model]),
         )
 
-    def held(oracle: "_FullDataMeanField", model: int) -> None:
+    def held(oracle: "_FullDataMeanField", model: int, found: set[int]) -> None:
+        halves[model].append(found)
         for values, piece in zip(columns, pieces(oracle, model)):
             values[model].append(piece)
 
     for model in range(count):
-        held(main, model)
+        held(main, model, {0, 1})
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
         """The model's average over its components: the mean, its residual (affine in the mean), and the weights."""
@@ -2402,25 +2423,50 @@ def _mode_mixture(
         """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
         return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
 
-    def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
+    def apart(model: int) -> float:
+        """How far the averages of the two halves of the model's orders are apart: ||Xp d||^2 / sigma^2, as a share of the posterior's variance of the
+        fitted values, within its components and between them."""
+        mean, residual, weights = weighted(model)
+
+        def square(share: F64Array) -> float:
+            return main._move_square(share @ np.array(means[model]), share @ np.array(residuals[model]), model) / float(main.noise[model])
+
+        # Each half's weights from its own highest ELBO: beside a much better mode of the other half they are all zero.
+        values, sides = np.array(elbos[model])[:, 0], []
+        for half in range(2):
+            inside = np.array([half in found for found in halves[model]])
+            share = np.exp(np.where(inside, values - values[inside].max(), -np.inf))
+            sides.append(share / share.sum())
+        difference = sides[0] - sides[1]
+        if not difference.any():
+            return 0.0
+        between = sum(
+            weight * main._move_square(one - mean, one_residual - residual, model) / float(main.noise[model])
+            for weight, one, one_residual in zip(weights, means[model], residuals[model])
+        )
+        return square(difference) / (float(weights @ np.array(within[model])) + between)
+
+    def admit(oracle: "_FullDataMeanField", models: Sequence[int], ordered: bool = False) -> None:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
         component's panel Grams are released: its order's panels are no other component's."""
         oracle._panel_grams.clear()
         for model in models:
+            found = {int(admitted[model]) % 2} if ordered else {0, 1}
+            admitted[model] += ordered
             for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
                 if moved(oracle, model, kept, kept_residual) <= 4.0 / draw_count:
                     if float(oracle.elbo[model]) > float(elbos[model][index][0]):
                         for values, piece in zip(columns, pieces(oracle, model)):
                             values[model][index] = piece
+                    halves[model][index] |= found
                     break
             else:
-                held(oracle, model)
+                held(oracle, model, found)
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
     refusals: list[str] = []
     seeded = orders is not None
-    last_move = np.full(count, np.inf)
 
     if start is not None:
         if np.asarray(start.means[0]).shape != main.mean.shape:
@@ -2445,7 +2491,6 @@ def _mode_mixture(
                 )
             admit(oracle, solved)
             del oracle, solved
-    average = [weighted(model) for model in range(count)]
     searching = np.flatnonzero(chosen).tolist()
     if moments and searching:
         # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
@@ -2461,7 +2506,6 @@ def _mode_mixture(
             sites=list(main.sites),
         )
         admit(ridge, ridge._solved(list(hyperparameters), searching))
-        average = [weighted(model) for model in range(count)]
         del ridge
     for component in range(1, (draw_count if orders is None else orders) + 1):
         if not searching:
@@ -2472,12 +2516,21 @@ def _mode_mixture(
         )
         solved = oracle._solved(list(hyperparameters), searching)
         unresolved += oracle.unresolved
-        admit(oracle, solved)
-        for model in solved:
-            updated = weighted(model)
-            last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
-            average[model] = updated
+        admit(oracle, solved, ordered=True)
         del oracle, solved
+        if seeded or component not in (draw_count // 4, draw_count // 2, draw_count):
+            continue
+        for model in list(searching):
+            if admitted[model] < max(draw_count // 4, 2):
+                continue
+            distance = apart(model)
+            settled[model] = distance <= 1.0 / draw_count
+            log(
+                f"mode mixture: model {model}: after {component} orders {len(means[model])} modes, the two halves' averages {np.sqrt(distance):.3g} of the "
+                "posterior's spread apart" + (": settled" if settled[model] else "")
+            )
+            if settled[model]:
+                searching.remove(model)
     if seeded:
         for model in np.flatnonzero(chosen):
             note = (
@@ -2487,17 +2540,16 @@ def _mode_mixture(
             log(f"mode mixture: {note}")
             refusals.append(note)
     else:
-        settled[searching] = last_move[searching] <= 1.0 / draw_count
         for model in np.flatnonzero(chosen & ~settled):
             unresolved[model] += 1
             refusals.append(
                 f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
-                f"without settling: {len(means[model])} components, unresolved"
+                f"and its two halves' averages did not agree: {len(means[model])} components, unresolved"
             )
     counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))
+    average = [weighted(model) for model in range(count)]
     for model in range(count):
-        average[model] = weighted(model)
         weights[: counts[model], model] = average[model][2]
 
     def padded(model: int, index: int) -> int:
