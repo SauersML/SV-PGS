@@ -101,18 +101,22 @@ them existed: `background`, which takes the many weak effects of the other recor
 | all groups, 0.008 | `background` | 0.14 | 0.20 | 0.11 | 0.11 | 0.11 |
 | | the fits | 0.10 (0.05) | 0.14 (0.06) | 0.09 (0.04) | 0.08 (0.05) | 0.08 (0.04) |
 | | verdict | right | right | right | right | right |
+| Europeans, 0.008 | `background` | 0.24 | 0.14 | 0.10 | 0.18 | 0.18 |
+| | the fits | 0.19 (0.06) | 0.10 (0.05) | 0.08 (0.02) | 0.14 (0.04) | 0.14 (0.04) |
+| | verdict | right | right | right | right | right |
 
 - **At 0.05 it says about twice too much, in every group.** It spreads the other records' effects over all of them, where the true prior knows that few have one. So its score without SVs comes out too low, with an r2 of 0.40
   against 0.43 in Europeans, and what that score misses looks like a gain of the SVs. This was named as its weak spot beforehand.
-- **At 0.008 it is right, but always on the high side:** by 0.02 to 0.06 in all five groups.
-- **With one density at 0.008** it says 0.01 and the fits gain 0.002. That counts as right and says only that there is next to nothing to gain without a better prior.
-- **What it is worth to know that few records have an effect:** 0.036 (0.008) in the r2 without SVs at 0.05, trained and scored in Europeans, and 0.012 (0.005) at 0.008, trained on all groups. That is the fits' r2 less the calculated one on the same traits.
+- **At 0.008 it is right, but always on the high side:** by 0.02 to 0.06 in all five groups, wherever the training people come from.
+- **With one density at 0.008** the fits gain 0.001 to 0.003. It says 0.01 trained in all groups and 0.01 to 0.05 trained in Europeans. By the rule that counts as right, as the rule allows 0.05, but it says only that there is
+  next to nothing to gain without a better prior.
+- **What it is worth to know that few records have an effect:** 0.036 (0.008) in the r2 without SVs at 0.05, trained and scored in Europeans, and 0.012 (0.005) at 0.008, trained on all groups or on Europeans. That is the fits' r2 less the calculated one on the same traits.
 - **`all neighbours`, which held above, isn't a way out.** At 0.05 it is right in four groups and wrong in admixed Africans, but its r2 without SVs is 0.22 against 0.43. It takes all other causal records as known, one at a
   time, and here about 145 of them lie within reach of each other instead of 23.
 - **Another author's calculation held at 0.05.** The exact posterior means in `sv_gain_all_records` give 0.17 in Europeans and 0.11 in admixed Africans. We had written before the fits that we expected it to be right there
   and `background` to be wrong. At 0.008 it gives 0.19 for all people together, where the fits gain 0.09 (0.04).
 
-**Not measured yet:** trained in all groups at 0.05, where `background` says 0.32 to 0.38, and trained in Europeans at 0.008, where it says 0.10 to 0.24. By what is known now the first will be too high. `predicted.tsv` has both.
+**Not measured yet:** trained in all groups at 0.05, where `background` says 0.32 to 0.38. By what is known now that will be too high. It stands in `predicted.tsv`.
 
 `background` was written down twice: first as a mean over 24 other traits of the same recipe (`from other traits`, 17:38), then for these 16 traits with their own noise (18:02). The second counts.
 

@@ -28,3 +28,19 @@ sv_10_often	0.05	EUR+AFR_admixed:300	10000	EUR	r2 per sv_share	one_density - one
 sv_10_often	0.05	EUR+AFR_admixed:300	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.1838	1a2e3978
 sv_10_often	0.05	EUR+AFR_admixed:3000	10000	EUR	r2 per sv_share	one_density - one_density, without SVs	0.3333	1a2e3978
 sv_10_often	0.05	EUR+AFR_admixed:3000	10000	AFR_admixed	r2 per sv_share	one_density - one_density, without SVs	0.29233	1a2e3978
+sv_10_often_binary_2	0.2	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.21137	c03e1396
+sv_10_often_binary_2	0.2	all	10000	all	r2	one_density, without SVs	0.27556	c03e1396
+sv_10_often_binary_2	0.2	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.34901	c03e1396
+sv_10_often_binary_2	0.2	all	10000	all	r2	oracle, without SVs	0.27556	c03e1396
+sv_10_often_binary_10	0.2	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.33923	c03e1396
+sv_10_often_binary_10	0.2	all	10000	all	r2	one_density, without SVs	0.45661	c03e1396
+sv_10_often_binary_10	0.2	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.40848	c03e1396
+sv_10_often_binary_10	0.2	all	10000	all	r2	oracle, without SVs	0.45661	c03e1396
+sv_10_often_binary_50	0.2	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.39097	c03e1396
+sv_10_often_binary_50	0.2	all	10000	all	r2	one_density, without SVs	0.55599	c03e1396
+sv_10_often_binary_50	0.2	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.42788	c03e1396
+sv_10_often_binary_50	0.2	all	10000	all	r2	oracle, without SVs	0.55599	c03e1396
+sv_10_often	0.2	all	10000	all	r2 per sv_share	one_density - one_density, without SVs	0.41873	c03e1396
+sv_10_often	0.2	all	10000	all	r2	one_density, without SVs	0.61507	c03e1396
+sv_10_often	0.2	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.43692	c03e1396
+sv_10_often	0.2	all	10000	all	r2	oracle, without SVs	0.61507	c03e1396
