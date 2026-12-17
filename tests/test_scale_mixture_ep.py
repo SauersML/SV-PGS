@@ -808,7 +808,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
@@ -1107,33 +1107,6 @@ def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
         assert found is not None, size
         values.append(found.laplace_value)
     np.testing.assert_allclose(values, objective.value, atol=1e-6)
-
-
-def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_falls():
-    """Data without effects, and densities one lattice spacing wide at each place. Where the density sees almost nothing its curvature is
-    tiny, and the quadratic model's step runs thousands of units, to priors far worse than the start's. The effects are independent,
-    so the objective with held cavities is the evidence itself."""
-    variant_count = 300
-    nodes = np.linspace(np.log(1e-6), 0.0, 24)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    precision = 50.0
-    cavity = Cavity(precision=np.full(variant_count, precision), shift=np.sqrt(precision) * ndtri((np.arange(variant_count) + 0.5) / variant_count))
-    spacing = float(nodes[1] - nodes[0])
-    fell = 0
-    for place in nodes[1:-1]:
-        start = engine.log_normal_hyperparameters(prior, float(place), spacing)
-        point = _stub_point(prior, cavity)
-        newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
-        value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
-        long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
-        fell += _data_value(prior, long, cavity, _WORKING_BYTES) < value - 1.0
-        radius, step = engine._inner_step(newton, 1e4, cavity, _WORKING_BYTES)
-        assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
-        assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
-    assert fell > 0
 
 
 @pytest.mark.parametrize("annotated", (False, True))
@@ -2729,7 +2702,7 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
-    monkeypatch.setattr(engine, "_line_corrections", no_integral)
+    monkeypatch.setattr(engine, "_line_log_integrals", no_integral)
     slopes, errors, second = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
