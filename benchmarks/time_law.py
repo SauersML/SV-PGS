@@ -196,7 +196,7 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
     command = ["taskset", "-c", ",".join(map(str, processors)), *itself, "one", str(work), str(folder), str(seed), json.dumps(knobs)]
     environment = {**os.environ, "NUMBA_NUM_THREADS": str(knobs.cores), "OPENBLAS_NUM_THREADS": "1"}
     row: dict[str, object] = {
-        "scenario": f"{knob} alone" if knob in VALUES else knob, "heritability": HERITABILITY * knobs.records, "seed": seed, "trained": "all", "people": knobs.people, "records": knobs.records,
+        "scenario": f"{knob} {getattr(knobs, knob)}" if knob in VALUES else knob, "heritability": HERITABILITY * knobs.records, "seed": seed, "trained": "all", "people": knobs.people, "records": knobs.records,
         "variants": "all", "method": "SV-PGS", "scored": "all", "cores": knobs.cores, "commit": git("rev-parse", "HEAD"), "python": platform.python_version(), "processor": processor(),
         "knob": knob, "width": knobs.width, "share": knobs.share, "traits": knobs.traits,
     }
