@@ -3427,9 +3427,7 @@ def _response_by_hand(prior, cavity, center, matrix, place, ratio):
     (_at, means_k, variances_k), (_there, means, variances) = _moments_by_hand(prior, cavity, center), _moments_by_hand(prior, cavity, prior.coefficient_map @ place)
     first_moves, against_start, against_own = np.sum(first**2 / variances_k), np.sum((means - means_k) ** 2 / variances_k), np.sum((means - means_k) ** 2 / variances)
     explained = max(1.0 - float(np.sum((means - means_k - first) ** 2 / variances_k)) / first_moves, 0.0) ** 2
-    known = 0.5 * response
-    if response > 0.0:
-        known *= against_start / (max(first_moves - response, 0.0) + response * against_start / against_own)
+    known = 0.5 * response * against_start / (first_moves if response <= 0.0 else max(first_moves - response, 0.0) + response * against_start / against_own)
     coupled = ratio * float(cavity.precision @ (means - means_k) ** 2)
     return explained * known + (1.0 - explained) * 0.5 * (coupled if coupled < 0.0 else coupled / (1.0 + coupled / against_own))
 
@@ -3489,6 +3487,16 @@ def test_the_response_s_gradient_and_its_share_s_are_their_differences(annotated
             for gradient, read in ((here.gradient, lambda end: end.value), (here.share_gradient, lambda end: float(engine._loss(end.moves, ratio, end.rounding).share))):
                 numerical = np.array([(read(up) - read(down)) / (2.0 * step) for up, down in ends])
                 np.testing.assert_allclose(gradient, numerical, rtol=1e-5, atol=1e-6 * (1.0 + np.max(np.abs(numerical))))
+
+
+def test_the_response_s_term_has_no_jump_where_it_turns_from_a_gain_into_a_loss():
+    generator = np.random.default_rng(3)
+    for _ in range(50):
+        first, against_start, against_own, alone = generator.uniform(0.2, 3.0, 4)
+        along_first = generator.uniform(0.5, 1.0) * np.sqrt(first * against_start)
+        gain, loss = (engine._loss(engine._Moves(side * 1e-9, first, against_start, against_own, along_first, alone), 0.7, 0.0) for side in (-1.0, 1.0))
+        for name in ("value", "slopes", "share", "metrics"):
+            np.testing.assert_allclose(getattr(gain, name), getattr(loss, name), rtol=1e-7, atol=1e-7, err_msg=name)
 
 
 @pytest.mark.parametrize("annotated", [False, True])
