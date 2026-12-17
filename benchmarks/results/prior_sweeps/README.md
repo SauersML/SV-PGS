@@ -80,17 +80,15 @@ a version of the package that was never on the main branch either. `930eabbb` ho
 The people and their traits, from the main branch:
 
     export UV_PYTHON=3.12
-    python -m benchmarks.fetch FILES
-    uv run --with cyvcf2 python -m benchmarks.prior_study.cohort --vcf FILES/VCF --ped FILES/PED --repeats FILES/REPEATS --refseq FILES/REFSEQ \
-        --chrom chr22 --size 15000 --test-fraction 0.33333 --region 25000000 30000000 --records 10000 --out COHORT/chr22
-    uv run --with cyvcf2 --with pandas --with threadpoolctl python -m benchmarks.prior_study.traits --cohort COHORT/chr22 --seeds 5 --heritabilities 0.05
+    uv run python -m benchmarks.prior_study.cohort small COHORT
+    uv run python -m benchmarks.prior_study.traits --cohort COHORT/small --seeds 5 --heritabilities 0.05
 
-`FILES/VCF` and the others are the files that the first command names. Then the fits of these traits:
+Then the fits of these traits:
 
     git fetch origin tag experiment/prior_sweeps/86013216 && git checkout experiment/prior_sweeps/86013216
     export ACC_LONG=0
-    uv run python benchmarks/sweeps_after_fit/after_fit.py COHORT/chr22 5000 0.05 infinitesimal,sparse,annotated,wrong,null 0,1,2,3,4 OUT 4
-    uv run python benchmarks/sweeps_after_fit/ladder.py COHORT/chr22 10000 0.05 binary_20 0,1,2,3,4 OUT 4 learned
+    uv run python benchmarks/sweeps_after_fit/after_fit.py COHORT/small 5000 0.05 infinitesimal,sparse,annotated,wrong,null 0,1,2,3,4 OUT 4
+    uv run python benchmarks/sweeps_after_fit/ladder.py COHORT/small 10000 0.05 binary_20 0,1,2,3,4 OUT 4 learned
 
 The same command makes `binary_5`, with the tag `experiment/prior_parts/77ccc7f5` in place of this one.
 

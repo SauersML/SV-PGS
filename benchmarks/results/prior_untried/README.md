@@ -171,5 +171,8 @@ r2 by less than .00001 here. In the first command the four traits take about ten
 - That these curves are learned as well as they could be. It only asks whether they are tried.
 - What a real trait would gain: the signal in this region is far above that of a real trait, and its effects may depend on frequency in another way. In the third part
   the true slope is -1, far from the 0 where a fit begins; traits whose slope is nearer to 0 should gain less.
+- How much of this real LD would show. Up to 100 kb, LD in the simulated people is close to that of 122 unrelated people from 1000 Genomes
+  (`../speed_100k` has the numbers; an earlier version of this page said that it reached too far, which was wrong). How the records of a strong LD region are chosen
+  hasn't been compared with real data.
 - Whether strong LD is needed for the gain, or only a slope far from 0. All traits of the third part have both.
 - That trying every weight can't work. Only that the search, as it is, doesn't keep what it finds.

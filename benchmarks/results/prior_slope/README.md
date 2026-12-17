@@ -42,6 +42,15 @@ It goes into the package if all of this holds, `base` to `learned`:
 
 If only the yes/no traits fail 1 or 2, it goes in for quantitative traits alone.
 
+If not every fit is done when it is judged (written on the evening of 16 December 2026, before any of the 82 had been read with a learned slope): a trait counts once both
+versions have finished it. It takes at least 24 of the 32 SV traits, three of the five seeds of each other kind, and in strong LD 12 of the 16 seeds at each true slope; with
+fewer nothing is decided. Slow fits finish last, so the seeds that every kind has finished are also counted by themselves, and rules 1 and 2 have to hold there too. Traits
+that aren't finished are named. What happens if the prior's change with length (`../prior_sv_class`) goes in as well is written there.
+
+Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
+quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
+together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must not be lower either.
+
 ## What is expected
 
 `predicted.tsv`, and: slopes from -1.1 to -.75 where the true one is -1; most of the 82 between -.6 and -.2; seven to ten solves more in the first stage, which takes three
@@ -50,8 +59,31 @@ to seven today; at most three fits of the 98 that converge in one version only.
 The learned slope will lie too near to -.38. The variance isn't searched again for each slope, and where common variants have more partners in LD than rare ones, that holds the
 slope back. The test of this step compares it with a full search.
 
+## Together with a learned width
+
+*Written on the evening of 16 December 2026, before any fit with both.* Another change to the first stage learns how wide the distribution of the effects' variances is, and starts
+there in place of a second search. Both changes meet in the same stage, and a wider distribution could take over part of what the slope explains, or the other way round. With both,
+the slope is learned first, then the grid of variances is made, then place and width are searched on it.
+
+The test is the 16 strong LD traits (seeds 32 to 47) at the true slopes -1 and 0, each fitted with neither change, with the slope, with the width and with both. A slope that isn't
+there would show at 0. Both go in together if
+
+1. at each of the two true slopes the mean r2 with both is at most .002 below the better single change,
+2. at the true slope 0 it is at most .002 below that with neither,
+3. of the 32 fits no fewer converge than with the better single change, and none ends without having learned anything, and
+4. at the end of the search for the width the slope promises no more evidence than the fit's tolerance in every fit. Otherwise slope and width are searched in turns and everything is
+   measured again.
+
+If the first point fails, the change that causes it is named before anything is altered. Width before slope is fitted for comparison; it is taken only if its mean r2 is more than .002
+higher at one of the two slopes and not lower at the other. These seeds have been used before, so what goes in is measured once more on seeds 48 to 63.
+
+Expected: r2 within .003 of the slope alone at both true slopes; at 0 a learned slope between -.35 and -.1 on average, as without the width (-.22).
+
 ## What this can't show
 
 - What real traits gain. All these effects follow one straight line in log Var(genotype), which is the form the fit looks for.
+- How large the gain is in real LD. Up to 100 kb, LD in the simulated people is close to that of 122 unrelated people from 1000 Genomes
+  (`../speed_100k` has the numbers; an earlier version of this page said that it reached too far, which was wrong). How the records of a strong LD region are chosen
+  hasn't been compared with real data.
 - A slope that bends or differs between classes of variants. The function of the allele frequency can still open later, as before.
 - Anything about many more people, where the data outweigh where a prior starts.
