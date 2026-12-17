@@ -39,7 +39,7 @@ def main() -> None:
     codes = (codes[codes.max(axis=1) > codes.min(axis=1)] - np.uint8(127)).view(np.int8)
     people, rng = codes.shape[1], np.random.default_rng(1)
     blocks = [codes[first : first + BLOCK_RECORDS] for first in range(0, codes.shape[0], BLOCK_RECORDS)]
-    tiles = [CodeBlockTile(np.ascontiguousarray(own), own.mean(axis=1), own.std(axis=1), np, 1 << 26) for own in blocks] * args.copies
+    tiles = [CodeBlockTile(np.ascontiguousarray(own), own.mean(axis=1), own.std(axis=1), np, 1 << 26) for _copy in range(args.copies) for own in blocks]
     ends = np.cumsum([tile.host_codes.place.size for tile in tiles])
     bounds = [(int(end) - tile.host_codes.place.size, int(end)) for end, tile in zip(ends, tiles)]
     records = bounds[-1][1]
