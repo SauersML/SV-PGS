@@ -2,7 +2,7 @@
 
     python -m benchmarks.averages.join_laws OUT.json LAW.npz... [--form crowd_or_odd] [--without trait]
 
-LAW.npz are laws that ``learn_law`` wrote, TRAIT.START.npz. A number means the same in all of them only if they have the same columns less the same means, and the same average record (``LawColumns``); a law for
+LAW.npz are laws that ``learn_law`` wrote, TRAIT.START.npz. A number means the same in all of them only if they have the same columns, less the same means and in the same units, and the same average record (``LawColumns``); a law for
 which that isn't so, or that doesn't say it, isn't joined. Each keeps its trait's own log evidence about its numbers, -1/2 x'Mx + b'x. OUT.json goes to ``learn_law --known``, best
 with ``--first`` and a few more rounds, for a quadratic holds only near the numbers where it was taken.
 
@@ -27,8 +27,8 @@ from sv_pgs.effect_law import ACTING, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS
 
 SHAPE, OWN = [0, 2], [1, 3]
 """The numbers of ``TRAIT`` that traits share, and those that stay each trait's own."""
-REFERENCE = ("names", "means", "average")
-"""What a law's numbers refer to: its columns, what was taken off each, and the log of the scale's average."""
+REFERENCE = ("names", "means", "spreads", "average")
+"""What a law's numbers refer to: its columns, what was taken off each and what it was divided by, and the log of the scale's average."""
 SWEEPS, BURN = 1500, 300
 
 
