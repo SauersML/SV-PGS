@@ -106,7 +106,7 @@ def stage0_lattice(
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
     ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     single_precision = (statistics.sample_count if rows is None else rows) * statistics.diagonal / noise
     single_shift = statistics.score[:, target_index] / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
@@ -128,12 +128,9 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
     entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     weights = np.zeros(ties.group_count)
     np.add.at(weights, ties.group, np.exp(prior.log_variance_offset))
-    covariate_count = statistics.covariate_rank
-    fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
-    target_square = np.diag(statistics.target_gram) - np.diag(fitted)
     score_square = np.sum(np.square(statistics.score), axis=0)
     diagonal = statistics.diagonal * statistics.sample_count
     gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
@@ -143,13 +140,13 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     def start(target: int, count: int) -> MomentStart:
         share = count / statistics.sample_count
         return moment_start(
-            target_square=float(target_square[target]), residual_dimension=float(count - covariate_count), score_square=float(score_square[target]),
+            target_square=float(statistics.target_square[target]), residual_dimension=float(count - statistics.covariate_rank), score_square=float(score_square[target]),
             gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal,
             weighted_square=share * share * weighted_square + share * (1.0 - share) * float(weights @ spread),
             gram_square=share * share * gram_square + share * (1.0 - share) * float(spread.sum()),
         )
 
-    counts = np.full(target_square.shape[0], statistics.sample_count) if rows is None else rows
+    counts = np.full(statistics.score.shape[1], statistics.sample_count) if rows is None else rows
     return [start(target, int(count)) for target, count in enumerate(counts)]
 
 
@@ -719,7 +716,7 @@ class _FullDataMeanField:
         self.prior = prior
         self.draw_count = int(draw_count)
         self.working_bytes = int(working_bytes)
-        self.ties = TieGroups.from_tie_map(statistics.tie_map)
+        self.ties = statistics.ties
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self.statistics = statistics
@@ -1862,18 +1859,13 @@ class _FullDataMeanField:
         )
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
-        """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
-        ``mean``: the mixture's), with C'X from Stage 0; a binary model's, in its metric (W = diag(omega) and y its
-        working response z), takes a read of the store."""
+        """alpha = (C'WC)^+ C'W (y - X m) for the scoring model, m this fixed point's mean, or ``mean``: the mixture's. W counts the
+        trait's own training rows; a binary model's is its metric diag(omega), and y its working response z. It takes a read of the store."""
         xp = self.gaussian.array_module
         covariates = self.weights[:, model:model + 1] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
-        right = covariates.T @ self.targets[:, model]
-        if self.sites[model] is None:
-            for block in self.statistics.blocks():
-                right -= self.statistics.covariate_cross[block].T @ grouped[block]
-        else:
-            right -= covariates.T @ np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
+        fitted = np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
+        right = covariates.T @ self.targets[:, model] - covariates.T @ fitted
         return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
 
 
@@ -2002,7 +1994,7 @@ def fit_empirical_bayes(
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
-    if statistics.target_gram.shape[0] != gaussian.model_count:
+    if statistics.score.shape[1] != gaussian.model_count:
         raise ValueError("Stage 0's targets must be the models, in order")
     moments = moment_starts(statistics, prior, gaussian.training_counts)
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
@@ -2246,7 +2238,7 @@ def _ridge_mean(
     """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
     gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
     group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
     variances = np.array([float(moment.mean_variance) for moment in moments])
     precision = 1.0 / (offsets[:, None] * variances[None, :])
@@ -2522,7 +2514,7 @@ def scoring_models(
     when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
     conditional means per draw take one read of the store: a quantitative model's alpha - (C'WC)^+ C'W X (b_k - m), W its training mask and m its means; a
     binary model's anchor - (C'WC)^+ C'W X b_k in the metric W of its ``BinaryComponent``."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
+    ties = statistics.ties
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
