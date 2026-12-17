@@ -198,30 +198,34 @@ def squares(cupy: Any, layout: Layout, people: People) -> Any:
 
 @dataclass(frozen=True)
 class Likelihoods:
-    """What the people say of each record's effect on yes/no traits, written about effects that all chains of a trait share (``yes_no_terms``): ``terms`` [record][trait][``CURVE``], on the card in
-    float32, each in its record's own unit. ``reach`` and ``gain`` [trait], on the host, are the largest of any record: how many units its best effect is from none, beside no other effects or
-    beside those it is written about, and how many nats that effect wins."""
+    """What the people say of each record's effect on yes/no traits, written about effects that all chains of a trait share (``yes_no_terms``): ``terms`` [record][law][``CURVE``], on the card in
+    float32, each in its record's own unit. ``reach`` and ``gain`` [law], on the host, are the largest of any record: how many units its best effect is from none, beside no other effects or
+    beside those it is written about, and how many nats that effect wins. A trait's laws have the same."""
 
     terms: Any
     reach: np.ndarray
     gain: np.ndarray
 
+    @classmethod
+    def of(cls, cupy: Any, records: int, laws: int) -> Likelihoods:
+        """Of so many ``laws``, before the people have said anything."""
+        return cls(cupy.empty((records, laws, len(CURVE)), dtype=np.float32), np.zeros(laws), np.zeros(laws))
 
-def likelihoods(cupy: Any, layout: Layout, people: People, squares: Any, about: LogOdds, effects: Any) -> Likelihoods:
-    """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there. ``squares`` [record][trait] are the records' at these weights, and ``effects``
-    [record][trait] those in the log odds, both on the card in float32."""
-    chance, traits = about.chance, len(about.chance)
-    columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), about.pull])
-    totals = people.share.sum_of_chunks(cupy, by_chunk(cupy, columns, cupy.ones_like(columns[:1])))[:, 0]
-    terms, far = cupy.empty((*squares.shape, len(CURVE)), dtype=np.float32), []
-    for group, members, sums in zip(layout.genotypes.groups, layout.members, layout.genotypes.powers(people, columns), strict=True):
-        farthest = cupy.empty((2, members.size, traits), dtype=np.float32)
-        kernel("yes_no", "terms", SIZES=_LANES, NODES=1, ACTING=0, NUMBERS=0)((-(-members.size * traits // _THREADS),), (_THREADS,), (
-            sums, totals, squares, members, group.means, group.scales, effects, terms, farthest, np.int32(members.size), np.int32(traits),
-        ))
-        far.append(farthest.max(axis=1))
-    reach, gain = to_host(cupy.stack(far).max(axis=0)).astype(np.float64)
-    return Likelihoods(terms, reach, gain)
+    def tell(self, cupy: Any, layout: Layout, people: People, squares: Any, about: LogOdds, effects: Any, laws: slice) -> None:
+        """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there, for a run of the ``laws``: as many of each trait. ``squares``
+        [record][trait] are the records' at these weights, and ``effects`` [record][column] those in the log odds: the mean of each trait's columns. Both are on the card in float32."""
+        chance, traits, terms = about.chance, len(about.chance), self.terms[:, laws]
+        columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), about.pull])
+        totals = people.share.sum_of_chunks(cupy, by_chunk(cupy, columns, cupy.ones_like(columns[:1])))[:, 0]
+        each, chains, far = terms.shape[1] // traits, effects.shape[1] // traits, []
+        for group, members, sums in zip(layout.genotypes.groups, layout.members, layout.genotypes.powers(people, columns), strict=True):
+            farthest = cupy.empty((2, members.size, traits), dtype=np.float32)
+            kernel("yes_no", "terms", SIZES=_LANES, NODES=1, ACTING=0, NUMBERS=0)((-(-members.size * traits // _THREADS),), (_THREADS,), (
+                sums, totals, squares, members, group.means, group.scales, effects, np.int64(effects.strides[0] // effects.itemsize), np.int32(chains), terms, np.int64(self.terms.shape[1]),
+                np.int32(each), farthest, np.int32(members.size), np.int32(traits),
+            ))
+            far.append(farthest.max(axis=1))
+        self.reach[laws], self.gain[laws] = np.repeat(to_host(cupy.stack(far).max(axis=0)), each, axis=1)
 
 
 class _Points(NamedTuple):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from copy import copy
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,8 @@ from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 
 _THREADS = 256
+KEPT = "predictor", "chance", "weights", "pull"
+"""What ``LogOdds`` has of each person."""
 
 
 class LogOdds:
@@ -30,12 +33,28 @@ class LogOdds:
         # Held here too: the kernels go by the places.
         self._covariates = [own.among(self._wide) for own in covariates]
         self._places = cupy.asarray([own.data.ptr for own in self._covariates], dtype=np.uint64)
-        self._prior = cupy.asarray(levels), cupy.asarray(1.0 / (self._sizes * LOGISTIC_VARIANCE))
+        self._levels, self._weaks = cupy.asarray(levels), cupy.asarray(1.0 / (self._sizes * LOGISTIC_VARIANCE))
         self.predictor, self.chance = cupy.empty_like(self._signs), cupy.empty_like(self._signs)
         self.weights, self.pull = cupy.empty_like(self._signs), cupy.empty_like(self._signs)
         score = cupy.empty_like(self._signs)
-        score[...] = self._prior[0][:, None]
+        score[...] = self._levels[:, None]
         self.write_about(score)
+
+    def only(self, traits: slice) -> LogOdds:
+        """Some of the traits by themselves, in the same places."""
+        other = copy(self)
+        for name in ("_sizes", "_signs", "_places", "_levels", "_weaks", *KEPT):
+            setattr(other, name, getattr(self, name)[traits])
+        return other
+
+    def held(self) -> np.ndarray:
+        """[``KEPT``][trait][person], on the host: this card's people."""
+        return np.stack([to_host(getattr(self, name)[:, : len(self._share.people)]) for name in KEPT])
+
+    def go_on(self, held: np.ndarray) -> None:
+        """From what others ``held``, of everybody."""
+        for name, values in zip(KEPT, held, strict=True):
+            getattr(self, name)[...] = self._share.placed(self._cupy, values)
 
     def write_about(self, score: Any) -> np.ndarray:
         """The likelihoods are written about the ``score`` [trait][person], on the card in float32, with the best coefficients of the covariates beside it. Returns (C'WC)^+ [trait][.][.] there."""
@@ -60,7 +79,7 @@ class LogOdds:
     def _at(self, score: Any, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Everything here is written at ``score`` + C ``coefficients``. Returns each trait's log likelihood there, C'pull and C'WC."""
         cupy, traits, entries = self._cupy, len(coefficients), 1 + self._wide + self._wide * (self._wide + 1) // 2
-        given = score, cupy.asarray(coefficients), self._signs, self._places, *self._prior
+        given = score, cupy.asarray(coefficients), self._signs, self._places, self._levels, self._weaks
         self._launch("about")((-(-self._people // _THREADS), traits), (_THREADS,), (*given, np.int32(self._people), self.predictor, self.chance, self.weights, self.pull))
         sums = cupy.empty((self._chunks, traits, entries))
         self._launch("sums")((-(-entries // _THREADS), traits, self._chunks), (_THREADS,), (*given, self.weights, self.pull, np.int32(self._people), np.int32(traits), sums))

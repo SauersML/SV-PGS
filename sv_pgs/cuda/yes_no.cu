@@ -16,7 +16,9 @@
 // next, 0 past a trait's last; traits_of, sizes [law]: its trait, and what is added to all log variances;
 // masses [law][record of the group][SIZES][1 + NUMBERS]: the mass's logarithm, -inf where there is none, and its slopes.
 // sums [power - 1][KINDS][trait][record of the group]: over the people of a value in the tile to the power 1 to 4, times w, w (1 - 2 p), w (1 - 6 p (1 - p)) and the likelihood's
-// slope; totals [KINDS][trait]: of these alone; means, scales [record of the group], in the tile's units; effects [number][trait]; far [2][record of the group][trait].
+// slope; totals [KINDS][trait]: of these alone; means, scales [record of the group], in the tile's units; far [2][record of the group][trait].
+// For ``terms`` alone: squares [number][trait]; effects [number][column], in the log odds, ``columns`` apart from one record to the next, so many ``chains`` of each trait, of which the mean counts;
+// terms [number][law][4], ``laws`` apart, the same for ``each`` law of a trait.
 
 #include "yes_no.h"
 
@@ -28,7 +30,7 @@
 
 extern "C" __global__ void terms(
     const double* const sums, const double* const totals, const float* const squares, const int* const members, const float* const means, const float* const scales,
-    const float* const effects, float* const terms, float* const far, const int group, const int traits)
+    const float* const effects, const long long columns, const int chains, float* const terms, const long long laws, const int each, float* const far, const int group, const int traits)
 {
     const long long place = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (place >= (long long)group * traits) return;
@@ -70,12 +72,18 @@ extern "C" __global__ void terms(
     peak *= within;
     pull /= within;
     bend /= within;
-    const double curved = 1.0 / (within * within), away = -(double)effects[at] * sqrt(square) * within;
-    float* const out = terms + 4 * at;
-    out[0] = (float)pull;
-    out[1] = (float)bend;
-    out[2] = (float)share;
-    out[3] = (float)curved;
+    const float* const own_effects = effects + members[record] * columns + (long long)trait * chains;
+    double effect = 0.0;
+    for (int chain = 0; chain < chains; ++chain) effect += (double)own_effects[chain] / chains;
+    const double curved = 1.0 / (within * within), away = -effect * sqrt(square) * within;
+    float* const own_terms = terms + 4 * (members[record] * laws + (long long)trait * each);
+    for (int law = 0; law < each; ++law) {
+        float* const out = own_terms + 4 * law;
+        out[0] = (float)pull;
+        out[1] = (float)bend;
+        out[2] = (float)share;
+        out[3] = (float)curved;
+    }
     const double top = lost(peak, bend, share, curved), there_and_back = pull * (peak - away) - top + lost(away, bend, share, curved);
     far[place] = square > 0.0 ? (float)fmax(fabs(peak), fabs(peak - away)) : 0.0f;
     far[(long long)group * traits + place] = square > 0.0 ? (float)fmax(pull * peak - top, there_and_back) : 0.0f;
