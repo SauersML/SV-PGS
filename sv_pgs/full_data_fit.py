@@ -220,8 +220,11 @@ class FitCertificate:
     # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
     # has to know that rule to avoid overclaiming.
+    # ``sampled``: the model's posterior is sampled at the prior it returns (``posterior_chains``), so its draws spread as that posterior does wherever
+    # the search of the prior ended.
     prior_settled: BoolArray
     outer_criterion_met: BoolArray
+    sampled: BoolArray
     # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
@@ -2468,6 +2471,7 @@ def _searched_fit(
             passes=fixed_points.passes,
             prior_settled=settled,
             outer_criterion_met=settled & np.array([not names for names in untried]),
+            sampled=np.array([posterior is not None for posterior in posteriors]),
             restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,

@@ -136,7 +136,9 @@ of the steps it is made of, with every part of the prior tried. Where it is fals
 reached, not its solution. Where it is true, it speaks for the place the fit reached, which need not be the best one.
 `never_tried` counts those of a model's `penalty_weights` that the fit never tried to release, or for which no trial gave the evidence a value; each can switch on a part of
 the prior, such as an annotation, and a fit with one left has not converged. If that is all it lacks, its scores keep their
-variances; if its search stopped short of the criterion, both variances are NaN. `fit` and `score` print a warning with the
+variances. If its search stopped short of the criterion, both variances are NaN, except where the posterior was sampled (measured
+traits on processors): these are then the variances at the prior the search stopped at. `converged` speaks for the search alone,
+not for the sampling, whose own error `fit` prints. `fit` and `score` print a warning with the
 reasons and with what is left open, these weights by name.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
