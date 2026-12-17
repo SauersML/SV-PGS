@@ -1,6 +1,6 @@
 # Does a card solve many small matrices at once faster than processors?
 
-*Nothing has been measured yet. This page was written before the first result.*
+*Only the processors have been measured so far. Everything but the marked paragraph below was written before that.*
 
 **Question.** If each LD block of p records is kept as r directions instead of its full p x p correlations, a solve becomes one independent r x r
 matrix for each block. Is one card enough faster at making, factoring and solving hundreds of them to be worth its own code?
@@ -16,6 +16,11 @@ times after a first round that isn't counted, and the sides take turns.
 
 The card is used only if it is at least three times faster than the processors over all steps together, at size 1,000 in float64. Below that the code
 stays simpler without it.
+
+*Added on 16 December 2026 at 19:19, with the processors' times known and no card's:* the rule didn't say how many processors. It means 16 cores, one of
+them left free, because a fit on a card is also judged against a machine with 16 cores ([`card_fits`](../card_fits)). This choice decides something. For 500
+matrices the steps took 3.24 s on 15 processors of an EPYC 9534 and 1.27 s on 63 (sums of the steps' medians over three rounds), so three times faster is
+1.08 s or 0.42 s. Forming the 500 matrices takes a V100 0.57 s at its peak rate, so against 64 cores the answer would be no without a measurement.
 
 ## What was expected
 
