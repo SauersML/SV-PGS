@@ -25,10 +25,12 @@ In each study every trait gets four scores, judged in 3,000 other people against
 
 - **the package**, as shipped, and **the package without SVs**, where every SV has one value in everybody;
 - **ridge regression** with its variance by restricted maximum likelihood, on zeros and ones for a yes/no trait;
-- **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from.
+- **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from. Two samplers find it. Where
+  their r2 differ by more than .01 they run again, four and then sixteen times as long.
 
 A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and where its time went ([the columns](../README.md)).
-Traits fitted together share one time.
+Traits fitted together share one time. A fit that isn't done after half an hour is stopped: it counts as not settled and as half an hour, and
+has no scores.
 
 **How much the SVs matter**, by the fit and in truth: for the SVs and for the others, `fits.tsv` gives the sum of squared effects (the
 posterior's mean, the range that holds 90% of its draws, and what the learned prior says) beside the true sum, over the true genotypes and
@@ -37,7 +39,7 @@ over the observed ones. [`variant_effects`](../variant_effects) asks the same of
 ## What is read from it
 
 Seven numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
-best r2 is at least .02), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether
+best r2 is at least .02 and both samplers agree on it), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether
 its search found a **better solution** than the one it stopped at, whether it **settled**, and its **seconds** (in the logarithm).
 
 Some studies have so few cases or so little heritability that even the best r2 is below .02. They stay in the table, and count for the SVs,

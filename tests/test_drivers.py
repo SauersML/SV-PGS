@@ -123,19 +123,19 @@ def test_the_yes_no_posterior_mean_is_the_integral():
 
 
 def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
-    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "moved": [], "failed": {"package": {"why": "Stopped: at the limit"}}, "best": [{"r2": 0.4, "apart": 0.01}],
+    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "moved": [], "failed": {"package": {"why": "Stopped: at the limit", "seconds": 1800.0}}, "best": [{"r2": 0.4, "apart": 0.01}],
              "ridge": [{"r2": 0.3}], "without_svs": [{"r2": 0.2, "converged": "yes"}], "commit": "c"}
     row, = drivers_map.rows_of(study)
     assert row["note"] == "package: Stopped: at the limit" and row["converged_without_svs"] == "yes"
     told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
-    assert [name for name, read in drivers_map.OUTCOMES.items() if read(told) is not None] == []
+    assert {name: value for name, read in drivers_map.OUTCOMES.items() if (value := read(told)) is not None} == {"settles": 0.0, "seconds": pytest.approx(np.log(1800))}
 
 
 def test_a_cause_is_the_difference_between_twins(tmp_path):
     rows = []
     for point in range(3):
         for value, r2 in ((0.03, 0.30 + 0.01 * point), (0.18, 0.34 + 0.012 * point)):
-            rows.append(drivers.setting(point) | {"traits": 1, "sv_variance": 0.3, "heritability": value, "point": point, "seed": point, "moved": "heritability", "best": 0.4, "ridge": 0.2, "r2": r2})
+            rows.append(drivers.setting(point) | {"traits": 1, "sv_variance": 0.3, "heritability": value, "point": point, "seed": point, "moved": "heritability", "best": 0.4, "best_apart": 0.0, "ridge": 0.2, "r2": r2})
     (tmp_path / "moved.tsv").write_text(table_text(drivers_map.FITS, rows))
     (tmp_path / "curves.tsv").write_text(table_text(("outcome", "knob", "at", "effect", "se"), [
         {"outcome": "lead over ridge", "knob": "heritability", "at": at, "effect": 0.06 * np.log(at), "se": 0.001} for at in (0.01, 0.1, 0.5)
@@ -148,10 +148,17 @@ def test_a_cause_is_the_difference_between_twins(tmp_path):
 
 
 def test_the_outcomes_and_chance_are_read_from_the_rows():
-    rows = [{**{name: str(value) for name, value in (drivers.setting(point) | {"traits": 1, "sv_variance": 0.3}).items()}, "point": str(point), "seed": str(seed), "best": "0.4", "ridge": "0.2", "r2": str(r2),
+    rows = [{**{name: str(value) for name, value in (drivers.setting(point) | {"traits": 1, "sv_variance": 0.3}).items()}, "point": str(point), "seed": str(seed), "best": "0.4", "best_apart": "0.01", "ridge": "0.2", "r2": str(r2),
              "without_svs": "0.25", "converged": "yes", "seconds": "60"} for point, seed, r2 in ((0, 0, 0.3), (0, 5_000, 0.34), (1, 1, 0.2))]
     lost = drivers_map.studies(rows, "loses against the best")
     assert [study["y"] for study in lost] == pytest.approx([0.25, 0.15, 0.5])
     assert [study["y"] for study in drivers_map.studies(rows, "SVs add")] == pytest.approx([0.05, 0.09, -0.05])
     assert drivers_map.chance(rows, "loses against the best") == (pytest.approx(0.1**2 / 2), 1)
-    assert not drivers_map.studies([row | {"best": "0.01"} for row in rows], "lead over ridge")
+    for unusable in ({"best": "0.01"}, {"best_apart": "0.02"}):
+        assert not drivers_map.studies([row | unusable for row in rows], "lead over ridge")
+
+
+def test_a_fit_without_effects_says_nothing_about_the_svs_share():
+    row = {"svs_posterior": "0.0", "others_posterior": "0.0", "svs_seen": "0.1", "others_seen": "0.3"}
+    read = drivers_map.OUTCOMES["SVs' share, told less true"]
+    assert read(row) is None and read(row | {"svs_posterior": "0.2", "others_posterior": "0.2"}) == pytest.approx(0.25)

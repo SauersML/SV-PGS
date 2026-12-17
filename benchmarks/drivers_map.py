@@ -23,14 +23,14 @@ from statistics import NormalDist, fmean, stdev
 from benchmarks.profile_log import ROW as LOG
 from benchmarks.summarize import read_table, table_text
 
-ENOUGH = 0.02
-"""The best possible r2 from which shares of it are read."""
+ENOUGH, APART = 0.02, 0.01
+"""Shares of the best possible r2 are read from ``ENOUGH`` on, and where the chains of its sampler are at most ``APART`` from each other."""
 KNOBS = ("people", "records", "heritability", "causal", "sv_variance", "frequency_power", "density", "cases", "annotation", "sv_error", "minority", "traits")
 LOGARITHMIC = {"people", "records", "heritability", "causal", "density", "cases", "traits"}
 SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
-FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "best_other", "excess_log_loss",
+FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "best_sweeps", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "best_other", "excess_log_loss",
         "seconds", *LOG, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
@@ -44,35 +44,41 @@ Row = Mapping[str, str]
 
 
 def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
-    """The rows of one line of ``drivers``, one for each trait."""
+    """The rows of one line of ``drivers``, one for each trait. A fit stopped at the limit didn't settle, and took at least so long."""
     why = "; ".join(f"{name}: {failure['why']}" for name, failure in study["failed"].items())
+    study = study | {name: [{"converged": "no", "seconds": failure["seconds"]}] * study["knobs"]["traits"] for name, failure in study["failed"].items() if failure["why"].startswith("Stopped")}
     for trait in range(study["knobs"]["traits"]):
         found = {name: study[name][trait] for name in ("best", "ridge", "package", "without_svs") if name in study}
         fit, hidden, best = (found.get(name, {}) for name in ("package", "without_svs", "best"))
         told = {f"{side}_{what}": value for side, name in SIDES.items() for what, value in zip(TOLD, fit.get("effects", {}).get(name, ()))}
         yield {
             **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why, "moved": " ".join(study["moved"]),
-            "best": best.get("r2"), "best_apart": best.get("apart"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
+            "best": best.get("r2"), "best_apart": best.get("apart"), "best_sweeps": best.get("sweeps"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
             **{name: fit.get(name) for name in ("r2", "slope", "converged", "open_gain", "best_other", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("log", {}),
             "converged_without_svs": hidden.get("converged"),
         }
 
 
 def share_of_best(row: Row, value: float) -> float | None:
-    return value / float(row["best"]) if row["best"] and float(row["best"]) >= ENOUGH else None
+    return value / float(row["best"]) if float(row["best"]) >= ENOUGH and float(row["best_apart"]) <= APART else None
 
 
-def sv_share(row: Row, what: str) -> float:
-    """The SVs' share of the sum of squared effects, by the column ``what`` of ``TOLD``."""
+def sv_share(row: Row, what: str) -> float | None:
+    """The SVs' share of the sum of squared effects, by the column ``what`` of ``TOLD``; None where a fit found no effects at all."""
     svs, others = float(row[f"svs_{what}"]), float(row[f"others_{what}"])
-    return svs / (svs + others)
+    return svs / (svs + others) if svs + others > 0 else None
+
+
+def told_less_true(row: Row) -> float | None:
+    told, true = sv_share(row, "posterior"), sv_share(row, "seen")
+    return None if told is None or true is None else told - true
 
 
 OUTCOMES = {
     "loses against the best": lambda row: share_of_best(row, float(row["best"]) - float(row["r2"])) if row["best"] and row["r2"] else None,
-    "lead over ridge": lambda row: share_of_best(row, float(row["r2"]) - float(row["ridge"])) if row["ridge"] and row["r2"] else None,
+    "lead over ridge": lambda row: share_of_best(row, float(row["r2"]) - float(row["ridge"])) if row["best"] and row["r2"] else None,
     "SVs add": lambda row: float(row["r2"]) - float(row["without_svs"]) if row["r2"] and row["without_svs"] else None,
-    "SVs' share, told less true": lambda row: sv_share(row, "posterior") - sv_share(row, "seen") if row["svs_posterior"] else None,
+    "SVs' share, told less true": lambda row: told_less_true(row) if row["svs_posterior"] else None,
     "stops below another solution": lambda row: float(float(row["best_other"]) > 0) if row["best_other"] else None,
     "settles": lambda row: float(row["converged"] == "yes") if row["converged"] else None,
     "seconds": lambda row: math.log(float(row["seconds"])) if row["seconds"] else None,
