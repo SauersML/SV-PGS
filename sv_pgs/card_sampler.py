@@ -19,7 +19,7 @@ from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.card_sweep import correlate
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import current_broker, device_pool, to_host
-from sv_pgs.packed_genotypes import PackedGenotypes
+from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
 from sv_pgs.piece_chains import LINKED, SUMS
 from sv_pgs.piece_sweeps import _UNIT, PIECE
 from sv_pgs.shared_codes import HeldRecords
@@ -33,6 +33,41 @@ def drawn_at_once(members: int, people: int) -> int:
     """How many pieces are drawn at once. What two of them have in common by chance is not foreseen, so each beside the first adds up to one piece's share of all to the variance of
     people's scores."""
     return min(max(1, people // PEOPLE_A_BLOCK), 1 + int(_ADDED * members / PIECE))
+
+
+def _bytes(*kinds: Any) -> tuple[int, ...]:
+    return tuple(np.dtype(kind).itemsize for kind in kinds)
+
+
+def _on_a_card(people: int, records: int, cards: int) -> tuple[int, int, int]:
+    """Of the card among ``cards`` that has the most: its people in whole groups, the records that it multiplies at once, and in how many parts the pieces are shared."""
+    chunks = -(-people // CHUNK)
+    parts, pieces = min(cards, chunks), 1 + -(-records // PIECE)
+    return -(-min(people, CHUNK * -(-chunks // parts)) // GROUP) * GROUP, PIECE * min(drawn_at_once(records, people), max(1, pieces // 2)), parts
+
+
+def laid_out_bytes(people: int, records: int, covariates: int, columns: int, cards: int = 1) -> int:
+    """The bytes of a ``LaidOut`` on each of ``cards``, for all samplers with these people and ``covariates``. The genotypes aren't in it, which give way, nor the partners for
+    trades: the data decide how many there are."""
+    whole, long, short, half, single, double = _bytes(np.int32, np.int64, np.int16, np.float16, np.float32, np.float64)
+    own, width, parts = _on_a_card(people, records, cards)
+    factors = 2 * max(columns, covariates) * max(own, width)
+    products = half * (width * own + factors) + single * max(factors, width**2)
+    tables = short * PIECE**2 * -(-(1 + -(-records // PIECE)) // parts)
+    return 2 * (products + tables + records * (5 * whole + 2 * single + 2 * long + double)) + single * covariates * own
+
+
+def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, cards: int = 1) -> int:
+    """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in ``sets`` for all traits together, and the law's
+    ``numbers``. At the end every card has the others' sums beside its own, and what comes of adding two of them."""
+    whole, single, double = _bytes(np.int32, np.float32, np.float64)
+    (own, width, parts), columns, laws = _on_a_card(people, records, cards), traits * chains, len(SUMS) + numbers
+    sums = single * laws * sets * records
+    by_record = records * (single * (columns + 2 * traits) + whole) + sums + max(columns * records, (parts + min(2, parts - 1) - 1) * sums)
+    crossing = 0 if parts == 1 else 2 * double
+    by_group = columns * width * (2 * double + single * laws + crossing)
+    by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
+    return by_record + by_group + by_person
 
 
 class Layout:

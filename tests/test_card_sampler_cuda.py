@@ -8,7 +8,7 @@ import pytest
 
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
+from sv_pgs.card_sampler import CardSampler, Layout, Prior, laid_out_bytes, sampler_bytes, squares
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.piece_chains import SUMS
@@ -281,6 +281,31 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
     print("devices", devices, "dosages", dosages, "largest difference of an effect over their spread, by chain", apart)
     for name, values, expected in zip(("tables", "states", "noises", "averages", "residuals"), (tables.sum(axis=0), *found[0][:3], residuals), (one[3], *one[:3], one[4]), strict=True):
         np.testing.assert_array_equal(values, expected, err_msg=name)
+
+
+@pytest.mark.parametrize("devices", [(0,), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
+def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.MonkeyPatch, devices: tuple[int, ...]) -> None:
+    """The two layouts and the sampler after a read, and with its averages the most there ever was. The count isn't far above either: it decides whether a fit begins."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, chains, noise = _problem(3_000, 6, MANY), 16, np.repeat(NOISE, 16)
+    records, covariates = problem[1].size, len(problem[5])
+
+    def work(share: Share) -> tuple[int, int, int]:
+        pool = cupy.get_default_memory_pool()
+        pool.free_all_blocks()
+        before = pool.used_bytes()
+        sampler, _targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(records), chains, 8, share=share)
+        sampler.read(noise)
+        held = pool.used_bytes() - before
+        sampler.averages()
+        given = sampler.layouts[0].genotypes.packed.held + sum(partners.nbytes for layout in sampler.layouts for _starts, partners in layout.partners)
+        return held - given, pool.total_bytes() - before - given, given
+
+    sets = TRAITS * chains // 8
+    counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(MANY, records, covariates, TRAITS, chains, sets, cards=len(devices))
+    for held, most, given in Shares(cupy, devices, MANY).run(work):
+        print("devices", devices, "held", held, "most", most, "counted", counted, "genotypes and partners", given)
+        assert held <= counted <= 1.5 * most
 
 
 def test_a_card_that_fails_ends_the_others_waiting() -> None:
