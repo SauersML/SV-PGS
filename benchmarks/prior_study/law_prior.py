@@ -18,7 +18,7 @@ variants; where a law lets all records of a linked group act, its share here is 
 **Votes.** For each law: the prior's log density of its Ma, of its power of the frequency and of its exons' enrichment, less those of the first law. The level isn't counted: a made-up trait's heritability a megabase is
 a matter of design.
 
-PRIOR is a file of ``prior_regions.py`` with the records of a fit (``rows``), their log variances (``offset``) and the lattice (``nodes``). A law is one log-normal at PLACE with WIDTH, the law that the cohort's trait was
+PRIOR is the solution that ``prior_regions.py`` saves for a law ``normal:PLACE:WIDTH``: the records of a fit (``store_rows``), their log variances (``log_scale``) and the lattice (``nodes``). A law is one log-normal at PLACE with WIDTH, the law that the cohort's trait was
 drawn from, or COUNT equal effects anywhere, with ``POWER`` over frequency.
 """
 from __future__ import annotations
@@ -127,12 +127,12 @@ def laws(arguments: argparse.Namespace) -> None:
     from sv_pgs.store_rows import StoreRowReader
 
     prior, records, people = dict(np.load(arguments.prior)), dict(np.load(arguments.cohort / "cohort" / "records.npz")), np.load(arguments.cohort / "cohort" / "people.npz")
-    rows, offset = prior["rows"], prior["offset"]
+    rows, offset = prior["store_rows"], prior["log_scale"]
     sample = np.sort(np.random.default_rng(1).choice(np.flatnonzero(people["training"]), arguments.people, replace=False))
     frequency, kind, exons = records["frequency"][rows], records["kind"][rows], records["in_exon"][rows].astype(bool)
     spread, common, genome = 2 * frequency * (1 - frequency), np.minimum(frequency, 1 - frequency) >= COMMON, AUTOSOMES / arguments.megabases
     acting = int(np.count_nonzero(records["effect"]))
-    print("COHORT", rows.size, "records,", int(common.sum()), "common,", int(exons.sum()), "in exons;", int(np.count_nonzero(records["effect"][rows][common])), "of", acting, "acting ones are common", flush=True)
+    print("COHORT", rows.size, "records,", int(common.sum()), "common,", int(exons.sum()), "in exons;", int(np.count_nonzero(records["effect"][rows][common])), "of", acting, "acting ones are common; the log variances rise by", round(float(np.polyfit(np.log(spread), offset, 1)[0]), 3), "per log 2p(1 - p), 1 for one variance per allele", flush=True)
     given = {}  # a law's name: what each record is expected to explain, and one draw of what each explains
     for place, width in arguments.normal:
         mass = np.exp(-0.5 * np.square((prior["nodes"] - place) / width))
@@ -168,7 +168,7 @@ def laws(arguments: argparse.Namespace) -> None:
             measured[name] = {
                 "expected": float(expected.sum()), "there": float(middle[0]), "Ma": float(middle[1]), "Ma_low": float(low[1]), "Ma_high": float(high[1]), "Ma_without_LD": float(middle[2]), "top_1_percent": float(middle[3]),
                 "common_top_1_percent": float(middle[4]), "common_top_0.1_percent": float(middle[5]), "common_top_0.1_percent_low": float(low[5]), "common_top_0.1_percent_high": float(high[5]),
-                "power": float(np.polyfit(np.log(spread), np.log(expected) - offset, 1)[0]), "exons": float(expected[exons].mean() / expected.mean()),
+                "power": float(np.polyfit(np.log(spread), np.log(expected / spread), 1)[0]), "exons": float(expected[exons].mean() / expected.mean()),
             }
             print("LAW", name, measured[name], flush=True)
     base, lines = next(iter(measured.values())), []
