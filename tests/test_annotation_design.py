@@ -7,7 +7,7 @@ from scipy.integrate import quad
 
 from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis
 from sv_pgs.scale_mixture_ep import (
-    Cavity, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
+    Cavity, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
     hyper_step, initial_hyperparameters, scale_mixture_prior, without_annotations,
 )
 from tests.oracles import INDEPENDENT_EFFECTS, normal_means_point
@@ -231,9 +231,7 @@ def test_the_level_basis_is_orthonormal_sums_to_zero_and_gathers_rows() -> None:
         basis = _sum_to_zero_rows(np.arange(size), size)
         np.testing.assert_allclose(basis.T @ basis, np.eye(size - 1), atol=1e-14)
         np.testing.assert_allclose(basis.sum(axis=0), 0.0, atol=1e-14)
-        # the same column space as the lattice's decomposed basis: the vectors that sum to zero
-        lattice = _sum_to_zero_basis(size)
-        np.testing.assert_allclose(basis @ basis.T, lattice @ lattice.T, atol=1e-13)
+        np.testing.assert_allclose(basis @ basis.T, np.eye(size) - 1.0 / size, atol=1e-13)
         rows = np.array([size - 1, 0, size // 2])
         np.testing.assert_array_equal(_sum_to_zero_rows(rows, size), basis[rows])
 
