@@ -102,17 +102,20 @@ class _Box:
         return self.records.shape[0] if self.orders is None else self.orders[0] * self.orders[1]
 
 
-def _cover(scales: F64Array, signals: F64Array, records: I64Array, tolerance: float) -> list[_Box]:
+def _cover(scales: F64Array, signals: F64Array, records: I64Array, tolerance: float, margin: float = 0.0) -> list[_Box]:
     """Boxes that hold the records, each the smallest about its own, with few rows together: a box as it is or its halves'
     covers, whichever has fewer.
 
     A box is cut only while it is wider than the strip free of zeros. There the count of points is proportional to the width, so
     halves full of records cost what the box did and halves nearly empty cost less; below, the count hardly falls with
     the width. The cut across a comes first: a smaller largest a widens the strip in s. A tensor interpolation errs by at most
-    the error in s plus that in a times the Lebesgue constant of the points in s, at most 1 + (2 / pi) log n."""
+    the error in s plus that in a times the Lebesgue constant of the points in s, at most 1 + (2 / pi) log n. A box reaches ``margin``
+    further in s than its records."""
     s, a = scales[records], signals[records]
     scale_range, signal_range = (float(s.min()), float(s.max())), (float(a.min()), float(a.max()))
-    in_scale, scale_wide = _scale_order(*scale_range, signal_range[1], 0.5 * tolerance)
+    scale_wide = _scale_order(*scale_range, signal_range[1], 0.5 * tolerance)[1]
+    scale_range = (scale_range[0] - margin, scale_range[1] + margin)
+    in_scale = _scale_order(*scale_range, signal_range[1], 0.5 * tolerance)[0]
     in_signal, signal_wide = _signal_order(*signal_range, 0.5 * tolerance / (1.0 + 2.0 / math.pi * math.log(in_scale)))
     box = _Box(records, scale_range, signal_range, (in_scale, in_signal) if in_scale * in_signal < records.shape[0] else None)
     # two points an axis are the fewest of an interval with a width
@@ -120,7 +123,7 @@ def _cover(scales: F64Array, signals: F64Array, records: I64Array, tolerance: fl
         return [box]
     values, (low, high) = (a, signal_range) if signal_wide else (s, scale_range)
     below = values <= 0.5 * (low + high)
-    pieces = [piece for side in (below, ~below) for piece in _cover(scales, signals, records[side], tolerance)]
+    pieces = [piece for side in (below, ~below) for piece in _cover(scales, signals, records[side], tolerance, margin)]
     return pieces if sum(piece.size for piece in pieces) < box.size else [box]
 
 
@@ -160,3 +163,46 @@ def condense(log_scale: F64Array, precision: F64Array, shift: F64Array, toleranc
     rows = np.sort(np.concatenate(kept))
     themselves = log_scale[rows], precision[rows], shift[rows], np.ones(rows.shape[0])
     return CondensedRecords(*(np.concatenate(values) for values in zip(themselves, *grids)))
+
+
+@dataclass(frozen=True)
+class MovingBox:
+    """Records of one class whose scales move while their signals stay, as they do with an annotation design's effects.
+
+    At every place of the scales inside ``scale_range`` the sum of the records' log Z is the sum over the box's points (``log_scale`` and
+    ``shift`` at P = 1) of ``weight`` times log Z there. The points stay, and so does what the lattice's nodes contribute at them; only the
+    weights follow the scales. The error is ``condense``'s, at most the tolerance a record, at every such place and every density."""
+
+    records: I64Array
+    scale_range: tuple[float, float]
+    log_scale: F64Array
+    shift: F64Array
+    _in_signal: F64Array
+
+    def weight(self, scales: F64Array) -> F64Array | None:
+        """The points' weights with the box's records at ``scales`` (log(u P)); None where one has left the box."""
+        low, high = self.scale_range
+        if np.any(scales < low) or np.any(scales > high):
+            return None
+        return (_lagrange(scales, low, high, self.log_scale.shape[0] // self._in_signal.shape[1])[1].T @ self._in_signal).ravel()
+
+    def at_records(self, scales: F64Array, values: F64Array) -> F64Array:
+        """A function of (s, a) given at the points, such as d log Z / ds, at each of the records: the transpose of ``weight``."""
+        in_scale = _lagrange(scales, *self.scale_range, self.log_scale.shape[0] // self._in_signal.shape[1])[1]
+        return np.sum((in_scale @ values.reshape(in_scale.shape[1], -1)) * self._in_signal, axis=1)
+
+
+def moving_boxes(scales: F64Array, precision: F64Array, shift: F64Array, tolerance: float, margin: float) -> tuple[I64Array, list[MovingBox]]:
+    """One class's records with their scales log(u P) free to move by ``margin`` either way: those that stay themselves, and the others' boxes."""
+    positive = np.flatnonzero(precision > 0.0)
+    signals = np.zeros_like(shift)
+    signals[positive] = np.square(shift[positive]) / precision[positive]
+    kept, boxes = [np.flatnonzero(~(precision > 0.0))], []
+    for box in _cover(scales, signals, positive, tolerance, margin) if positive.shape[0] else ():
+        if box.orders is None:
+            kept.append(box.records)
+            continue
+        points = _lagrange(np.zeros(0), *box.scale_range, box.orders[0])[0]
+        levels, in_signal = _lagrange(signals[box.records], *box.signal_range, box.orders[1])
+        boxes.append(MovingBox(box.records, box.scale_range, np.repeat(points, levels.shape[0]), np.tile(np.sqrt(np.maximum(levels, 0.0)), points.shape[0]), in_signal))
+    return np.sort(np.concatenate(kept)), boxes

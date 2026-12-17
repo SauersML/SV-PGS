@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import scale_mixture_ep as engine
-from sv_pgs.condensed_records import condense
+from sv_pgs.condensed_records import condense, moving_boxes
 from tests.oracles import INDEPENDENT_EFFECTS
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
 
@@ -56,6 +56,46 @@ def test_the_weighted_sum_is_the_records_sum_at_every_density(tolerance):
         # the bound asked for, and the rounding of the weights and the points: each a few operations a degree
         rounding = 64 * _EPSILON * float(np.abs(few.weight) @ np.abs(_log_normalizers(log_density, grid, few.log_scale, few.precision, few.shift)))
         assert abs(float(ours - exact.sum())) <= tolerance * log_scales.shape[0] + rounding
+
+
+@pytest.mark.parametrize("tolerance, margin", [(1e-8, 0.5), (1e-11, 0.1), (1e-11, 2.0)])
+def test_the_boxes_sum_follows_the_scales_at_every_density(tolerance, margin):
+    log_scales, precision, shift = _records(20000, 1)
+    grid, positive = np.linspace(-16.0, -1.0, 31), precision > 0.0
+    log_scales, precision, shift = log_scales[positive], precision[positive], shift[positive]
+    design = np.random.default_rng(2).standard_normal((log_scales.shape[0], 3))
+    themselves, boxes = moving_boxes(log_scales + np.log(precision), precision, shift, tolerance, margin)
+    assert np.array_equal(np.sort(np.concatenate([themselves] + [box.records for box in boxes])), np.arange(log_scales.shape[0]))
+    points = sum(box.log_scale.shape[0] for box in boxes)
+    assert points + themselves.shape[0] < log_scales.shape[0] / 4
+    step = design @ np.array([0.3, -0.2, 0.1])
+    for moved in (np.zeros_like(step), 0.99 * margin * step / np.max(np.abs(step)), -0.5 * margin * step / np.max(np.abs(step))):
+        for log_density in _densities(grid):
+            exact = _log_normalizers(log_density, grid, log_scales + moved, precision, shift)
+            ours, size = np.sum(exact[themselves]), 0.0
+            for box in boxes:
+                weight = box.weight((log_scales + moved + np.log(precision))[box.records])
+                there = _log_normalizers(log_density, grid, box.log_scale, np.ones_like(box.shift), box.shift)
+                ours, size = ours + weight.astype(np.longdouble) @ there, size + float(np.abs(weight) @ np.abs(there))
+            assert abs(float(ours - exact.sum())) <= tolerance * log_scales.shape[0] + 64 * _EPSILON * size
+    assert boxes[0].weight(boxes[0].log_scale[:1] - 2.0 * (boxes[0].scale_range[1] - boxes[0].scale_range[0]) - 1.0) is None
+
+
+def test_a_box_gives_each_record_the_slope_in_its_scale():
+    log_scales, precision, shift = _records(20000, 1)
+    grid, positive = np.linspace(-16.0, -1.0, 31), precision > 0.0
+    log_scales, precision, shift = log_scales[positive], precision[positive], shift[positive]
+    log_density = engine._log_normalized(np.random.default_rng(4).normal(size=grid.shape[0]), axis=0)
+
+    def slopes(scales, own_precision, own_shift):
+        terms = engine._KernelRows(scales, grid, own_precision, own_shift).components(log_density)
+        return np.sum(terms.responsibility * terms.first, axis=1)
+
+    _themselves, boxes = moving_boxes(log_scales + np.log(precision), precision, shift, 1e-10, 0.2)
+    moved = log_scales + 0.19 * np.sin(np.arange(log_scales.shape[0]))
+    for box in boxes:
+        there = box.at_records((moved + np.log(precision))[box.records], slopes(box.log_scale, np.ones_like(box.shift), box.shift))
+        np.testing.assert_allclose(there, slopes(moved[box.records], precision[box.records], shift[box.records]), atol=1e-7)
 
 
 def test_strong_signals_do_not_keep_the_weak_ones_from_being_condensed():
