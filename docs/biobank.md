@@ -1,0 +1,88 @@
+# A biobank study: its input files and its config
+
+```
+export GOOGLE_PROJECT=<project that pays for the queries> WORKSPACE_CDR=<project>.<dataset of the health records>
+uv run all-of-us workspace-run --config run_config.json
+```
+
+`GOOGLE_PROJECT` and `WORKSPACE_CDR` are set already inside the All of Us Researcher Workbench. The config is a JSON file; start
+from [`run_config.template.json`](../launcher/workspace/run_config.template.json) and put a value in place of each `${...}`.
+Every key without a default has to be there, even where its value is null, and an unknown key is refused.
+
+`benchmarks/rehearsal.py` writes a whole study of made-up people in these formats, config included.
+
+## People
+
+Three tab-separated tables with a header line. Every person in the genotype files needs a row in the first two, or the run stops
+at its first step.
+
+| Key | Columns | |
+|---|---|---|
+| `crosswalk` | those named in `crosswalk_columns`: research ID, sequencing ID | from the names in the genotype files to those in the health records |
+| `ancestry` | `research_id`, `ancestry_pred`, `pca_features` | the predicted group, and the principal components as a JSON list |
+| `relatedness` | those named in `relatedness_columns`: first, second, kinship | pairs of related people by research ID; relatives go into the same fold |
+
+## Imputed genotypes
+
+`imputed_halves` is a list of `{"label", "batches", "batch_path"}`. A half is a part of the people that was imputed together, and
+`batch_path` is a pattern such as `/data/A/{chromosome}/{batch}.bcf`, one VCF or BCF file per chromosome and batch. All files of
+a chromosome have the same records in the same order, and all files of a batch the same people.
+
+**Plain imputation output** (`strata_directory` and `bubble_split` null) needs FORMAT/DS and exactly one of INFO/INFO, INFO/DR2 and
+INFO/R2, the imputation's own r².
+
+**Popped batches**, a graph panel's variants split into atomic alleles, have FORMAT GT:DS:GP and, on each record, INFO/ID (the
+allele's name) and INFO/INFO. GP has three values with sum 1, and DS = GP₁ + 2 GP₂, both to the third decimal. SVs also have
+INFO/SVLEN, and their bases are written out in REF and ALT. Two keys describe the records:
+
+- `strata_directory` has three files per chromosome:
+  - `chr1.strata.tsv.gz`, one line per record in file order, with the header
+    `#idx pos id refalt_md5 ref_len alt_len class n_paths n_paths_total cx`, separated by tabs. `idx` counts up by one,
+    `refalt_md5` is the first 16 hexadecimal digits of the MD5 of REF, a tab and ALT. `n_paths` of the bubble's `n_paths_total`
+    alleles contain this one; both are 1 for a record outside every bubble. `cx` says how complex the place is, as a number or
+    a word.
+  - `chr1.json` with `sites_md5`, the MD5 of all lines `CHROM POS REF ALT` (tabs between, a line feed after each), and `ids_md5`,
+    that of all INFO/ID, one per line.
+  - `_done/chr1.json`, whose existence says that the other two are complete.
+- `bubble_split` is a pattern over `{chromosome}` for a VCF of the panel's bubbles before they were split: one record per path,
+  a bubble's paths after each other at its position, and in INFO/ID the names of the atomic alleles on that path, with `:` between.
+
+`genetic_map` may be null only if every record has INFO/CM. `truth_calls` is a pattern for hard calls from long reads on the same
+records, with research IDs as sample names, or null.
+
+## Structural variants called from short reads
+
+`direct_sv` is null or `{"gatksv_calls": "/data/sv/{chromosome}.vcf.gz"}`: a GATK-SV call set with research IDs as sample names.
+
+## Public files
+
+| Key | File |
+|---|---|
+| `genetic_map` | [plink.GRCh38.map.zip](https://bochet.gcc.biostat.washington.edu/beagle/genetic_maps/plink.GRCh38.map.zip), unzipped: `<folder>/no_chr_in_chrom_field/plink.{chromosome}.GRCh38.map` |
+| `gene_annotation` | [gencode.v38.basic.annotation.gtf.gz](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_38/gencode.v38.basic.annotation.gtf.gz) |
+| `tandem_repeats` | [GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz](https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.1/GRCh38/LowComplexity/GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz) |
+
+All are for GRCh38, with `chr` before the chromosome's number.
+
+## Diseases and measured traits
+
+`diseases` and `traits` name definitions in [`all_of_us/phenotypes.py`](../all_of_us/phenotypes.py): which codes, drugs and
+readings make a case, a control or a value. A disease that isn't there has to be added there. They are read from tables in the
+OMOP common data model.
+
+## Choices
+
+| Key | |
+|---|---|
+| `run_directory` | everything that the run writes. A second start with the same config goes on where the first one stopped |
+| `marker_directory` | a folder that gets an empty file whenever a step starts or ends, to follow a run from outside, or null |
+| `fold_count`, `seed` | the folds of the held-out comparison |
+| `cross_fit` | true (the default): a model per fold and one on everybody, for each trait and arm. False: one model, tested on one fold |
+| `calibration_fraction` | the share of families kept back to turn a disease's score into a probability |
+| `disease_likelihood` | `gaussian_working` (the default) or `bernoulli` |
+| `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit plans with of the machine's memory and of each graphics card's. No fit starts without it, and it stays the same for the whole study, because the fit depends on it |
+| `codec` | `zstd` or `raw`, how the store keeps its genotypes |
+| `panel` | null, or a test planned in advance: `{"primary_fold", "weights"}` with a weight for every disease and trait |
+| `export` | the report files that may leave the workspace, by name |
+
+The other keys with a default are described in `WorkspaceConfig` in [`all_of_us/config.py`](../all_of_us/config.py).

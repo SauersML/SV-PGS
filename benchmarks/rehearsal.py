@@ -52,7 +52,7 @@ CAUSAL_SHARE = (0.001, 0.05)
 SV_VARIANCE = (1.0, 3.0, 10.0)
 """A causal SV's variance relative to another causal record's with the same frequency."""
 ALPHA = -0.38
-MEASURED = ("height", "ldl_cholesterol", "systolic_blood_pressure", "egfr_ckd_epi_2021")
+MEASURED = ("white_blood_cell_count", "ldl_cholesterol", "systolic_blood_pressure", "egfr_ckd_epi_2021")
 BATCHES = 10
 HALVES = {"A": 0.6, "B": 0.4}
 COMPONENTS = 16

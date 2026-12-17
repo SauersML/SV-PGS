@@ -38,6 +38,10 @@ BY_DRUG, WITH_PROCEDURE = 0.3, 0.1
 """The shares of a disease's cases with one diagnosis and its drug, and with a procedure, where the definition knows any."""
 EXCLUDED, AMBIGUOUS, DRUG_WITHOUT_DISEASE = 0.01, 0.003, 0.01
 IN_HOSPITAL, PREGNANT, GROSS_ERROR = 0.1, 0.05, 0.003
+IN_WINDOW = 0.02
+"""The share of people with a record that opens one of a measured trait's clinical windows, for each window."""
+ENROLLED = 0.6
+"""The share of people whom the programme measured itself: it writes three readings, and their mean as a concept of its own."""
 PAGE = 10_000
 """Rows in one answer, so that the client has to turn pages."""
 
@@ -58,7 +62,7 @@ TABLES = {
 }
 
 LEVELS = {
-    "height": (lambda level, female: 177.0 - 13.0 * female + 6.0 * level, 0.8, (("centimeter", 1.0, 0.6), ("inch (us)", 1 / 2.54, 0.3), ("", 1 / 2.54, 0.1)), None),
+    "white_blood_cell_count": (lambda level, female: 6.8 * np.exp(0.22 * level), 0.9, (("thousand per microliter", 1.0, 0.7), ("billion per liter", 1.0, 0.2), ("", 1.0, 0.1)), None),
     "ldl_cholesterol": (lambda level, female: 115.0 * np.exp(0.25 * level), 12.0, (("milligram per deciliter", 1.0, 0.95), ("millimole per liter", 1 / 38.67, 0.05)), lambda value: 0.7 * value),
     "systolic_blood_pressure": (lambda level, female: 124.0 + 12.0 * level, 9.0, (("millimeter mercury column", 1.0, 1.0),), lambda value: value - 15.0),
     "egfr_ckd_epi_2021": (lambda level, female: (0.95 - 0.2 * female) * np.exp(-0.18 * level), 0.06, (("milligram per deciliter", 1.0, 1.0),), None),
@@ -169,7 +173,20 @@ def write_records(
         values = np.where(rng.random(people.size) < GROSS_ERROR, 10 * values, values)
         unit = rng.choice(len(units), people.size, p=[share for _name, _scale, share in units])
         concepts = np.array([words.concept("UCUM", label, label) if label else 0 for label, _scale, _share in units])
-        add("measurement", people, words.carried("LOINC", rule.loinc_codes, rng, people.size) - 1, after, (values * np.array([scale for _name, scale, _share in units])[unit]).round(3), concepts[unit])
+        written = (values * np.array([scale for _name, scale, _share in units])[unit]).round(3)
+        add("measurement", people, words.carried("LOINC", rule.loinc_codes, rng, people.size) - 1, after, written, concepts[unit], np.zeros(people.size))
+        if rule.physical_measurement_concept_ids:
+            enrolled = np.flatnonzero(rng.random(count) < ENROLLED)
+            day, readings = rng.integers(0, 365, enrolled.size), value_at(level, female)[enrolled][:, None] + noise * rng.normal(size=(enrolled.size, 3))
+            shown = [(words.concept("LOINC", rule.loinc_codes[0]), source, readings[:, turn]) for turn, source in enumerate(rule.excluded_source_concept_ids)]
+            for concept, source, reading in [*shown, (rule.physical_measurement_concept_ids[0], 0, readings[:, 1:].mean(axis=1))]:
+                add("measurement", enrolled, concept, day, reading.round(1), np.full(enrolled.size, concepts[0]), np.full(enrolled.size, source))
+        for window in rule.clinical_windows:
+            inside = np.flatnonzero(rng.random(count) < IN_WINDOW)
+            chosen = rng.integers(0, len(window.concepts), inside.size)
+            for index, concept in enumerate(window.concepts):
+                some = inside[chosen == index]
+                add(concept.domain, some, words.concept(concept.vocabulary_id, concept.concept_code) + 1, rng.integers(0, 12 * 365, some.size))
 
     stays = np.flatnonzero(rng.random(count) < IN_HOSPITAL)
     arrived = np.floor(rng.random(stays.size) * length[stays]).astype(np.int64)
@@ -178,11 +195,6 @@ def write_records(
     for kind, code in (("condition", 0), ("observation", 1)):
         add(kind, mothers, words.carried("SNOMED", phenotypes.PREGNANCY_SNOMED_CODES[code : code + 1], rng, mothers.size), rng.integers(0, 12 * 365, mothers.size))
 
-    for name, rule in ((name, phenotypes.trait_named(name)) for name in levels):  # what the queries look up and no record above has
-        for window in rule.clinical_windows:
-            for concept in window.concepts:
-                words.concept(concept.vocabulary_id, concept.concept_code)
-
     connection = duckdb.connect(str(path))
     connection.execute("CREATE SCHEMA cdr")
     _table(connection, "person", (ids, np.floor(2024 - age), np.where(female == 1, FEMALE, MALE)))
@@ -190,8 +202,8 @@ def write_records(
     for kind, name in (("condition", "condition_occurrence"), ("drug", "drug_exposure"), ("procedure", "procedure_occurrence"), ("visit", "visit_occurrence"), ("observation", "observation")):
         _table(connection, name, [np.concatenate(column) for column in zip(*events[kind])])
     readings = [np.concatenate(column) for column in zip(*events["measurement"])]
-    size = readings[0].size
-    _table(connection, "measurement", (*readings, np.arange(size), np.full(size, 32856), np.zeros(size), np.zeros(size), np.full(size, "")))
+    source, size = readings.pop(), readings[0].size
+    _table(connection, "measurement", (*readings, np.arange(size), np.full(size, 32856), np.zeros(size), source, np.full(size, "")))
     _table(connection, "concept", list(zip(*words.rows)))
     _table(connection, "concept_ancestor", list(zip(*words.ancestors())))
     connection.close()
