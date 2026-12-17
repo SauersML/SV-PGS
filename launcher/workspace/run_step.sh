@@ -106,8 +106,6 @@ room=$(( 128 - cpus ))
 export OPENBLAS_NUM_THREADS=$(( room < 1 ? 1 : room < cpus ? room : cpus ))
 # A driver that dies on a signal writes every thread's Python stack to the task log.
 export PYTHONFAULTHANDLER=1
-# Two minutes without a progress line, the driver logs where its main thread is (sv_pgs/progress.py).
-export SVPGS_QUIET_STACK_SECONDS=120
 # Each traced GPU operation waits for its devices, and the first CUDA error logs the last 128 operations with their threads
 # (sv_pgs/gpu_guard.py): the launch fault recurred on db70b15. The arithmetic and the fit's keys are unchanged.
 export SVPGS_GPU_GUARD=sync
