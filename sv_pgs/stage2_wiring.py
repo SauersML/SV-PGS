@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
+import numba
 import numpy as np
 from threadpoolctl import threadpool_limits
 
@@ -54,6 +55,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
@@ -91,6 +93,9 @@ def _seed(seed: int, *keys: int) -> int:
 
 _FAR_FIELD_KEY = len(("dual solver", "fit", "scoring"))
 """The far-field scale's draws' seed key: after the dual solver's (0), the fit's (1) and the scoring's (2)."""
+
+_PRODUCT_KEY = _FAR_FIELD_KEY + 1
+"""The seed key of the random columns of a Stage 0 made from products."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -460,7 +465,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 1, "farfield": 1, "band": 1}
+UNIT_VERSIONS = {"stage0": 1, "products": 1, "farfield": 1, "band": 1}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -502,6 +507,26 @@ def _stage0(
         )
         save_statistics(folder, statistics)
         del statistics
+    return unit
+
+
+def _product_stage0(
+    store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array, units: Path, store_key: str,
+    seed: int, keep: Callable[[], TrainingCodes | None],
+) -> Unit:
+    """``_stage0`` for a group whose fit reads the samples alone: no Gram (``product_statistics``). The host's threads are among
+    its facts, since the products' last digits go by them, and so is the random columns' ``seed``. ``keep`` gives the codes to fill
+    on the way."""
+    unit = Unit(units / "stage0", facts({
+        "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
+        "threads": numba.get_num_threads(), "seed": str(seed), "version": UNIT_VERSIONS["products"],
+    }))
+    if unit.record() is not None:
+        log("stage2 wiring: Stage 0 reused from its restart unit")
+        return unit
+    log(f"stage2 wiring: making Stage 0 from products: {unit.changed()}")
+    with unit.make() as folder:
+        save_statistics(folder, compute_product_statistics(store, candidates, training_columns, covariates, targets, folder / "ld", seed, keep))
     return unit
 
 
@@ -623,16 +648,23 @@ def _fit_group(
     # for its tiles): the resident codes and the far field then read nothing from the store.
     training_codes = None
 
-    def tiles() -> DosageStoreTileSource:
+    def keep() -> TrainingCodes | None:
         nonlocal training_codes
         try:
             training_codes = TrainingCodes(candidates, training_columns)
         except MemoryError as error:
             log(f"training codes: not kept: {error}")
-            return DosageStoreTileSource(store, candidates)
-        return CodeTee(store, candidates, training_codes)
+        return training_codes
 
-    stage0 = _stage0(store, candidates, training_columns, covariates, store_targets, budget, work_dir, units, store_key, tiles)
+    def tiles() -> DosageStoreTileSource:
+        codes = keep()
+        return DosageStoreTileSource(store, candidates) if codes is None else CodeTee(store, candidates, codes)
+
+    # A binary model's metric moves with its own sites, so no band serves it, and its Stage 0 forms no Gram.
+    if binary:
+        stage0 = _product_stage0(store, candidates, training_columns, covariates, store_targets, units, store_key, _seed(seed, _PRODUCT_KEY), keep)
+    else:
+        stage0 = _stage0(store, candidates, training_columns, covariates, store_targets, budget, work_dir, units, store_key, tiles)
     statistics = load_statistics(stage0.place)
     block_cap = statistics.boundaries.block_cap
     if np.asarray(statistics.active_rows).shape[0] == 0:
