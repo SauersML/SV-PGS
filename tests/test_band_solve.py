@@ -101,7 +101,7 @@ def test_products_in_a_card_s_digits_leave_an_error_that_the_solve_knows(kind: s
     omega = np.sum(np.square(design), axis=0)
     precision = omega * np.exp(generator.uniform(np.log(1.5), np.log(300.0), omega.size))
     if kind in ("strong", "wider"):
-        precision[::100] = (0.01 if kind == "strong" else -0.2) * omega[::100]
+        precision[::100] = (0.01 if kind == "strong" else -1.1) * omega[::100]  # below -omega, so R itself is negative there
     if kind == "decades":
         precision = omega * np.logspace(-3, 6, omega.size)[generator.permutation(omega.size)]
     right = np.sqrt(omega + np.abs(precision))[:, None] * generator.standard_normal((omega.size, 12)) * np.logspace(0, -4, 12)
