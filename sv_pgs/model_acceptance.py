@@ -36,7 +36,7 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
     return tuple(selected)
 
 
-ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance")
+ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance", "prior_settled")
 
 
 def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
@@ -64,6 +64,8 @@ def what_was_left(terms: Mapping[str, np.ndarray], index: int) -> str:
     """How far model ``index``, whose fit did not converge, was from its criterion, as far as the search measured it: the gain its
     last look at the prior still promised. No measure of the scores: a fit can be close here and predict badly, or the reverse."""
     gain, enough = float(np.asarray(terms["remaining_gain"])[index]), 0.5 * float(np.asarray(terms["draw_tolerance"])[index])
+    if gain <= enough and np.asarray(terms["never_tried"])[index]:
+        return "its prior promised no more where it was searched, and nobody knows what the weights it never tried would gain"
     if np.isfinite(gain):
         return f"its prior still promised a gain of {gain:.3g} nats, and {enough:.2g} is where a fit has converged"
     looks = np.asarray(terms["outer_history"])[index][: int(np.asarray(terms["outer_history_count"])[index])]
