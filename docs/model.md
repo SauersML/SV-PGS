@@ -81,12 +81,15 @@ variance for every effect are often within a nat of each other, while one of the
 Both are peaks of the evidence for the same prior: one variance is its edge, a log-normal one lattice step wide with every penalty weight at infinity.
 So both are kept, with equal shares beforehand, and each is solved again with every $u_j$ multiplied by a factor $a$. Prior $k$ at factor $a$ and mode $c$ weighs
 
-$$w_{kac}\propto\Pi_k(a)\,e^{\mathrm{ELBO}_{kac}-\frac12x_k'S_\rho x_k},$$
+$$w_{kac}\propto\Pi_k(a)\,e^{\mathrm{ELBO}_{kac}+T_{kac}-\frac12x_k'S_\rho x_k},\qquad T=\tfrac12\sum_j\log(t_j+\omega_j)-\tfrac12\log|\mathrm{diag}(t)+X'WX/\sigma^2|,$$
 
 $\Pi_k(a)$ being the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\pi^2/3)$ over its draws of
 $W=\sum_j\beta_j^2$. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
 A saved model holds every component with its own prior. Where the components' scores lie further from their average than the average lies from zero, the
-fit says that the data leave its scores open. Two approximations: the ELBO is a lower bound, which can miss more under one prior than under another, and only two shapes are averaged.
+fit says that the data leave its scores open. $T$ is what the ELBO of independent effects lacks to the evidence under a normal prior, $t_j=1/v_j-\omega_j$ being the precision the prior adds to
+effect $j$. In strong LD it is many nats and grows with the variance, so weights by the ELBO alone choose too small a variance. It is formed from the cohort's directions
+(`thin_factors`). Three approximations: $T$ takes a mixture prior for the normal one that would leave each effect its variance, the directions leave out a part of
+the LD, and only two shapes are averaged.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at

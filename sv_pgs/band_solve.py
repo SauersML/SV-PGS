@@ -41,7 +41,7 @@ class ThinPreparation:
             raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation")
         edges = np.cumsum([0, *(parts[0].shape[0] for parts in loadings)])
         self.loadings, self.spans = loadings, [slice(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:])]
-        self.inverse, self.weight, self.reduced = np.empty_like(diagonal), np.empty_like(diagonal), []
+        self.inverse, self.weight, self.reduced, self._log_inner = np.empty_like(diagonal), np.empty_like(diagonal), [], 0.0
         for members, middle in middles:
             starts = np.cumsum([0, *(sum(part.shape[1] for part in loadings[block]) for block in members)])
             within = [slice(int(a), int(b)) for a, b in zip(starts[:-1], starts[1:])]
@@ -59,9 +59,16 @@ class ThinPreparation:
                 across[:, own] = dense_product(middle[:, own], roots[-1])
             inner = np.vstack([cross(root, across[own]) for root, own in zip(roots, within)])
             inner[np.diag_indices_from(inner)] += 1.0
-            left = solve_triangular(np.linalg.cholesky(inner), across.T, lower=True, check_finite=False)
+            factor = np.linalg.cholesky(inner)
+            self._log_inner += 2.0 * float(np.sum(np.log(np.diagonal(factor))))
+            left = solve_triangular(factor, across.T, lower=True, check_finite=False)
             reduced = middle - cross(left, left)
             self.reduced.append((members, within, 0.5 * (reduced + reduced.T)))
+
+    def log_growth(self, precision: F64Array) -> float:
+        """log|M| - sum log|t| for the ``precision`` t it was made with, none of them zero. A record without variance, at infinite t, adds nothing."""
+        finite = np.isfinite(precision)
+        return self._log_inner - float(np.sum(np.log(self.inverse[finite] * np.abs(precision[finite]))))
 
     def solve(self, right: F64Array) -> F64Array:
         """M^-1 right (records x r)."""

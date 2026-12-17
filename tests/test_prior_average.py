@@ -15,7 +15,7 @@ from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import (
-    _average_priors, _Component, _component, _FullDataMeanField, _law_priors, _mixed, _mode_mixture, _Peak, fit_empirical_bayes, moment_starts, stage0_lattice,
+    _average_priors, _Component, _component, _FullDataMeanField, _law_priors, _mixed, _mode_mixture, _Peak, fit_empirical_bayes, fitted_directions, moment_starts, stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.prior_average import LOGISTIC_VARIANCE, VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
@@ -111,7 +111,7 @@ class _Stub:
     """An oracle with three modes, the effect of one of three variants each, whose evidence falls by half a nat from one to the next and with the
     square of the log factor. Away from the fitted variance the third becomes the second."""
 
-    model_count, draw_count, working_bytes, gaussian = 1, 64, 1 << 20, None
+    model_count, draw_count, working_bytes, gaussian, directions = 1, 64, 1 << 20, None, None
     asked: list[float] = []
 
     def __init__(self, *_arguments, start_mean=np.eye(3)[:, :1], sites=None):
@@ -142,8 +142,16 @@ class _Stub:
         self.asked.append(at)
         mode = 1 if mode == 2 and at != 0.0 else mode
         self.mean = np.eye(3)[:, [mode]] * np.exp(0.1 * at)
-        self.residual, self.elbo = [-self.mean[:, 0]], np.array([self.evidence(mode, at)])
+        self.residual, self.elbo = [-self.mean[:, 0]], np.array([self.evidence(mode, at) - self.missing(mode, at)])
         return solving
+
+    @staticmethod
+    def missing(mode: int, at: float) -> float:
+        """What the ELBO lacks to that evidence."""
+        return 1.0 + 0.7 * mode + 2.0 * at
+
+    def joint_gain(self, _model, _given, _directions):
+        return self.missing(int(np.argmax(self.mean[:, 0])), float(self.log_shift[0]))
 
     def _move_square(self, move, _residual_move, _model):
         return float(move @ move)
@@ -167,7 +175,7 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance() -> N
     modes = [1, 0, 2]
     own = np.exp([_Stub.evidence(mode, 0.0) for mode in modes])
     held = [
-        _Component(np.eye(3)[:, mode], np.eye(3)[:, mode], (np.zeros(3), np.ones(3)), np.array([_Stub.evidence(mode, 0.0)]), None, 0.0, 0.0, 1.0, 1.0)
+        _Component(np.eye(3)[:, mode], np.eye(3)[:, mode], (np.zeros(3), np.ones(3)), _Stub.evidence(mode, 0.0) - _Stub.missing(mode, 0.0), _Stub.missing(mode, 0.0), None, 0.0, 0.0, 1.0, 1.0)
         for mode in modes
     ]
     plain = _mixed([held], [own / own.sum()], [[None] * 3], np.ones(1), np.zeros(1, dtype=np.int64), (), np.ones(1, dtype=bool))
@@ -197,7 +205,7 @@ def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> No
     _Stub.given = None
 
     def component(size: float) -> _Component:
-        return _Component(size * np.ones(3), size * np.ones(3), (np.zeros(3), np.ones(3)), np.zeros(1), None, 0.0, 0.0, 1.0, 1.0)
+        return _Component(size * np.ones(3), size * np.ones(3), (np.zeros(3), np.ones(3)), 0.0, 0.0, None, 0.0, 0.0, 1.0, 1.0)
 
     for other, noted in ((-0.9, True), (0.5, False)):
         parts = [component(1.0), component(other)]
@@ -226,6 +234,7 @@ def _yes_no_traits(tmp_path: Path):
     )
     covariates = np.column_stack([np.ones(SAMPLES), covariate])
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
+    directions = fitted_directions(source, covariates, statistics, 1)
 
     def oracle(columns: list[int], given=prior) -> _FullDataMeanField:
         chosen = [sites[column] for column in columns]
@@ -233,7 +242,9 @@ def _yes_no_traits(tmp_path: Path):
             source=source, training=np.tile(mask[:, None].astype(float), (1, len(columns))), targets=np.column_stack([one.response for one in chosen]),
             covariates=covariates, sample_weights=np.column_stack([one.weights for one in chosen]),
         )
-        return _FullDataMeanField(gaussian, statistics, given, DRAWS, 1 << 22, 13, np.ones(len(columns)), sites=chosen)
+        built = _FullDataMeanField(gaussian, statistics, given, DRAWS, 1 << 22, 13, np.ones(len(columns)), sites=chosen)
+        built.directions = directions
+        return built
 
     return oracle, statistics, prior
 
@@ -261,7 +272,7 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
         places = fit_place(prior, [variances[column] for column in columns], place, 1 << 22, 0.5 / DRAWS)
         peaks = [
             _Peak("fitted", chosen, modes.points, main.sites),
-            _Peak("one variance", places, [[_component(place, model)] for model in range(len(columns))], place.sites),
+            _Peak("one variance", places, [[_component(place, model, places[model], main.directions)] for model in range(len(columns))], place.sites),
         ]
         return modes, _average_priors(main, statistics, 13, modes, range(len(columns)), peaks)
 

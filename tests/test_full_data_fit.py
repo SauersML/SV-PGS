@@ -758,7 +758,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     calls = []
 
     class Oracle:
-        model_count = 2
+        model_count, directions = 2, None
 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
@@ -774,6 +774,9 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
+
+        def joint_gain(self, model, given, directions):
+            return 0.0
 
         def _solved(self, hyperparameters, solving):
             calls.append((self.order_seed, list(solving)))
@@ -811,14 +814,14 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
     evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
     from sv_pgs.full_data_fit import MixtureStart, _mode_mixture
 
-    # Where each start of model 0 ends, and its evidence there: two at one new mode, one refused, one back at the main fixed point.
-    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: (None, 0.0), 8.0: (0.0, 0.0)}
+    # Where each start of model 0 ends, and its ELBO there, which lacks a nat at the new mode: two at one new mode, one refused, one back at the main fixed point.
+    ends = {2.0: (4.0, -2.0), 4.0: (4.0, 0.0), 6.0: (None, 0.0), 8.0: (0.0, 0.0)}
     calls = []
     states = {**ends, 0.0: (0.0, 0.0)}
     draws = 2
 
     class Oracle:
-        model_count = 2
+        model_count, directions = 2, None
 
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
@@ -834,6 +837,9 @@ def test_a_search_solves_every_start_before_its_orders() -> None:
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self._panel_grams = {}
+
+        def joint_gain(self, model, given, directions):
+            return 0.25 * float(self.mean[0, model])
 
         def _solved(self, hyperparameters, solving):
             calls.append((self.order_seed, list(solving)))

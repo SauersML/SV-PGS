@@ -975,21 +975,40 @@ class _FullDataMeanField:
         self.gaussian.count.note(len(models), "residual")
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
+    def _preparation(self, directions: CohortDirections, split: MemberSplit, omega: F64Array, noise: float, root: F64Array) -> tuple[ThinPreparation, int]:
+        """The groups' R = diag(1/v - omega) + Xp'Xp / sigma^2 with the cohort's ``directions`` for its LD, in the metric of one model's ``root`` weights, and how many
+        records are strong in it."""
+        group_omega = np.zeros(self.ties.group_count)
+        group_omega[self.ties.group] = omega
+        # The model's mean weight: of a mask, the share of the people it trains on.
+        scale = float(np.mean(np.square(root))) / noise
+        loadings, middles, strong = with_strong_records(directions, self.gaussian.source, self.gaussian.covariates, scale, split.group_precision, group_omega)
+        return ThinPreparation(loadings, middles, split.group_precision, group_omega), strong
+
+    def joint_gain(self, model: int, given: MixtureHyperparameters, directions: CohortDirections) -> float:
+        """What the ELBO at the model's fixed point under the prior ``given`` lacks to the evidence, taken from the joint posterior of all effects:
+        1/2 (sum_j log(t_j + omega_j) - log|diag(t) + Xp'Xp / sigma^2|), t_j = 1/v_j - omega_j being the precision the prior adds to effect j.
+
+        That is all of it under a normal prior, whatever the LD, but for what the ``directions`` leave out of the LD. Under a mixture of normals it
+        stands for the normal prior that would leave each effect its variance. A posterior spread over several of the mixture's parts can be
+        wider than any of them would leave it, so t_j is never below what the widest part adds."""
+        omega, precision, _live = self._sites(model)
+        widest = log_scale(self.prior, given.coefficients) + self.log_shift[model] + self.prior.log_variance_grid[-1]
+        precision = np.maximum(precision, np.exp(-widest))
+        split = MemberSplit(self.ties, precision)
+        prepared, _strong = self._preparation(directions, split, omega, float(self.noise[model]), self.root[:, model])
+        return 0.5 * (float(np.sum(np.log1p(omega / precision))) - prepared.log_growth(split.group_precision))
+
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
         """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
         started = time.perf_counter()
         grouped = self.ties.sums(split.weight, right)
-        group_omega = np.zeros(self.ties.group_count)
-        group_omega[self.ties.group] = omega
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         models, root = metric
         assert self.directions is not None
         source, xp = self.gaussian.source, self.gaussian.array_module
-        # The model's mean weight: of a mask, the share of the people it trains on.
-        scale = float(np.mean(np.square(root[:, model]))) / noise
-        loadings, middles, strong = with_strong_records(self.directions, source, self.gaussian.covariates, scale, split.group_precision, group_omega)
-        prepared = ThinPreparation(loadings, middles, split.group_precision, group_omega)
+        prepared, strong = self._preparation(self.directions, split, omega, noise, root[:, model])
         factored = time.perf_counter()
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
@@ -1807,7 +1826,7 @@ def fit_empirical_bayes(
                 for model in averaged:
                     refusals.append(f"model {model}: the average over its priors is without one variance for every effect: {error}")
             else:
-                peaks.append(_Peak("one variance", places, [[_component(place, model)] for model in range(gaussian.model_count)], place.sites))
+                peaks.append(_Peak("one variance", places, [[_component(place, model, places[model], directions)] for model in range(gaussian.model_count)], place.sites))
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
@@ -1946,25 +1965,31 @@ class _Mixture:
 
 
 class _Component(NamedTuple):
-    """One model's fixed point as a mixture's component: its means and predictor, (shift h, omega), its ELBO as an array of one, its ``BinaryComponent``
-    (None for a quantitative model), its mean move, noise gain and noise variance, and the number of effects its data determine there."""
+    """One model's fixed point as a mixture's component: its means and predictor, (shift h, omega), its ELBO and what that lacks to the evidence
+    (``_FullDataMeanField.joint_gain``), its ``BinaryComponent`` (None for a quantitative model), its mean move, noise gain and noise variance,
+    and the number of effects its data determine there."""
 
     mean: F64Array
     predictor: F64Array
     parts: tuple[F64Array, F64Array]
-    elbo: F64Array
+    elbo: float
+    gain: float
     binary: BinaryComponent | None
     mean_move: float
     noise_gain: float
     noise: float
     effective: float
 
+    @property
+    def evidence(self) -> float:
+        return self.elbo + self.gain
 
-def _component(oracle: "_FullDataMeanField", model: int) -> _Component:
-    """The model's fixed point where the oracle stands."""
+
+def _component(oracle: "_FullDataMeanField", model: int, given: MixtureHyperparameters, directions: CohortDirections) -> _Component:
+    """The model's fixed point under the prior ``given`` where the oracle stands."""
     return _Component(
         oracle.mean[:, model].copy(), oracle._predictor(oracle.residual[model], model), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
-        np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
+        float(oracle.elbo[model]), oracle.joint_gain(model, given, directions), None if oracle.sites[model] is None else oracle.binary_component(model),
         float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]), float(oracle.effective[model]),
     )
 
@@ -2010,7 +2035,7 @@ def _mode_mixture(
 
     The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of K random within-block
-    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one with
+    member orders. Each is weighted by its evidence, the ELBO and what it lacks (``_Component.evidence``), and a repeat of a held mode, one with
     ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least half their weight, so their average
     moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of one mode can be that far
     apart. No more than K orders are tried, since the scorer's K draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
@@ -2032,11 +2057,11 @@ def _mode_mixture(
     if models is not None:
         chosen[:] = False
         chosen[list(models)] = True
-    points = [[_component(main, model)] for model in range(count)]
+    points = [[_component(main, model, hyperparameters[model], main.directions)] for model in range(count)]
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
         """The model's average over its components: the mean, its predictor, and the weights."""
-        values = np.array([point.elbo[0] for point in points[model]])
+        values = np.array([point.evidence for point in points[model]])
         weights = np.exp(values - values.max())
         weights /= weights.sum()
         return weights @ np.array([point.mean for point in points[model]]), weights @ np.array([point.predictor for point in points[model]]), weights
@@ -2052,11 +2077,11 @@ def _mode_mixture(
         for model in models:
             for index, kept in enumerate(points[model]):
                 if moved(oracle, model, kept.mean, kept.predictor) <= 4.0 / draw_count:
-                    if float(oracle.elbo[model]) > float(kept.elbo[0]):
-                        points[model][index] = _component(oracle, model)
+                    if float(oracle.elbo[model]) > kept.elbo:
+                        points[model][index] = _component(oracle, model, hyperparameters[model], main.directions)
                     break
             else:
-                points[model].append(_component(oracle, model))
+                points[model].append(_component(oracle, model, hyperparameters[model], main.directions))
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
@@ -2082,7 +2107,7 @@ def _mode_mixture(
             for model in solved:
                 log(
                     f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
-                    f"{float(oracle.elbo[model]) - float(points[model][0].elbo[0]):+.4f} nats from the main fixed point; it moved "
+                    f"{float(oracle.elbo[model]) - points[model][0].elbo:+.4f} nats from the main fixed point; it moved "
                     f"{moved(oracle, model, start_means[:, model], oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} resolutions from its start"
                 )
             admit(oracle, solved)
@@ -2155,7 +2180,7 @@ def _over_variances(
     lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
     refused: list[str] = []
-    held = sorted(held, key=lambda point: -float(point.elbo[0]))
+    held = sorted(held, key=lambda point: -point.evidence)
     penalty, expected = -main._less_penalty(0.0, given.log_smoothing, given.coefficients), expected_heritability(prior, given.coefficients)
 
     def odds(at: float) -> float:
@@ -2172,7 +2197,7 @@ def _over_variances(
             oracle._cold_state(model)
         oracle.log_shift[model] = at
         if oracle._solved([given] * main.model_count, [model]):
-            return _component(oracle, model)
+            return _component(oracle, model, given, main.directions)
         refused.append(f"model {model}: no fixed point with its prior variances times {np.exp(at):.3g}, and the average over them is without it")
         return None
 
@@ -2181,7 +2206,7 @@ def _over_variances(
     while heritability_prior(odds(first)) <= tolerance:
         first += step
     highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-    walk = variance_walk((float(held[0].elbo[0]) - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    walk = variance_walk((held[0].evidence - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
     solved: dict[float, list[_Component]] = {0.0: list(held)}
     oracle, at = oracle_at(held[0]), next(walk)
     while True:
@@ -2189,17 +2214,17 @@ def _over_variances(
         if point is not None:
             solved[at] = [point]
         try:
-            at = walk.send(None if point is None else (float(point.elbo[0]) - penalty, odds(at)))
+            at = walk.send(None if point is None else (point.evidence - penalty, odds(at)))
         except StopIteration as ended:
             masses = ended.value
             break
     oracle._panel_grams.clear()
     total = np.logaddexp.reduce(list(masses.values()))
     kept = sorted((at for at in masses if at != 0.0 and masses[at] - total > np.log(tolerance)), key=lambda at: (at > 0.0, abs(at)))
-    best = {at: float(solved[at][0].elbo[0]) for at in (0.0, *kept)}
+    best = {at: solved[at][0].evidence for at in (0.0, *kept)}
     # The other modes at the same variances: an average with one mode there would lean on it.
     for other in held[1:]:
-        if float(other.elbo[0]) - best[0.0] <= np.log(tolerance) or not kept:
+        if other.evidence - best[0.0] <= np.log(tolerance) or not kept:
             continue
         oracle = oracle_at(other)
         for at in kept:
@@ -2207,7 +2232,7 @@ def _over_variances(
             if point is not None and all(main._move_square(point.mean - one.mean, point.predictor - one.predictor, model) > 4.0 / main.draw_count for one in solved[at]):
                 solved[at].append(point)
         oracle._panel_grams.clear()
-    return [(masses[at] + float(point.elbo[0]) - best[at], at, point) for at in (0.0, *kept) for point in solved[at]], refused
+    return [(masses[at] + point.evidence - best[at], at, point) for at in (0.0, *kept) for point in solved[at]], refused
 
 
 class _Peak(NamedTuple):
@@ -2227,7 +2252,7 @@ def _average_priors(
     The prior on the class densities can have several such peaks. One is where their search ended, ``peaks[0]``, whose modes ``mixture`` holds. Another
     is its edge with one variance for every effect (``fit_place``: a log-normal one lattice step wide, every penalty weight at infinity). With few cases
     they are often within a nat of each other while their scores differ several times in size or one of them is nothing, and neither is the better one
-    in general. Each has the same share beforehand, and its evidence is its ELBO less its smoothness penalty, averaged over the factor
+    in general. Each has the same share beforehand, and its evidence, less its smoothness penalty, is averaged over the factor
     (``_over_variances``). A model whose components' scores lie further from their average than that is from nothing says so
     (``model_acceptance.SIZE_OPEN``)."""
     tolerance = 0.5 / main.draw_count
@@ -2238,10 +2263,6 @@ def _average_priors(
         parts: list[tuple[float, tuple[F64Array, float] | None, _Component]] = []
         owner: list[int] = []
         for index, peak in enumerate(peaks):
-            # A peak's average can't be above its highest value: one far below what is there already isn't asked for.
-            best = max(float(point.elbo[0]) for point in peak.held[model])
-            if parts and best - np.logaddexp.reduce([mass for mass, _given, _point in parts]) <= np.log(tolerance):
-                continue
             averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites)
             unresolved[model] += len(refused)
             refusals.extend(refused)

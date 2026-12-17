@@ -96,6 +96,7 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     diagonal = np.abs(precision) + omega
     matrix = held + np.diag(np.maximum(diagonal - np.diagonal(held), np.finfo(np.float32).eps * diagonal))
     np.testing.assert_allclose(np.diagonal(matrix), diagonal, rtol=1e-6)
+    assert preparation.log_growth(precision) == pytest.approx(np.linalg.slogdet(matrix)[1] - np.sum(np.log(np.abs(precision))), abs=1e-6)
     inverse = preparation.solve(np.eye(count))
     size = np.sqrt(np.diagonal(np.linalg.inv(matrix)))
     np.testing.assert_allclose(inverse / size[:, None] / size, np.linalg.inv(matrix) / size[:, None] / size, atol=1e-9)
