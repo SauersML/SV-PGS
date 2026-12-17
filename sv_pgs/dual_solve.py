@@ -139,9 +139,11 @@ class DualTileSource(Protocol):
         """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
         return contextlib.nullcontext()
 
-    def turn(self) -> contextlib.AbstractContextManager[None]:
-        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time."""
-        return contextlib.nullcontext()
+    def turn(self, nbytes: int = 0) -> contextlib.AbstractContextManager[Any]:
+        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
+        it says how many ``nbytes`` of the host's that are, as many as have room there. Here it is alone, and MemoryError says that it has none."""
+        broker = current_broker()
+        return contextlib.nullcontext() if broker is None or not nbytes else broker.reserve(HOST, nbytes, "what a fit holds in its turn")
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""

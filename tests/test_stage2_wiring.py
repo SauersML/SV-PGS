@@ -12,7 +12,6 @@ import errno
 import os
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -33,12 +32,13 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.fit_memory import FitSize, once_bytes
-from sv_pgs.full_data_fit import fit_bytes, order_bytes
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
+from sv_pgs.fit_memory import FitSize, finished_bytes, once_bytes, unasked_bytes
+from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes, turn_bytes
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
-from sv_pgs.stage2_wiring import fit_places
+from sv_pgs.product_statistics import compute_product_statistics
+from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
+from sv_pgs.training_codes import TrainingCodes
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -337,9 +337,8 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     candidates = stage2_wiring.stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), cpu_budget(), 256, tmp_path / "ld"
-    )
+    codes = TrainingCodes(store, everything, columns)
+    statistics = compute_product_statistics(store, codes, np.ones((samples, 1)), generator.normal(size=(samples, 1)), 1, cpu_budget(), 1 << 28)
     np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
@@ -480,7 +479,7 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
 
 
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
-    size = FitSize(people=1_000, genotypes=3 << 30, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2)
+    size = FitSize(people=1_000, covariates=2, genotypes=3 << 30, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2)
     host = once_bytes(size) + (1 << 30)
     assert stage2_wiring._share(cpu_budget(host), size) == 1 << 29
     assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=host), size) == 1 << 29
@@ -952,19 +951,44 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
 
 
-def test_the_fits_and_their_orders_stay_within_their_share_of_the_memory() -> None:
+def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> None:
     """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
-    one model holds, for one model as for many; and half of a model's part is always left to its work."""
+    one model holds, for one model as for many; and half of a model's part is always left to its work. With a card there are two shares to stay within, and
+    a card that has more than enough changes nothing."""
     orders, alone = 64, 0
-    for members, samples in ((300, 900), (100_000, 100_000), (5_000_000, 100_000)):
-        held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, 2 + orders))
-        further = max(HOST_PIECE_BYTES, order_bytes(members, samples))
+    for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
+        held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
+        further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+        on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples))
         for fits in (1, 3, 100):
             for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
-                seats, room, beside = fit_places(share, fits, orders, members, samples)
+                host = host_memory(share, members, samples, covariates, orders)
+                seats, room, beside = fit_places([host], fits, orders)
+                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders) == (seats, room, beside)
+                for card in (2 * on_card, 5 * on_card, 40 * on_card):
+                    few, work, orders_beside = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
+                    assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
+                    assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
                 assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
                 if share >= 2 * held:
                     assert seats * (held + (beside - 1) * further + room) <= share
                     assert room >= share // (2 * seats)
                     alone += fits == 1 and beside > 1
     assert alone
+
+
+@pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
+def test_fits_on_a_card_leave_a_turn_its_room_on_the_host(records: int) -> None:
+    """Whatever the fits side by side hold and work with, and with every other model finished, the host has room for one curvature in its turn."""
+    size, orders, columns = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8), 64, 181
+    several = 0
+    for models in (2, 19, 100):
+        for free in (10**11, 10**12, 10**13):
+            host = host_beside_card(size, models, orders, columns, free)
+            seats, room, beside = fit_places([host], models, orders)
+            if seats > 1:
+                several += 1
+                fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
+                finished = (models - seats) * finished_bytes(size, orders)
+                assert unasked_bytes(size) + fits + finished + turn_bytes(records, size.nodes, columns) <= free
+    assert several

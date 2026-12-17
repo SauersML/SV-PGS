@@ -245,8 +245,9 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
 def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
     """What decides the memory of ``request``'s fits, and the orders of each one's mode search."""
     groups = model_groups(request.covariate_columns, request.targets, request.training, request.trait_types)
+    adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
-    size = request_size(request.store, request.store_columns, request.training, groups, reliability, request.budget)
+    size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
     return size, MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
 
 
@@ -377,11 +378,8 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     try:
         fitted = fit(request)
         save_model(target, fitted)
-        failed = fitted.failed
-        # Its arrays are maps of files in the folder that goes next.
-        del fitted
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     remove_tree(work_dir)
-    return failed
+    return fitted.failed
