@@ -2698,7 +2698,9 @@ def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault
         )
 
     trial_gradient = np.full(size, {"trial gradient": np.nan, "boundary": 0.0}.get(fault, 1.0))
-    _stub_engine(monkeypatch, outer_state=lambda *arguments: None, hyper_step=no_hyper_step, newton=newton, gradient=lambda *arguments: trial_gradient.copy())
+    # A plan is made only where V has a value.
+    state = _stub_state(size, gradient=np.ones(size), error=4.0, decrement=1.0) if fault == "weights quadratic" else None
+    _stub_engine(monkeypatch, outer_state=lambda *arguments: state, hyper_step=no_hyper_step, newton=newton, gradient=lambda *arguments: trial_gradient.copy())
     if fault in ("zero radius", "nan radius"):
         monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 0.0 if fault == "zero radius" else np.nan)
     if fault in ("proposal", "resolution"):
@@ -3227,6 +3229,9 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
         monkeypatch, outer_state=outer_state, hyper_step=lambda *arguments, **keywords: _stub_step(start, 0.0), newton=newton,
         gradient=lambda *arguments: np.ones(size),
     )
+    if ending == "unmoved":
+        # Newton's step fits inside the radius: one cut short by it would be followed by a longer one.
+        monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 2.0 * float(np.sqrt(size)))
     if ending == "budget":
         monkeypatch.setattr(engine, "EB_STALL_TRIALS", 1)
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
@@ -3564,41 +3569,34 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     assert planned[:2] == [-1.0, -1.0] and fit.certified and fit.remaining_gain == 0.0
 
 
-@pytest.mark.parametrize("fall", (0.0, 10.0))
-@pytest.mark.parametrize(("own", "weight"), [(np.inf, 0.0), (0.0, np.inf)], ids=["to a finite weight", "to infinity"])
-def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weight):
-    """The start has no certified value and the first plan places x elsewhere, where the value is certified and the evidence stands
-    ``fall`` nats below the start's. Such a step was accepted whatever it lost."""
+def test_where_v_has_no_value_x_climbs_and_nothing_is_planned(monkeypatch):
+    """V has a value only 3 units of x from the start. A plan made nearer promised hundreds of nats that nothing could judge."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
-    start = replace(start, log_smoothing=np.full_like(start.log_smoothing, own))
     size = start.coefficients.size
-    placed = MixtureHyperparameters(coefficients=start.coefficients + 1e-6, log_smoothing=np.full_like(start.log_smoothing, weight))
+    planned = []
 
-    def stands(hyperparameters, place):
-        return np.array_equal(hyperparameters.coefficients, place.coefficients)
+    def valued(coefficients):
+        return float(np.linalg.norm(coefficients - start.coefficients)) >= 3.0
 
-    def fixed_points(hyperparameters):
-        return [FixedPoint(
-            cavity=cavity, curvature=independent_curvature, mean=np.zeros(prior.variant_count),
-            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=-fall if stands(model, placed) else 0.0,
-        ) for model in hyperparameters]
+    def step(_prior, hyperparameters, *arguments, **keywords):
+        planned.append(valued(hyperparameters.coefficients))
+        return _stub_step(hyperparameters, 0.0)
 
-    slope = np.full(size, 1e-3)
-    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
-    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: None if stands(hyperparameters, start) else engine._State(
-        value=0.0, rest=0.0, gradient=slope, fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, offset=0.0,
-    ))
-    monkeypatch.setattr(engine, "hyper_step", lambda _prior, hyperparameters, *arguments, **keywords: _stub_step(
-        placed if stands(hyperparameters, start) else hyperparameters, 0.0
-    ))
-    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: 0.5 * slope)
-    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
-        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
-        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
-    ))
+    def newton(view, weights, coefficients, *arguments):
+        left = np.zeros(size) if valued(coefficients) else np.ones(size)
+        return _stub_newton(view, weights, coefficients, left, 0.5 * float(left @ left))
+
+    _stub_engine(
+        monkeypatch, outer_state=lambda _prior, hyperparameters, *arguments: _stub_state(size) if valued(hyperparameters.coefficients) else None,
+        hyper_step=step, newton=newton, gradient=lambda *arguments: np.ones(size),
+    )
+    monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 1.0)
+    monkeypatch.setattr(engine, "_penalized_evidence", lambda _view, _weights, coefficients, *arguments: float(np.sum(coefficients)))
+    fixed_points = lambda models: [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0) for _model in models]  # noqa: E731
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
+    assert fit.certified and fit.iterations >= 2, fit.refusal
+    assert planned and all(planned)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
