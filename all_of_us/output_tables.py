@@ -18,7 +18,7 @@ from typing import Any, TypeAlias
 
 import numpy as np
 
-from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count
+from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count
 
 LOGGER = logging.getLogger(__name__)
 EXPORTABLE_FILE = "_EXPORTABLE.json"

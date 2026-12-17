@@ -41,7 +41,7 @@ LOOP_PHASES = ("mean_field_solve", "eb")
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "far_field", "summary_band", "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
+ENGINE_PHASES = (*GROUP_PHASES, "far_field", "summary_band", "resident_fill", "store_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
@@ -241,7 +241,7 @@ def run_fixture(directory: Path) -> str:
     import dataclasses
     import os
 
-    from sv_pgs import all_of_us
+    from all_of_us import phenotypes
     from all_of_us.config import WorkspaceConfig, workspace_bindings
     from all_of_us.pipeline import run_pipeline
     from tests.oracles import fit_at_exponent
@@ -263,17 +263,17 @@ def run_fixture(directory: Path) -> str:
     bindings = dataclasses.replace(workspace_bindings(), bigquery_client=lambda: client)
     patched = {"GOOGLE_PROJECT": "billing-project", "WORKSPACE_CDR": "aou_workspace.cdr_dataset"}
     saved_environment = {name: os.environ.get(name) for name in patched}
-    saved = all_of_us.fit_occasion_model
+    saved = phenotypes.fit_occasion_model
     log = io.StringIO()
     os.environ.update(patched)
     # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
-    all_of_us.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
+    phenotypes.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
     try:
         with contextlib.redirect_stderr(log):
             run_pipeline(config, bindings, BUDGET)
             run_pipeline(config, bindings, BUDGET)
     finally:
-        all_of_us.fit_occasion_model = saved
+        phenotypes.fit_occasion_model = saved
         for name, value in saved_environment.items():
             if value is None:
                 os.environ.pop(name, None)

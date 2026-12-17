@@ -318,6 +318,10 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
     assert [(one["scored"], one["r2"], one["converged"]) for one in rows] == [("all", 0.4, "no"), ("first", 0.3, "no"), ("second", 0.3, "no")]
     assert [rows[0][name] for name in sv_gain.TRAIT] == ["infinitesimal", "0.5", 0, "all", 600] and rows[0]["commit"] is None
     assert count == 1 and 0.0 < beyond < whole < 1.0
+    # How much of a learned prior was tried; nothing is said of one that isn't learned.
+    learned = {**record, "weights": {"roughness": 3.0, "length": None, "class": None}, "untried": ["class"]}
+    tried = [dict(zip(sv_gain.FIT_COLUMNS, next(trait.fit_rows(one, tmp_path)), strict=True)) for one in (learned, record)]
+    assert [[one[name] for name in sv_gain.WEIGHTS] for one in tried] == [[3, 2, 1], [None] * 3] and tried[0]["note"] == "never tried: class"
     assert [one["strength_per_causal"] for one in rows] == [trait.strength_per_causal] * 3 and trait.strength_per_causal == pytest.approx(600 * 0.5 / 200, rel=0.5)
     failed = [dict(zip(sv_gain.FIT_COLUMNS, values)) for values in trait.fit_rows({**record, "failed": True}, tmp_path / "no scores")]
     assert [(one["r2"], one["error"], one["note"]) for one in failed] == [(None, None, "ended without a score")] * 3

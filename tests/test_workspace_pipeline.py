@@ -27,6 +27,8 @@ import pandas as pd
 import pytest
 
 from all_of_us import direct_sv as direct_sv_step, pipeline, report, store as store_step
+from all_of_us import held_out_comparison, measurement_model, output_tables, phenotypes
+from all_of_us.cohort import pipeline_half_levels
 from all_of_us.config import ARMS, BASELINE_DIRECTORY, PanelInputs, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, final_store
 from all_of_us.effects import (
@@ -49,6 +51,7 @@ from all_of_us.effects import (
     variant_effects,
 )
 from all_of_us.fit import fit_budget, fit_filtered, region_records, structural_lengths, structural_records
+from all_of_us.gatksv_store_rows import gatksv_block_rows
 from all_of_us.held_out import (
     HeldOutCell,
     HeldOutTrait,
@@ -67,7 +70,9 @@ from all_of_us.held_out import (
 )
 from all_of_us.measurement import _group_code_moments, group_moments
 from all_of_us.mirror import push
+from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import Cohort, development_calibration, read_cohort
+from all_of_us.phenotypes import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, measurement_sql
 from all_of_us.pipeline import _STEPS, _export_step, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS
 from all_of_us.samples import samples_inputs
@@ -75,18 +80,14 @@ from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
 from benchmarks.bench_real import aou_compare, aou_rivals
-from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables, stage2_wiring
-from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, measurement_sql
-from sv_pgs.cohort import pipeline_half_levels
+from sv_pgs import artifact, content_identity, fit_model, stage2_wiring
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, chromosome_number, encode_dosage_milli
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_linear_predictor
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from sv_pgs.output_tables import check_exportable, read_table
 from sv_pgs.store_converter import refalt_digest, tr_loci
 from sv_pgs.units import RECORD, Unit, facts, read_record
 from tests.budgets import cpu_budget
@@ -509,7 +510,7 @@ def _in_the_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
     # The occasion model at the identity transform in a small budget; its exponent search is tested in test_all_of_us_phenotypes.
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28)))
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28)))
 
 
 @pytest.fixture(scope="module")
@@ -1387,7 +1388,7 @@ def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit
 
 
 def test_frozen_probability_calibration_uses_only_reserved_development_families(fitting):
-    from sv_pgs.probability_calibration import FrozenCalibration
+    from all_of_us.probability_calibration import FrozenCalibration
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, 'calibration_fraction': .3, 'annotated_prior': False})
     recorder = _Recorder()
@@ -2387,10 +2388,10 @@ def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy
 
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     # A level of 15 is hidden, and the next smallest with it, so the total less the shown levels is 0 or at least 21.
-    assert all_of_us.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
-    assert all_of_us.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
+    assert phenotypes.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
+    assert phenotypes.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
     # A disease's cases are a partition of their own: 10 cases hide a level of 100 people.
-    assert all_of_us.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
+    assert phenotypes.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
     observed = np.ones(1000, dtype=bool)
     ancestry = np.array(["eur"] * 600 + ["afr"] * 385 + ["amr"] * 15)
     cells = held_out_cells(observed, np.zeros(1000, dtype=np.int64), (0,), {"ancestry": ancestry})

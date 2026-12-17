@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from all_of_us.config import WorkspaceConfig
+from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
 from all_of_us.run import Run
-from sv_pgs.all_of_us import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
 
 
 def phenotype_inputs(config: WorkspaceConfig) -> Any:

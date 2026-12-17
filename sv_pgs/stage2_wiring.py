@@ -620,9 +620,8 @@ def _fit_group(
     # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    # Where each trait's lattice may end: no record has more variance than the trait itself, and the largest scale is 1.
-    highest = np.full(count, 2.0 * np.log(LARGEST_LOG_ODDS)) if binary else np.log(start_noise)
-    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance, float(highest[0]), int(mask[:, 0].sum()))
+    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
+    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance, highest, int(mask[:, 0].sum()))
     shared = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
@@ -638,7 +637,7 @@ def _fit_group(
         lattice there. The lattice is its own, so its fit doesn't depend on which others share its group."""
         shift = slope * log_genotype_variance
         shift = shift - shift.max()
-        lattice = stage0_lattice(statistics, target, float(start_noise[target]), offsets + shift, tolerance, float(highest[target]), int(mask[:, target].sum()))
+        lattice = stage0_lattice(statistics, target, float(start_noise[target]), offsets + shift, tolerance, highest, int(mask[:, target].sum()))
         return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=shared.log_variance_offset + shift)
 
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
@@ -735,7 +734,7 @@ def _fit_group(
         # A prior without a frequency function (one record, or a study's arm) has no slope over it either.
         slopes = np.zeros(len(columns)) if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slopes(
             gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=start_noise[columns],
-            highest=highest[columns], draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=fit_sites,
+            highest=highest, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=fit_sites,
         )
         fit_priors = [begun(column, float(slope)) for column, slope in zip(columns, slopes)]
         fit = solve(fit_priors, **modes)
@@ -745,7 +744,7 @@ def _fit_group(
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
             checks = {model: lattice_check(
-                fit_priors[model], fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count, float(highest[columns[model]]),
+                fit_priors[model], fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count, highest,
             ) for model in pending}
             for model, check in checks.items():
                 log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_priors[model].grid_size} nodes: {check.record()}")
@@ -940,7 +939,7 @@ def fit_models(
                         log_reliability,
                         budget,
                         group_dir,
-                        # The same for every group: a model's fit depends on its own data, not on who is fitted beside it.
+                        # The same for every group: no model's random numbers depend on who is fitted beside it.
                         seed,
                         draw_count,
                         group,
