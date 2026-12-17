@@ -31,7 +31,7 @@ from benchmarks.prior_study.shared_places import ACTIVE, Region
 
 SWEEPS, BURN = 400, 200
 LEAST_OWN = 1e-3
-"""Of a trait's expected variance, for a trait whose relatives explain all of it."""
+"""Of a trait's expected variance: relations that would explain more are not possible."""
 
 
 @numba.njit(parallel=True, cache=True, fastmath={"reassoc", "contract"})
@@ -74,12 +74,14 @@ def _swept(gram, score, turn, across, whole, effect, field, often, active, varia
 @numba.njit(cache=True)
 def _related(weight, whole, overlap, met, precision, reach, often, centre, square, seed):
     """Draws the relations ``weight`` [traits, traits] in place, one trait after the other, with the own effects held; ``whole`` = (1 - weight)^-1 follows. ``overlap`` = own'G own and ``met`` = own'score; ``precision`` is that of
-    the traits' chance errors, and an effect moves trait t's score by ``reach`` [t]. Gives the number of relations, their sum and that of their squares."""
+    the traits' chance errors, and an effect moves trait t's score by ``reach`` [t]. Gives the number of relations, their sum and that of their squares.
+
+    Relatives never explain more of a trait's expected variance than there is: a draw that would is not taken. Where new relations among the relatives have made it so, the trait's are made smaller first."""
     np.random.seed(seed)
     traits = len(reach)
     between, said = whole @ overlap @ whole.T, whole @ met  # b'G b and b'score
     shrunk, base = np.empty(traits), np.log(often / (1.0 - often)) - 0.5 * centre**2 / square
-    count, total, squares = 0, 0.0, 0.0
+    count, total, squares, likeness = 0, 0.0, 0.0, np.eye(traits)  # the traits' correlations
     for t in range(1, traits):
         down = whole[:, t].copy()
         reading = precision @ (reach * down)
@@ -87,7 +89,20 @@ def _related(weight, whole, overlap, met, precision, reach, often, centre, squar
         left = np.empty(t)
         for e in range(t):
             left[e] = np.sum((said[e] - reach * between[e]) * reading)
-        change = np.zeros(traits)
+        change, near = np.zeros(traits), np.zeros(t)
+        for e in range(t):
+            for other in range(t):
+                near[e] += likeness[e, other] * weight[t, other]
+        explained = np.sum(near * weight[t, :t])
+        if explained > 1.0 - LEAST_OWN:
+            smaller = np.sqrt((1.0 - LEAST_OWN) / explained)
+            change[:t] = (smaller - 1.0) * weight[t, :t]
+            for e in range(t):
+                for other in range(t):
+                    left[e] -= information * between[e, other] * change[other]
+            weight[t, :t] *= smaller
+            near *= smaller
+            explained = 1.0 - LEAST_OWN
         for e in range(t):
             shrunk[e] = square / (1.0 + square * information * between[e, e])
             slope = left[e] + information * between[e, e] * weight[t, e] + centre / square
@@ -95,12 +110,17 @@ def _related(weight, whole, overlap, met, precision, reach, often, centre, squar
             chance = 1.0 / (1.0 + np.exp(min(-(base + 0.5 * np.log(shrunk[e] / square) + 0.5 * slope * value), 700.0)))
             drawn = value + np.sqrt(shrunk[e]) * np.random.standard_normal() if np.random.random() < chance else 0.0
             step = drawn - weight[t, e]
-            if step != 0.0:
+            more = explained + step * (2.0 * near[e] + step)
+            if step != 0.0 and more <= 1.0 - LEAST_OWN:
                 for other in range(t):
                     left[other] -= step * information * between[e, other]
-                change[e], weight[t, e] = step, drawn
-            if drawn != 0.0:
-                count, total, squares = count + 1, total + drawn, squares + drawn * drawn
+                    near[other] += step * likeness[e, other]
+                change[e], weight[t, e], explained = change[e] + step, drawn, more
+        likeness[t, :t] = near
+        likeness[:t, t] = near
+        for e in range(t):
+            if weight[t, e] != 0.0:
+                count, total, squares = count + 1, total + weight[t, e], squares + weight[t, e] ** 2
         if np.any(change):
             # b_u gains down_u x (change'b) for t and everybody who follows from t.
             whole += np.outer(down, change @ whole)
