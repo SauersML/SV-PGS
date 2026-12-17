@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.simulate import ANCESTRY, demography, recombination_map
+from benchmarks.simulate import ANCESTRY, HISTORY_PACE, MUTATION_RATE, demography, recombination_map
 from sv_pgs.dosage_store import encode_dosage_milli
 
 MINIMUM_COUNT = 5
@@ -39,8 +39,9 @@ def simulate(out: Path, panel: int, people: int, megabases: float, seed: int) ->
     counts = {name: int(share * total) for name, share in ANCESTRY.items()}
     counts["CEU"] += total - sum(counts.values())
     rates = recombination_map(length, rng)
-    trees = msprime.sim_ancestry(counts, demography=demography(), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
-    trees = msprime.sim_mutations(trees, rate=1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
+    in_history = msprime.RateMap(position=rates.position, rate=HISTORY_PACE * rates.rate)
+    trees = msprime.sim_ancestry(counts, demography=demography(), recombination_rate=in_history, random_seed=int(rng.integers(1, 2**31)))
+    trees = msprime.sim_mutations(trees, rate=HISTORY_PACE * MUTATION_RATE, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     order = rng.permutation(total)
     columns = np.column_stack([2 * order, 2 * order + 1]).ravel()
     carried = trees.sample_count_stat([columns[: 2 * panel]], lambda count: count, 1, windows="sites", polarised=True, span_normalise=False, strict=False)[:, 0]
