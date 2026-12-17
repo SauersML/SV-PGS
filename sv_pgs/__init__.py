@@ -22,6 +22,7 @@ def _threads_run_on_openmp() -> bool:
 # 2,000 people took 20 s that one thread does in 0.1 s. The library reads this once, when Numba starts its threads. A value that the
 # user has set stays.
 THREADS_STARTED_TOO_EARLY = "OMP_WAIT_POLICY" not in os.environ and _threads_run_on_openmp()
+os.environ.setdefault("OMP_WAIT_POLICY", "passive")
 
 __all__ = [
     "TraitType",
