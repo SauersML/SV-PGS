@@ -11,21 +11,23 @@ from benchmarks.prior_study.ceiling_tables import recovered, tables
 from benchmarks.prior_study.tagging import products, ridge
 
 
-@pytest.mark.parametrize("storage", [np.float32, np.float64])
-def test_the_posterior_of_linked_records_is_the_enumerated_one(storage):
+@pytest.mark.parametrize(("storage", "certain"), [(np.float32, []), (np.float64, []), (np.float64, [1]), (np.float64, [0, 1, 2, 3, 4])])
+def test_the_posterior_of_linked_records_is_the_enumerated_one(storage, certain):
     rng = np.random.default_rng(3)
     people, records, noise = 60, 6, 0.8
     shared = rng.normal(size=(people, 2))
     values = shared[:, [0, 0, 0, 1, 1, 1]] + 0.3 * rng.normal(size=(people, records))
     score = values.T @ (values[:, 1] * 0.35 + np.sqrt(noise) * rng.normal(size=people))
     gram, causal, variance = values.T @ values, np.array([0.1, 0.2, 0.1, 0.05, 0.2, 0.0]), np.array([0.1, 0.05, 0.4, 0.1, 0.2, 0.3])
+    causal[certain] = 1.0
     log_weights, means = [], []
     for present in itertools.product([False, True], repeat=records - 1):
         chosen, mean = np.flatnonzero(np.append(present, False)), np.zeros(records)
         precision = gram[np.ix_(chosen, chosen)] / noise + np.diag(1.0 / variance[chosen])
         solved = np.linalg.solve(precision, score[chosen] / noise)
-        log_weights.append(0.5 * score[chosen] @ solved / noise - 0.5 * np.linalg.slogdet(precision)[1] - 0.5 * np.log(variance[chosen]).sum()
-                           + np.log(causal[chosen]).sum() + np.log1p(-np.delete(causal, chosen)).sum())
+        with np.errstate(divide="ignore"):  # a certain effect that is zero has no weight
+            prior = np.log(causal[chosen]).sum() + np.log1p(-np.delete(causal, chosen)).sum()
+        log_weights.append(0.5 * score[chosen] @ solved / noise - 0.5 * np.linalg.slogdet(precision)[1] - 0.5 * np.log(variance[chosen]).sum() + prior)
         mean[chosen] = solved
         means.append(mean)
     weights = np.exp(np.array(log_weights) - max(log_weights))

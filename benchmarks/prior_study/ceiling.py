@@ -103,6 +103,8 @@ def sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, 
     for _move in range(active.size):
         place = np.random.randint(active.size)
         j = active[place]
+        if offset[j] == np.inf:  # sure not to be zero, so it can't move away
+            continue
         first, last = starts[j], starts[j + 1]
         leaving = _weigh(field, gram, noise, offset, conditional, beta, partners, first, last, j, here)
         target, running, chosen = np.random.random(), 0.0, first
