@@ -10,6 +10,7 @@ import dataclasses
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -762,16 +763,15 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
 
 
 def _arrays(values) -> list[np.ndarray]:
+    if dataclasses.is_dataclass(values):
+        values = [getattr(values, field.name) for field in dataclasses.fields(values)]
     return [part for own in values for part in _arrays(own)] if isinstance(values, (list, tuple)) else [np.asarray(values)]
 
 
 def assert_the_same_mixture(found, expected) -> None:
     """Every number of it, to the bit."""
     for field in dataclasses.fields(expected):
-        own, other = getattr(found, field.name), getattr(expected, field.name)
-        if field.name == "binaries":
-            own, other = ([dataclasses.astuple(part) for part in parts if part is not None] for parts in (own, other))
-        for left, right in zip(_arrays(own), _arrays(other), strict=True):
+        for left, right in zip(_arrays(getattr(found, field.name)), _arrays(getattr(expected, field.name)), strict=True):
             np.testing.assert_array_equal(left, right, err_msg=field.name)
 
 
@@ -815,13 +815,14 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
 
     weighed = []
 
-    def average(_main, _model, components, _hyperparameters, _resolution):
+    def average(_main, _model, _fitted, priors, _resolution):
+        components, = (prior.solutions for prior in priors)
         weighed.append([(float(component.mean[0]), component.elbo) for component in components])
         weights = np.full((len(components), 1), 1.0 / len(components))
-        return full_data_fit._Average(components[0].mean, weights, np.zeros(1, dtype=np.int64), 1.0, None)
+        return full_data_fit._Average(components, components[0].mean, weights, np.zeros(1, dtype=np.int64), 1.0, None, 1.0, None), None
 
     monkeypatch.setattr(full_data_fit, "_average", average)
-    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (None, None), **search), weighed
+    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (SimpleNamespace(coefficients=None),) * 2, **search), weighed
 
 
 class _TwoModels:
@@ -834,7 +835,7 @@ class _TwoModels:
         self.mean = np.zeros((1, 2)) if start_mean is None else start_mean.copy()
         self.residual = self._cold_residual = list(-self.mean.T)
         self.member_squares, self.noise = np.ones((1, 2)), np.ones(2)
-        self.elbo, self.mean_move, self.noise_gain = np.zeros(2), np.zeros(2), np.zeros(2)
+        self.elbo, self.mean_move, self.noise_gain, self.effective = np.zeros(2), np.zeros(2), np.zeros(2), np.ones(2)
         self.unresolved = np.zeros(2, dtype=np.int64)
         self.sites = [None, None]
         self._panel_grams = {}

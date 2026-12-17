@@ -96,12 +96,13 @@ class _Case:
     def weighed(self, resolution: float = 0.0) -> PlaceWeights:
         source = DenseDualSource(self.design, [(0, self.design.shape[1])])
         members = self.ties.member_count
-        return source.together(weigh_places, Solutions(
+        found, = source.together(weigh_places, [Solutions(
             ties=self.ties, class_index=np.zeros(members, dtype=np.int64), log_scale=np.zeros(members), log_density=np.log(SHARES)[None, :], grid=GRID,
             means=self.means, shift=self.shift, omega=self.omega, root=np.ones(SAMPLES), basis=self.basis,
             residual=self.outcome - self.projected @ self.means[0], squares=self.squares, noise=NOISE, resolution=resolution,
             bounds=self.gains(np.arange(members), np.zeros(SAMPLES)), moves=self.projected @ (self.means - self.means[0]).T,
-        ))
+        )])
+        return found
 
 
 def _apart(seed: int, records: int = 8) -> _Case:

@@ -20,6 +20,7 @@ A yes/no trait goes the same way in its first solution's metric, with its workin
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -216,15 +217,15 @@ class _Reading:
         return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, self.average, self.spread)
 
 
-def weigh_places(source: Any, wanted: list[Solutions]) -> BlockWork:
-    """``PlaceWeights`` of each model of ``wanted``, in one read of the genotypes, a block after the other."""
-    readings = [_Reading(asked, source.array_module) for asked in wanted]
+def weigh_places(source: Any, wanted: list[list[Solutions]]) -> BlockWork:
+    """``PlaceWeights`` of each model of ``wanted``, for the solutions under each of its priors, in one read of the genotypes, a block after the other."""
+    readings = [[_Reading(asked, source.array_module) for asked in priors] for priors in wanted]
 
     def block(start: int, stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
         for first in range(start, stop, STRETCH):
             last = min(first + STRETCH, stop)
             part = tile.part(first - start, last - start)
-            for reading in readings:
+            for reading in chain.from_iterable(readings):
                 reading.read(first, last, part)
 
-    return BlockWork(block=block, answers=lambda: [reading.ended() for reading in readings], in_order=True)
+    return BlockWork(block=block, answers=lambda: [[reading.ended() for reading in priors] for priors in readings], in_order=True)

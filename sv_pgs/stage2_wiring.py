@@ -350,11 +350,12 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int) -> tuple[int, int, int]:
+def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int, priors: int = 1) -> tuple[int, int, int]:
     """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
     of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
-    first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
-    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
+    first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one. A fit averaged
+    over ``priors`` holds as many solutions again for each."""
+    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, priors * (2 + orders)))
     further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
     seats = max(1, min(fits, share // (2 * held)))
     part = share // seats
@@ -567,7 +568,7 @@ def _fit_group(
     seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
         orders = MODE_ORDERS if mode_orders is None else mode_orders
-        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1])
+        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1], 3 if binary else 1)
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or

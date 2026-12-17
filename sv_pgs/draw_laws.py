@@ -13,7 +13,7 @@ for the node and two for the normal by its inverse CDF."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -42,6 +42,7 @@ _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
 WEIGHT_STREAM = 2
+PRIOR_STREAM = 3
 
 
 @compiled(nogil=True)
@@ -91,7 +92,11 @@ class ProductMixtureDraws:
     class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``; per component c: ``shift`` h_c and
     ``omega`` omega_c = ||x_j||^2 / sigma_c^2 in the component's own metric (components x members: a binary model's
     components each have their own sites), ``weights`` w_cb (components x places) and each member's ``place`` b; ``key`` the Philox key
-    and ``draw_count`` K. Row j of the law is member j."""
+    and ``draw_count`` K. Row j of the law is member j.
+
+    A posterior over several priors is one such mixture under each, and a draw takes one prior for all its members. Then ``log_scale``,
+    ``log_density`` and ``place`` hold the priors' one after another along a first axis, ``prior`` says which prior each component has,
+    ``shares`` how likely each is, and no two priors have a place in common."""
 
     class_index: I64Array
     log_scale: F64Array
@@ -106,6 +111,8 @@ class ProductMixtureDraws:
     # Each row's member number for its counters (None: row j is member j), so a subset of the rows draws the very
     # numbers the whole law draws for them (``subset``).
     row_ids: I64Array | None = None
+    prior: I64Array | None = None
+    shares: F64Array | None = None
 
     def __post_init__(self) -> None:
         members = int(np.asarray(self.class_index).shape[0])
@@ -113,17 +120,29 @@ class ProductMixtureDraws:
         if weights.ndim != 2 or weights.shape[0] == 0:
             raise ValueError("the weights must be components x places, with a component.")
         components, places = weights.shape
-        if np.shape(self.log_scale) != (members,) or np.shape(self.place) != (members,):
-            raise ValueError("log_scale and place need one entry per member.")
+        if (self.prior is None) != (self.shares is None):
+            raise ValueError("several priors need a share each, and each component its prior.")
+        priors = () if self.shares is None else (len(self.shares),)
+        if self.prior is not None and not (np.shape(self.prior) == (components,) and np.all((0 <= np.asarray(self.prior)) & (np.asarray(self.prior) < priors[0]))):
+            raise ValueError("prior needs one of the priors' numbers per component.")
+        if self.shares is not None and (np.any(np.asarray(self.shares) < 0.0) or not np.isclose(np.sum(self.shares), 1.0, rtol=priors[0] * np.finfo(np.float64).eps, atol=0.0)):
+            raise ValueError("the priors' shares must be a probability vector.")
+        if np.shape(self.log_scale) != (*priors, members) or np.shape(self.place) != (*priors, members):
+            raise ValueError("log_scale and place need one entry per member, for each prior.")
         if members and not 0 <= int(np.min(self.place)) <= int(np.max(self.place)) < places:
             raise ValueError("every member's place must be one the weights have.")
         if np.shape(self.shift) != (components, members) or np.shape(self.omega) != (components, members):
             raise ValueError("shift and omega must be components x members.")
         if np.any(weights < 0.0) or not np.allclose(weights.sum(axis=0), 1.0, rtol=components * np.finfo(np.float64).eps, atol=0.0):
             raise ValueError("each place's component weights must be a probability vector.")
+        if self.prior is not None and any(np.any(weights[np.asarray(self.prior) != number][:, np.unique(own)]) for number, own in enumerate(np.asarray(self.place))):
+            raise ValueError("a place's components must all have the prior it belongs to.")
         density = np.asarray(self.log_density)
-        if density.ndim != 2 or density.shape[1] != np.shape(self.log_variance_grid)[0] or int(np.max(self.class_index, initial=-1)) >= density.shape[0]:
-            raise ValueError("log_density must be classes x nodes on log_variance_grid, with a row for every member's class.")
+        if (
+            density.ndim != 2 + len(priors) or density.shape[:-2] != priors or density.shape[-1] != np.shape(self.log_variance_grid)[0]
+            or int(np.max(self.class_index, initial=-1)) >= density.shape[-2]
+        ):
+            raise ValueError("log_density must be classes x nodes on log_variance_grid, for each prior, with a row for every member's class.")
         if not (np.all(np.isfinite(self.shift)) and np.all(np.isfinite(self.omega)) and np.all(np.asarray(self.omega) >= 0.0)):
             raise ValueError("component shifts must be finite and precisions non-negative.")
         if int(self.draw_count) < 0:
@@ -132,6 +151,29 @@ class ProductMixtureDraws:
     @property
     def shape(self) -> tuple[int, int]:
         return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
+
+    def prior_of(self, component: int) -> tuple[F64Array, F64Array]:
+        """A component's (log u_j per member, log density per class and node)."""
+        scales, density = np.asarray(self.log_scale, dtype=np.float64), np.asarray(self.log_density, dtype=np.float64)
+        return (scales, density) if self.prior is None else (scales[self.prior[component]], density[self.prior[component]])
+
+    def priors(self) -> list[tuple[float, I64Array]]:
+        """Each prior's share and the members' places under it."""
+        place = np.asarray(self.place, dtype=np.int64)
+        return [(1.0, place)] if self.shares is None else list(zip(np.asarray(self.shares, dtype=np.float64).tolist(), place))
+
+    def over_priors(self, value: Callable[[F64Array, F64Array], F64Array]) -> F64Array:
+        """``value`` of a prior's (log u_j per member, log density per class and node), averaged over the priors."""
+        if self.shares is None:
+            return value(*self.prior_of(0))
+        return sum(share * value(scales, density) for share, scales, density in zip(np.asarray(self.shares).tolist(), self.log_scale, self.log_density))
+
+    def priors_of_draws(self) -> I64Array:
+        """The prior of each draw, by inverse CDF of its counter's uniform."""
+        if self.shares is None:
+            return np.zeros(int(self.draw_count), dtype=np.int64)
+        uniform = _uniforms(np.zeros(1, dtype=np.uint64), np.arange(int(self.draw_count), dtype=np.uint64), PRIOR_STREAM, self.key)[0][0]
+        return np.minimum(np.searchsorted(np.cumsum(self.shares), uniform, side="right"), len(self.shares) - 1).astype(np.int64)
 
     def components_of_draws(self, places: I64Array) -> I64Array:
         """c_bk ~ Categorical(w_b) for each of ``places`` and each draw k (places x draws), by inverse CDF of its counter's uniform."""
@@ -161,13 +203,14 @@ class ProductMixtureDraws:
             raise ValueError("center must have one value per requested row")
         variance, positive, negative = np.zeros(rows.size), np.zeros(rows.size), np.zeros(rows.size)
         classes = np.asarray(self.class_index)[rows]
-        weights = np.asarray(self.weights)[:, np.asarray(self.place)[rows]]
+        weights = sum(share * np.asarray(self.weights)[:, place[rows]] for share, place in self.priors())
         for component, own in enumerate(weights):
+            scales, density = self.prior_of(component)
             for cls in np.unique(classes[own > 0.0]):
                 local = np.flatnonzero((classes == cls) & (own > 0.0))
                 members, weight = rows[local], own[local]
                 shift = np.asarray(self.shift)[component, members]
-                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members],
+                terms = _components(density[cls], scales[members],
                                     np.asarray(self.log_variance_grid), np.asarray(self.omega)[component, members], shift)
                 conditional = terms.conditional_variance
                 means = shift[:, None] * conditional
@@ -193,11 +236,17 @@ class ProductMixtureDraws:
         ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
         grid = np.asarray(self.log_variance_grid, dtype=np.float64)
         classes = np.asarray(self.class_index)[rows]
-        places, where = np.unique(np.asarray(self.place)[rows], return_inverse=True)
-        for index, components in enumerate(self.components_of_draws(places)):
-            here = np.flatnonzero(where == index)
+        chosen = self.priors_of_draws()
+        parts = [
+            (own, np.flatnonzero(where == index), components)
+            for number, (_share, place) in enumerate(self.priors()) if (own := np.flatnonzero(chosen == number)).size
+            for places, where in (np.unique(place[rows], return_inverse=True),)
+            for index, components in enumerate(self.components_of_draws(places)[:, own])
+        ]
+        for own, here, components in parts:
             for component in np.unique(components):
-                draws = np.flatnonzero(components == component)
+                draws = own[components == component]
+                scales, density = self.prior_of(component)
                 node_uniform, normal = _uniforms(ids[here], draws.astype(np.uint64), MEMBER_STREAM, self.key)
                 ndtri(normal, out=normal)
                 omega = np.asarray(self.omega)[component, rows[here]]
@@ -205,7 +254,7 @@ class ProductMixtureDraws:
                 for class_position in np.unique(classes[here]):
                     members = np.flatnonzero(classes[here] == class_position)
                     terms = _components(
-                        np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[here[members]]], grid, omega[members], shift[members]
+                        density[class_position], scales[rows[here[members]]], grid, omega[members], shift[members]
                     )
                     nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
                     sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
@@ -222,7 +271,8 @@ class ProductMixtureDraws:
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The law's parameters, by name (``artifact``)."""
-        return {
+        several = {} if self.shares is None else {"prior": np.asarray(self.prior, dtype=np.int64), "shares": np.asarray(self.shares, dtype=np.float64)}
+        return several | {
             "class_index": np.asarray(self.class_index, dtype=np.int64), "log_scale": np.asarray(self.log_scale, dtype=np.float64),
             "omega": np.asarray(self.omega, dtype=np.float64), "log_density": np.asarray(self.log_density, dtype=np.float64),
             "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift, dtype=np.float64),
@@ -242,9 +292,10 @@ class ProductMixtureDraws:
         selected = np.arange(self.shape[0], dtype=np.int64)[rows]
         ids = selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected]
         return ProductMixtureDraws(
-            class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[selected],
+            class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[..., selected],
             omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
-            shift=np.asarray(self.shift)[:, selected], weights=self.weights, place=np.asarray(self.place)[selected], key=self.key, draw_count=self.draw_count, row_ids=ids,
+            shift=np.asarray(self.shift)[:, selected], weights=self.weights, place=np.asarray(self.place)[..., selected], key=self.key, draw_count=self.draw_count, row_ids=ids,
+            prior=self.prior, shares=self.shares,
         )
 
 
