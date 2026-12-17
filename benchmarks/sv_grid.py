@@ -178,6 +178,15 @@ def together_r2(study: drivers.Study, row: int, others: np.ndarray) -> float:
     return float(1 - np.mean(left**2) / np.mean(values[-1, TRAINING:] ** 2)) if values[-1, TRAINING:].any() else 0.0
 
 
+def pieces(study: drivers.Study, common: np.ndarray) -> float:
+    """How many independent records the ``common`` ones amount to: their number squared over the sum of r2 over all pairs, less what chance adds."""
+    values = study.genotypes[common][:, :TRAINING].astype(np.float32)
+    values -= values.mean(axis=1, keepdims=True)
+    values /= np.linalg.norm(values, axis=1, keepdims=True)
+    r2 = np.square(values @ values.T, dtype=np.float64)
+    return float(common.sum() ** 2 / (r2 - (1 - r2) / (TRAINING - 2)).sum())
+
+
 def truth(number: int, folder: Path, svs: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """A study's traits with their exact prior; what acts in them, the small variants once as they are the same in all; and every SV's correlation
     with each other record within ``REACH``. A ``record`` is its place among those of the study."""
@@ -193,12 +202,14 @@ def truth(number: int, folder: Path, svs: pd.DataFrame) -> tuple[pd.DataFrame, p
         found = [correlations(first, row, near, people) for people in (training, held_out)]
         links.append(pd.DataFrame({"study": number, "sv": row, "small": near, "training": found[0], "held_out": found[1]}))
         told[row] = float(np.max(found[0] ** 2, initial=0.0)), together_r2(first, row, near)
+    common = minor >= 0.01
+    independent = pieces(first, common)
     listed, acting = [], []
     for place, (study, (share, times, _count)) in enumerate(zip(studies, traits())):
         of_svs = np.flatnonzero((study.effects[0] != 0) & structural)
         listed.append({
             "study": number, "trait": place, "frequency_bin": frequency_bin, "carried": carried, "set": number % SETS, "share": share, "times": times, "acting_svs": of_svs.size, "svs": int(structural.sum()),
-            "records": structural.size, "noise": study.noise, "genetic_training": float(study.genetic[training].var()), "genetic_held_out": float(study.genetic[held_out].var()),
+            "records": structural.size, "pieces": independent, "acting_a_piece": np.count_nonzero((study.effects[0] != 0) & common) / independent, "noise": study.noise, "genetic_training": float(study.genetic[training].var()), "genetic_held_out": float(study.genetic[held_out].var()),
             "sv_chance": float(study.causal[structural].max()), "sv_explains": float((study.variance * study.spread)[structural].max()),
             "small_chance": float(study.causal[~structural].max()), "small_explains": float((study.variance * study.spread)[~structural].max()),
         })

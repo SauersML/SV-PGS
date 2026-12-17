@@ -57,7 +57,7 @@ def test_a_study_takes_the_panels_people(panel):
 
 def test_each_types_share_is_split_by_how_strongly_its_variants_are_linked():
     rng = np.random.default_rng(5)
-    types = np.array(["snv", "snv", "deletion", "deletion", "snv"], dtype=object)
+    types = np.array(["snv", "snv", "deletion", "deletion", "short_indel"], dtype=object)
     layout = variant_effects.Layout.of(types, np.ones(5, int), np.arange(5) * 1_000, np.full(5, 0.3), np.array([1.0, 1.0, 300.0, 80.0, 1.0]))
     split, groups = variant_effects.linked(layout, np.array([0.1, 0.9, 0.9, 0.3, 0.6]))
     values = rng.standard_normal((5, 400)) * np.array([1.0, 2.0, 3.0, 1.5, 0.5])[:, None]
@@ -67,7 +67,7 @@ def test_each_types_share_is_split_by_how_strongly_its_variants_are_linked():
     whole = centred.sum(axis=0)
     assert found["deletion", 3, "variance"][0] == pytest.approx(4 * np.mean(centred[2] * whole))
     assert found["small", 0, "share"][0] == pytest.approx(np.mean(centred[0] * whole) / np.mean(whole**2))
-    assert found["snv", -1, "share"][0] + found[variant_effects.ALL_STRUCTURAL, -1, "share"][0] == pytest.approx(1.0) and found[variant_effects.ALL, -1, "share"][0] == pytest.approx(1.0)
+    assert found["small", -1, "share"][0] + found[variant_effects.ALL_STRUCTURAL, -1, "share"][0] == pytest.approx(1.0) and found[variant_effects.ALL, -1, "share"][0] == pytest.approx(1.0)
     assert ("deletion", 0, "share") not in found
 
 
@@ -111,6 +111,7 @@ def test_a_grid_studys_traits_differ_only_in_what_its_svs_do(panel, tmp_path, mo
     assert listed.shape[0] == len(studies) and of_svs["best_r2"].min() > 0.8 and of_svs["neighbours_r2"].min() > 0.7
     np.testing.assert_allclose(of_svs.groupby("trait").size(), listed.set_index("trait")["acting_svs"].iloc[1:])
     assert links["sv"].nunique() == 10 and links["training"].abs().max() > 0.9
+    assert listed["pieces"].between(5, 200).all() and listed["acting_a_piece"].iloc[0] == pytest.approx(20 / listed["pieces"].iloc[0])
     best = sv_grid.best_scores(studies[:2], structural, 2)
     assert all(-1 <= row["slope"] <= 5 and 0 <= row["r2"] <= 1 for rows in best.values() for row in rows)
 
