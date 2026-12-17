@@ -3831,30 +3831,22 @@ def _evidence(
     working_bytes: int,
     tolerance: float,
     maximize: bool = True,
-    screen: float | None = None,
 ) -> _Evidence | None:
     """``_evidence_once``, each distinct input once per cavity (and per correction, held by identity: one per hyper step)."""
     return _repeated(
-        "evidence", cavity, (*_prior_digest(prior), log_smoothing, start, working_bytes, tolerance, maximize, screen),
-        lambda: _evidence_once(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance, maximize, screen), held=correction,
+        "evidence", cavity, (*_prior_digest(prior), log_smoothing, start, working_bytes, tolerance, maximize),
+        lambda: _evidence_once(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance, maximize), held=correction,
     )
 
 
 def _evidence_once(
     prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float, maximize: bool = True,
-    screen: float | None = None,
 ) -> _Evidence | None:
     """V(rho) with the total curvature B, and its exact rho-gradient; x_rho re-maximized from ``start``. None when x_rho is not a strict maximum of the objective V integrates, i.e. B + S is not
     positive definite there (such a point is never accepted, and its V never reported).
 
     With ``maximize`` false, V's formula is taken at ``start`` itself (an outer state's own x, ``_outer_state``): its
     error then carries x's own decrement there, as the inner maximizer's share does.
-
-    With ``screen`` (a release trial's, ``_best_certified``), None where the Laplace V at x_rho is at or below it,
-    before its rho-gradient is formed (a failing trial never reads it). The screen is read at x_rho itself, never
-    at an earlier iterate through the inner error bound: that bound is first order in x's remaining move, and on
-    ENSG00000274602.5 [real] the tightened iterate's V lay 0.45 nats above a first iterate's V plus its bound (the
-    determinant's change along a near-flat direction is not first order), which would have discarded the basin.
 
     V = F + 1/2 log|S|_+ - 1/2 log|B + S| + 1/2 log|N'(B + S)N|: B = -d2 E / dx2 with the fixed point re-solved, taken as A + ``correction`` (``CurvatureCorrection``);
     the null space N is profiled. The gradient is V's own (C held, as V holds it): its determinant terms move with
@@ -3952,8 +3944,6 @@ def _evidence_once(
             return None
     total_covariance = profiled_total.inverse
     evidence_value = value - 0.5 * profiled_total.log_determinant
-    if screen is not None and evidence_value <= screen:
-        return None
     # V's own rho-gradient: W_B = (B + S)^-1 - N (N'(B + S)N)^-1 N' carries both determinants' dependence on rho,
     # through S directly and through x_rho in A(x_rho) (C is held), with dx/drho_i = -(-H)^-1 lambda_i S_i x.
     total_weight = profiled_total.weight
@@ -4152,21 +4142,16 @@ def _same_basin(first: _Evidence, second: _Evidence) -> bool:
 
 def _best_certified(
     prior: ScaleMixturePrior, log_smoothing: F64Array, starts: Sequence[F64Array], cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
-    screen: float | None = None,
 ) -> _Evidence | None:
     """The certified inner maximum with the highest corrected V over the given starts; distinct basins are compared
     by their certified V (``_corrected``), and a start that lands in an already-found basin adds nothing.
 
     Two starts found one basin when their points are within the inner maximizer's own radii of each other,
     sqrt(2 d_a) + sqrt(2 d_b) in the -H metric, and their V agree to within their certified errors; the first
-    start's candidate stands for the basin, which is then corrected once.
-
-    With ``screen``, the corrections are taken only where some basin's Laplace V is above it, and None is returned
-    otherwise: the search's screen for a release trial (``_maximize_evidence``), never a certificate. A start whose
-    Laplace V is at or below the screen is left before its rho-gradient is formed (``_evidence_once``)."""
+    start's candidate stands for the basin, which is then corrected once."""
     certified: list[_Evidence] = []
     for start in starts:
-        candidate = _evidence(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance, screen=screen)
+        candidate = _evidence(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance)
         if candidate is None:
             continue
         for other in certified:
@@ -4178,8 +4163,6 @@ def _best_certified(
                 break
         else:
             certified.append(candidate)
-    if screen is not None and not any(candidate.value > screen for candidate in certified):
-        return None
     corrected = [
         evidence
         for evidence in (_corrected(prior, log_smoothing, candidate, cavity, correction, working_bytes, tolerance) for candidate in certified)
@@ -4224,22 +4207,21 @@ def _edge_evidence(
     cavity: Cavity, correction: CurvatureCorrection,
     working_bytes: int,
     tolerance: float,
-    screen: float | None = None,
 ) -> tuple[F64Array, _Evidence] | None:
     """The best certified evidence of the model with ``infinite`` at lambda = infinity, the other weights at
-    ``weights``; with its restriction basis. ``screen`` as in ``_best_certified``."""
+    ``weights``; with its restriction basis."""
     view, allowed = _restricted_prior(prior, infinite)
     finite = [position for position in range(weights.shape[0]) if position not in infinite]
-    evidence = _best_certified(view, weights[finite], [allowed.T @ start for start in starts], cavity, correction, working_bytes, tolerance, screen)
+    evidence = _best_certified(view, weights[finite], [allowed.T @ start for start in starts], cavity, correction, working_bytes, tolerance)
     return None if evidence is None else (allowed, evidence)
 
 
 def _promised_gains(
     prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], asked: Sequence[int], coefficients: F64Array, cavity: Cavity, working_bytes: int,
     lower: F64Array, upper: F64Array,
-) -> list[float]:
-    """How much freeing each weight in ``asked``, all of them at infinity, promises to raise V. ``coefficients`` is the certified maximum
-    with ``infinite`` at infinity, the other weights at ``weights``.
+) -> list[tuple[float, int, float]]:
+    """How much freeing each weight in ``asked``, all of them at infinity, promises to raise V, and at which log weight: (gain, weight, log
+    weight), the highest gain first. ``coefficients`` is the certified maximum with ``infinite`` at infinity, the other weights at ``weights``.
 
     The quadratic model of the objective there gives V over the weight's whole range in closed form, and one evaluation serves every
     weight. Let B and g be the objective's curvature and gradient on the block's penalized directions with all that stays free profiled
@@ -4247,7 +4229,7 @@ def _promised_gains(
         V(lambda) - V(infinity) = 1/2 sum_k c_k^2 / (b_k + lambda) - 1/2 sum_k log(1 + b_k / lambda).
     Where some b_k < -lambda inside the range, the model has no maximum and promises an infinite gain.
 
-    It decides which weights need no trial, not what a trial finds: a density's x moves far beyond where the model holds. Without LD (412
+    It decides whether a weight is tried, not where it ends: a density's x moves far beyond where the model holds. Without LD (412
     weights in 144 problems of 600 records, V at 17 places over each range [sim-only]) V rose by more than 1/128 nat somewhere for 239
     weights. The model promised no more than that for 16 of them, whose V rose by .016 at most, and for 123 of the 173 others."""
     finite = [position for position in range(weights.shape[0]) if position not in infinite]
@@ -4282,14 +4264,15 @@ def _promised_gains(
         places = np.append(np.arange(upper[position], lower[position], -1.0), lower[position])
         gains = [gain(place) for place in places]
         best = int(np.argmax(gains))
-        promised = gains[best]
+        promised, place = gains[best], float(places[best])
         if gains[-1] == -np.inf:
             promised = np.inf
         else:
             around = minimize_scalar(lambda log_weight: -gain(log_weight), bounds=(places[min(best + 1, len(places) - 1)], places[max(best - 1, 0)]), method="bounded")
-            promised = max(promised, -float(around.fun))
-        promises.append(promised)
-    return promises
+            if -around.fun > promised:
+                promised, place = -float(around.fun), float(around.x)
+        promises.append((promised, position, place))
+    return sorted(promises, key=lambda promise: -promise[0])
 
 
 def _edge_promises(
@@ -4328,6 +4311,49 @@ def _edge_promises(
     return promises
 
 
+def _release(
+    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], position: int, place: float, coefficients: F64Array, value: float, cavity: Cavity,
+    correction: CurvatureCorrection, working_bytes: int, tolerance: float, lower: float, upper: float,
+) -> tuple[float, F64Array] | None:
+    """Weight ``position``'s log weight and x where V is highest on the way uphill from ``place`` (``_uphill``), the other weights held; None where
+    the certified V there isn't above ``value``, its V at infinity, by more than the tolerance.
+
+    x is followed from place to place, from ``coefficients`` at infinity on. The model's own x is no start: without LD it lay so far
+    out for a density's weight that the climb from it had a certified maximum in 16 of 144 problems [sim-only]. Where the first place
+    has none, the way starts halfway to the range's upper end, where V is the one at infinity. The Laplace V leads, and the line
+    integrals are taken once, where it is highest."""
+    view, allowed = _restricted_prior(prior, infinite - {position})
+    finite = [other for other in range(weights.shape[0]) if other == position or other not in infinite]
+    trial = weights.copy()
+
+    def at(log_weight: float, start: F64Array) -> _Evidence | None:
+        trial[position] = log_weight
+        return _evidence(view, trial[finite], start, cavity, correction, working_bytes, tolerance)
+
+    here = at(place, allowed.T @ coefficients)
+    while here is None and upper - place > 1.0:
+        place = 0.5 * (place + upper)
+        here = at(place, allowed.T @ coefficients)
+    if here is None:
+        return None
+    way = _uphill(place, lower, upper, 1.0, tolerance)
+    next(way)
+    best = here, place
+    while here is not None:
+        try:
+            place = way.send((here.value, float(here.gradient[finite.index(position)])))
+        except StopIteration:
+            break
+        here = at(place, here.coefficients)
+        if here is not None and here.value > best[0].value:
+            best = here, place
+    if not best[0].value > value + tolerance:
+        return None
+    trial[position] = best[1]
+    certified = _corrected(view, trial[finite], best[0], cavity, correction, working_bytes, tolerance)
+    return (best[1], allowed @ certified.coefficients) if certified is not None and certified.value > value + tolerance else None
+
+
 def _maximize_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -4342,10 +4368,10 @@ def _maximize_evidence(
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
     at an extreme weight. Once the interior ascent converges, every finite weight is compared with its infinity edge,
-    and the best edge that raises V past the tolerance is taken; an edge weight is released to the
-    centre of its resolvable range when the certified V is higher there. That is one probe of the interior per
-    block, not a proof over its range: a V below the edge at the centre and above it elsewhere in the range keeps
-    the block at its edge, and what the fit then certifies is the stationarity it reached, as
+    and the best edge that raises V past the tolerance is taken. A weight at its edge is tried where the quadratic model at the edge
+    promises more than the tolerance (``_promised_gains``), the highest promise first, and released where the certified V on its range is
+    higher (``_release``). That follows V uphill from one place, not a proof over the range: another hill keeps the block at its
+    edge, and what the fit then certifies is the stationarity it reached, as
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
     global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
@@ -4420,35 +4446,19 @@ def _maximize_evidence(
             infinite, moved = frozenset(best_edge[0]), True
             coefficients = best_edge[1][0] @ best_edge[1][1].coefficients
         if not moved:
-            # An edge weight is released where the certified V at the centre of its resolvable range is above the
-            # edge's by more than the tolerance. The centre is the weight at which the penalty's geometric-mean
-            # eigenvalue matches the data's curvature (the log-midpoint of the two half-precision ends): the one
-            # scale-free point where the two are commensurate. The range's upper end cannot release anything: the
-            # penalty swamps the data there past half precision, so V is the edge's to the tolerance by
-            # construction and its slope is O(e^-rho) (on the mean-field test problem V's interior maximum sits
-            # mid-range, 2.7 nats above the edge on one class, with a slope of -0.0004 +- 0.06 at the upper end).
-            # The Laplace form screens the centre (``_best_certified``): the corrections are taken only where the
-            # Laplace V is itself above the edge, and the ascent from the centre then searches the interior. The
-            # screen is a heuristic on the search, not a certificate: a correction can be positive (measured on
-            # bench-real chr22 [real]: 2 of 89 on ENSG00000254709.8, the larger +0.55 nats, against 1-66 nats of
-            # lowering elsewhere), so a trial whose Laplace V sits within such a correction below
-            # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
-            # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
-            # A weight whose release the quadratic model at the edge promises no more than the tolerance for isn't tried.
             asked = sorted(edges - released_once)
             promises = _promised_gains(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper) if asked else []
-            for position in (position for position, promised in zip(asked, promises) if promised > tolerance):
-                trial_infinite = infinite - {position}
-                trial_weights = weights.copy()
-                trial_weights[position] = 0.5 * (lower[position] + upper[position])
-                trial = _edge_evidence(
-                    prior, trial_weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
-                    screen=current_value + tolerance,
+            for promised, position, place in promises:
+                if promised <= tolerance:
+                    break
+                release = _release(
+                    prior, weights, infinite, position, place, coefficients, current_value, cavity, correction, working_bytes, tolerance,
+                    float(lower[position]), float(upper[position]),
                 )
-                if trial is not None and trial[1].value > current_value + tolerance:
+                if release is not None:
                     released_once.add(position)
-                    infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
-                    coefficients = trial[0] @ trial[1].coefficients
+                    weights = weights.copy()
+                    infinite, weights[position], coefficients, moved = infinite - {position}, release[0], release[1], True
                     break
         if not moved:
             log_smoothing = weights.copy()

@@ -20,6 +20,7 @@ from scipy.integrate import quad
 from scipy.optimize import minimize_scalar
 from scipy.special import ndtri
 
+from benchmarks.prior_study import unlinked
 import sv_pgs.scale_mixture_ep as engine
 from sv_pgs.scale_mixture_ep import (
     _sum_to_zero_rows,
@@ -1055,10 +1056,12 @@ def test_the_promised_gain_is_the_evidence_where_the_objective_is_quadratic(monk
     edge = allowed @ np.linalg.solve(allowed.T @ curvature @ allowed, allowed.T @ slope)
     lower, upper = np.full(count, -8.0), np.full(count, 12.0)
     promises = engine._promised_gains(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, upper)
-    assert len(promises) == count and max(promises) > 1.0
-    for position, gain in enumerate(promises):
-        above = max(evidence(every - {position}, log_weight) - evidence(every, 0.0) for log_weight in np.linspace(-8.0, 12.0, 2001))
-        assert gain == pytest.approx(above, rel=1e-4, abs=1e-4)
+    gains = [gain for gain, _position, _place in promises]
+    assert sorted(position for _gain, position, _place in promises) == list(range(count)) and gains == sorted(gains, reverse=True) and gains[0] > 1.0
+    for gain, position, place in promises:
+        above = [evidence(every - {position}, log_weight) - evidence(every, 0.0) for log_weight in (place, *np.linspace(-8.0, 12.0, 81))]
+        assert gain == pytest.approx(above[0], rel=1e-6, abs=1e-7)
+        assert gain > max(above) - 1e-3
 
 
 def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
@@ -1070,7 +1073,17 @@ def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
     ))
     lower, upper = np.full(count, -8.0), np.full(count, 12.0)
     promises = engine._promised_gains(prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, upper)
-    assert all(gain <= 1e-9 for gain in promises)
+    assert all(gain <= 1e-9 for gain, _position, _place in promises)
+
+
+def test_a_weight_is_released_whose_range_has_its_gain_away_from_the_middle():
+    # The evidence at the middle of the density weight's range is .23 nats below the one at infinity here, and 5.4 above it further down.
+    (prior, _annotated), cavity, _effect, _variance = unlinked.problem(1.0, 0.2, 508)
+    start, none = initial_hyperparameters(prior), engine.CurvatureCorrection()
+    held = hyper_step(prior, start, cavity, none, unlinked.WORKING_BYTES, unlinked.TOLERANCE, held_edges=frozenset({0}))
+    free = hyper_step(prior, start, cavity, none, unlinked.WORKING_BYTES, unlinked.TOLERANCE)
+    assert held.hyperparameters.log_smoothing[0] == np.inf and np.isfinite(free.hyperparameters.log_smoothing[0])
+    assert free.evidence > held.evidence + 5.0
 
 
 def test_an_edge_s_promise_is_the_evidence_s_change_where_the_objective_is_quadratic(monkeypatch):
