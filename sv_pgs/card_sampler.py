@@ -78,13 +78,6 @@ def sampler_bytes(people: int, records: int, covariates: int, traits: int, chain
     return by_record + by_group + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
 
 
-def traits_within(limit: int, traits: int, people: int, records: int, covariates: int, chains: int, sets: int, **more: int) -> int:
-    """How many of the ``traits``, which have the same covariates, each of the cards has room for at once in ``limit`` bytes, by ``laid_out_bytes`` and ``sampler_bytes``, which takes the
-    rest: 0 where not even one has. How many chains a trait has doesn't give way, since its accuracy is made of them."""
-    laid = lambda at_once: laid_out_bytes(people, records, covariates, at_once * chains, more.get("cards", 1))
-    return next((at_once for at_once in range(traits, 0, -1) if laid(at_once) + sampler_bytes(people, records, covariates, at_once, chains, sets, **more) <= limit), 0)
-
-
 class Layout:
     """The members in pieces of ``PIECE``, the first one of ``first`` members, and the pieces' correlations without what the ``covariates`` explain: traits with other
     covariates need a layout of their own. Member i is number ``group`` [i] of the ``packed`` records, or its negation where ``sign`` [i] is -1: a copy has its own effect.
