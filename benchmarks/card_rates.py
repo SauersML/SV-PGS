@@ -183,8 +183,8 @@ def memory(card: Card) -> None:
     card.time("memory, y = y + x", lambda: card.launch("add_all", size // 16, first, second, np.int64(size // 16)), moved=3 * size)
     host = cupy.cuda.alloc_pinned_memory(size // 2)
     stream = cupy.cuda.get_current_stream()
-    card.time("bus, to the card", lambda: first.data.copy_from_host_async(host, size // 2, stream), moved=size // 2)
-    card.time("bus, to the host", lambda: first.data.copy_to_host_async(host, size // 2, stream), moved=size // 2)
+    card.time("bus, to the card", lambda: first.data.copy_from_host_async(host.ptr, size // 2, stream), moved=size // 2)
+    card.time("bus, to the host", lambda: first.data.copy_to_host_async(host.ptr, size // 2, stream), moved=size // 2)
     launches = 2_000
 
     def empty() -> None:

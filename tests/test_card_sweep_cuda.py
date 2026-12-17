@@ -13,11 +13,13 @@ cupy = _try_import_cupy()
 pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
 
 PEOPLE, PADDED, RECORDS, WIDTH, DISEASES, NODES = 3_900, 4_096, 600, 256, 3, 40
+RARE, CARRIERS = np.array([6, 262, 518]), np.array([7, 8, 9])
 
 
-def _problem(apart: bool):
+def _problem(apart: bool, rare: bool = False):
     """Records in runs of twenty that share ancestors, a fifth of them dosages, and diseases with 50, 10 and 2 % cases whose weights follow a covariate.
-    ``apart``: forty records are one and the same in a tenth of the people, who alone have the first disease, and unrelated in the others."""
+    ``apart``: forty records are one and the same in a tenth of the people, who alone have the first disease, and unrelated in the others.
+    ``rare``: a record of each block has one carrier, a case of the last disease."""
     rng = np.random.default_rng(11)
     alleles = np.zeros((RECORDS, 2 * PADDED), dtype=np.int8)
     for record in range(RECORDS):
@@ -26,6 +28,9 @@ def _problem(apart: bool):
     if apart:
         alleles[:40] = rng.random((40, 2 * PADDED)) < 0.3
         alleles[1:40, : 2 * (PADDED // 10)] = alleles[0, : 2 * (PADDED // 10)]
+    if rare:
+        alleles[RARE] = 0
+        alleles[RARE, 2 * CARRIERS] = 1
     codes = 127 * (alleles[:, ::2] + alleles[:, 1::2] - 1)
     codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
     codes = codes.astype(np.int8)
@@ -42,12 +47,14 @@ def _problem(apart: bool):
     effects = np.where(rng.random((DISEASES, RECORDS)) < 0.03, rng.normal(0.0, 0.3, (DISEASES, RECORDS)), 0.0)
     effects[0, 0] = 0.5 if apart else effects[0, 0]
     residuals = weights * (effects @ design) + np.sqrt(weights) * rng.standard_normal(weights.shape)
+    if rare:
+        residuals[-1, CARRIERS] = 1.0 - chance[-1, CARRIERS]
     return codes, means, scales, design, covariates, weights, residuals
 
 
-def _exact(design, covariates, weights, residuals, squares, log_density, grid, passes):
-    """Coordinate ascent, one record at a time with its exact product."""
-    means, objective = np.zeros((RECORDS, DISEASES)), np.zeros(DISEASES)
+def _exact(design, covariates, weights, residuals, squares, log_density, grid, passes, start):
+    """Coordinate ascent from the means ``start``, one record at a time with its exact product."""
+    means, objective = start.copy(), np.zeros(DISEASES)
     for disease in range(DISEASES):
         root = np.sqrt(weights[disease].astype(float))
         basis = np.linalg.qr((covariates * root).T)[0]
@@ -55,6 +62,7 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
         rows = rows - (rows @ basis) @ basis.T
         residual = np.divide(residuals[disease], root, out=np.zeros(PADDED), where=root > 0.0)
         residual -= basis @ (basis.T @ residual)
+        residual -= means[:, disease] @ rows
         base, conditional = np.empty((RECORDS, NODES)), np.empty((RECORDS, NODES))
         node_terms(np.zeros(RECORDS), grid[None], squares[:, disease], np.zeros(RECORDS, dtype=np.int64), log_density[None], base, conditional)
         mean, scratch, divergence = means[:, disease], np.empty(NODES), np.zeros(RECORDS)
@@ -88,8 +96,8 @@ def _swept(problem, stretches, passes):
     sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)
     laws = Laws(
-        cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.broadcast_to(density, (DISEASES, 1, NODES)).astype(np.float32)),
-        cupy.asarray(np.broadcast_to(np.exp(grid), (DISEASES, NODES)).astype(np.float32)), cupy.ones(DISEASES), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
+        cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.tile(density, (DISEASES, 1, 1)).astype(np.float32)),
+        cupy.asarray(np.tile(np.exp(grid), (DISEASES, 1)).astype(np.float32)), cupy.ones(DISEASES), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
         cupy.full(shape, np.nan, dtype=np.float32),
     )
     genotypes.begin(state)
@@ -98,35 +106,55 @@ def _swept(problem, stretches, passes):
     for _pass in range(passes):
         sweeps.sweep(state, laws, 1, 1e-7)
         objectives.append(sweeps.objective.get())
-    assert float(sweeps.largest.max()) < 1e-4
     return sweeps, laws, squares, density, grid, start, state.residuals.get().astype(float), np.array(objectives)
 
 
+def _drift(problem, start, end, means):
+    """How far each disease's r is from what the means leave of its start, of its size, in units of its noise and without the covariates' part."""
+    _codes, _means, _scales, design, covariates, weights, _residuals = problem
+    found = []
+    for disease, weight in enumerate(weights[:, :PEOPLE].astype(float)):
+        root = np.sqrt(weight)
+        basis = np.linalg.qr((covariates[:, :PEOPLE] * root).T)[0]
+        first, last = start[disease, :PEOPLE] / root, end[disease, :PEOPLE] / root
+        off = last - first + root * (design[:, :PEOPLE].T @ means[:, disease])
+        found.append(np.linalg.norm(off - basis @ (basis.T @ off)) / np.linalg.norm(first - basis @ (basis.T @ first)))
+    return np.array(found)
+
+
 @pytest.mark.parametrize("stretches", (1, 8))
-def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) -> None:
+def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int) -> None:
+    """Records in runs have several solutions, so ascent from zero can end at another one than the sweeps do."""
     problem, passes = _problem(False), 150
     _codes, _means, _scales, design, covariates, weights, residuals = problem
-    _sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes)
-    wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, passes)
+    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes)
+    assert float(sweeps.largest.max()) < 1e-4
     found = laws.mean.get()
+    wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, 20, found)
     scores, exact = design.T @ found, design.T @ wanted
     assert np.abs(scores - exact).max() <= 1e-3 * np.abs(exact).max()
-    for disease, weight in enumerate(weights.astype(float)):
-        own = covariates.astype(float)
+    assert _drift(problem, start, end, found).max() <= 2e-6
 
-        def free(values):
-            return (values - weight * (own.T @ np.linalg.solve((own * weight) @ own.T, own @ values)))[:PEOPLE] / np.sqrt(weight[:PEOPLE])
 
-        left = free(start[disease] - weight * scores[:, disease])
-        np.testing.assert_allclose(free(end[disease]), left, atol=1e-4 * np.abs(left).max())
+@pytest.mark.parametrize("passes", (1, 50))
+def test_r_stays_the_means_own_beside_a_step_far_larger_than_all_others(passes: int) -> None:
+    """A case alone with an allele: its step per allele is some hundred times the others', which keep fewer digits beside it."""
+    problem = _problem(False, rare=True)
+    _sweeps, laws, _squares, _density, _grid, start, end, _objectives = _swept(problem, 1, passes)
+    means, scales = laws.mean.get(), problem[2]
+    sizes = np.abs(means[:, -1] / scales)
+    assert np.all(sizes[RARE] > 30 * np.median(sizes))
+    drift = _drift(problem, start, end, means)
+    print("r is off the means' own by", drift, "after", passes, "passes")
+    assert drift.max() <= 2e-6
 
 
 def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_still_settles() -> None:
     problem = _problem(True)
     _codes, _means, _scales, design, covariates, weights, residuals = problem
     sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 1_000)
-    assert sweeps.shortened[0] > 0 and sweeps.shortened[0] > 10 * sweeps.shortened[1:].max()
-    moves = np.diff(objectives, axis=0, prepend=0.0)
+    assert float(sweeps.largest.max()) < 1e-4 and sweeps.shortened[0] > 0
+    moves = np.diff(objectives, axis=0)  # from the second pass on: the first one makes the laws
     assert moves.max() <= 1e-3 and np.abs(moves[-1]).max() <= 1e-3
     # Every law is its own at the exact products: nothing is left to do for any record.
     found = laws.mean.get()

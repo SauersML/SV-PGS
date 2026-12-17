@@ -31,6 +31,22 @@ __device__ __forceinline__ void cut(const float value, const float per_peak, uns
     *low_place = half_of(whole - high * 2048);
 }
 
+// The same form with each piece rounded to its own first 11 digits, so that a value far below the peak keeps all of single precision's. The sums
+// are then no whole numbers: for sums whose terms all have one sign, where the largest term says nothing about the others' weight.
+__device__ __forceinline__ float first_digits(const float value, unsigned short* const place)
+{
+    const unsigned bits = __float_as_uint(value) + 0x1000u, size = bits & 0x7FFFFFFFu;
+    const bool any = size >= 0x38800000u;  // float16's least normal number, 2^-14
+    *place = any ? (unsigned short)(((bits >> 16) & 0x8000u) | ((size >> 13) - 0x1C000u)) : 0;
+    return any ? __uint_as_float(bits & 0xFFFFE000u) : 0.0f;
+}
+
+__device__ __forceinline__ void cut_finely(const float value, const float per_peak, unsigned short* const high_place, unsigned short* const low_place)
+{
+    const float scaled = value * (per_peak / 2048.0f), high = first_digits(scaled, high_place);
+    first_digits((scaled - high) * 2048.0f, low_place);
+}
+
 // Person 512 g + 32 i + l is in word 32 g + l at bit 2 i, so a warp reads neighbouring words and writes neighbouring people.
 // ``dosage[record]`` becomes 1 where a code is not a whole genotype: such a record keeps its 8 bits.
 extern "C" __global__ void pack(const signed char* const codes, unsigned* const words, int* const dosage, const long long count, const int row_words)
@@ -99,7 +115,7 @@ extern "C" __global__ void decode_bytes(
 // One block a column, ``lead`` from one column of the steps to the next.
 extern "C" __global__ void cut_records(
     const double* const steps, const long long lead, const float* const means, const float* const scales, const int records,
-    unsigned short* const pieces, float* const peaks, double* const centres)
+    const int finely, unsigned short* const pieces, float* const peaks, double* const centres)
 {
     __shared__ double centre_of[32];
     __shared__ float peak_of[32];
@@ -123,8 +139,11 @@ extern "C" __global__ void cut_records(
     for (int other = 0; other < blockDim.x / 32; ++other) { centre += centre_of[other]; peak = fmaxf(peak, peak_of[other]); }
     const float per_peak = peak > 0.0f ? WHOLE / peak : 0.0f;
     unsigned short* const high = pieces + (2LL * column) * records;
-    for (int record = thread; record < records; record += blockDim.x)
-        cut((float)(given[record] / (double)scales[record]), per_peak, high + record, high + records + record);
+    for (int record = thread; record < records; record += blockDim.x) {
+        const float share = (float)(given[record] / (double)scales[record]);
+        if (finely) cut_finely(share, per_peak, high + record, high + records + record);
+        else cut(share, per_peak, high + record, high + records + record);
+    }
     if (thread == 0) { peaks[column] = peak; centres[column] = centre; }
 }
 
@@ -236,6 +255,7 @@ extern "C" __global__ void join_records(
 }
 
 // Weights as the factor of X'(.). Number i of [disease][1 + COVARIATES] is a disease's w, or w times a covariate; column c is number (first + c) stride.
+// A stride above 1 leaves the weights alone, for the squares: all terms have one sign, and a rare allele's few carriers may have small weights.
 extern "C" __global__ void cut_weights(
     const float* const weights, const float* const covariates, const float* const peaks, const int first, const int stride, const int people, unsigned short* const pieces)
 {
@@ -245,7 +265,8 @@ extern "C" __global__ void cut_weights(
     const float weight = weights[(long long)disease * people + person], value = own ? weight * covariates[(long long)(own - 1) * people + person] : weight;
     const float peak = peaks[number];
     unsigned short* const high = pieces + (2LL * column) * people + person;
-    cut(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
+    if (stride > 1) cut_finely(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
+    else cut(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
 }
 
 // found [first + column][record] += the sums of the pieces, in the tile's own units.
