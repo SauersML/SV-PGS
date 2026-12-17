@@ -103,6 +103,33 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
         assert error < 0.03, (number, error)
 
 
+def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:
+    """The first two records follow the same ancestry and are else apart. The last two are alike within each ancestry and follow it in opposite ways, which hides that from the
+    table. A trait without ancestry among its covariates keeps the table's pairs, and each has its own whatever stands beside it."""
+    rng, samples = np.random.default_rng(3), 4_000
+    side, alike, draws = np.where(rng.random(samples) < 0.5, -1.0, 1.0), rng.standard_normal(samples), rng.standard_normal((4, samples))
+    draws[2:] = np.sqrt(0.6) * alike + np.sqrt(0.4) * draws[2:]
+    codes = np.clip(np.rint(20.0 * (draws + np.array([[1.0], [1.0], [0.6], [-0.6]]) * side)), -127, 127).astype(np.int8)
+    middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.column_stack([np.ones(samples), side])
+    problem = dict(
+        tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 4)], group=np.arange(4), sign=np.ones(4), classes=np.zeros(4, dtype=np.int64), covariates=covariates,
+        masks=np.ones((1, samples)), residuals=rng.standard_normal((1, samples)), grid=np.zeros((1, 1, 1)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((4, 1)),
+        squares=np.full((4, 1), float(samples)),
+    )
+    pieces, parts = Pieces([np.arange(4)]), []
+    for count in (2, 1):
+        own = covariates[:, :count]
+        parts.append(chains_of(part_of(problem | dict(covariates=own, factors=[covariate_whitener(np, own)]), 0, pieces), 1))
+    wanted = [{(2, 3)}, {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3)}]
+    for traits in ([0], [1], [0, 1], [1, 0]):
+        chains = chains_over(problem, [parts[trait] for trait in traits], traits, sets=range(len(traits)), passes=1, seed=1)
+        read(chains, problem, np.ones(len(traits)))
+        (linked, ends, bounds, partners), = chains._links.values()
+        for trait, own in zip(sorted(traits), chains._covered, strict=True):
+            pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in partners[bounds[own, j] : bounds[own, j + 1]]}
+            assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
+
+
 def assert_residuals(problem: dict, models: np.ndarray, chains: PieceChains, residuals: np.ndarray) -> None:
     for chain, (model, effect) in enumerate(zip(models, chains.states(), strict=True)):
         expected = problem["residuals"][model] - problem["projected"][model] @ effect
