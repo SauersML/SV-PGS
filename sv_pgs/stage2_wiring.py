@@ -1,7 +1,7 @@
 """Store -> fitted models: Stage 0, the prior and the fit, once per group of models.
 
 Quantitative models that train on the same rows with the same covariates are one group (``model_groups``), and so are binary
-ones with the same covariates, each on its own of the group's rows. Stage 0's Grams, the LD blocks and the prior's schema depend
+ones with the same covariates, each on its own of the group's rows, if none holds out a row that another trains on. Stage 0's Grams, the LD blocks and the prior's schema depend
 on rows, covariates and records, never on a target, so a group shares them; each model keeps its own hyperparameters, noise,
 lattice check and certificate. Quantitative models also share every pass over the genotypes and the start lattice, which covers
 them all.
@@ -986,22 +986,30 @@ def _keep(unit: Unit, fit: _ModelFit) -> None:
         save_fit(folder, fit)
 
 
-def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
+def model_groups(covariate_columns: BoolArray, targets: F64Array, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
     """The request's models as the groups with one Stage 0 (``_fit_group``), each in model order and the groups in the
     order of their first models: the models whose adjusted covariates and trait type are the same and, for quantitative ones, whose
-    training rows (as store columns) are. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the
-    covariates and the records, never a target, so these models share them, and quantitative ones the dual solver's passes.
-    A binary model's likelihood has a weight for every person, zero for one that doesn't count for it."""
-    columns = np.asarray(store_columns, dtype=np.int64)
-    groups: dict[tuple, list[int]] = {}
+    training rows are. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the covariates and the
+    records, never a target, so these models share them, and quantitative ones the dual solver's passes.
+    A binary model's likelihood has a weight for every row, zero for one that doesn't count for it. A row without a target
+    (NaN) only doesn't count: the model's group may train on it. One with a target that the model doesn't train on is held out:
+    nothing of it is read for the model, so no model of its group trains on it."""
+    kinds: dict[tuple, list[tuple[list[int], BoolArray, BoolArray]]] = {}
     for model, trait_type in enumerate(trait_types):
-        key = (
-            np.sort(columns[np.asarray(training[:, model], dtype=bool)]).tobytes() if trait_type == TraitType.QUANTITATIVE else b"",
-            np.asarray(covariate_columns[model], dtype=bool).tobytes(),
-            trait_type,
-        )
-        groups.setdefault(key, []).append(model)
-    return [np.array(models, dtype=np.int64) for models in groups.values()]
+        trained = np.array(training[:, model], dtype=bool)
+        held_out = np.isfinite(targets[:, model]) & ~trained
+        kind = kinds.setdefault((
+            np.asarray(covariate_columns[model], dtype=bool).tobytes(), trait_type, trained.tobytes() if trait_type == TraitType.QUANTITATIVE else b"",
+        ), [])
+        for models, group_trained, group_held_out in kind:
+            if not (np.any(trained & group_held_out) or np.any(held_out & group_trained)):
+                models.append(model)
+                group_trained |= trained
+                group_held_out |= held_out
+                break
+        else:
+            kind.append(([model], trained, held_out))
+    return sorted((np.array(models, dtype=np.int64) for kind in kinds.values() for models, _trained, _held_out in kind), key=lambda group: int(group[0]))
 
 
 # OpenBLAS's threads stay awake after a call and take the processors from Numba's kernels, so BLAS has one thread for
@@ -1044,8 +1052,8 @@ def fit_models(
     restart = restart if restart is not None else Path(work_dir) / "restart"
     clean(restart)
     log_reliability = store_log_reliability(store, log_variance_offset)
-    groups = model_groups(store_columns, covariate_columns, training, trait_types)
-    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (models sharing covariates, likelihood and, if quantitative, training rows)")
+    groups = model_groups(covariate_columns, targets, training, trait_types)
+    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (``model_groups``)")
     fits: list[_ModelFit | None] = [None] * training.shape[1]
     for index, group in enumerate(groups):
         first = int(group[0])
@@ -1071,7 +1079,7 @@ def fit_models(
                 log(f"stage2 wiring: fitting model {missing[0].place.name}: {missing[0].changed()}")
             started = time.perf_counter()
             group_covariates = np.asarray(covariates[rows][:, adjusted], dtype=np.float64)
-            group_targets = np.asarray(targets[np.ix_(rows, group)], dtype=np.float64)
+            group_targets = np.where(training[np.ix_(rows, group)], targets[np.ix_(rows, group)], 0.0)
             # One ledger per group's fit: its host leases and every device allocation.
             try:
                 with memory_scope(budget):

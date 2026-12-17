@@ -87,7 +87,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     counted = np.column_stack([training & (np.random.default_rng([20261217, trait]).random(training.size) >= missing_share(trait, shares)) for trait in range(first, first + count)])
     model = fit(FitRequest(
         store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=tuple(map(str, people["covariate_names"])),
-        covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=labels, training=counted,
+        covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=np.where(counted, labels, np.nan), training=counted,
         model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.BINARY,) * count,
         research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder / "work", seed=1, mode_orders=ORDERS,
     ))

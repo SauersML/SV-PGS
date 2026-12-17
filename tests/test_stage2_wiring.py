@@ -312,7 +312,6 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
 def test_models_with_the_same_covariates_and_likelihood_form_one_group_and_quantitative_ones_need_the_same_rows() -> None:
     generator = np.random.default_rng(3)
     rows = 30
-    store_columns = generator.permutation(rows + 10)[:rows].astype(np.int64)
     first = generator.uniform(size=rows) < 0.7
     second = first.copy()
     second[np.flatnonzero(first)[0]] = False
@@ -322,8 +321,11 @@ def test_models_with_the_same_covariates_and_likelihood_form_one_group_and_quant
     training = np.column_stack([first, first, second, first, first, second, first])
     covariate_columns = np.array([covariates, covariates, covariates, ~covariates, covariates, covariates, covariates])
     quantitative, binary = TraitType.QUANTITATIVE, TraitType.BINARY
-    groups = stage2_wiring.model_groups(store_columns, covariate_columns, training, (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative))
-    assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], [4, 5]]
+    trait_types = (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative)
+    # A row that a binary model doesn't train on has no target and only doesn't count for it, or has one and is held out.
+    for elsewhere, binary_groups in ((np.nan, [[4, 5]]), (1.0, [[4], [5]])):
+        groups = stage2_wiring.model_groups(covariate_columns, np.where(training, 0.0, elsewhere), training, trait_types)
+        assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], *binary_groups]
 
 
 def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_they_are_alone(
@@ -391,26 +393,28 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
 
 
 def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """Two diseases that leave out different people share Stage 0. What is noted for the people left out plays no part, and each
-    disease's scores are those of its fit on its own people alone, up to the records' means and scales, which are the group's."""
+    """Two diseases that leave out different people share Stage 0, and each one's scores are those of its fit on its own people alone,
+    up to the records' means and scales, which are the group's. Nobody who counts for the second carries one of the records."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     labels = np.column_stack([trait > np.median(trait), trait > np.quantile(trait, 0.7)]).astype(np.float64)
     training = np.random.default_rng(4).random(labels.shape) < [0.9, 0.7]
+    codes = store.read_codes(0, store.n_variants)
+    carried = codes != np.array([[np.bincount(record).argmax()] for record in codes])
+    carriers = carried.sum(axis=1)
+    rare = int(np.argmin(np.where(carriers < 10, store.n_samples, carriers)))
+    training[:, 1] &= ~carried[rare]
+    labels[~training] = np.nan
     passes: list[int] = []
     stage0 = stage2_wiring.compute_genotype_statistics
     monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", lambda *arguments, **keywords: passes.append(1) or stage0(*arguments, **keywords))
 
-    def fit(name: str, noted: np.ndarray, models: list[int]):
-        fitted = _fit(store, covariate, noted[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models))
-        return fitted.scoring
+    def fit(name: str, models: list[int]):
+        return _fit(store, covariate, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(TraitType.BINARY,) * len(models)).scoring
 
-    together = fit("together", labels, [0, 1])
+    together = fit("together", [0, 1])
     assert len(passes) == 1
-    otherwise = fit("otherwise", np.where(training, labels, np.nan), [0, 1])
-    for model in range(2):
-        for name in ("store_rows", "coefficients", "alpha", "covariate_covariance", "predictive_intercept_shift"):
-            np.testing.assert_array_equal(getattr(together[model], name), getattr(otherwise[model], name), err_msg=name)
-    alone = [fit(f"alone{model}", labels, [model])[0] for model in range(2)]
+    alone = [fit(f"alone{model}", [model])[0] for model in range(2)]
+    assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, True, True, False]
     shared, own = (score_genetic(store, ScoringPlan.from_models(scorings), cpu_budget(), variances=False).means for scorings in (together, alone))
     assert np.all(np.std(shared - own, axis=0) <= np.std(own, axis=0) / 8)
 

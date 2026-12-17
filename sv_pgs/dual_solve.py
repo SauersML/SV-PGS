@@ -377,7 +377,8 @@ def _orthonormal_block(array_module: Any, values: Any) -> Any:
 
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
     """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+; the b_k go into
-    the host's ``regressions`` (variants, models, covariates) where it is given."""
+    the host's ``regressions`` (variants, models, covariates) where it is given. A variant that the covariates span on a model's
+    rows, as one that nobody there carries, has none: where the two terms differ by no more than their rounding, it is 0."""
     squares = source.together(_column_squares, (models, regressions))
     count.note(models.model_count * (1 + int(models.covariates.shape[1])), 0.0, "column-squares")
     return squares
@@ -389,10 +390,12 @@ def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Ar
     weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
     weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
     squares = xp.zeros((source.variant_count, int(weights.shape[1])))
+    rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
     for start, stop, tile in source.blocks():
         cross = tile.rmatmat(weighted_covariates).reshape(stop - start, *factor.shape[:2])
         whitened = xp.einsum("vma,mab->vmb", cross, factor)
-        squares[start:stop] = tile.weighted_column_squares(weights) - xp.sum(whitened * whitened, axis=2)
+        whole, spanned = tile.weighted_column_squares(weights), xp.sum(whitened * whitened, axis=2)
+        squares[start:stop] = xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0)
         for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
             if regressions is not None:
                 regressions[start:stop] = to_host(own)

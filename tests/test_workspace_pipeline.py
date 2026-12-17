@@ -1463,7 +1463,9 @@ def test_two_diseases_with_the_same_eligible_rows_reserve_the_same_families_and_
     assert np.all(calibration.any(axis=0)) and not np.any(calibration & ~training)
     for fold in range(fold_count + 1):
         np.testing.assert_array_equal(calibration[:, fold], calibration[:, fold_count + 1 + fold])
-    groups = model_groups(np.arange(rows), np.ones((model_traits.shape[0], 1), dtype=bool), training & ~calibration, (TraitType.QUANTITATIVE,) * model_traits.shape[0])
+    groups = model_groups(
+        np.ones((model_traits.shape[0], 1), dtype=bool), np.where(observed, 0.0, np.nan)[:, model_traits], training & ~calibration, (TraitType.QUANTITATIVE,) * model_traits.shape[0],
+    )
     assert [group.tolist() for group in groups] == [[0, 3], [1, 4], [2, 5], [6], [7], [8]]
 
 
