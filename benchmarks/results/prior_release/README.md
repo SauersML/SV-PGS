@@ -1,6 +1,6 @@
 # Can one pass over the records tell which switched-off parts of the prior are worth trying?
 
-*The fits are running. Everything on this page was written before any of them was read.*
+*Eleven of the fourteen fits are running. Everything on this page was written before any fit was read, except the section "After the first three traits".*
 
 **Question.** A fit begins with every part of the prior beyond one common density switched off (its penalty weight at infinity), and its search tries each of
 them in turn: it opens one weight in the middle of its range, solves for the prior again and compares V. In a plan with 99,537 records and 16 weights, V was
@@ -26,6 +26,29 @@ The model decides which weights are tried, and where, if all of these hold:
 
 A skipped weight stays without a proof that nothing was missed, as today, where a try sees one value only. So before a fit is certified, every weight that is still off is
 tried once in full. If 1 fails, the misses are listed and the model is not used.
+
+## After the first three traits
+
+Read: sparse, seeds 0 and 1, and annotated, seed 0, with 353 tries. Not read when this was written: the other eleven traits.
+
+**The rule above fails on its second point.** No rise is missed, but only 3 of the 353 tries promise less than -.5 nats, where four of five were asked for. The
+threshold was a mistake: at the upper end of its range a weight is as good as closed, so the best promise along the range is never far below zero.
+
+| Skipped if the best promise is below | Tries skipped | Of the fits' passes | Rises missed | The largest of them |
+|---|---|---|---|---|
+| 0 | 14% | 23% | 0 | |
+| .001 | 59% | 49% | 0 | |
+| .0078, the tolerance | 63% | 52% | 3 of 24 | .019 nats |
+| .05 | 69% | 58% | 13 of 24 | .070 nats |
+
+**The second rule, for the eleven traits that are not read yet.** A weight isn't tried if its best promise along the range is below the tolerance. The model is used for
+that if on those eleven traits both of these hold:
+
+1. No skipped try is worth more than .1 nats.
+2. The skipped tries hold at least 40% of the passes of all tries.
+
+Expected: both hold, with about half of the passes saved. So the model can at best halve this part of the work; the large factor hoped for above isn't there, because many
+tries promise a rise that the full solution doesn't keep.
 
 ## What was expected
 
