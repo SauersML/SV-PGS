@@ -185,3 +185,47 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
         for name in MOMENTS:
             np.testing.assert_allclose(getattr(together[job], name), getattr(alone[job], name), rtol=1e-9, atol=1e-12, err_msg=name)
         np.testing.assert_allclose(together[job].residual[0], alone[job].residual[0], rtol=1e-9, atol=1e-10)
+
+
+def _with_jobs_of_its_own(answers: dict, raising: int | None = None):
+    """A fit that multiplies back and forth, then has three jobs of its own do so, then goes on from their sum."""
+    def run(fit: int, source) -> None:
+        def own(job: int, seat) -> None:
+            if (fit, job) == (0, raising):
+                _times(seat, np.ones((30, 1)))
+                raise FloatingPointError("a fit's own job")
+            parts[job] = _transposed_times(seat, _times(seat, begun * (job + 1.0))) / 40.0
+
+        begun, parts = np.random.default_rng([4, fit]).normal(size=(30, 1)), {}
+        begun = _transposed_times(source, _times(source, begun)) / 40.0
+        try:
+            side_by_side(source, range(3), 2, own)
+        except FloatingPointError as error:
+            answers[fit] = str(error)
+            return
+        answers[fit] = _times(source, sum(parts[job] for job in range(3)))
+
+    return run
+
+
+def test_a_fit_s_own_jobs_take_its_place_and_give_it_back() -> None:
+    source, alone, together = _Counted(), {}, {}
+    side_by_side(source, range(3), 1, _with_jobs_of_its_own(alone))
+    assert source.reads == [1, 1, 2, 2, 1, 1, 1] * 3
+    for _repeat in range(5):
+        source.reads.clear()
+        side_by_side(source, range(3), 3, _with_jobs_of_its_own(together))
+        # Two of each fit's jobs at a time, then its third, then the fit itself: all three fits in step.
+        assert source.reads == [3, 3, 6, 6, 3, 3, 3]
+        for fit in range(3):
+            np.testing.assert_allclose(together[fit], alone[fit], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("raising", [0, 1, 2])
+def test_a_fit_s_own_job_that_raises_stops_that_fit_alone(raising: int) -> None:
+    alone, together = {}, {}
+    side_by_side(_Counted(), range(3), 1, _with_jobs_of_its_own(alone))
+    side_by_side(_Counted(), range(3), 3, _with_jobs_of_its_own(together, raising))
+    assert together.pop(0) == "a fit's own job"
+    for fit in (1, 2):
+        np.testing.assert_allclose(together[fit], alone[fit], rtol=1e-12, atol=1e-12)
