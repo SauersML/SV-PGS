@@ -3045,14 +3045,13 @@ def _lines(
 
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
+) -> tuple[F64Array, F64Array]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
 
     Most of these lines are close to the unit Gaussian exp(-t^2 / 2), whose integral is known, so only the integrand's
-    difference from it is integrated, and the error to settle is the difference's. Returned with them, per direction: the
-    nodes t its integral settled on and, over them, Kronrod's weights and the embedded Gauss rule's (two rows). The first round is judged on both
+    difference from it is integrated, and the error to settle is the difference's. The first round is judged on both
     half-lines at once, whose nodes are the same. It assumes that the integrand at t plus that at -t, in which a line's
     skew cancels, is monotone between two nodes, and so is its ratio to the Gaussian: each bounds the integral over the
     cell between them, by the cell's width and by the Gaussian's mass in it, and the tighter bound counts (the ratio's is
@@ -3085,7 +3084,7 @@ def _line_log_integrals(
     """
     count = directions.shape[1]
     if not count:
-        return np.zeros(0), np.zeros(0), []
+        return np.zeros(0), np.zeros(0)
     lines = _lines(prior, log_smoothing, origin, directions, cavity, working_bytes)
     tolerance = max(share, _HALF_PRECISION)
     nodes = np.concatenate([-_KRONROD_NODES[:-1], _KRONROD_NODES[::-1]])
@@ -3096,7 +3095,6 @@ def _line_log_integrals(
     intervals = [(np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for _column in range(count)]
     done_value, done_error = np.full(count, _GAUSSIAN_INTEGRAL), np.zeros(count)
     logs, reached = np.full(count, np.nan), np.zeros(count)
-    settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
     open_, first_round = list(range(count)), True
     while open_:
         points_of, steps_of = {}, {}
@@ -3145,10 +3143,7 @@ def _line_log_integrals(
                     far, near = np.where(by_height, far_height, far), np.where(by_height, near_height, near)
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
             target = tolerance * total
-            node_weights = (halves[:, None] / np.square(points))[None] * np.stack([kronrod, gauss])[:, None, :]
-            node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
-                settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
                 logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
@@ -3163,7 +3158,6 @@ def _line_log_integrals(
                 settled[:] = False
             done_value[column] += float(np.sum(estimates[settled]))
             done_error[column] += float(np.sum(error[settled]))
-            settled_rules[column].append((node_steps[settled].ravel(), node_weights[:, settled].reshape(2, -1)))
             if np.any((highs[~settled] - lows[~settled]) <= _EPSILON * np.maximum(highs[~settled], _EPSILON)):
                 raise FloatingPointError("the exact integral along a direction did not converge: an interval cannot be halved further")
             pieces_low, pieces_high, pieces_sign = [], [], []
@@ -3189,7 +3183,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
+    return logs, reached
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3268,7 +3262,7 @@ def _line_corrections(
     if standardized is None:
         raise FloatingPointError("the Schur complement of -H is not positive definite at x")
     value, directions = standardized
-    return _line_log_integrals(prior, log_smoothing, coefficients, directions, value, cavity, working_bytes, share)[:2]
+    return _line_log_integrals(prior, log_smoothing, coefficients, directions, value, cavity, working_bytes, share)
 
 
 def _standardized(
@@ -3317,88 +3311,74 @@ def _correction_slopes(
     sign where V was then climbing the other way [sim-only, e2e: +0.25 held against +0.04 V's own]. So the slope is
     V's corrections' own, by central differences in rho_i with x on its first-order path x + h dx/drho_i (the
     corrections are smooth there, and no inner maximum is re-solved, so no fold can intervene; x's second-order
-    error cancels in the central difference).
-
-    The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
-    rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
-    rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
-    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
-    rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
-    certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
-    positive definite there), the step halves. The error estimate is a posteriori; it is not a bound.
+    error cancels in the central difference). Each correction is resolved
+    to a share e / m of its log (m integrals) with e set so the difference errs by about ``targets`` (the slope error
+    the certificate can carry, ``_stationarity``), never below the rounding of the line values (eps times the
+    objective's magnitude), and at the step h = (3 e / s)^(1/3) that balances truncation h^2 s / 6 against e / h (s the scale of
+    V's derivatives); the differences at h and h / 2 must agree within their two errors, and the step
+    halves otherwise. Where a side leaves the basin (the Schur
+    complement is not positive definite there), the one-sided difference on the other side is used, with its larger
+    truncation h s / 2. The error estimate is a posteriori (the h / h/2 agreement); it is not a bound.
     """
     count_weights = weights.shape[0]
-    slopes, second = np.zeros(count_weights), np.zeros(count_weights)
-    errors = np.where(interior, np.inf, 0.0)
-    inside = np.flatnonzero(interior)
+    slopes = np.zeros(count_weights)
+    errors = np.zeros(count_weights)
+    second = np.zeros(count_weights)
     count = view.coefficient_size - view.null_basis.shape[1]
     scale = np.maximum(0.5 * (evidence.effective_degrees + evidence.penalty_sizes), _EPSILON * evidence.magnitude)
-    share = float(np.min((np.asarray(targets, dtype=np.float64) / scale)[inside], initial=np.inf)) / max(count, 1)
-    if not np.isfinite(share):
-        # Nothing to measure, or no finite error to measure it to: the slopes stay unmeasured, as outside a basin.
-        return slopes, errors, second
-    started = time.monotonic()
-    # No integral is resolved past the rounding of the line values it integrates: each exponent is known to eps
-    # times the objective's magnitude, and QUADPACK's own floor is 50 eps.
-    floor = max(_QUADPACK_RELATIVE_FLOOR, _EPSILON * evidence.magnitude)
-    limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights), initial=0.0)))
-    base = _standardized(view, weights, evidence.coefficients, cavity, working_bytes)
-    if base is None:
-        return slopes, errors, second
+    target = np.asarray(targets, dtype=np.float64)
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
-        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
-        at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
-        at[position] += length
+    def total(at: F64Array, coefficients: F64Array, share: float) -> float | None:
         try:
-            moved = _standardized(view, at, coefficients, cavity, working_bytes)
-            if moved is None:
-                return None
-            # An eigenvector comes with either sign, and the two half-lines have their own nodes.
-            directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
+            return float(np.sum(_line_corrections(view, at, coefficients, cavity, working_bytes, share)[0]))
         except FloatingPointError:
             return None
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            sums = sum(
-                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule) in enumerate(rules)
-            )
-        return sums if np.all(np.isfinite(sums)) else None
 
-    missed = np.inf
-    while True:
-        share = max(share, floor)
-        try:
-            rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
-            centre = total(inside[0], 0.0, rules)
-        except FloatingPointError:
-            break
+    limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights), initial=0.0)))
+    for position in np.flatnonzero(interior):
+        unit = np.zeros(count_weights)
+        unit[position] = 1.0
+        # No integral is resolved past the rounding of the line values it integrates: each exponent is known to eps
+        # times the objective's magnitude, and QUADPACK's own floor is 50 eps.
+        floor = count * max(_QUADPACK_RELATIVE_FLOOR, _EPSILON * evidence.magnitude)
+        accuracy = max(float((2.0 * target[position] / 3.0 ** (2.0 / 3.0)) ** 1.5 / scale[position] ** 0.5), floor)
+        share = accuracy / count
+        step = max(float((3.0 * accuracy / scale[position]) ** (1.0 / 3.0)), limit)
+        if not np.isfinite(step):
+            # A non-finite step never halves to the limit; its slope is unmeasured, as outside a basin.
+            # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
+            slopes[position], errors[position] = 0.0, np.inf
+            continue
+        centre = total(weights, evidence.coefficients, share)
         if centre is None:
-            break
-        left = np.zeros(count_weights)
-        for position in inside:
-            step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
-            while True:
-                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
-                if ends[0] is not None and ends[1] is not None:
-                    slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-                    slopes[position], left[position] = slope, abs(slope - by_gauss)
-                    errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
-                    second[position] = (ends[0][0] - 2.0 * centre[0] + ends[1][0]) / step**2
-                    break
-                if not step > limit:
-                    slopes[position], errors[position], second[position] = 0.0, np.inf, 0.0
-                    break
-                step = max(0.5 * step, limit)
-        excess = float(np.max(left[inside] / np.asarray(targets)[inside]))
-        if excess <= 1.0 or excess >= missed or share <= floor:
-            break
-        missed, share = excess, share / excess
-    log(
-        f"eb slopes: {inside.shape[0]} weights x {count} lines over {view.variant_count} variants, {time.monotonic() - started:.1f} s "
-        f"to {float(np.max(errors[inside])):.2g} of {float(np.min(np.asarray(targets)[inside])):.2g} asked"
-    )
+            slopes[position], errors[position] = 0.0, np.inf
+            continue
+        while True:
+            values = {}
+            for multiple in (-1.0, -0.5, 0.5, 1.0):
+                length = multiple * step
+                values[multiple] = total(weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], share)
+            if all(values[multiple] is not None for multiple in values):
+                differences = [(values[1.0] - values[-1.0]) / (2.0 * step), (values[0.5] - values[-0.5]) / step]
+                bounds = [step**2 * scale[position] / 6.0 + accuracy / step, (0.5 * step) ** 2 * scale[position] / 6.0 + 2.0 * accuracy / step]
+                curvature = (values[1.0] - 2.0 * centre + values[-1.0]) / step**2
+            else:
+                side = 1.0 if values[1.0] is not None and values[0.5] is not None else -1.0
+                if values[side] is None or values[0.5 * side] is None:
+                    differences = None
+                else:
+                    differences = [(values[side] - centre) / (side * step), (values[0.5 * side] - centre) / (0.5 * side * step)]
+                    bounds = [step * scale[position] / 2.0 + 2.0 * accuracy / step, 0.25 * step * scale[position] + 4.0 * accuracy / step]
+                    curvature = (values[side] - 2.0 * values[0.5 * side] + centre) / (0.5 * step) ** 2
+            if differences is not None and abs(differences[0] - differences[1]) <= bounds[0] + bounds[1]:
+                slopes[position] = differences[1]
+                errors[position] = bounds[1] + abs(differences[0] - differences[1])
+                second[position] = curvature
+                break
+            if not step > limit:
+                slopes[position], errors[position] = 0.0, np.inf
+                break
+            step = max(0.5 * step, limit)
     return slopes, errors, second
 
 
@@ -4176,7 +4156,7 @@ def _stationarity(
     interior_count = max(inside.shape[0], 1)
     laplace_curvature = np.abs(np.diag(curvature))
     fine = np.sqrt(0.5 * tolerance * np.maximum(laplace_curvature, _EPSILON * scale) / interior_count)
-    tighter = interior & (fine < np.minimum(coarse, error))
+    tighter = interior & (fine < coarse)
     if np.any(tighter):
         refined_gradient, refined_error, refined_second = _full_gradient(view, weights, base, tighter, cavity, working_bytes, np.minimum(coarse, fine))
         gradient = np.where(tighter, refined_gradient, gradient)

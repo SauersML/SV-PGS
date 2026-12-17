@@ -82,8 +82,8 @@ best. Four reasons are known so far, the largest first.
   disequilibrium (LD) the fit learned this curve in only 1 of 16 traits. It reached 0.514, where the best possible score
   has 0.630. Told the right size, it reached 0.583, better by 0.069 (95% interval 0.051 to 0.086). No version finds the
   right size reliably by itself yet. One that had to try every part of the prior seemed to, with 0.586, but 12 of its 16
-  fits returned a state that their search had already left, without proof that it was the best. When the end of the
-  search was kept, 0.534 remained (its table isn't in the repository yet).
+  fits returned a state that their search had already left, without proof that it was the best. Where the end of the
+  search was kept, 0.534 remained, a gain of 0.020 that isn't certain (95% interval -0.002 to 0.042).
 2. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior, given in log odds as the fit
   needs it, r2 is 0.31 instead of 0.25 at 20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five
   fits with 5% cases ran away: they learned thousands of times the true variance. Their bound on the evidence is higher
@@ -166,7 +166,7 @@ long. On two traits it ended higher in one and lower in the other, so it stays o
 - **A better starting density would repair the loss in strong LD.** It changes nothing. What was wrong is the size of
   the effects at the start.
 - **Trying every part of the prior would win back the loss in strong LD.** It seemed to, by 0.071. Of that 0.020 remain
-  when a fit has to keep the end of its search.
+  when a fit has to keep the end of its search, and even those aren't certain.
 - **SVs would add more in other ancestries than in the one that trained,** because an SV's effect carries over better
   than its neighbours do. They add less: per unit of their share of the variance 0.18 in admixed Africans against 0.32
   in Europeans. Half of the SV variance there lies in SVs that no European in training carries.
