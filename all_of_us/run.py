@@ -105,6 +105,11 @@ def set_aside(directory: Path, key: str) -> None:
     os.rename(directory, target)
 
 
+def was_set_aside(directory: Path, key: str) -> bool:
+    """Whether ``set_aside`` moved a step made under ``key`` from ``directory`` on this disk."""
+    return any(directory.parent.glob(f"{directory.name}.superseded-{key[:16]}*"))
+
+
 def remove_own(path: Path, owner: Path) -> None:
     """Remove a file or directory this driver wrote inside ``owner``, refusing any path outside it."""
     if not path.resolve().is_relative_to(owner.resolve()):
