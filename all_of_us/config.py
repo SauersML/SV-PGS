@@ -117,7 +117,7 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     (*_column_names("first", "second", "kinship"), ("relatedness_columns",)),
     ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("mode_seed_models",)),
     ("'raw' or 'zstd'", lambda value: value in ("raw", "zstd"), _unchanged, ("codec",)),
-    ("gaussian_working or bernoulli", lambda value: value in ("gaussian_working", "bernoulli"), _unchanged, ("disease_likelihood",)),
+    ("bernoulli or gaussian_working", lambda value: value in ("bernoulli", "gaussian_working"), _unchanged, ("disease_likelihood",)),
     ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
     ("a boolean", lambda value: isinstance(value, bool), _unchanged, ("annotated_prior", "cross_fit")),
     ("a number in [0, 1)", lambda value: _is_number(value) and 0 <= value < 1, float,
@@ -243,7 +243,7 @@ class WorkspaceConfig:
     direct_sv: DirectSvInputs | None
     """The direct read-based channel's call set. None: the step adds no row and says so."""
     genome_build: str = "unspecified"
-    disease_likelihood: str = "gaussian_working"
+    disease_likelihood: str = "bernoulli"
     calibration_fraction: float = 0.0
     annotated_prior: bool = True
     panel: PanelInputs | None = None
