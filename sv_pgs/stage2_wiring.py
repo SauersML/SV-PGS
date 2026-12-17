@@ -337,6 +337,10 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
     return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
 
 
+_NO_FIT = (ArithmeticError, np.linalg.LinAlgError, MemoryError)
+"""What a model's fit raises where it has no solution or no room: it costs that model alone."""
+
+
 def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, reason: str) -> _ModelFit:
     """The place of a model whose fit failed, so that the request still returns one fit per model: no effect, not even the
     covariates', its outer criterion unmet and ``reason`` as its refusal, by which ``model_acceptance`` knows it. It is saved
@@ -582,10 +586,11 @@ def _fit_group(
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates, targets[:, model]) for model in range(models.shape[0])]
     if covariate_fits[0].degrees <= 0:
-        raise ValueError(
+        return [_failed_model(
+            trait_type, covariates.shape[1], draw_count,
             f"{targets.shape[0]} training rows against covariates of rank {targets.shape[0] - covariate_fits[0].degrees} leave no "
-            "residual degrees of freedom, so the noise variance is not identified."
-        )
+            "residual degrees of freedom, so the noise variance is not identified",
+        ) for _model in models]
 
     def null_model(model: int, reason: str) -> _ModelFit:
         if binary:
@@ -863,7 +868,7 @@ def _fit_group(
     if together:
         try:
             fitted(list(range(count)), ())
-        except FloatingPointError as error:
+        except _NO_FIT as error:
             together = False
             notes = (f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}",)
             log(f"stage2 wiring: {notes[0]}")
@@ -877,9 +882,11 @@ def _fit_group(
             if unit is not None and unit.record() is not None:
                 results[model] = load_fit(unit.place)
                 continue
+            # What an attempt that ran out of memory held can be in cycles.
+            gc.collect()
             try:
                 fitted([column], notes)
-            except (ArithmeticError, np.linalg.LinAlgError) as error:
+            except _NO_FIT as error:
                 log(f"stage2 wiring: model {int(models[model])}: its fit has no certified start ({error})")
                 results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join((*notes, f"its fit had no certified start: {error}")))
             if unit is not None:
@@ -1008,10 +1015,8 @@ def fit_models(
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),
                     )
-            except FloatingPointError as error:
-                # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
-                # its own), so it costs its models, not the request: each is kept as failed like any finished one, and
-                # every other group is fitted.
+            except _NO_FIT as error:
+                # It costs its models, not the request: each is kept as failed like any finished one, and every other group is fitted.
                 group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error)) for _model in group]
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
