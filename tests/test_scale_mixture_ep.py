@@ -37,7 +37,6 @@ from sv_pgs.scale_mixture_ep import (
     _best_certified,
     _laplace_corrections,
     _lines,
-    _kernel_terms,
     _log_normal_start,
     _maximize_coefficients,
     _penalized,
