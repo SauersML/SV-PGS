@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sv_pgs import effect_law, product_statistics
+from sv_pgs import effect_law, law_learning, product_statistics
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, stage0_lattice
@@ -84,6 +84,23 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
         for name in ("numbers", "draws", "matters", "matrix", "linear", "linear_error", "chance"):
             assert np.isfinite(law[name]).all()
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
+
+
+def test_a_law_begins_with_the_moment_s_variance_in_the_mean_over_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Begun(Exception):
+        pass
+
+    def learned(_starts: Starts, _names: Any, levels: list[float], *_rest: Any) -> None:
+        raise Begun(*levels)
+
+    monkeypatch.setattr(law_learning, "learned", learned)
+    made = Made(tmp_path / "store", "among the others")
+    own = ~made.foreign
+    made.base[own] = np.log(np.linspace(1.0, 4.0, own.sum()))
+    with pytest.raises(Begun) as begun:
+        made.learnt(False)
+    for level in begun.value.args:
+        assert (level * np.exp(made.base[own])).mean() == pytest.approx(0.5 / sum(OWN.values()), rel=1e-12)
 
 
 def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
