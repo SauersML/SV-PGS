@@ -11,8 +11,10 @@ places of the genome they depend on, and the recombination of a random stretch o
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -218,24 +220,54 @@ SHAPE_EDGES = (0.0007, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
 """Classes of the minor allele frequency, from the least one of Schoech et al. on."""
 
 
-def shape(regions: list[dict[str, np.ndarray]], trait: str, structural: bool) -> np.ndarray:
-    """The power of the frequency (``power_of``), and behind it the mean squared effect in each class of ``SHAPE_EDGES`` over that of all of them,
-    in Europeans. Each has its value and its standard error from leaving out one region at a time: [1 + classes, 2]."""
-    parts = []
+def bend_of(effects: np.ndarray, frequency: np.ndarray) -> tuple[float, float, float]:
+    """What a straight line in the logarithm of h = 2p(1 - p) misses, with the likelihood of ``power_of``: the coefficient of the line's square, below
+    zero where the relation is flat for rare variants and steep for common ones; the h at which 1 / (1 + h / bend), the relation that stabilizing
+    selection gives at a constant number of people, turns from flat to steep; and that curve's log likelihood less the line's."""
+    from scipy.optimize import minimize, minimize_scalar
+
+    power = power_of(effects, frequency)
+    if np.isnan(power):
+        return float("nan"), float("nan"), float("nan")
+    different, place, count = np.unique(frequency, return_inverse=True, return_counts=True)
+    spread, share, square = 2 * different * (1 - different), count / frequency.size, np.bincount(place, np.square(effects)) / np.square(effects).sum()
+    line = np.log(spread) - share @ np.log(spread)
+
+    def cost(shift: np.ndarray) -> float:
+        """Less the log likelihood of a variant with the variance e^shift times the level that fits best."""
+        return float(0.5 * np.log(square @ np.exp(-shift)) + 0.5 * share @ shift)
+
+    curved = minimize(lambda pair: cost(pair[0] * line + pair[1] * np.square(line)), np.array([power, -0.01]), method="Nelder-Mead", options={"xatol": 1e-5, "fatol": 1e-12}).x[1]
+    bend = minimize_scalar(lambda where: cost(-np.log1p(spread / np.exp(where))), bounds=(np.log(1e-4), np.log(1e3)), method="bounded")
+    return float(curved), float(np.exp(bend.x)), frequency.size * (cost(power * line) - float(bend.fun))
+
+
+def shape(regions: list[dict[str, np.ndarray]], traits: tuple[str, ...]) -> list[tuple[str, str, float, float]]:
+    """How the mean squared effect goes with the frequency in Europeans, for small and for structural variants: the kind, what is measured, its value
+    and its standard error from leaving out one region at a time. With several traits each counts with its effects over their root mean square."""
+    size, parts = len(SHAPE_EDGES) - 1, []
+    root = {trait: np.sqrt(sum(np.square(region[trait]).sum() for region in regions)) for trait in traits}
     for region in regions:
-        frequency = region["copies"][:, GROUPS.index("European")] / (2 * SAMPLE["European"])
-        used = (np.minimum(frequency, 1 - frequency) >= SHAPE_EDGES[0]) & ((region["kind"] >= 4) == structural)
-        parts.append((region[trait][used], frequency[used]))
+        frequency = np.tile(region["copies"][:, GROUPS.index("European")] / (2 * SAMPLE["European"]), len(traits))
+        effects, structural = np.concatenate([region[trait] / root[trait] for trait in traits]), np.tile(region["kind"] >= 4, len(traits))
+        used = np.minimum(frequency, 1 - frequency) >= SHAPE_EDGES[0]
+        parts.append((effects[used], frequency[used], structural[used]))
+    names = ["power", "square", "bend", "gain", *(f"variance from {low:g}" for low in SHAPE_EDGES[:-1]), *(f"causal from {low:g}" for low in SHAPE_EDGES[:-1])]
 
-    def values(kept: list[tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
-        effects, frequency = (np.concatenate(part) for part in zip(*kept))
-        place = np.digitize(np.minimum(frequency, 1 - frequency), SHAPE_EDGES[1:-1])
-        size = len(SHAPE_EDGES) - 1
-        means = np.bincount(place, np.square(effects), size) / np.maximum(np.bincount(place, minlength=size), 1)
-        return np.append(power_of(effects, frequency), means / np.square(effects).mean())
+    def values(kept: list[tuple[np.ndarray, ...]]) -> np.ndarray:
+        effects, frequency, structural = (np.concatenate(part) for part in zip(*kept))
+        found = []
+        for side in (~structural, structural):
+            mine, at = effects[side], frequency[side]
+            place = np.digitize(np.minimum(at, 1 - at), SHAPE_EDGES[1:-1])
+            means = np.bincount(place, np.square(mine), size) / np.maximum(np.bincount(place, minlength=size), 1)
+            found.append(np.concatenate([[power_of(mine, at)], bend_of(mine, at), means / np.square(mine).mean(), np.bincount(place, mine != 0, size)]))
+        return np.concatenate([*found, [found[1][0] - found[0][0]]])
 
-    left_out = np.array([values(parts[:index] + parts[index + 1 :]) for index in range(len(parts))])
-    return np.column_stack([values(parts), np.sqrt((len(parts) - 1) * left_out.var(axis=0))])
+    whole, left_out = values(parts), np.array([values(parts[:index] + parts[index + 1 :]) for index in range(len(parts))])
+    error = np.sqrt((len(parts) - 1) * left_out.var(axis=0))
+    labels = [(kind, name) for kind in ("small", "SVs") for name in names] + [("SVs less small", "power")]
+    return [(*label, float(value), float(se)) for label, value, se in zip(labels, whole, error)]
 
 
 def census(arguments: argparse.Namespace) -> None:
@@ -277,10 +309,10 @@ def census(arguments: argparse.Namespace) -> None:
     for number, region in enumerate(regions):
         print(arguments.strength, number, told([region]), flush=True)
     print(arguments.strength, "all", len(regions), told(regions), flush=True)
-    for trait in TRAITS:
-        for structural in (False, True):
-            power, *classes = shape(regions, trait, structural)
-            print(arguments.strength, trait, "SVs" if structural else "small", "power {:.2f} ({:.2f})".format(*power), *(f"from {low:g}: {value:.3g} ({error:.2g})" for low, (value, error) in zip(SHAPE_EDGES, classes)), sep="; ", flush=True)
+    with (arguments.shape.open("a") if arguments.shape else contextlib.nullcontext(sys.stdout)) as out:
+        for name, traits in {**{trait: (trait,) for trait in TRAITS}, "all": tuple(TRAITS)}.items():
+            for kind, measure, value, error in shape(regions, traits):
+                print(arguments.strength, name, kind, measure, f"{value:.4g}", f"{error:.2g}", len(regions), sep="\t", file=out)
 
 
 def main() -> None:
@@ -298,6 +330,7 @@ def main() -> None:
     command = commands.add_parser("census", help="compare what evolved with what is published")
     command.add_argument("--strength", choices=STRENGTHS, required=True)
     command.add_argument("--out", type=Path, required=True, help="the folder with the evolved regions")
+    command.add_argument("--shape", type=Path, help="a file to add the relation of effect size and frequency to, instead of printing it")
     command.set_defaults(run=census)
     arguments = parser.parse_args()
     arguments.run(arguments)

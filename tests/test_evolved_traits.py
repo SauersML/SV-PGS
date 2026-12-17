@@ -4,7 +4,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from benchmarks.evolve import GROUPS, power_of, shape
+from benchmarks.evolve import GROUPS, SAMPLE, power_of, shape
 from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, law_of
 
 
@@ -56,16 +56,24 @@ def test_squared_effects_are_added_up_by_type_and_frequency():
     assert (found["true"][bins], found["square"][2 * bins + 3], sum(found["records"])) == (9, 1, 4)
 
 
-def test_the_shape_is_flat_where_effects_do_not_depend_on_the_frequency():
+def test_the_shape_tells_a_flat_relation_from_a_bent_one():
+    # The small variants' effects don't depend on the frequency; the variance of the structural ones' falls as 1 / (1 + h / .05).
     rng = np.random.default_rng(3)
     regions = []
-    for _ in range(6):
-        copies = np.zeros((40_000, len(GROUPS)), dtype=int)
-        copies[:, GROUPS.index("European")] = np.exp(rng.uniform(np.log(60), np.log(35_000), 40_000)).astype(int)
-        regions.append({"copies": copies, "kind": np.zeros(40_000, dtype=int), "some": rng.standard_normal(40_000)})
-    (power, _), *classes = shape(regions, "some", structural=False)
-    assert abs(power) < 0.03
-    assert all(abs(value - 1) < max(5 * error, 0.05) for value, error in classes)
+    for _ in range(8):
+        copies, kind = np.zeros((60_000, len(GROUPS)), dtype=int), np.repeat([0, 4], 30_000)
+        copies[:, GROUPS.index("European")] = np.exp(rng.uniform(np.log(60), np.log(35_000), kind.size)).astype(int)
+        frequency = copies[:, GROUPS.index("European")] / (2 * SAMPLE["European"])
+        bent = 1 / np.sqrt(1 + 2 * frequency * (1 - frequency) / 0.05)
+        regions.append({"copies": copies, "kind": kind, "some": rng.standard_normal(kind.size) * np.where(kind == 4, bent, 1.0)})
+    found = {(kind, measure): (value, error) for kind, measure, value, error in shape(regions, ("some",))}
+    assert abs(found["small", "power"][0]) < 0.03 and abs(found["small", "square"][0]) < 0.02
+    assert all(abs(value - 1) < 0.08 for (kind, measure), (value, _) in found.items() if kind == "small" and measure.startswith("variance"))
+    assert found["SVs", "square"][0] < -5 * found["SVs", "square"][1]
+    assert found["SVs", "bend"][0] == pytest.approx(0.05, rel=0.2)
+    assert found["SVs", "gain"][0] > 50
+    assert found["SVs less small", "power"][0] == pytest.approx(found["SVs", "power"][0] - found["small", "power"][0])
+    assert sum(value for (kind, measure), (value, _) in found.items() if kind == "SVs" and measure.startswith("causal")) == 240_000
 
 
 def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero():
