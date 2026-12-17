@@ -7,7 +7,8 @@ and scoring):
 - ``one_density``: one learned density for all records; no class, frequency or annotation enters.
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
-  likelihood (``exact_reml``). Its difference from ``one_gaussian`` is what the engine's inference costs.
+  likelihood (``exact_reml``). Its difference from ``one_gaussian`` is what the engine's inference costs. A yes/no trait
+  goes in as zeros and ones, and the effects are divided by the variance the covariates leave of it: log odds, to first order.
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned. A yes/no trait's is turned from the
   liability it was drawn on into the log odds the engine fits (``truth_of``).
 - ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
@@ -623,7 +624,7 @@ def engine_scores(scoring, cohort: Cohort) -> tuple[np.ndarray, np.ndarray, np.n
 def fit_exact(cohort: Cohort, folders: list[Path]) -> list[dict]:
     """``exact_gaussian`` on the scenarios ``folders``, as ``fit_arm``."""
     count, classes, class_count = cohort.quality.size, cohort.table["class_index"], cohort.table["class_labels"].size
-    phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
+    phenotypes, covariates = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders]), cohort.covariates[cohort.training]
     genotypes, means = np.empty((count, cohort.training.size), dtype=np.float32), np.empty((count, 1), dtype=np.float32)
     for first in range(0, count, traits.BLOCK):
         rows = slice(first, first + traits.BLOCK)
@@ -631,8 +632,12 @@ def fit_exact(cohort: Cohort, folders: list[Path]) -> list[dict]:
         means[rows] = block.mean(axis=1, keepdims=True)
         genotypes[rows] = block - means[rows]
     started = time.time()
-    fitted = fit_exact_gaussian(genotypes, cohort.covariates[cohort.training], phenotypes, DRAW_COUNT, traits.STUDY_SEED)
+    fitted = fit_exact_gaussian(genotypes, covariates, phenotypes, DRAW_COUNT, traits.STUDY_SEED)
     seconds = time.time() - started
+    beyond = phenotypes - covariates @ np.linalg.lstsq(covariates, phenotypes, rcond=None)[0]
+    left = np.square(beyond).sum(axis=0) / (len(beyond) - covariates.shape[1])
+    unit = np.array([1.0 / variance if np.unique(values).size == 2 else 1.0 for variance, values in zip(left, phenotypes.T)])
+    fitted = replace(fitted, effects=fitted.effects * unit.astype(np.float32)[None, :, None], variance=fitted.variance * unit**2, noise_variance=fitted.noise_variance * unit**2)
     genotype_variance = np.square(genotypes).mean(axis=1, dtype=np.float64)
     del genotypes
     parts = np.zeros((cohort.test.size, len(folders), 1 + DRAW_COUNT, 1 + class_count), dtype=np.float32)
@@ -808,8 +813,6 @@ def main() -> None:
     if args.command == "table":
         table(args.out)
         return
-    if args.arm == "exact_gaussian" and any(cases_of(name) for name in args.scenarios):
-        parser.error("exact_gaussian is a linear model: it takes no yes/no scenario")
     if args.arm == "svs_given" and not set(args.scenarios) <= set(traits.SV_SCENARIOS) - {"sv_0"}:
         parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
