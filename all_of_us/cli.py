@@ -8,14 +8,11 @@ import sys
 
 from all_of_us import mirror
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
-from all_of_us.pipeline import run_pipeline
+from all_of_us.pipeline import PART, run_pipeline
 from all_of_us.run import STEP_NAMES
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
-
-PART = 4
-"""``workspace-run``'s exit status where this job made its part of a step and another job makes the rest: a store shard's, or an arm's."""
 
 
 def build_parser() -> argparse.ArgumentParser:

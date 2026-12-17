@@ -66,6 +66,9 @@ from sv_pgs.phase_timer import timing
 from sv_pgs.units import RECORD, sync
 
 LOGGER = logging.getLogger(__name__)
+PART = 4
+"""The exit status of a job that made its part of a step, a store shard's or an arm's, where another job makes the rest
+(launcher/workspace/run_step.sh)."""
 
 
 def _steps_read(name: str) -> set[str]:

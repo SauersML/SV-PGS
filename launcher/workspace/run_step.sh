@@ -196,7 +196,7 @@ drive() {
 }
 drive
 status=$?
-# Status 4 (all_of_us.cli.PART): this job made its part, a store shard's or its arm's, and the run is not finished. An arm's job sends its
+# Status 4 (all_of_us.pipeline.PART): this job made its part, a store shard's or its arm's, and the run is not finished. An arm's job sends its
 # part and only then looks, by driving once more, whether the other arm's is in the mirror too. The later of the two jobs so always finds
 # the other's, and finishes the run. The other's work is never waited for: a driver marks the arm it leaves the rest to
 # ("fit_left-to-<arm>"). A part that was not sent fails the job, or both could leave it to the other.
