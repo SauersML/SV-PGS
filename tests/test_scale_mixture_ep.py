@@ -1931,7 +1931,7 @@ def test_the_search_sums_to_the_same_bits_with_any_memory(monkeypatch, annotated
         found.append(np.concatenate([[objective.value, value], objective.gradient, objective.hessian.ravel(), lines[0], lines[1]]))
     for other in found[1:]:
         np.testing.assert_array_equal(other, found[0])
-    with pytest.raises(MemoryError, match="one piece of a sum"):
+    with pytest.raises(MemoryError, match="one piece of a sum .* of this machine's memory"):
         engine._data_value(prior, hyperparameters.coefficients, cavity, 1 << 10)
 
 

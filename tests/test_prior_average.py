@@ -295,7 +295,8 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
         shifted = replace(prior, log_variance_offset=prior.log_variance_offset + factor)
         oracle = oracle_of([1], shifted)
         assert oracle([replace(fitted[1], coefficients=coefficients)])[0] is not None
-        moved = oracle._fitted_square(oracle.mean[:, 0] - alone.points[0][index].mean, 0)
+        point = alone.points[0][index]
+        moved = oracle._move_square(oracle.mean[:, 0] - point.mean, oracle._predictor(oracle.residual[0], 0) - point.predictor, 0)
         assert moved <= 4.0 / DRAWS
 
 
