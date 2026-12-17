@@ -4,6 +4,7 @@ The memory has no name and lies in no folder, so nothing is left of it when the 
 process has an array in it."""
 from __future__ import annotations
 
+import ctypes
 import math
 import mmap
 import os
@@ -12,6 +13,11 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+
+
+_SYSTEM = ctypes.CDLL(None, use_errno=True)
+_CLOSED_IN_OTHER_PROGRAMS = 1
+"""MFD_CLOEXEC of memfd_create(2)."""
 
 
 class Memory(mmap.mmap):
@@ -30,8 +36,10 @@ def mapped(file: int) -> Memory:
 
 
 def new_memory(nbytes: int) -> Memory:
-    """``nbytes`` zeros, one where that is none."""
-    file = os.memfd_create("sv_pgs")
+    """``nbytes`` zeros, one where that is none. Asked of the C library, since a Python built for older systems has no ``os.memfd_create``."""
+    file = _SYSTEM.memfd_create(b"sv_pgs", _CLOSED_IN_OTHER_PROGRAMS)
+    if file < 0:
+        raise OSError(ctypes.get_errno(), "the system gives no memory that two processes can map")
     os.ftruncate(file, max(nbytes, 1))
     return mapped(file)
 
