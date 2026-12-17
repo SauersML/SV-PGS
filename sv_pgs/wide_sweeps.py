@@ -23,7 +23,7 @@ from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
-from sv_pgs.piece_sweeps import PIECE, Pieces
+from sv_pgs.piece_sweeps import _WHILE_JOINING, PIECE, Pieces
 from sv_pgs.thin_factors import CohortDirections
 
 _BESIDE = 4
@@ -32,6 +32,10 @@ _PEOPLE_A_BLOCK = 5_000
 chance the more, the fewer people there are. Four blocks in 20,000 people needed a tenth more passes than one."""
 
 SINGLE = float(np.finfo(np.float32).eps)
+
+
+def _beside(people: int) -> int:
+    return min(_BESIDE, max(1, people // _PEOPLE_A_BLOCK))
 
 
 class CardCodes:
@@ -44,7 +48,7 @@ class CardCodes:
         self._covariates = np.asarray(to_host(covariates), dtype=np.float64)
         self.people = self._covariates.shape[0]
         # Blocks that step together lie side by side: the positions follow the groups, not the genome.
-        self._groups = far_apart(sum(pieces.of_block), min(_BESIDE, max(1, self.people // _PEOPLE_A_BLOCK)))
+        self._groups = far_apart(sum(pieces.of_block), _beside(self.people))
         self._order = [number for group_blocks in self._groups for number in group_blocks]
         self.places = np.concatenate([np.arange(*pieces.bounds[number : number + 2]) for number in self._order])
         self.members = pieces.members[self.places]
@@ -133,7 +137,25 @@ class Part:
     grid: np.ndarray
 
 
-_RECORDS = ("turns", "squares", "log_scale", "mean", "variance", "shift", "divergence")
+_RECORDS = {
+    "turns": np.uint16, "squares": np.float64, "log_scale": np.float64, "mean": np.float64, "variance": np.float64, "shift": np.float64, "divergence": np.float32,
+}
+_LAW, _FOUND = ("squares", "log_scale", "mean", "shift"), ("variance", "third", "fourth")
+"""What a law's moments are made from at the end of its sweeps, and those not known until then."""
+
+
+def codes_bytes(people: int, records: int, pieces: int) -> int:
+    """The card's bytes of what all models' sweeps share beside the genotypes, for ``records`` in so many ``pieces``: the tile of the pieces that are
+    multiplied as one, their products with each other, every piece's correlations, and where each record's genotypes are and in which units."""
+    width, half, single, double = PIECE * _beside(people), *(np.dtype(kind).itemsize for kind in (np.float16, np.float32, np.float64))
+    return width * people * half + (width**2 + pieces * PIECE**2) * single + records * (6 * single + 3 * double)
+
+
+def model_bytes(people: int, records: int) -> int:
+    """The card's bytes of one model in sweeps ``_WHILE_JOINING``, with its moments at their end and its two columns in the products with the genotypes."""
+    half, single, double = (np.dtype(kind).itemsize for kind in (np.float16, np.float32, np.float64))
+    laws = len(_WHILE_JOINING) * sum(np.dtype(kind).itemsize for kind in _RECORDS.values()) + len(_LAW + _FOUND) * double
+    return laws * records + 2 * (len(_WHILE_JOINING) * single + half + single) * people
 
 
 @functools.cache
@@ -246,9 +268,9 @@ class WideSweeps:
         the sweep left agree to half single precision's digits, in their relative differences' root mean square over the records: most laws are
         exact to rounding, and one whose shift moved far since its walk is not. If not, a kernel or the card is at fault."""
         cupy, laws = self.codes.cupy, self._laws
-        own = {name: cupy.ascontiguousarray(getattr(laws, name)[:, models]) for name in ("squares", "log_scale", "mean", "shift")}
+        own = {name: cupy.ascontiguousarray(getattr(laws, name)[:, models]) for name in _LAW}
         count, wide = own["mean"].shape
-        found = {name: cupy.empty((count, wide)) for name in ("variance", "third", "fourth")}
+        found = {name: cupy.empty((count, wide)) for name in _FOUND}
         log_density, noise, classes = cupy.asarray(self._log_density[models]), cupy.asarray(self._noise[models]), self._classes.astype(np.int64)
         grid = cupy.asarray(np.ascontiguousarray(np.broadcast_to(self._grid[models][:, None], log_density.shape)))
         base, conditional = (cupy.empty((PIECE, wide, grid.shape[-1])) for _array in range(2))

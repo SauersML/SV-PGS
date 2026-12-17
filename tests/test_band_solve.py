@@ -1,6 +1,7 @@
 """The curvature from T'R^-1 T (``band_solve``) against dense algebra, for both kinds of trait, and against differences of the
 evidence's gradient with the fixed point re-solved."""
 
+import contextlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -156,7 +157,11 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
     third, fourth = 0.1 * third, 3.0 * variance**2
     design = generator.standard_normal((60, variants)) / 10.0
     inverse = np.linalg.inv(np.diag(1.0 / variance - omega) + design.T @ design)
-    widths = []
+    widths, held = [], []
+
+    def turn(nbytes):
+        held.append(nbytes)
+        return contextlib.nullcontext()
 
     def moves(combinations):
         for start in range(0, variants, 7):
@@ -167,7 +172,7 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
         widths.append(columns.shape[1])
         return columns.T @ inverse @ columns, 1e-9
 
-    part, error = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
+    part, error = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form, turn)
     scaled = means / variance[:, None]
     expected = means.T @ scaled - scaled.T @ inverse @ scaled
     if residual_dimension is not None:
@@ -176,6 +181,7 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
         rest = np.sum(omega**2 * (fourth - variance**2 - third**2 / variance))
         expected -= 2.0 * np.outer(slope, slope) / (residual_dimension - 2.0 * noise @ inverse @ noise - 0.5 * rest)
     assert widths == [3 + (residual_dimension is not None)] and error == 1e-9
+    assert held == [2 * variants * widths[0] * np.dtype(np.float64).itemsize]  # they and their sums over tied variants
     np.testing.assert_allclose(part, expected, rtol=0.0, atol=1e-10 * np.max(np.abs(expected)))
 
 

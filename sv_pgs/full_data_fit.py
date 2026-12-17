@@ -42,7 +42,7 @@ from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
-from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
+from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, piece_rows, to_host
@@ -53,7 +53,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, entering as entering_card
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, entering as entering_card, model_bytes
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -505,6 +505,15 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int) -> i
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
     return swept_bytes(members, samples) + _FLOAT_BYTES * (per_member * members + per_sample * samples)
+
+
+_METRICS = ("the main fixed point's oracle", "a mode's", "the accepted fixed point's", "the trial's")
+
+
+def card_bytes(members: int, samples: int) -> int:
+    """A card's bytes that a model's fit holds beside its ``working_bytes``, and at the most a further order of its mode search: its likelihood, the
+    ``_METRICS``, each with its weights, their roots and a variance for every record (``DualModels``), and its sweeps."""
+    return likelihood_bytes(samples, members, 0) + _FLOAT_BYTES * len(_METRICS) * (members + 2 * samples) + model_bytes(samples, members)
 
 
 @dataclass(frozen=True)
@@ -1691,12 +1700,15 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # On the host its solve keeps two dense blocks for every product, in all more than anything else in the fit. A card solves many fits' together.
+                # On the host its solve keeps two dense blocks for every product, in all more than anything else in the fit. A card solves many fits'
+                # together, and only their columns wait in the host's memory.
                 source = self.gaussian.source
-                with source.turn() if self.card_codes(source) is None else contextlib.nullcontext():
+                together = self.card_codes(source) is not None
+                with contextlib.nullcontext() if together else source.turn():
                     answer = mean_field_curvature(
                         moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                        source.turn if together else contextlib.nullcontext,
                     )
             except (np.linalg.LinAlgError, MemoryError) as error:
                 # What has no room is a trial refused, but for the first points, which have nothing to fall back to.

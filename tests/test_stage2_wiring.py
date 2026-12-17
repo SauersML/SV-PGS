@@ -33,11 +33,11 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import fit_bytes, order_bytes
+from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.memory_broker import HOST_PIECE_BYTES
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
-from sv_pgs.stage2_wiring import fit_places
+from sv_pgs.stage2_wiring import Memory, fit_places, host_memory
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -869,16 +869,24 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
 
 
-def test_the_fits_and_their_orders_stay_within_their_share_of_the_memory() -> None:
+def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> None:
     """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
-    one model holds, for one model as for many; and half of a model's part is always left to its work."""
+    one model holds, for one model as for many; and half of a model's part is always left to its work. With a card there are two shares to stay within, and
+    a card that has more than enough changes nothing."""
     orders, alone = 64, 0
     for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
         held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
         further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+        on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples))
         for fits in (1, 3, 100):
             for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
-                seats, room, beside = fit_places(share, fits, orders, members, samples, covariates)
+                host = host_memory(share, members, samples, covariates, orders)
+                seats, room, beside = fit_places([host], fits, orders)
+                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders) == (seats, room, beside)
+                for card in (2 * on_card, 5 * on_card, 40 * on_card):
+                    few, work, orders_beside = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
+                    assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
+                    assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
                 assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
                 if share >= 2 * held:
                     assert seats * (held + (beside - 1) * further + room) <= share
