@@ -10,9 +10,11 @@ import pytest
 
 from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.tie_members import TieGroups
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
 
@@ -226,10 +228,18 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
     widths = [own.covariates.shape[1] for own in models]
     weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
+    records = source.variant_count
+    ties, laws = TieGroups(np.arange(records), generator.choice([-1.0, 1.0], records), records), [
+        ProductMixtureDraws(
+            class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
+            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([0.4, 0.6]), key=(1, seed), draw_count=draws,
+        ) for seed, draws in enumerate((4, 7))
+    ]
     wanted = {
         full_data_fit._products: rights,
         full_data_fit._transposed_products: lefts,
         full_data_fit._variance_sums: [(variances[:, model], weighted[model], factor[model], rights[2][:, model]) for model in range(2)],
+        full_data_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
         dual_solve._column_squares: [(own, None) for own in models],
     }

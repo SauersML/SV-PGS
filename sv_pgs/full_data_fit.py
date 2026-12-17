@@ -468,6 +468,26 @@ def _draw_predictors(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGro
     )
 
 
+def _draw_covariates(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGroups, F64Array, Any, int]]) -> BlockWork:
+    """C'W X (b - m) (covariates x draws) for the draws b of each (law, tie groups, the members' means m, weighted covariates W C, working bytes). A block's draws and
+    its records' products with the covariates are formed together and dropped again: over all records they would be a fit's largest arrays."""
+    weighted, starts = [own for _law, _ties, _means, own, _working_bytes in wanted], [start for start, _stop in source.block_bounds]
+    number_at, runs = {start: number for number, start in enumerate(starts)}, [_block_runs(ties, starts) for _law, ties, *_rest in wanted]
+    parts = [np.empty((len(starts), own.shape[1], law.draw_count)) for own, (law, *_rest) in zip(weighted, wanted)]
+
+    def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
+        if "operand" not in shared:
+            shared["operand"] = tile.sample_operand(shared["weighted"], 0.5 * _EPSILON)
+        number = number_at[start]
+        for cross, run, part, (law, ties, means, _weighted, working_bytes) in zip(shares(to_host(tile.rmatmat(shared["operand"])), weighted), runs, parts, wanted):
+            moves = np.zeros((stop - start, law.draw_count))
+            for piece, drawn in _draw_tiles(law, run[number], run[number + 1], working_bytes):
+                moves += row_sums(ties.group[piece] - start, ties.sign[piece], drawn - means[piece, None], stop - start)
+            part[number] = cross.T @ moves
+
+    return BlockWork(block=block, shared={"weighted": joined(source.array_module, weighted)}, answers=lambda: [part.sum(axis=0) for part in parts])
+
+
 class _PassBudget(Exception):
     """A second-start solve used the first start's count of passes without converging: abandoned, not refused."""
 
@@ -2254,10 +2274,9 @@ def scoring_models(
     The draws are a law (``draw_laws.ProductMixtureDraws``: the mixture's components, weights and
     lattice, O(components x members), each draw's component drawn from the weights), drawn a tile of rows at a time
     when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
-    conditional means per draw are summed over tiles of members: a quantitative model's alpha - (C'C)^+ L d_k with d_k
-    the draw's move of the reduced columns' effects, as (C'C)^+ L S (tile - mean) (S the members' signed group map); a
+    conditional means per draw take one read of the store: a quantitative model's alpha - (C'WC)^+ C'W X (b_k - m), W its training mask and m its means; a
     binary model's anchor_c - (C'WC)^+ C'W X b_k in the metric W of the draw's own component c (``BinaryComponent``), from the
-    draws' X b_k, one read of the store for all."""
+    draws' X b_k."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
@@ -2265,7 +2284,6 @@ def scoring_models(
     covariates = np.asarray(to_host(fit.gaussian.covariates), dtype=np.float64)
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
         shift_value = 0.0
         parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
         weights = np.ones(len(parts)) / len(parts) if fit.component_weights is None else fit.component_weights[:, model]
@@ -2280,8 +2298,8 @@ def scoring_models(
         binary = [part[model] for part in fit.binary_components] if fit.binary_components else []
         binary = binary if binary and binary[0] is not None else []
         chosen = law.components_of_draws()
-        loaded = np.zeros((alpha.shape[0], draw_count))
         if binary:
+            loaded = np.zeros((alpha.shape[0], draw_count))
             predictors = to_host(fit.gaussian.source.together(_draw_predictors, (law, ties, fit.working_bytes)))
             fit.gaussian.count.note(draw_count, "draws")
             for index in np.unique(chosen):
@@ -2289,13 +2307,12 @@ def scoring_models(
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
         else:
-            blocks = [statistics.ld.block(index) for index in range(statistics.ld.block_count)]
-            starts = [int(block.reduced_columns[0]) for block in blocks]
-            runs = _block_runs(ties, starts)
-            for block, begin, first, last in zip(blocks, starts, runs[:-1], runs[1:], strict=True):
-                for piece, drawn in _draw_tiles(law, first, last, fit.working_bytes):
-                    loaded += (block.covariate_cross[ties.group[piece] - begin] * ties.sign[piece, None]).T @ (drawn - mean[piece, model, None])
-            covariate_draws = alpha[:, model, None] - statistics.covariate_gram_pseudo_inverse @ loaded
+            factor = np.asarray(to_host(fit.gaussian.unit_factor[model]), dtype=np.float64)
+            covariance = factor @ factor.T
+            weighted = fit.gaussian.training[:, model : model + 1] * fit.gaussian.covariates
+            moved = fit.gaussian.source.together(_draw_covariates, (law, ties, mean[:, model], weighted, fit.working_bytes))
+            fit.gaussian.count.note(weighted.shape[1], "draws")
+            covariate_draws, covariate_covariance = alpha[:, model, None] - covariance @ moved, fit.noise_variance[model] * covariance
         models.append(ScoringModel(
             store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
             signed_means=np.asarray(statistics.means, dtype=np.float64),
