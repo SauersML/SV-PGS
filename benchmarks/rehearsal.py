@@ -389,12 +389,15 @@ def main() -> int:
     watched = commands.add_parser("watch")
     watched.add_argument("study", type=Path)
     watched.add_argument("--database", action="store_true", help="start the made-up BigQuery, which the phenotypes step asks")
-    watched.add_argument("command", nargs=argparse.REMAINDER)
-    given = parser.parse_args()
+    words = sys.argv[1:]
+    own = words.index("--") if "--" in words else len(words)
+    given = parser.parse_args(words[:own])
     if given.action == "study":
         write_study(given)
         return 0
-    given.command = given.command[given.command[:1] == ["--"] :]
+    given.command = words[own + 1 :]
+    if not given.command:
+        parser.error("watch needs a command after --")
     return watch(given)
 
 
