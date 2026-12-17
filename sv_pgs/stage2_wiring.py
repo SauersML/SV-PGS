@@ -370,7 +370,7 @@ def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatis
     """The card that ``source`` is on, less what the models share there and one curvature with so many ``columns``, the usual number. The genotypes give
     way: what has no room is sent again for every read. TooLittleMemory where one model has none even with a single column."""
     ties, people = TieGroups.from_tie_map(statistics.tie_map), statistics.sample_count
-    of_block = np.bincount(np.searchsorted(np.asarray(statistics.ld.block_boundaries), ties.group, side="right") - 1)
+    of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
     codes = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE))))
     shared, least = (codes + solves_bytes(directions, people, count) for count in (columns, 1))
     model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
