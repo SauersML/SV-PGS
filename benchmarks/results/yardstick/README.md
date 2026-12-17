@@ -1,9 +1,9 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
-**Answer.** In twelve settings chosen because they are hard for it, SV-PGS is behind the best of four other methods by .050 of r2 on average (standard error
-.005), before the repair of V. That best one is picked for each setting after seeing the scores, so nobody could use it. Against one method in all settings SV-PGS
-is behind the elastic net by .027 (.007) and LDpred2 by .020 (.005), and ahead of ridge regression by .010 (.005) and of ridge regression per
-standard deviation by .043 (.007). A learned slope of effect size over allele frequency brings the .050 down to .018 (.004); with it no single method is ahead.
+**Answer.** In twelve settings chosen because they are hard for it, SV-PGS is behind two existing methods on average, before the repair of V: behind the elastic net by .027
+of r2 (standard error .007) and behind LDpred2 by .020 (.005). It is ahead of ridge regression by .010 (.005), and of ridge regression per standard deviation by .043 (.007). The .020 looks better than most settings do:
+in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .036. With a learned slope of effect
+size over allele frequency none of the four is ahead on average. Behind the best of the four, picked for each setting after seeing the scores, main is by .050 (.005) and the version with the slope by .018 (.004).
 
 *V is the evidence by which the package chooses its prior. In every version so far it can be far too high, so both versions below may change
 once it is repaired. They will be fitted again then, and these rows stay.*
@@ -50,8 +50,8 @@ The same loss, against one method in all twelve settings ([`gaps.tsv`](gaps.tsv)
 | ridge, per SD | -.043 (.007) | 2 of 12 | 27 of 92 | -.076 (.004) | 1 of 12 | 16 of 93 |
 
 So one existing tool does beat main in these settings, LDpred2 or the elastic net, by about half of the .050. The other half is that a different one wins each time.
-One setting weighs heavily: at the step LDpred2 is .161 behind SV-PGS and ridge regression .362. Without it main is behind LDpred2 by .036 and ridge regression by .022, and
-with the slope behind LDpred2 by .005.
+One setting makes main look better than it is in the others: at the step it is ahead of LDpred2 by .161 and of ridge regression by .362. Over the other eleven settings main is behind LDpred2
+by .036, the elastic net by .025 and ridge regression by .022. The version with the slope is level there with LDpred2 (.005 behind), the elastic net (.003 ahead) and ridge regression (.009 ahead).
 
 ## Which other method wins
 

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from benchmarks import drivers, hunt, yardstick
+from benchmarks.summarize import table_text
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
 
 SEED = yardstick.SEEDS[0]
@@ -46,10 +47,10 @@ def test_the_table_counts_failures_as_nothing_and_stops_by_themselves(tmp_path):
     assert float(old["loss"]) == pytest.approx(((0.1 + 0.4) / 2 - 0.1) / 2) and old["studies_lost"] == "1" and old["change"] == ""
     assert float(old["rival_r2"]) - float(old["r2"]) == pytest.approx(float(old["loss"]), abs=1e-4)
     gaps = {(row["version"], row["rival"], row["setting"]): row for row in table(made["gaps.tsv"])}
-    assert len(gaps) == 2 * len(hunt.RIVALS) * 2 and gaps["old", "ridge", "middle"]["loss"] == old["loss"] == gaps["old", "ridge", "all"]["loss"]
+    assert len(gaps) == 2 * len(hunt.RIVALS) * 2 and gaps["old", "ridge", "middle"]["loss"] == old["loss"] == gaps["old", "ridge", "all hard"]["loss"]
     assert float(gaps["old", "ldpred2", "middle"]["loss"]) == pytest.approx(((-0.1 + 0.3) / 2 + 0.2) / 2) and gaps["old", "ldpred2", "middle"]["studies_lost"] == "2"
     assert float(new["change"]) == pytest.approx((0.1 - 0.1) / 2, abs=1e-9) and float(new["change_se"]) == pytest.approx(0.1)  # one trait of each study ended in both
-    assert float(old["converged"]) == pytest.approx(2 / 3, abs=1e-4) and new["stopped"] == "1" and all_old["setting"] == all_new["setting"] == "all"
+    assert float(old["converged"]) == pytest.approx(2 / 3, abs=1e-4) and new["stopped"] == "1" and all_old["setting"] == all_new["setting"] == "all hard"
     assert all_new["loss"] == new["loss"] and all_new["change"] == new["change"]
 
 
@@ -62,6 +63,17 @@ def test_the_error_over_settings_is_that_of_independent_seeds():
     assert yardstick._over_all([line(a=0.1, b=0.3), line(a=0.4, b=0.2)])["se"] == pytest.approx(0, abs=1e-12)
     apart = yardstick._over_all([line(a=0.1, b=0.3), line(c=0.2, d=0.4)])
     assert apart["se"] == pytest.approx(0.1 / math.sqrt(2) * math.sqrt(4 / 3) / math.sqrt(2))  # 4/3 for the four seeds, where each setting by itself has 2/1
+
+
+def test_a_setting_counts_within_or_outside_the_published_range(tmp_path):
+    studies = [study(setting, SEED + number, (0.5, 0.5), (0, 0), main=[fit(r2), fit(r2)]) for setting, r2 in (("middle", 0.4), ("one_size", 0.3), ("real_disease", 0.6)) for number in range(2)]
+    yardstick.keep_rivals(studies, tmp_path)
+    yardstick.add(yardstick.fit_rows(studies, {"main": "a" * 10}, ""), tmp_path)
+    places = [{"setting": setting, "seed": SEED, "per_piece": value, "strength": 2.0} for setting, value in (("middle", 0.5), ("one_size", 3.0), ("real_disease", 0.1))]
+    (tmp_path / "pieces.tsv").write_text(table_text(yardstick.PIECES, places))
+    rows = {row["setting"]: row for row in table(yardstick.tables(tmp_path)["summary.tsv"])}
+    assert [float(rows[name]["loss"]) for name in ("all hard", yardstick.WITHIN, yardstick.OUTSIDE)] == pytest.approx([0.15, 0.0, 0.2], abs=1e-9)
+    assert (rows["one_size"]["per_piece"], rows["one_size"]["strength"], rows[yardstick.WITHIN]["per_piece"]) == ("3", "2", "")
 
 
 def test_new_rows_join_the_old_ones_and_replace_their_own(tmp_path):

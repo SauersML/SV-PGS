@@ -37,14 +37,19 @@ SETTINGS = (
     "step_at_frequency", "ancestries_apart", "middle", "useless_annotations", "sv_copies",
 )
 REAL = ("real_disease", "real_measured", "real_few_cases", "real_strong_ld")
-"""Settings with as many acting records for each independent piece of the genome as published for real traits. Chosen by that number alone, before any fit."""
+EVERY = (*SETTINGS, *REAL)
+PUBLISHED = (0.01, 0.55)
+"""The fewest and the most acting records for each independent piece of the genome in published real traits: .001 to .05 of 1.12 million variants
+(SBayesS), over the 102,000 pieces of Europeans (``results/independent_pieces``)."""
+WITHIN, OUTSIDE = "within the published range", "outside the published range"
+"""``REAL``: settings with as many acting records for each independent piece of the genome as published for real traits. Chosen by that number alone, before any fit."""
 SEEDS = range(hunt.CONFIRM_SEEDS + 200, hunt.CONFIRM_SEEDS + 212)
 TRAIT = ("setting", "seed", "trait")
 STORED = (*TRAIT, "genetic_variance", *(f"{name}{end}" for name in hunt.RIVALS for end in ("", "_slope")))
 FITS = ("version", "commit", "note", *TRAIT, "ended", "r2", "slope", "converged", "never_tried", "rounds", "sweeps", "seconds", "why")
 SUMMARY = (
     "version", "commit", "note", "setting", "studies", "traits", "stopped", "failed", "rival", "rival_r2", "r2", "loss", "se", "compared", "studies_lost",
-    "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds",
+    "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds", "per_piece", "strength",
 )
 PIECES = ("setting", "seed", "counted", "acting", "pieces", "per_piece", "strength")
 GAPS = ("version", "commit", "note", "rival", "setting", "compared", "studies_lost", "loss", "se")
@@ -88,7 +93,7 @@ def add(rows: Iterable[Mapping[str, object]], folder: Path = FOLDER) -> None:
     order: dict[str, int] = {}
     for row in held.values():
         order.setdefault(str(row["commit"]), len(order))
-    text = table_text(FITS, sorted(held.values(), key=lambda row: (order[str(row["commit"])], SETTINGS.index(str(row["setting"])), int(str(row["seed"])), int(str(row["trait"])))))
+    text = table_text(FITS, sorted(held.values(), key=lambda row: (order[str(row["commit"])], EVERY.index(str(row["setting"])), int(str(row["seed"])), int(str(row["trait"])))))
     (folder / "fits.tsv").write_text(text, encoding="utf-8")
 
 
@@ -104,11 +109,15 @@ def _mean(studies: Mapping[str, float]) -> tuple[float | None, float | None]:
 
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: each version's loss of r2 against the setting's rival, both over the traits that the version ended, and its ``change`` against the first version
-    in the file, over the traits that both ended. ``compared``: the studies with a trait that ended. The row ``all`` has the mean over the settings. ``best.tsv``: the other methods' mean r2 in
+    in the file, over the traits that both ended. ``compared``: the studies with a trait that ended. The row ``all hard`` has the mean over ``SETTINGS``, and two more
+    have those over the settings whose ``per_piece`` lies within ``PUBLISHED`` and outside. ``best.tsv``: the other methods' mean r2 in
     each setting, and in how many of its studies each of them is the best of the four. ``gaps.tsv``: the loss against each other method by itself,
     which nobody had to choose after seeing the scores."""
-    others = stored(folder)
-    studies = {setting: [study for (name, _seed), study in others.items() if name == setting] for setting in SETTINGS}
+    others, measured = stored(folder), defaultdict(list)
+    for row in read_table(folder / "pieces.tsv", PIECES):
+        measured[row["setting"]].append((float(row["per_piece"]), float(row["strength"])))
+    place = {setting: tuple(map(fmean, zip(*values))) for setting, values in measured.items()}
+    studies = {setting: [study for (name, _seed), study in others.items() if name == setting] for setting in EVERY}
     means = {setting: {name: fmean(score["r2"] for study in of for score in study[name]) for name in hunt.RIVALS} for setting, of in studies.items() if of}
     best = {setting: max(scores, key=lambda name: scores[name]) for setting, scores in means.items()}
     winners = {setting: [max(hunt.RIVALS, key=lambda name: fmean(score["r2"] for score in study[name])) for study in studies[setting]] for setting in means}
@@ -141,8 +150,10 @@ def tables(folder: Path) -> dict[str, str]:
                 slopes, sweeps = [float(row["slope"]) for row in ended if row["slope"]], [float(row["sweeps"]) for row in ended if row["sweeps"]]
                 line |= {"converged": fmean(row["converged"] == "yes" for row in ended), "slope": median(slopes) if slopes else None,
                          "median_sweeps": median(sweeps) if sweeps else None, "median_seconds": median(float(row["seconds"]) for row in ended)}
+            if setting in place:
+                line["per_piece"], line["strength"] = place[setting]
             lines.append(line)
-        table += [*lines, _over_all(lines)]
+        table += [*lines, *_groups(lines, place)]
         for rival in hunt.RIVALS:
             alone = []
             for setting, rows in settings.items():
@@ -154,14 +165,23 @@ def tables(folder: Path) -> dict[str, str]:
                 loss, error = _mean(each)
                 alone.append({name: rows[0][name] for name in ("version", "commit", "note")} | {"rival": rival, "setting": setting, "compared": len(each), "studies_lost": sum(value > 0 for value in each.values()), "loss": loss, "se": error,
                               "by_seed": {"loss": each}})
-            gaps += [*alone, _over_all(alone) | {"rival": rival}]
+            gaps += [*alone, *(whole | {"rival": rival} for whole in _groups(alone, place))]
     return made | ({"summary.tsv": table_text(SUMMARY, table), "gaps.tsv": table_text(GAPS, gaps)} if table else {})
+
+
+def _groups(lines: Sequence[Mapping], place: Mapping[str, Sequence[float]]) -> Iterable[dict[str, object]]:
+    """The rows over several settings of one version: the hard ones, and all within and outside the published range."""
+    low, high = PUBLISHED
+    inside = {setting: low <= value[0] <= high for setting, value in place.items()}
+    for name, chosen in (("all hard", SETTINGS), (WITHIN, [setting for setting in inside if inside[setting]]), (OUTSIDE, [setting for setting in inside if not inside[setting]])):
+        if some := [line for line in lines if line["setting"] in chosen]:
+            yield _over_all(some) | {"setting": name}
 
 
 def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
     """One row for all settings, each with the same weight. Studies with one seed share their people in every setting, so the standard error is that of
     independent seeds, not of independent studies."""
-    whole = {name: lines[0][name] for name in ("version", "commit", "note")} | {"setting": "all"}
+    whole = {name: lines[0][name] for name in ("version", "commit", "note")}
     whole |= {name: sum(line[name] for line in lines) for name in ("studies", "traits", "stopped", "failed", "compared", "studies_lost") if name in lines[0]}
     for name, error in (("loss", "se"), ("change", "change_se")):
         known = [line["by_seed"][name] for line in lines if line["by_seed"].get(name)]
@@ -204,7 +224,7 @@ def _pieces_of(task: tuple[str, int]) -> dict[str, object]:
 def pieces(workers: int) -> None:
     """``pieces.tsv``: ``per_piece`` of every study."""
     with ProcessPoolExecutor(workers) as pool:
-        rows = list(pool.map(_pieces_of, [(setting, seed) for setting in (*SETTINGS, *REAL) for seed in SEEDS]))
+        rows = list(pool.map(_pieces_of, [(setting, seed) for setting in EVERY for seed in SEEDS]))
     (FOLDER / "pieces.tsv").write_text(table_text(PIECES, rows), encoding="utf-8")
 
 
@@ -241,7 +261,7 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, seeds: Sequence[int
                 runner(hunt.MIDDLE | hunt.SETTINGS[setting], seed, {"setting": setting}, others=others.get((setting, seed)))
 
         with ThreadPoolExecutor(workers) as pool:
-            list(pool.map(one, [(seed, setting) for seed in seeds for setting in SETTINGS]))
+            list(pool.map(one, [(seed, setting) for seed in seeds for setting in EVERY]))
     if out.exists():
         keep(hunt.read(out), short, note)
 
@@ -249,7 +269,7 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, seeds: Sequence[int
 def keep_rivals(studies: Iterable[Mapping], folder: Path = FOLDER) -> None:
     """The other methods' scores of ``studies`` join ``rivals.tsv``."""
     known = ({"setting": setting, "seed": seed} | study for (setting, seed), study in stored(folder).items())
-    rows = sorted(rival_rows((*known, *studies)), key=lambda row: (SETTINGS.index(str(row["setting"])), row["seed"], row["trait"]))
+    rows = sorted(rival_rows((*known, *studies)), key=lambda row: (EVERY.index(str(row["setting"])), row["seed"], row["trait"]))
     (folder / "rivals.tsv").write_text(table_text(STORED, rows), encoding="utf-8")
 
 
@@ -281,7 +301,7 @@ def main() -> None:
     elif given.command == "pieces":
         pieces(given.workers)
     else:
-        keep([study for study in hunt.read(given.lines) if study.get("setting") in SETTINGS and study["seed"] in SEEDS], dict(given.versions), given.note)
+        keep([study for study in hunt.read(given.lines) if study.get("setting") in EVERY and study["seed"] in SEEDS], dict(given.versions), given.note)
     for name, text in tables(FOLDER).items():
         (FOLDER / name).write_text(text, encoding="utf-8")
         print(name, text, sep="\n")
