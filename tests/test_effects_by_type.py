@@ -138,7 +138,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     plan = Layout.of(types, np.ones(records, dtype=np.int64), np.arange(records), np.full(records, 0.3), np.where(types == SNV, 1.0, 500.0))
     held = 0
     for repeat in range(200):
-        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
+        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), place=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))

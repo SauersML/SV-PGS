@@ -489,6 +489,7 @@ _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
+_COMPONENT_SAMPLE_ARRAYS = ("predictor", "the place's moves", "the next stretch's moves", "the average without an order")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
@@ -497,7 +498,7 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int) -> i
     takes (``place_weights``: two places' moves over the samples, and the average without each order)."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
-    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + 4 * components
+    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
     return _FLOAT_BYTES * (per_member * members + per_sample * samples)
 
 
@@ -2106,7 +2107,7 @@ def _mode_mixture(
         chosen[:] = False
         chosen[list(models)] = True
     searching = np.flatnonzero(chosen).tolist()
-    held = [[_Component.of(main, model, None)] for model in range(count)]
+    held, resolution = [[_Component.of(main, model, None)] for model in range(count)], 4.0 / draw_count
     unresolved = np.zeros(count, dtype=np.int64)
     settings = statistics, prior, draw_count
 
@@ -2128,7 +2129,7 @@ def _mode_mixture(
         unresolved = unresolved + missed
         for model, component in found.items():
             for index, kept in enumerate(held[model]):
-                if moved(component, model, kept.mean, kept.predictor) <= 4.0 / draw_count:
+                if moved(component, model, kept.mean, kept.predictor) <= resolution:
                     component.orders |= kept.orders
                     held[model][index] = component if index and component.elbo > kept.elbo else replace(kept, orders=component.orders)
                     break
@@ -2189,7 +2190,7 @@ def _mode_mixture(
     side_by_side(gaussian.source, tried, beside, in_order)
 
     main._sync()
-    averages = [_average(main, model, held[model], hyperparameters[model], orders, 4.0 / draw_count) for model in range(count)]
+    averages = [_average(main, model, held[model], hyperparameters[model], orders, resolution) for model in range(count)]
     counts = np.array([len(components) for components in held], dtype=np.int64)
     most = int(counts.max())
     for model in searching:
