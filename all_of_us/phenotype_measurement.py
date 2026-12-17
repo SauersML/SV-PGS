@@ -666,7 +666,7 @@ def level_posterior(
     if np.any(outcome == _NOT_FINITE):
         raise FloatingPointError("a person's level integral is not finite")
     if np.any(outcome == _TOO_MANY_NODES):
-        raise PastMemoryBudget(f"{np.count_nonzero(outcome == _TOO_MANY_NODES)} persons need more than {node_limit:.3g} level nodes each")
+        raise PastMemoryBudget(f"a person needs more than {node_limit:.3g} level nodes")
     mass, probabilities = mass.sum(axis=0), tables.probabilities
     counts = np.einsum("gd,gdk->k", mass, probabilities)
     missing = np.zeros((grid_size, grid_size))
