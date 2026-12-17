@@ -1733,7 +1733,8 @@ class _MassModel:
             total = float(np.sum(each))
             gradient[span] = each - mass * total
             gradient[scale] += cross.T @ (own - 1.0)
-            inner = np.diag(each) - self.products[position] * np.outer(own, own)
+            with np.errstate(over="ignore", invalid="ignore"):
+                inner = np.diag(each) - self.products[position] * np.outer(own, own)
             side = np.sum(inner, axis=1)
             hessian[span, span] = (
                 inner - np.outer(side, mass) - np.outer(mass, side) + float(np.sum(side)) * np.outer(mass, mass)
@@ -1903,7 +1904,8 @@ def _model_maximum(
     while True:
         found, metric = model.objective(coefficients)
         value, gradient, hessian = _penalized(prior, found, log_smoothing, penalty, coefficients)
-        if value > refused:
+        if value > refused or not np.all(np.isfinite(hessian)):
+            # Above what the caller takes, or so far out that the model's curvature overflows: the evaluation there judges it.
             return coefficients, value
         try:
             step = cho_solve((np.linalg.cholesky(-hessian), True), gradient)
@@ -1949,13 +1951,17 @@ def _maximize_coefficients(
     at a strict maximum, where -H is positive definite and Newton's step promises less than ``tolerance`` nats, the resolution the caller
     certifies. It also stops where the model names no other place; where the objective is within the tolerance of its
     ceiling (``_objective_ceiling``: on a gene the data do not see it is flat at its rounding); and above ``refused``, a level above
-    which the caller takes no point: the ascent never comes back below it. A gain below the objective's rounding is judged on the gradient."""
+    which the caller takes no point: the ascent never comes back below it.
+
+    A gain below the objective's rounding is judged on the gradient: the place is taken where the decrement falls there, and it is the last one where that falls
+    by no more than it did before. Newton approaches a strict maximum quadratically, while an objective whose supremum lies at infinity gives one
+    factor for ever."""
     penalty = _penalty_matrix(prior, log_smoothing)
     ceiling = _objective_ceiling(prior, penalty, cavity)
     coefficients = np.array(start, dtype=np.float64, copy=True)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
     value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
-    damping = 0.0
+    damping, last = 0.0, 1.0
     while True:
         rounding = objective.rounding + _EPSILON * abs(value)
         spectrum = _resolved_spectrum(_spectrum(-hessian))
@@ -1972,11 +1978,14 @@ def _maximize_coefficients(
         promised, gained = height - value, there_value - value
         if promised <= rounding:
             if definite:
-                closer = 0.5 * float(there_gradient @ _ascent_direction(-hessian, there_gradient, spectrum)) < decrement
+                factor = 0.5 * float(there_gradient @ _ascent_direction(-hessian, there_gradient, spectrum)) / decrement
+                closer, ends, last = factor < 1.0, factor >= last, factor
             else:
-                closer = float((gradient + there_gradient) @ (place - coefficients)) > 0.0
+                closer, ends = float((gradient + there_gradient) @ (place - coefficients)) > 0.0, False
             if not (closer and np.isfinite(there_value)):
                 return coefficients, objective
+            if ends:
+                return place, there
         elif not gained > rounding:
             damping = max(4.0 * damping, 1.0)
             continue
@@ -1986,6 +1995,19 @@ def _maximize_coefficients(
             damping = max(4.0 * damping, 1.0)
         coefficients, objective = place, there
         value, gradient, hessian = there_value, there_gradient, there_hessian
+        if not np.any(np.abs(objective.gradient) > _EPSILON * objective.magnitude):
+            # The data no longer see x: the density is a point mass on the lattice to rounding, and every tilted moment has saturated. What the
+            # model still gains beyond here is the anchor's quadratic alone, a local model of the fixed point's response taken out of its range
+            # (at a released weight of e^-22 on gene 1 its indefinite C sent x to 1e153). The point certifies nothing (``_evidence_once``).
+            return coefficients, objective
+
+
+CavityMoves = Callable[[F64Array], Iterator[tuple[slice | I64Array, F64Array, F64Array]]]
+"""T (r x s) -> for one tile of variants after the other its rows and what its means and variances change by at fixed cavities along
+the directions E T: (m_x E T, v_x E T), rows x s each. The directions of all variants at once would be the largest arrays of a fit."""
+CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
+"""(those changes, r, e) -> E'(B - A)E (r x r) and the relative error of its solve, e or less where float64 has that: what the cavities' response to the prior adds to the fixed-cavity
+curvature (``band_solve.mean_field_curvature``)."""
 
 
 class NoCertifiedProgress(FloatingPointError):
