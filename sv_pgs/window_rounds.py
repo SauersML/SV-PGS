@@ -55,7 +55,8 @@ _LINKED = 0.01
 """Windows whose directions are linked by less than this, and those behind them, count as unlinked where they move at the same time."""
 _STEPS = 200
 """Steps of the search for a law's shift: several times what halving alone needs, and it ends for a value that is no number."""
-_PASSES, _SWEEPS = 4, 50
+_PASSES = 4
+_SWEEPS = 50
 """At most so many passes over a window at a visit, and so many visits of all windows between two reads or halvings of a move."""
 _EPSILON = float(np.finfo(np.float64).eps)
 
