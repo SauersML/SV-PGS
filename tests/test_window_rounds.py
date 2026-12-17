@@ -1,17 +1,21 @@
 """Rounds in windows end where passes over the genotypes end, whatever the directions leave out."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs import window_rounds
 from sv_pgs.full_data_fit import _sweep_each
-from sv_pgs.window_rounds import Laws, Problem, _laws_of_means, shortened
+from sv_pgs.host_sweep import CpuPanelKernels
+from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, cohort_windows, divergence, open_gain, shortened, swept, wide_records, wide_rows
 from tests.test_full_data_fit import _two_trait_oracle
+from tests.test_linked_effects import _tile
 
 
 def _by_panels(oracle):
     """The oracle's sweeps as they are without windows: every record's product from the genotypes, one panel after the other."""
+    oracle._kernels = CpuPanelKernels()
 
     def sweeps(requests):
         models = sorted(requests)
@@ -70,8 +74,6 @@ def test_a_law_is_found_from_its_mean(rare: bool) -> None:
 
 
 def test_a_move_that_goes_too_far_is_shortened_to_the_top_of_its_line() -> None:
-    from sv_pgs.window_rounds import Members, divergence
-
     count, people = 60, 300
     problem, generator = _problem(count), np.random.default_rng(7)
     records = generator.standard_normal((people, count)) + 1.5 * generator.standard_normal((people, 1))
@@ -98,3 +100,83 @@ def test_a_move_that_goes_too_far_is_shortened_to_the_top_of_its_line() -> None:
     around = [bound(laws(alone.mean * other)) for other in (share - 0.02, share, share + 0.02)]
     assert around[1] > max(around[0], around[2]) and around[1] > bound(begin)
     np.testing.assert_allclose(law.mean, share * alone.mean, rtol=1e-10, atol=1e-300)
+
+
+PEOPLE = 400
+
+
+def _far_reaching(count: int, reach: int, seed: int) -> np.ndarray:
+    """Records in stretches of ``reach`` that share most of what they are, beside LD between neighbours."""
+    generator = np.random.default_rng(seed)
+    shared = np.repeat(generator.standard_normal((PEOPLE, -(-count // reach))), reach, axis=1)[:, :count]
+    values = generator.standard_normal((PEOPLE, count))
+    for record in range(1, count):
+        values[:, record] = 0.6 * values[:, record - 1] + 0.8 * values[:, record]
+    values = 0.95 * shared + 0.31 * values
+    return values - values.mean(axis=0)
+
+
+def _windows_of(records: np.ndarray):
+    tile, covariates = _tile(records), np.ones((PEOPLE, 1))
+    windows = cohort_windows(SimpleNamespace(blocks=lambda: iter([(0, records.shape[1], tile)])), covariates, [0])
+    return windows, tile, covariates
+
+
+@pytest.mark.parametrize("reach", [20, 100, 300])
+def test_the_windows_matrix_is_positive_definite_however_far_ld_goes(monkeypatch: pytest.MonkeyPatch, reach: int) -> None:
+    monkeypatch.setattr(window_rounds, "WINDOW", 20)
+    records = _far_reaching(300, reach, 11)
+    whole = []
+    for reduced in (True, False):
+        if not reduced:
+            monkeypatch.setattr(window_rounds, "_coupled", lambda overlaps: overlaps)
+        windows = _windows_of(records)[0]
+        starts, joint = windows.starts, np.eye(int(windows.ranks.sum()))
+        for window in range(1, windows.ranks.size):
+            rows, columns = slice(starts[1][window - 1], starts[1][window]), slice(starts[1][window], starts[1][window + 1])
+            joint[rows, columns] = windows.beside[starts[2][window]:starts[2][window + 1]].reshape(windows.joined[window], -1)
+            joint[columns, rows] = joint[rows, columns].T
+        whole.append(joint)
+    assert np.linalg.eigvalsh(whole[0])[0] > 0.0
+    if reach == 20:  # no LD past a neighbour but by chance
+        np.testing.assert_allclose(whole[0], whole[1], atol=0.1)
+    else:
+        assert np.linalg.eigvalsh(whole[1])[0] < 0.0
+
+
+@pytest.mark.parametrize("prior", [1e-5, 1e-3, 1e-1])
+@pytest.mark.parametrize("reach", [20, 100, 300])
+def test_rounds_reach_the_one_top_where_ld_goes_past_the_neighbours(monkeypatch: pytest.MonkeyPatch, reach: int, prior: float) -> None:
+    """With one variance for all effects the bound has one top, the ridge solution, from weak effects to a thousand times what the data say."""
+    monkeypatch.setattr(window_rounds, "WINDOW", 20)
+    count, noise, generator, tolerance = 300, 0.8, np.random.default_rng(12), 1e-4
+    records = _far_reaching(count, reach, 11)
+    outcome = records @ (np.sqrt(min(prior, 1e-3)) * generator.standard_normal(count)) + np.sqrt(noise) * generator.standard_normal(PEOPLE)
+    outcome -= outcome.mean()
+    windows, tile, covariates = _windows_of(records)
+    members = Members(np.arange(count), np.asarray(windows.edges), np.arange(count), np.ones(count))
+    problem = Problem(np.zeros((1, 1)), np.array([[np.log(prior)]]), np.zeros(count), np.zeros(count, dtype=np.int64), np.sum(records**2, axis=0), noise)
+    found = np.empty((6, count))
+    _laws_of_means(np.zeros(count), np.zeros(count), members.record, problem.squares, noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found)
+    laws, residual, bounds, gain = Laws(*found), outcome, [], np.inf
+    for _round in range(400):
+        products = records.T @ residual
+        missing = np.array([record for record in wide_records(windows, members, problem, laws).tolist() if record not in windows.remainders], dtype=np.int64)
+        work = wide_rows(None, [(windows, covariates, missing)])
+        work.block(0, count, tile, {}, {})
+        windows.remainders.update(work.answers()[0])
+        end, moved, _visits = swept(windows, members, problem, laws, products, tolerance)
+        image = records @ moved
+        share, laws = shortened(problem, members, laws, end, products, records.T @ (residual - image), residual, image, tolerance)
+        residual = residual - share * image
+        apart, weighted, _sizes = divergence(problem, laws, members.record)
+        bounds.append(-0.5 * (residual @ residual + weighted) / noise - apart)
+        gain = bounds[-1] - bounds[-2] if len(bounds) > 1 else np.inf
+        if gain <= tolerance and open_gain(problem, members, laws, records.T @ residual) <= tolerance:
+            break
+    top = np.linalg.solve(records.T @ records / noise + np.eye(count) / prior, records.T @ outcome / noise)
+    rest = outcome - records @ top
+    best = -0.5 * (rest @ rest + weighted) / noise - 0.5 * float(top @ top) / prior - (apart - 0.5 * float(laws.mean @ laws.mean) / prior)
+    print(f"ROUNDS reach {reach} prior {prior}: {len(bounds)} rounds, {best - bounds[-1]:.3g} nats below the top")
+    assert np.all(np.diff(bounds) > -1e-8)
+    assert best - bounds[-1] < 0.05

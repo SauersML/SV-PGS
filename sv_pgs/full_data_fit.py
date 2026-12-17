@@ -42,14 +42,13 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.window_rounds import CohortWindows, Laws, Members, Problem, cohort_windows, divergence, members_of, shortened, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import CohortWindows, Laws, Members, Problem, cohort_windows, divergence, members_of, open_gain, shortened, swept, wide_records, wide_rows
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -699,6 +698,8 @@ class _FullDataMeanField:
         # which starts there, then each cold solve's own (its passes where it converged, one more than it used where it
         # was abandoned); and the calls at which its budgeted cold solve was due, run or not.
         self._cold_need = np.zeros(model_count, dtype=np.int64)
+        # What the members' own steps would still gain where a round left the model (``window_rounds.open_gain``); 0 after a card's sweep, whose last gain says it.
+        self._open = np.zeros(model_count)
         self._cold_calls = np.zeros(model_count, dtype=np.int64)
         # Each model's highest-ELBO refreshed state with its hyperparameters: the outer loop's objective is not the ELBO and
         # can end below a state it visited. ``_best_answered`` is the last of them whose curvature had a solution: it is the best
@@ -940,11 +941,8 @@ class _FullDataMeanField:
 
     def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
         """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
-        (n x width) float64 arrays in the working set. On the host no more than a kernel's block has samples: many models' node terms
-        would else take gigabytes in a wide block. Whole panels, so that every panel has the same members whatever the working set."""
+        (n x width) float64 arrays in the working set. Whole panels, so that every panel has the same members whatever the working set."""
         width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize) // PANEL) * PANEL
-        if self.gaussian.array_module is np:
-            width = min(width, max(PANEL, self._kernels.threads(self.sample_count) // PANEL * PANEL))
         for start in range(0, count, width):
             yield start, min(start + width, count)
 
@@ -1034,10 +1032,10 @@ class _FullDataMeanField:
     # the sweeps
 
     @cached_property
-    def _kernels(self) -> CpuPanelKernels | CudaPanelKernels:
-        """The sweeps' kernels where the fit runs."""
+    def _kernels(self) -> CudaPanelKernels | None:
+        """The panel sweeps' kernels on a card; None on processors, which go in rounds (``_round``)."""
         xp = self.gaussian.array_module
-        return CpuPanelKernels() if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
+        return None if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
@@ -1048,7 +1046,7 @@ class _FullDataMeanField:
         A model's sweep reads and moves only its own columns, residual, mask, sites and noise, whichever models share its launches,
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
-        if self.gaussian.array_module is np:
+        if self._kernels is None:
             return self._round(requests)
         models = sorted(requests)
         residuals, totals = self.gaussian.source.together(_sweep_each, (self, requests))
@@ -1120,6 +1118,7 @@ class _FullDataMeanField:
             residual = self.residual[model] - share * image[:, column]
             self.residual[model], shares = residual, [*shares, share]
             self._products[model] = residual, (1.0 - share) * before + share * after
+            self._open[model] = open_gain(problems[model], self._members, laws, self._products[model][1])
             for name, values in zip(Laws._fields[:-1], laws):
                 getattr(self, name)[:, model] = values
             apart, weighted, sizes = divergence(problems[model], laws, self.ties.group)
@@ -1129,7 +1128,7 @@ class _FullDataMeanField:
         self.model_passes[models] += 1
         timing(
             "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside, steps_s=time.perf_counter() - read,
-            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares),
+            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares), open=float(max(self._open[models])),
         )
         return found
 
@@ -1298,6 +1297,7 @@ class _FullDataMeanField:
                 remaining = gain * rate / (1.0 - rate) if rate < 1.0 else np.inf
             else:
                 remaining = np.inf
+            remaining = max(remaining, float(self._open[model]))
             if gain is not None:
                 previous_gain = max(float(gain), 0.0)
             self.mean_move[model] = 2.0 * remaining

@@ -51,14 +51,19 @@ _MEANS = 1e-9
 """The share of a mean by which the law found for it may miss it."""
 _ROUNDING = 1e-13
 """The share of the terms' sizes by which two values of the bound may differ from rounding alone."""
+_PIVOT = 1e-3
+"""The least pivot of the windows' joint matrix, in records' worth (``_coupled``)."""
+_STEPS = 200
+"""Steps of the search for a law's shift: several times what halving alone needs, and it ends for a value that is no number."""
 _PASSES, _SWEEPS = 4, 50
-"""At most so many passes over a window at a visit, and so many visits of all windows between two reads."""
+"""At most so many passes over a window at a visit, and so many visits of all windows between two reads or halvings of a move."""
+_EPSILON = float(np.finfo(np.float64).eps)
 
 
 @dataclass
 class CohortWindows:
     """A cohort's records in windows, made once for all its traits: ``edges`` their bounds in the records, ``loadings`` L [records, r] of every window one after
-    the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window), ``squares`` x_j'x_j without the covariates'
+    the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window; ``_coupled``), ``squares`` x_j'x_j without the covariates'
     part, and ``left`` the share of it that a record's directions leave. ``remainders``: E'e_j over its window for each record that was
     wide in some round."""
 
@@ -87,6 +92,29 @@ def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray]:
     kept = values > _SHARED
     roots = np.sqrt(values[kept])
     return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32)
+
+
+def _coupled(overlaps: list[np.ndarray]) -> list[np.ndarray]:
+    """``overlaps``, Z_(w-1)'Z_w for every window w (without a row where a chromosome begins), reduced where windows further apart are linked too.
+
+    The sweeps between two reads know a window's neighbours alone, and windows w and w + 2 move at the same time. With the directions' true products
+    but zeros between windows further apart, the matrix of all directions need not be positive definite, and sweeps on it then have no top to go to. Its
+    block Cholesky factor has the pivots S_w = I - C_w' S_(w-1)^-1 C_w, so each C_w is reduced in the directions where what is taken from I would be above 1,
+    and in no other: where no LD goes past a neighbour nothing changes."""
+    found, pivot = [], np.zeros((0, 0))
+    for overlap in overlaps:
+        if not overlap.shape[0]:
+            found.append(overlap)
+            pivot = np.eye(overlap.shape[1])
+            continue
+        exact = overlap.astype(np.float64)
+        taken, vectors = np.linalg.eigh(exact.T @ np.linalg.solve(pivot, exact))
+        kept = np.minimum(np.maximum(taken, 0.0), 1.0 - _PIVOT)
+        if taken[-1] > kept[-1]:
+            overlap = (exact @ (vectors * np.sqrt(np.divide(kept, taken, out=np.ones_like(taken), where=taken > kept))) @ vectors.T).astype(np.float32)
+        pivot = (vectors * (1.0 - kept)) @ vectors.T
+        found.append(overlap)
+    return found
 
 
 def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) -> CohortWindows:
@@ -123,6 +151,9 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
             before = found[-1][1]
             parts += [part for part, _directions_of in found]
             edges += (start + bounds[1:]).tolist()
+    chains = np.flatnonzero([not overlap.shape[0] for overlap in overlaps]).tolist() + [len(overlaps)]
+    with ThreadPoolExecutor(numba.get_num_threads()) as pool, host_kernels._blas().limit(limits=1):
+        overlaps = [overlap for chain in pool.map(_coupled, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])]) for overlap in chain]
     square = np.concatenate(squares)
     held = np.concatenate([np.einsum("ij,ij->i", part, part, dtype=np.float64) for part in parts])
     loadings = np.concatenate([(part * np.sqrt(square[low:high, None]).astype(np.float32)).ravel() for part, low, high in zip(parts, edges[:-1], edges[1:])])
@@ -314,7 +345,7 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
         if wanted > 0.0:
             low, high = wanted / conditional.max(), wanted / variance
             h = side * guess[member] if low <= side * guess[member] <= high else low
-            for _step in range(200):
+            for _step in range(_STEPS):
                 normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
                 if mean < wanted:
                     low = max(low, h)
@@ -323,7 +354,7 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
                 new = h + (wanted - mean) / variance
                 if not low <= new <= high:
                     new = np.sqrt(low) * np.sqrt(high)
-                if mean == wanted or abs(new - h) <= 4e-16 * h:
+                if mean == wanted or abs(new - h) <= 2.0 * _EPSILON * h:
                     break
                 h = new
             h, mean, third = side * h, side * mean, side * third
@@ -368,6 +399,32 @@ def divergence(problem: Problem, laws: Laws, record: I64Array) -> tuple[float, f
     return float((pull - shrink - laws.normalizer).sum()), float(square @ laws.variance), float((np.abs(pull) + shrink + np.abs(laws.normalizer)).sum())
 
 
+@compiled(nogil=True, parallel=True, error_model="numpy")
+def _own_gains(products, shift, mean, normalizer, record, sign, squares, noise, log_density, grid, log_scale, classes, found):
+    """What each member's own step would gain at the records' exact ``products``: with its best shift h there and its law's shift s, log Z(h) - log Z(s) - (h - s) m."""
+    nodes = grid.shape[1]
+    for task in numba.prange(mean.shape[0]):
+        member = np.int64(task)
+        base, conditional, weights = np.empty(nodes), np.empty(nodes), np.empty(nodes)
+        row, own = classes[member], record[member]
+        for node in range(nodes):
+            log_variance = log_scale[member] + grid[row, node]
+            base[node], conditional[node] = _node_term(np.exp(log_variance), log_variance, squares[own] / noise, log_density[row, node])
+        h = (sign[member] * products[own] + squares[own] * mean[member]) / noise
+        found[member] = max(law_moments(h, base, conditional, weights)[0] - normalizer[member] - (h - shift[member]) * mean[member], 0.0)
+
+
+def open_gain(problem: Problem, members: Members, laws: Laws, products: F64Array) -> float:
+    """The sum over the members of what each one's own step would still gain at ``laws``, whose records' exact products are ``products``: a solve that stands
+    still short of its fixed point shows here."""
+    found = np.empty(laws.mean.shape[0])
+    launch(
+        _own_gains, products, laws.shift, laws.mean, laws.normalizer, members.record, members.sign, problem.squares, problem.noise, problem.log_density, problem.grid,
+        problem.log_scale, problem.classes, found,
+    )
+    return float(found.sum())
+
+
 def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array) -> Laws:
     """The laws whose means are ``mean``, looked for from the shifts ``guess``."""
     found = np.empty((6, mean.shape[0]))
@@ -408,14 +465,14 @@ def shortened(
     if slope(1.0, end) >= -_SETTLED * tolerance and value(1.0, end) >= least - _ROUNDING * divergence(problem, first, record)[2]:
         return 1.0, end
     low, high, best = 0.0, 1.0, first
-    for halving in range(50):
+    for _halving in range(_SWEEPS):
         share = 0.5 * (low + high)
         laws = _laws_at(problem, members, begin.mean + share * step, best.shift)
         if value(share, laws) < least or slope(share, laws) <= 0.0:
             high = share
         else:
             low, best = share, laws
-        if low > 0.0 and halving >= 11:
+        if high - low <= _SETTLED * low:  # the bound is flat at its top: this costs less than its square of the gain
             break
     if not low > 0.0 and slope(0.0, first) < -tolerance:
         raise FloatingPointError(f"a round's move leads down from where it began: {slope(0.0, first):.3g} nats at the start's slope")
