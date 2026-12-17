@@ -24,7 +24,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
@@ -38,7 +38,7 @@ STRETCH = 512
 
 @dataclass(frozen=True)
 class Solutions:
-    """One model's solutions, the first of them the reference. ``means``, ``shift`` and ``omega`` are solutions x members, and ``only``
+    """One model's solutions, the first of them the reference. ``shift`` and ``omega`` (solutions x members) are each member's law, and ``only``
     (solutions x orders) says which solution was found by that order of the search and by nothing else.
     ``root``, ``basis`` (Xp = X W^1/2 less its part along the basis), ``residual``, ``squares`` and ``noise`` are the reference's metric.
     ``bounds`` are the solutions' evidences, and ``moves`` (samples x solutions) their fitted values Xp m less the reference's."""
@@ -48,9 +48,8 @@ class Solutions:
     log_scale: F64Array
     log_density: F64Array
     grid: F64Array
-    means: Any
-    shift: Any
-    omega: Any
+    shift: F32Array | F64Array
+    omega: F32Array | F64Array
     only: BoolArray
     root: F64Array
     basis: F64Array
@@ -63,12 +62,13 @@ class Solutions:
 
 
 class PlaceWeights(NamedTuple):
-    """``weights`` (solutions x places) and each member's ``place``; the average's ``variance`` within a solution (members); its ``move``
-    Xp (m - m_0) and the variance ``spread`` of Xp beta between the solutions (samples); and ``error``, the squared length of
+    """``weights`` (solutions x places) and each member's ``place``; the average's means less the first solution's, ``step`` m - m_0, and its
+    ``variance`` within a solution (members); its ``move`` Xp (m - m_0) and the variance ``spread`` of Xp beta between the solutions (samples); and ``error``, the squared length of
     Xp times the error of the average that comes from which orders were tried: their jackknife, NaN for fewer than two."""
 
     weights: F64Array
     place: I64Array
+    step: F64Array
     variance: F64Array
     move: F64Array
     spread: F64Array
@@ -120,10 +120,11 @@ def _apart(evidence, squares, held, shared, resolution):
 
 @dataclass
 class _Place:
-    """The place that is being read: its members, their variances (solutions x members), each solution's evidence beside the first one everywhere
-    else, the moves Xp d (samples x solutions) and their products."""
+    """The place that is being read: its members, their moves d from the first solution's means and their variances (solutions x members), each solution's evidence
+    beside the first one everywhere else, the moves Xp d (samples x solutions) and their products."""
 
     members: list[I64Array]
+    steps: list[F64Array]
     variances: list[F64Array]
     evidence: F64Array
     moves: F64Array
@@ -144,7 +145,8 @@ class _Reading:
         asked, members = self.asked, self.asked.ties.member_count
         self.order = np.argsort(asked.ties.group, kind="stable")
         self.groups = asked.ties.group[self.order]
-        self.place, self.variance, self.spread = np.zeros(members, dtype=np.int64), np.zeros(members), np.zeros(asked.residual.shape[0])
+        self.place, self.step, self.variance = np.zeros(members, dtype=np.int64), np.zeros(members), np.zeros(members)
+        self.spread = np.zeros(asked.residual.shape[0])
         self.held = np.vstack([np.ones(asked.only.shape[0], dtype=np.bool_), ~asked.only.T])
         self.whole = self._weighed(np.tile(asked.bounds, (self.held.shape[0], 1)), asked.moves.T @ asked.moves / asked.noise)
         self.averages = asked.moves @ self.whole.T
@@ -160,32 +162,34 @@ class _Reading:
         """The records ``start`` to ``stop`` of the genome, whose standardized columns are ``tile``."""
         asked = self.asked
         members = self.order[slice(*np.searchsorted(self.groups, [start, stop]))]
-        moves = asked.means[:, members] - asked.means[0, members]
-        grouped = np.zeros((stop - start, moves.shape[0]))
-        np.add.at(grouped, asked.ties.group[members] - start, (asked.ties.sign[members] * moves).T)
+        means, variances, divergences = self._laws(members)
+        steps = means - means[0]
+        grouped = np.zeros((stop - start, steps.shape[0]))
+        np.add.at(grouped, asked.ties.group[members] - start, (asked.ties.sign[members] * steps).T)
         images = asked.root[:, None] * np.asarray(to_host(tile.matmat(self.array_module.asarray(grouped))), dtype=np.float64)
         images -= asked.basis @ (asked.basis.T @ images)
-        variances, divergences = self._laws(members)
         squares = images.T @ images / asked.noise
         own = divergences + variances @ asked.squares[members] / (2.0 * asked.noise)
         evidence = images.T @ asked.residual / asked.noise - 0.5 * np.diagonal(squares) - (own - own[0])
-        self._add(_Place([members], [variances], evidence, images, squares))
+        self._add(_Place([members], [steps], [variances], evidence, images, squares))
 
-    def _laws(self, members: I64Array) -> tuple[F64Array, F64Array]:
-        """Each solution's variance of each member (solutions x members), and its divergence from the prior, summed over them."""
+    def _laws(self, members: I64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """Each solution's mean and variance of each member (solutions x members), and its divergence from the prior, summed over them."""
         asked = self.asked
-        variances, divergences = np.empty((asked.only.shape[0], members.shape[0])), np.zeros(asked.only.shape[0])
+        means, variances = np.empty((2, asked.only.shape[0], members.shape[0]))
+        divergences = np.zeros(asked.only.shape[0])
         classes = asked.class_index[members]
         for solution in range(divergences.shape[0]):
             for cls in np.unique(classes):
                 own = np.flatnonzero(classes == cls)
-                shift, omega, mean = (np.asarray(values[solution, members[own]], dtype=np.float64) for values in (asked.shift, asked.omega, asked.means))
+                shift, omega = (np.asarray(values[solution, members[own]], dtype=np.float64) for values in (asked.shift, asked.omega))
                 terms = _components(asked.log_density[cls], asked.log_scale[members[own]], asked.grid, omega, shift)
                 share, conditional = (np.asarray(to_host(values)) for values in (terms.responsibility, terms.conditional_variance))
+                mean = np.sum(share * shift[:, None] * conditional, axis=1)
                 second = np.sum(share * (conditional + (shift[:, None] * conditional) ** 2), axis=1)
-                variances[solution, own] = second - np.sum(share * shift[:, None] * conditional, axis=1) ** 2
-                divergences[solution] += np.sum(shift * mean - 0.5 * omega * (mean**2 + variances[solution, own]) - np.asarray(to_host(terms.log_normalizer)))
-        return variances, divergences
+                means[solution, own], variances[solution, own] = mean, second - mean**2
+                divergences[solution] += np.sum(shift * mean - 0.5 * omega * second - np.asarray(to_host(terms.log_normalizer)))
+        return means, variances, divergences
 
     def _add(self, new: _Place) -> None:
         """The next stretch joins the current place, or closes it and begins one."""
@@ -199,7 +203,7 @@ class _Reading:
             if together > _apart(beside, np.stack([old.squares, new.squares]), held, shared, resolution):
                 evidence = old.evidence + new.evidence - np.diagonal(shared)
                 old.moves += new.moves
-                self.current = _Place(old.members + new.members, old.variances + new.variances, evidence, old.moves, squares)
+                self.current = _Place(old.members + new.members, old.steps + new.steps, old.variances + new.variances, evidence, old.moves, squares)
                 return
             self._close()
         self.current = new
@@ -214,7 +218,7 @@ class _Reading:
         self.averages = elsewhere + moves
         self.spread += np.maximum(place.moves**2 @ weights[0] - moves[:, 0] ** 2, 0.0)
         self.place[members] = len(self.weights)
-        self.variance[members] = weights[0] @ np.concatenate(place.variances, axis=1)
+        self.step[members], self.variance[members] = (weights[0] @ np.concatenate(parts, axis=1) for parts in (place.steps, place.variances))
         self.weights.append(weights[0])
 
     def ended(self) -> PlaceWeights:
@@ -222,7 +226,7 @@ class _Reading:
         move, without = self.averages[:, 0], self.averages[:, 1:]
         orders = without.shape[1]
         error = float(np.sum((without - without.mean(axis=1, keepdims=True)) ** 2)) * (orders - 1) / orders if orders > 1 else np.nan
-        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, move, self.spread, error)
+        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.step, self.variance, move, self.spread, error)
 
 
 def weigh_places(source: Any, wanted: list[Solutions]) -> BlockWork:

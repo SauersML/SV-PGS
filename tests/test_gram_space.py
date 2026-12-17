@@ -181,7 +181,7 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
     for model in range(2):
         dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
         assert dense > 1.0
-        np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle._predictor(oracle.residual[model], model), model), dense, rtol=1e-6)
+        np.testing.assert_allclose(oracle._move_square(oracle._predictor(oracle.residual[model], model), model), dense, rtol=1e-6)
         alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
         np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
 

@@ -88,7 +88,7 @@ def test_a_component_s_mean_is_its_fixed_point_s() -> None:
 
 def test_a_saved_law_gives_each_component_its_own_noise() -> None:
     """omega_c is the members' squares over sigma_c^2, and a fit saves the mixture's noise sum_c w_c sigma_c^2: 0.516 for
-    components of 0.50 and 0.54 at weights 0.6 and 0.4. A third component pads the law at weight zero."""
+    components of 0.50 and 0.54 at weights 0.6 and 0.4. A third one has no weight anywhere."""
     prior = _prior(_CLASSES, _NODES)
     hyperparameters = _hyperparameters(prior)
     squares, noises = np.random.default_rng(11).uniform(10.0, 400.0, 12), np.array([0.50, 0.54, 0.50])
@@ -124,12 +124,12 @@ def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch:
 
     monkeypatch.setattr(warm_seeds, "ThreadPoolExecutor", Pool)
     per_call = 700 * nodes * warm_seeds._ROW_INTERMEDIATES * 8
-    assert warm_seeds.component_means(law, working, count, host_bytes=4 * per_call + 1, cpu_threads=8).tobytes() == alone.tobytes()
+    assert warm_seeds.component_means(law, working, host_bytes=4 * per_call + 1, cpu_threads=8).tobytes() == alone.tobytes()
     assert workers == [4]
-    assert warm_seeds.component_means(law, working, count, host_bytes=10**12, cpu_threads=3).tobytes() == alone.tobytes()
+    assert warm_seeds.component_means(law, working, host_bytes=10**12, cpu_threads=3).tobytes() == alone.tobytes()
     assert workers == [4, 3]
     for host_bytes in (per_call, 0):
-        assert warm_seeds.component_means(law, working, count, host_bytes=host_bytes, cpu_threads=8).tobytes() == alone.tobytes()
+        assert warm_seeds.component_means(law, working, host_bytes=host_bytes, cpu_threads=8).tobytes() == alone.tobytes()
     assert workers == [4, 3]
 
 
@@ -215,8 +215,8 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
     count = int(saved.certificate["mixture_components"][0])
     assert seed.components.shape == (count, seed.store_rows.shape[0]) and np.all(seed.noises > 0.0)
     # The scorer's coefficients are the mixture's, each member's at its place, and the seed's weights are averages over the members.
-    np.testing.assert_allclose(np.sum(law.weights[:count, law.place] * seed.components, axis=0), scoring.coefficients, rtol=1e-6, atol=1e-9)
-    np.testing.assert_allclose(seed.weights, law.weights[:count, law.place].mean(axis=1), rtol=1e-12)
+    np.testing.assert_allclose(np.sum(law.weights[:, law.place] * seed.components, axis=0), scoring.coefficients, rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(seed.weights, law.weights[:, law.place].mean(axis=1), rtol=1e-12)
     assert seed.weights @ seed.noises == pytest.approx(float(saved.noise_variance[0]), rel=1e-12)
     # A directory that is no whole saved model is no seed (its reason logged), never an error.
     broken = arms.root / "broken"

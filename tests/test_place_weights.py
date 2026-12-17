@@ -98,7 +98,7 @@ class _Case:
         members = self.ties.member_count
         return source.together(weigh_places, Solutions(
             ties=self.ties, class_index=np.zeros(members, dtype=np.int64), log_scale=np.zeros(members), log_density=np.log(SHARES)[None, :], grid=GRID,
-            means=self.means, shift=self.shift, omega=self.omega, only=only, root=np.ones(SAMPLES), basis=self.basis,
+            shift=self.shift, omega=self.omega, only=only, root=np.ones(SAMPLES), basis=self.basis,
             residual=self.outcome - self.projected @ self.means[0], squares=self.squares, noise=NOISE, resolution=resolution,
             bounds=self.gains(np.arange(members), np.zeros(SAMPLES)), moves=self.projected @ (self.means - self.means[0]).T,
         ))
@@ -133,7 +133,7 @@ def test_unlinked_places_have_the_weights_of_every_combination_of_solutions(seed
 
 
 def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The move, the variances and the spread are those of prod_b sum_c w_cb prod_j q_cj, formed densely. Members 1 and 5 are copies of
+    """The means, the move, the variances and the spread are those of prod_b sum_c w_cb prod_j q_cj, formed densely. Members 1 and 5 are copies of
     record 1, one of them negated, and copies lie in one place."""
     monkeypatch.setattr(place_weights, "STRETCH", 4)
     generator = np.random.default_rng(5)
@@ -143,13 +143,30 @@ def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPat
     assert found.place[1] == found.place[5] and np.all(np.diff(found.place[np.argsort(ties.group, kind="stable")]) >= 0)
     np.testing.assert_allclose(found.weights.sum(axis=0), 1.0, rtol=1e-12)
     own = found.weights[:, found.place]
-    np.testing.assert_allclose(found.move, case.projected @ (np.sum(own * case.means, axis=0) - case.means[0]), atol=1e-10)
+    np.testing.assert_allclose(found.step, np.sum(own * case.means, axis=0) - case.means[0], atol=1e-12)
+    np.testing.assert_allclose(found.move, case.projected @ found.step, atol=1e-10)
     np.testing.assert_allclose(found.variance, np.sum(own * case.variances, axis=0), rtol=1e-10)
     spread = np.zeros(SAMPLES)
     for place, weights in enumerate(found.weights.T):
         parts = case.projected[:, found.place == place] @ case.means[:, found.place == place].T
         spread += parts**2 @ weights - (parts @ weights) ** 2
     np.testing.assert_allclose(found.spread, spread, atol=1e-9)
+
+
+def test_laws_in_single_precision_give_the_average_of_those_in_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search holds its solutions' laws in single precision (``full_data_fit._Component``): no mean moves by a ten-thousandth of its standard deviation,
+    also of effects ten standard deviations from zero."""
+    monkeypatch.setattr(place_weights, "STRETCH", 2)
+    case, only = _linked(3, 12, 4), np.zeros((4, 0), dtype=bool)
+    assert np.max(np.abs(case.shift) * np.sqrt(np.exp(GRID[-1]) / (1.0 + np.exp(GRID[-1]) * case.omega))) > 3.0
+    double = case.weighed(only)
+    case.shift, case.omega = case.shift.astype(np.float32), case.omega.astype(np.float32)
+    single = case.weighed(only)
+    assert not np.array_equal(single.step, double.step)
+    np.testing.assert_array_equal(single.place, double.place)
+    np.testing.assert_allclose(single.weights, double.weights, atol=1e-4)
+    np.testing.assert_array_less(np.abs(single.step - double.step), 1e-4 * np.sqrt(double.variance))
+    np.testing.assert_allclose(single.variance, double.variance, rtol=1e-4)
 
 
 def test_linked_neighbours_share_their_weights(monkeypatch: pytest.MonkeyPatch) -> None:

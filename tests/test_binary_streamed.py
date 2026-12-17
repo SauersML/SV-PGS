@@ -108,7 +108,7 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     image = root[:, 0] * (standardized[rows] @ move)
     dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
     before = gaussian.count.passes
-    apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
+    apart = main._move_square(main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
     assert gaussian.count.passes == before
     np.testing.assert_allclose(apart, dense, rtol=1e-8)
 

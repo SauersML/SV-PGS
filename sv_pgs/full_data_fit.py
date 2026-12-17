@@ -34,7 +34,7 @@ import time
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
@@ -292,22 +292,19 @@ class FullDataFit:
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise_variance: F64Array
     certificate: FitCertificate
-    # Each member's q_j by its pseudo-likelihood (omega, shift) and its mean, and the covariate coefficients at the
-    # fixed point.
+    # Each member's mean, and the covariate coefficients there.
     member_mean: F64Array
-    member_shift: F64Array
-    member_omega: F64Array
     covariate_coefficients: F64Array
-    working_bytes: int = 0
-    # The mean-field mixture's components (``_mode_mixture``): each fixed point's (shift, omega), members x models, omega
-    # in the component's own metric. Per model their weights at each place of the genome (components x places; one
-    # that the model does not have is at zero) and each member's place: a scorer's draw picks a component for every
+    working_bytes: int
+    # Per model the components of its mean-field mixture (``_mode_mixture``): each member's q_j at each fixed point by its
+    # pseudo-likelihood (shift, omega), components x members, omega in the component's own metric; their weights at each
+    # place of the genome (components x places) and each member's place: a scorer's draw picks a component for every
     # place (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average.
-    member_components: tuple[tuple[F64Array, F64Array], ...] = ()
-    component_weights: tuple[F64Array, ...] = ()
-    member_places: tuple[I64Array, ...] = ()
+    member_components: tuple[tuple[F32Array, F32Array], ...]
+    component_weights: tuple[F64Array, ...]
+    member_places: tuple[I64Array, ...]
     # Per model: a binary one's covariate terms and training-row predictor moments, None for a quantitative one.
-    binary_components: tuple[BinaryComponent | None, ...] = ()
+    binary_components: tuple[BinaryComponent | None, ...]
 
 
 @dataclass(frozen=True)
@@ -489,7 +486,8 @@ _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual
 _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
-_COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
+_COMPONENT_MEMBER_ARRAYS = ("shift", "precision")
+"""In single precision (``_Held``)."""
 _COMPONENT_SAMPLE_ARRAYS = ("predictor", "its move", "the place's moves", "the next stretch's moves", "the average without an order")
 
 
@@ -499,9 +497,10 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int) -> i
     ``components`` modes with what weighing them takes (``place_weights``: their moves over the samples, whole and at two places, and the average
     without each order)."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
+    laws = len(_COMPONENT_MEMBER_ARRAYS) * components * np.dtype(np.float32).itemsize
+    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
-    return _FLOAT_BYTES * (per_member * members + per_sample * samples)
+    return _FLOAT_BYTES * (per_member * members + per_sample * samples) + laws * members
 
 
 @dataclass(frozen=True)
@@ -1072,7 +1071,7 @@ class _FullDataMeanField:
         root = self.root[:, model]
         return np.divide(self.projected_targets[model] - residual, root, out=np.zeros_like(root), where=root > 0.0)
 
-    def _move_square(self, move: F64Array, predictor_move: F64Array, model: int) -> float:
+    def _move_square(self, predictor_move: F64Array, model: int) -> float:
         """||Xp d||^2 in this oracle's metric for a move d of the model's means that moved its ``_predictor`` by ``predictor_move``."""
         xp = self.gaussian.array_module
         image = self.models.complement(xp.asarray((self.root[:, model] * predictor_move)[:, None]), xp.asarray([model]))
@@ -1864,7 +1863,7 @@ def _searched_fit(
         state_digest(
             [mixture.mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
              np.array([float(noise[model])])]
-            + [part[:, model] for shift, omega in mixture.components for part in (shift, omega)]
+            + list(mixture.components[model])
             + [mixture.weights[model].ravel(), mixture.places[model].astype(np.float64), covariate_coefficients[:, model]]
         )
         for model in range(model_count)
@@ -1876,8 +1875,6 @@ def _searched_fit(
         binary_components=mixture.binaries,
         component_weights=mixture.weights,
         member_places=mixture.places,
-        member_shift=fixed_points.shift.copy(),
-        member_omega=fixed_points.member_squares / fixed_points.noise[None, :],
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
@@ -1951,14 +1948,13 @@ problems was .0010 (standard error .0003) below that of 64 orders with 8, and .0
 
 @dataclass(frozen=True)
 class _Mixture:
-    """``_mode_mixture``'s result: the weighted mean (members x models), each component's (shift h, omega), members x
-    models (a model with fewer components than the most has its first in the rest's place, at weight zero), per model their
-    weights (components x places) and each member's place, its ``BinaryComponent`` (None for a quantitative one), its count of
+    """``_mode_mixture``'s result: the weighted mean (members x models), per model its components' (shift h, omega), components x
+    members, their weights (components x places) and each member's place, its ``BinaryComponent`` (None for a quantitative one), its count of
     components, its noise variance under the whole mixture, the largest mean move and noise gain over its components (each at
     its own fixed point), how many of its solves ended at their budget, and the ``average_error`` of its certificate."""
 
     mean: F64Array
-    components: tuple[tuple[F64Array, F64Array], ...]
+    components: tuple[tuple[F32Array, F32Array], ...]
     weights: tuple[F64Array, ...]
     places: tuple[I64Array, ...]
     binaries: tuple[BinaryComponent | None, ...]
@@ -1972,27 +1968,49 @@ class _Mixture:
 
 @dataclass
 class _Component:
-    """One solution of a mode search, a model's column of an oracle at its fixed point: the members' means, shifts and omega, its part of the predictor, its ELBO, and
-    the ``orders`` that ended in it (None for a start that is no random order)."""
+    """One solution of a mode search, a model's column of an oracle at its fixed point: each member's law by its shift and omega, its part of the predictor, its ELBO, and
+    the ``orders`` that ended in it (None for a start that is no random order).
 
-    mean: F64Array
-    shift: F64Array
-    omega: F64Array
+    A law is held in single precision, which rounds a shift h and an omega by at most 6e-8 of themselves. With z = h sqrt(v), v the variance at the widest node, that moves
+    a mean by about 6e-8 z (1 + z^2) of its standard deviation, 6e-5 at z = 10; far above, the widest node has all the weight and 6e-8 z remains."""
+
+    shift: F32Array
+    omega: F32Array
     predictor: F64Array
     elbo: float
     mean_move: float
     noise_gain: float
-    noise: float
     orders: set[int | None]
 
     @classmethod
     def of(cls, oracle: "_FullDataMeanField", model: int, order: int | None) -> "_Component":
         noise = float(oracle.noise[model])
         return cls(
-            mean=oracle.mean[:, model].copy(), shift=oracle.shift[:, model].copy(), omega=oracle.member_squares[:, model] / noise,
+            shift=oracle.shift[:, model].astype(np.float32), omega=(oracle.member_squares[:, model] / noise).astype(np.float32),
             predictor=oracle._predictor(oracle.residual[model], model), elbo=float(oracle.elbo[model]), mean_move=float(oracle.mean_move[model]),
-            noise_gain=float(oracle.noise_gain[model]), noise=noise, orders={order},
+            noise_gain=float(oracle.noise_gain[model]), orders={order},
         )
+
+
+class _Held:
+    """One model's distinct solutions, the main fixed point first. Their laws lie once in memory, in one ``shift`` and one ``omega`` (solutions x members) with room for the
+    ``most`` solutions that its search can find; a row takes memory from when it is written."""
+
+    def __init__(self, main: _Component, most: int) -> None:
+        self.components: list[_Component] = []
+        self.shift, self.omega = (np.empty((most, main.shift.shape[0]), dtype=np.float32) for _law in range(2))
+        self.put(0, main)
+
+    def put(self, index: int, component: _Component) -> None:
+        """``component`` as solution ``index``: a new one, or in the place of the one there."""
+        self.shift[index], self.omega[index] = component.shift, component.omega
+        component.shift, component.omega = self.shift[index], self.omega[index]
+        self.components[index : index + 1] = [component]
+
+    @property
+    def laws(self) -> tuple[F32Array, F32Array]:
+        count = len(self.components)
+        return self.shift[:count], self.omega[:count]
 
 
 def _mode_mixture(
@@ -2027,13 +2045,14 @@ def _mode_mixture(
         chosen[:] = False
         chosen[list(models)] = True
     searching = np.flatnonzero(chosen).tolist()
-    held, resolution = [[_Component.of(main, model, None)] for model in range(count)], 4.0 / draw_count
+    most = 1 + (0 if start is None else len(start.means)) + bool(moments) + orders
+    held, resolution = [_Held(_Component.of(main, model, None), most if chosen[model] else 1) for model in range(count)], 4.0 / draw_count
     unresolved = np.zeros(count, dtype=np.int64)
     settings = statistics, prior, draw_count
 
-    def moved(component: _Component, model: int, mean: F64Array, predictor: F64Array) -> float:
-        """How far a component is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
-        return main._move_square(component.mean - mean, component.predictor - predictor, model) / float(main.noise[model])
+    def moved(component: _Component, model: int, predictor: F64Array) -> float:
+        """How far a component is from a state with this ``predictor``, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
+        return main._move_square(component.predictor - predictor, model) / float(main.noise[model])
 
     def solved(oracle: "_FullDataMeanField", models: Sequence[int], order: int | None = None) -> tuple[dict[int, _Component], I64Array]:
         """What stays of the oracle once it has solved ``models``: the components of those with a fixed point, and each model's unresolved solves."""
@@ -2047,13 +2066,14 @@ def _mode_mixture(
         nonlocal unresolved
         unresolved = unresolved + missed
         for model, component in found.items():
-            for index, kept in enumerate(held[model]):
-                if moved(component, model, kept.mean, kept.predictor) <= resolution:
-                    component.orders |= kept.orders
-                    held[model][index] = component if index and component.elbo > kept.elbo else replace(kept, orders=component.orders)
+            for index, kept in enumerate(held[model].components):
+                if moved(component, model, kept.predictor) <= resolution:
+                    kept.orders = component.orders = component.orders | kept.orders
+                    if index and component.elbo > kept.elbo:
+                        held[model].put(index, component)
                     break
             else:
-                held[model].append(component)
+                held[model].put(len(held[model].components), component)
 
     for index, (start_means, start_noises) in enumerate(zip(start.means, start.noises) if start is not None else ()):
         if np.asarray(start_means).shape != main.mean.shape:
@@ -2070,8 +2090,8 @@ def _mode_mixture(
         admit(found, missed)
         for model, component in found.items():
             log(
-                f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, {component.elbo - held[model][0].elbo:+.4f} nats from the main "
-                f"fixed point; it moved {moved(component, model, start_means[:, model], oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} "
+                f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, {component.elbo - held[model].components[0].elbo:+.4f} nats from the main "
+                f"fixed point; it moved {moved(component, model, oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} "
                 "resolutions from its start"
             )
         del oracle
@@ -2110,29 +2130,23 @@ def _mode_mixture(
 
     main._sync()
     averages = [_average(main, model, held[model], hyperparameters[model], orders, resolution) for model in range(count)]
-    counts = np.array([len(components) for components in held], dtype=np.int64)
-    most = int(counts.max())
+    counts = np.array([len(own.components) for own in held], dtype=np.int64)
     for model in searching:
         log(
             f"mode mixture: model {model}: {counts[model]} solutions, weighed at {averages[model].weights.shape[1]} places of the genome; "
             f"other orders would move the average by {averages[model].error:.3g} of its variance"
         )
 
-    def padded(model: int, index: int) -> _Component:
-        return held[model][index if index < counts[model] else 0]
-
     return _Mixture(
         mean=np.column_stack([average.mean for average in averages]),
-        components=tuple(
-            tuple(np.column_stack([getattr(padded(model, index), name) for model in range(count)]) for name in ("shift", "omega")) for index in range(most)
-        ),
-        weights=tuple(np.pad(average.weights, ((0, most - average.weights.shape[0]), (0, 0))) for average in averages),
+        components=tuple(own.laws for own in held),
+        weights=tuple(average.weights for average in averages),
         places=tuple(average.place for average in averages),
         binaries=tuple(average.binary for average in averages),
         counts=counts,
         noise=np.array([average.noise for average in averages]),
-        mean_move=np.array([max(component.mean_move for component in components) for components in held]),
-        noise_gain=np.array([max(component.noise_gain for component in components) for components in held]),
+        mean_move=np.array([max(component.mean_move for component in own.components) for own in held]),
+        noise_gain=np.array([max(component.noise_gain for component in own.components) for own in held]),
         unresolved=unresolved,
         error=np.array([average.error for average in averages]),
     )
@@ -2151,25 +2165,26 @@ class _Average(NamedTuple):
 
 
 def _average(
-    main: "_FullDataMeanField", model: int, components: Sequence[_Component], hyperparameters: MixtureHyperparameters, orders: int, resolution: float,
+    main: "_FullDataMeanField", model: int, held: _Held, hyperparameters: MixtureHyperparameters, orders: int, resolution: float,
 ) -> _Average:
-    """``components`` of ``model``, the first of them ``main``'s fixed point, weighed at every place in its metric."""
-    prior, root, residual = main.prior, main.root[:, model], main.residual[model]
-    means = np.stack([component.mean for component in components])
+    """The solutions ``held`` of ``model``, the first of them ``main``'s fixed point, weighed at every place in its metric. The average's mean is that fixed point's own, to
+    which its residual belongs, and the average's step from it."""
+    prior, root, residual, components = main.prior, main.root[:, model], main.residual[model], held.components
+    shift, omega = held.laws
     moves = root[:, None] * np.column_stack([component.predictor - components[0].predictor for component in components])
     factor, covariates = (np.asarray(to_host(values), dtype=np.float64) for values in (main.models.covariate_factor[model], main.gaussian.covariates))
     basis = root[:, None] * covariates @ factor
     found: PlaceWeights = main.gaussian.source.together(weigh_places, Solutions(
         ties=main.ties, class_index=main.class_index, log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-        means=means, shift=np.stack([component.shift for component in components]), omega=np.stack([component.omega for component in components]),
+        shift=shift, omega=omega,
         only=np.array([[component.orders == {order} for order in range(1, orders + 1)] for component in components], dtype=bool).reshape(len(components), orders),
         bounds=np.array([component.elbo for component in components]), moves=moves - basis @ (basis.T @ moves), root=root, basis=basis,
         residual=residual, squares=main.member_squares[:, model], noise=float(main.noise[model]),
         resolution=resolution,
     ))
     main.gaussian.count.note(len(components), "place-weights")
-    mean = np.einsum("cj,cj->j", found.weights[:, found.place], means)
+    mean = main.mean[:, model] + found.step
     fitted = main.projected_targets[model] - residual + found.move
     noise, binary = float(main.noise[model]), None
     if main.sites[model] is not None:
@@ -2205,17 +2220,13 @@ def scoring_models(
         model_alpha = alpha[:, model]
         covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
         shift_value = 0.0
-        parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
-        coefficients = fit.hyperparameters[model].coefficients
+        (shift, omega), coefficients = fit.member_components[model], fit.hyperparameters[model].coefficients
         law = ProductMixtureDraws(
             class_index=class_index, log_scale=log_scale(prior, coefficients), log_density=class_log_density(prior, coefficients),
-            log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-            shift=np.stack([np.asarray(shift, dtype=np.float64)[:, model] for shift, _omega in parts]),
-            omega=np.stack([np.asarray(omega, dtype=np.float64)[:, model] for _shift, omega in parts]),
-            weights=fit.component_weights[model] if fit.component_weights else np.ones((1, 1)),
-            place=fit.member_places[model] if fit.member_places else np.zeros(ties.member_count, dtype=np.int64), key=seed_key(seed), draw_count=draw_count,
+            log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=shift, omega=omega, weights=fit.component_weights[model],
+            place=fit.member_places[model], key=seed_key(seed), draw_count=draw_count,
         )
-        binary = fit.binary_components[model] if fit.binary_components else None
+        binary = fit.binary_components[model]
         if binary is not None:
             predictors = to_host(fit.gaussian.source.together(_draw_predictors, (law, ties, fit.working_bytes)))
             fit.gaussian.count.note(draw_count, "draws")
