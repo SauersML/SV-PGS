@@ -430,9 +430,8 @@ def learning_watched() -> Iterator[list[Stage]]:
         yield stages
 
 
-def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[dict]:
-    """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned; ``band``
-    pins the route over the summary band, which the engine otherwise takes where it times it the faster one."""
+def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
+    """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
     truth = dict(np.load(folders[0] / "truth.npz"))
@@ -462,8 +461,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        route = replaced(stage2_wiring, pass_costs=lambda *_arguments: (np.inf, 0.0)) if band else contextlib.nullcontext()
-        with store, arm_prior(arm, truth, cohort.quality, len(folders)), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture), route:
+        with store, arm_prior(arm, truth, cohort.quality, len(folders)), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
@@ -488,7 +486,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
             "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
             "scores": None if prior is None else engine_scores(scoring, cohort),
             "meta": {
-                "arm": arm, "band": band, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
+                "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
                 # The certificate speaks for the last stage of the empirical Bayes alone.
                 "converged": bool(certificate.outer_criterion_met[index]) and all(stage.outcomes[index] == "certified" for stage in stages),
                 "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.outcomes[index] for stage in stages],
@@ -714,7 +712,6 @@ def main() -> None:
     fit.add_argument("--scenarios", nargs="+", choices=(*traits.SCENARIOS, *genes.SCENARIOS), required=True)
     fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
     fit.add_argument("--seeds", nargs="+", type=int, default=list(range(5)))
-    fit.add_argument("--band", action="store_true", help="pin the band route")
     fit.add_argument("--out", type=Path, required=True)
     commands.add_parser("table").add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -733,7 +730,7 @@ def main() -> None:
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]
     each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
     for folders in each:
-        for result in fit_exact(cohort, folders) if args.arm == "exact_gaussian" else fit_arm(cohort, folders, args.arm, args.band):
+        for result in fit_exact(cohort, folders) if args.arm == "exact_gaussian" else fit_arm(cohort, folders, args.arm):
             record = {**assess(cohort, result), "measurement": args.measurement, "train_group": args.train_group, **provenance()}
             out = args.out / f"{args.arm}_{args.measurement}_{args.train_group}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)

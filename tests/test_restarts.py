@@ -11,7 +11,7 @@ import pytest
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
 from sv_pgs.genotype_statistics import STATISTICS, compute_genotype_statistics, load_statistics, save_statistics
 from sv_pgs.units import RECORD
-from tests.budgets import cpu_budget, pin_route
+from tests.budgets import cpu_budget
 
 _BLOCK_CAP = 64
 """Stage 0's least block cap (``genotype_statistics``)."""
@@ -85,7 +85,7 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
 def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A request of one model on the band route is preempted at its oracle's eighth call; its units are pushed to a mirror
+    """A request of one model is preempted at its oracle's eighth call; its units are pushed to a mirror
     and restored into a fresh run directory, where the same request runs again in a fresh work directory: Stage 0, the
     far field and the band are read, not made, and the fit is the undisturbed one to the last bit. A third run finds the
     finished model, and a fit whose engine changed is made again with the change logged.
@@ -97,7 +97,6 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
-    pin_route(monkeypatch, "gram")
 
     def fit(run: Path, work: str):
         return fit_model.fit(trait_request(store, covariate, targets, training, run / work, restart_dir=run / "restart" / "with_sv", seed=5))

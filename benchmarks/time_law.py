@@ -153,7 +153,6 @@ def one(work: Path, folder: Path, seed: int, knobs: Knobs) -> None:
 
     widest = stage2_wiring._block_cap
     stage2_wiring._block_cap = lambda *given: min(knobs.width, widest(*given))
-    stage2_wiring.pass_costs = lambda *given: (float("inf"), 0.0)  # always over the band
     whole, rows, chosen = np.load(work / "whole" / "people.npz"), rows_of(knobs.people), slice(seed * max(VALUES["traits"]), seed * max(VALUES["traits"]) + knobs.traits)
     genetic = np.load(work / "genetic.npy", mmap_mode="r")[VALUES["records"].index(knobs.records), VALUES["share"].index(knobs.share), chosen][:, rows].T.astype(np.float64)
     noise = np.load(work / "noise.npy", mmap_mode="r")[chosen][:, rows].T

@@ -3,9 +3,8 @@
     uv run --with msprime python -m benchmarks.compare_commits --size small [COMMIT [BASELINE]]
 
 Each commit's package fits the cohort (``benchmarks/simulate.py``) and scores new people, each step in a process of its
-own, in the order A B B A. A first run on the tiny cohort compiles the kernels and is not counted. Left to itself, a
-quantitative fit runs over the summary band or the samples, whichever it expects to be cheaper; here both are
-fitted and named. Phases nest, so their seconds do not add up. An r2 is beyond the covariates, and negative for a score
+own, in the order A B B A. A first run on the tiny cohort compiles the kernels and is not counted. Older
+commits choose between two routes for a quantitative fit; ``--route`` pins one or both. Phases nest, so their seconds do not add up. An r2 is beyond the covariates, and negative for a score
 that points the wrong way. Right are a calibration slope of 1 and an intercept of 0. Accuracy is the first repeat's; its
 standard errors cover the test people, not another cohort or trait, which needs other seeds. The command ends with
 status 1 if a fit failed, reached the limit, took another route than asked or left a person without a finite score.
@@ -368,7 +367,7 @@ def main() -> None:
     parser.add_argument("commits", nargs="*", default=["HEAD", BASELINE], help="one or two commits; the second is the reference")
     parser.add_argument("--size", choices=tuple(SIZES), default="small")
     parser.add_argument("--trait", choices=("quantitative", "binary", "both"), default="both")
-    parser.add_argument("--route", choices=("both", "samples", "band", "free"), default="both", help="the route of a quantitative fit; free leaves it to the fit")
+    parser.add_argument("--route", choices=("both", "samples", "band", "free"), default="free", help="pin a quantitative fit's route, for commits that still swept over the band as well")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--limit", type=float, default=1800, help="seconds after which a fit is stopped and reported as unfinished")

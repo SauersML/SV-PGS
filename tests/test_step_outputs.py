@@ -29,7 +29,7 @@ from sv_pgs.dosage_store import CodeArray, open_column
 from sv_pgs.fit_model import fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from sv_pgs.units import RECORD
-from tests.budgets import cpu_budget, pin_route
+from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store
 from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
@@ -104,7 +104,6 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
         store, covariate, targets, training, directory / "work", model_names=("trait",), budget=cpu_budget(8 * 10**9), restart_dir=directory / "restart",
     )
     with store, pytest.MonkeyPatch.context() as patch:
-        pin_route(patch, "gram")
         patch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
         with pytest.raises(InterruptedError):
             fit(request)
