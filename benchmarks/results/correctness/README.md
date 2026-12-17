@@ -59,6 +59,9 @@ closed form `bound`) exist only where every record has an effect.
   little there: it probably depends on a long tail that few records use.
 - **Many fits did not converge:** 473 of 1,200, five of them without a score, against 11 of 1,200 with the true prior. Converged fits hold no more than the
   others.
+- **Some fits learn a wrong prior, and the certificate doesn't show it.** With strong LD, all records causal and heritability .2, 10 of 98 fits learned more
+  than 1.4 times the true variance, up to 392 times. Five of the ten are converged. Their r2 is .135 below that of `true_prior`; for the other 88 fits it is
+  .036 below. With 30% cases it is 3 of 100 fits. Why is not known yet.
 
 ### Why it holds less than predicted
 
