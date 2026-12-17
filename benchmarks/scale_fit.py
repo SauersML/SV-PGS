@@ -150,6 +150,30 @@ def explain_factors() -> None:
     band_solve.BandFactor.__init__ = explained
 
 
+def forbidden_share(prior, hyperparameters) -> float:
+    """The share of the coefficients' length that lies where an infinite penalty weight allows none. The search never leaves any there,
+    so a share above rounding says that the coefficients were written in another basis. LAPACK picks the basis among equal singular
+    values, and does so differently on another type of processor. V is then taken at other coefficients than the fixed point's."""
+    from sv_pgs.scale_mixture_ep import _restricted_prior
+
+    coefficients = np.asarray(hyperparameters.coefficients)
+    _view, allowed = _restricted_prior(prior, frozenset(int(at) for at in np.flatnonzero(np.asarray(hyperparameters.log_smoothing) == np.inf)))
+    return float(np.linalg.norm(coefficients - allowed @ (allowed.T @ coefficients)) / np.linalg.norm(coefficients))
+
+
+def in_basis(prior, place: dict):
+    """The kept place's hyperparameters in this process's basis. One kept without its densities can only be checked, and is refused
+    where it was written in another basis."""
+    found = place["hyperparameters"]
+    if "densities" in place:
+        found = replace(found, coefficients=np.linalg.lstsq(prior.coefficient_map, place["densities"], rcond=None)[0])
+    share = forbidden_share(prior, found)
+    print("PLACE", json.dumps({"kept_with_densities": "densities" in place, "forbidden_share": share}), flush=True)
+    if share > 1e-6:
+        raise SystemExit("the kept place was written in another basis, on another type of processor: it isn't the same prior here")
+    return found
+
+
 def keep_rounds(folder: Path) -> None:
     """Every search of the fits that follow keeps the place of the highest V it has certified, less V's error, in ``folder``, one file a
     search, in the order the fit runs them ("base1" before the annotations, "annotated1" with them, "annotated2" the band fit's
@@ -174,7 +198,7 @@ def keep_rounds(folder: Path) -> None:
             current["height"] = value - state.error
             noise = float(np.median(current["oracle"].member_squares[:, 0] / point.cavity.precision))
             partial = folder / f"{current['name']}.partial"
-            partial.write_bytes(pickle.dumps({"hyperparameters": hyperparameters, "mean": np.array(point.mean), "noise": noise}))
+            partial.write_bytes(pickle.dumps({"hyperparameters": hyperparameters, "densities": prior.coefficient_map @ hyperparameters.coefficients, "mean": np.array(point.mean), "noise": noise}))
             partial.replace(folder / f"{current['name']}.pickle")
         return state
 
@@ -202,7 +226,8 @@ def keep_rounds(folder: Path) -> None:
 
     def resumed(prior, starts, oracle, *given):
         # A newer loop takes a prior for each model; a fit here has one.
-        kind = "annotated" if (prior[0] if isinstance(prior, (list, tuple)) else prior).annotation_groups else "base"
+        own = prior[0] if isinstance(prior, (list, tuple)) else prior
+        kind = "annotated" if own.annotation_groups else "base"
         counts[kind] = counts.get(kind, 0) + 1
         current.clear()
         current.update(name=f"{kind}{counts[kind]}", oracle=oracle, height=-np.inf)
@@ -210,7 +235,7 @@ def keep_rounds(folder: Path) -> None:
         file = folder / f"{current['name']}.pickle"
         if file.exists():
             place = pickle.loads(file.read_bytes())
-            starts = [place["hyperparameters"]]
+            starts = [in_basis(own, place)]
             # The oracle as its constructor leaves it when it is given this mean and this noise.
             oracle.noise[:] = place["noise"]
             oracle.mean[:, 0] = place["mean"]
@@ -230,14 +255,14 @@ def keep_rounds(folder: Path) -> None:
 
 def search_from(file: Path) -> None:
     """The fit that follows is one search alone: over the prior with annotations, from the place in ``file`` (``keep_rounds``), with
-    nothing before or after it. The place's first V must be the one it was kept at: the coefficients mean the same prior only on the
-    same lattice and basis."""
+    nothing before or after it."""
     from sv_pgs import stage2_wiring
 
     place, whole = pickle.loads(file.read_bytes()), stage2_wiring.fit_empirical_bayes
 
     def searched(**problem):
-        found = whole(**(problem | {"starts": [place["hyperparameters"]], "start_noise": np.array([place["noise"]]), "start_mean": np.asarray(place["mean"])[:, None]}))
+        own = problem["prior"] if "prior" in problem else problem["priors"][0]
+        found = whole(**(problem | {"starts": [in_basis(own, place)], "start_noise": np.array([place["noise"]]), "start_mean": np.asarray(place["mean"])[:, None]}))
         weights = np.asarray(found.hyperparameters[0].log_smoothing)
         print("SEARCHED", json.dumps({
             "certified": bool(found.certified[0]), "finite_weights": {int(at): round(float(weights[at]), 4) for at in np.flatnonzero(np.isfinite(weights))},
