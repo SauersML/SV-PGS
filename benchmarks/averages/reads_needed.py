@@ -2,7 +2,7 @@
 
     python -m benchmarks.averages.reads_needed COHORT TRAIT=LAW... [--chains 8] [--inner 10] [--reads 60]
 
-COHORT is a folder of ``law_test``'s with its products. LAW is a law's file, or PLACE@WIDTH: a log-normal placed as the package's prior. Quantitative traits only; the noise is the trait's own.
+COHORT is a folder of ``law_test``'s with its products. LAW is a law's file, PLACE@WIDTH, a log-normal placed as the package's prior, or @WIDTH, one that expects the trait's true genetic variance. Quantitative traits only; the noise is the trait's own.
 
 The sweeps inside a piece are the package's, by its table of correlations and with exchanges between linked records of one piece. A record's product with what the effects leave of the trait
 is exact at every read, here from the records' products with each other in place of the genotypes. The mean-field solution under the same law stands for the package's fit. Four runs of each case:
@@ -26,13 +26,13 @@ from typing import NamedTuple
 import numpy as np
 
 from benchmarks.averages import learn_law
-from benchmarks.averages.in_package import SWAP_LINK, _draw, _linked
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import score_beyond
 from benchmarks.law_test import Law, Trait
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
+from sv_pgs.piece_chains import SUMS, _draw, links
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
 
 NEAR_COPY = 0.9
@@ -55,8 +55,7 @@ class Piece(NamedTuple):
     first: int
     stop: int
     table: np.ndarray
-    partners: np.ndarray
-    bounds: np.ndarray
+    links: tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 def pieces_of(gram: np.ndarray, borders: np.ndarray) -> list[Piece]:
@@ -65,10 +64,7 @@ def pieces_of(gram: np.ndarray, borders: np.ndarray) -> list[Piece]:
         own = gram[first:stop, first:stop] / root[first:stop, None] / root[first:stop]
         table = np.rint(np.clip(own, -1.0, 1.0) / _UNIT).astype(np.int16)
         table[np.diag_indices(stop - first)] = round(1.0 / _UNIT)
-        bounds, least = np.empty(stop - first + 1, dtype=np.int64), int(SWAP_LINK / _UNIT)
-        partners = np.empty(_linked(table, least, bounds, np.empty(0, dtype=np.int64)), dtype=np.int64)
-        _linked(table, least, bounds, partners)
-        found.append(Piece(first, stop, table, partners, bounds))
+        found.append(Piece(first, stop, table, links(table)))
     return found
 
 
@@ -79,7 +75,8 @@ def numbers_of(law: str, trait: Trait, plain: np.ndarray, offset: np.ndarray, pe
         log_scale = np.log(np.maximum(given.scale / CODES_PER_ALLELE**2, np.exp(LOWEST)))
         grid = np.tile(np.log(np.maximum(given.variance, np.exp(LOWEST))), (len(given.share), 1))
         return Numbers(given.kind, squares, log_scale, np.log(np.maximum(given.share, 1e-300)), grid, trait.noise)
-    place, width = (float(word) for word in law.split("@"))
+    word, width = law.split("@")[0], float(law.split("@")[1])
+    place = float(word) if word else np.log((trait.variance - trait.noise) / np.exp(offset[plain > 0.0]).sum()) - 0.5 * width**2
     log_scale = np.maximum(place + offset - np.where(plain > 0.0, np.log(np.maximum(plain, 1.0) / people), 0.0), LOWEST)
     return Numbers(np.zeros(plain.size, dtype=np.int64), squares, log_scale, np.log(learn_law.SHARES)[None], width * learn_law.SPREAD[None], trait.noise)
 
@@ -102,7 +99,7 @@ def settled(gram: np.ndarray, scores: np.ndarray, law: Numbers, pieces: list[Pie
     mean, single, root = np.zeros(scores.size), np.zeros(scores.size, dtype=np.float32), np.sqrt(law.squares)
     for read in range(1, most + 1):
         furthest = 0.0
-        for first, stop, table, _partners, _bounds in pieces:
+        for first, stop, table, _links in pieces:
             here = slice(first, stop)
             before = mean[here].copy()
             _settle(scores[here] - gram[here] @ single, root[here], table, law.classes[here], law.squares[here], law.log_scale[here], law.log_density, law.grid, law.noise, 3, mean[here])
@@ -115,22 +112,23 @@ def settled(gram: np.ndarray, scores: np.ndarray, law: Numbers, pieces: list[Pie
 
 def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[list[Piece]], start: np.ndarray, chains: int, inner: int, reads: int, seed: int):
     """Read after read, every chain's conditional means over its ``inner`` sweeps [chains, records], and the seconds in them. The boards take turns."""
-    effect, node, rng = np.tile(start, (chains, 1)), np.zeros((chains, start.size), dtype=np.int64), np.random.default_rng([seed, 3])
-    single, signs = effect.T.astype(np.float32), np.ones(start.size)
+    effect, node, rng = np.tile(start.astype(np.float32), (chains, 1)), np.zeros((chains, start.size), dtype=np.int64), np.random.default_rng([seed, 3])
+    single, signs, log_density, grid = np.ascontiguousarray(effect.T), np.ones(start.size), np.tile(law.log_density, (chains, 1, 1)), np.tile(law.grid, (chains, 1, 1))
     for turn in range(reads):
         means, drawing = np.empty(effect.shape), 0.0
-        for first, stop, table, partners, bounds in boards[turn % len(boards)]:
+        for first, stop, table, linked in boards[turn % len(boards)]:
             here = slice(first, stop)
             products = scores[here, None] - (gram[here] @ single).astype(np.float64)
             own, nodes = effect[:, here].copy(), node[:, here].copy()
-            steps, sums = np.empty(own.shape), np.zeros((chains, 3, stop - first))
+            steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
+            classes, squares, log_scale = (np.tile(values[here], (chains, 1)) for values in (law.classes, law.squares, law.log_scale))
             began = time.perf_counter()
             launch(
-                _draw, products, np.arange(stop - first), signs[here], table, partners, bounds, law.classes[here], law.squares[here], law.log_scale[here], law.log_density, law.grid,
-                law.noise, inner, rng.integers(2**31, size=chains), own, nodes, steps, sums,
+                _draw, products, np.arange(stop - first), signs[here], table, *linked, classes, squares, log_scale, log_density, grid, np.full(chains, grid.shape[-1]),
+                np.full(chains, law.noise), inner, rng.integers(2**32, size=chains), own, nodes, steps, sums,
             )
             drawing += time.perf_counter() - began
-            effect[:, here], node[:, here], single[here], means[:, here] = own, nodes, own.T, sums[:, 0] / inner
+            effect[:, here], node[:, here], single[here], means[:, here] = own, nodes, own.T, sums[:, SUMS.index("mean")] / inner
         yield means, drawing
 
 

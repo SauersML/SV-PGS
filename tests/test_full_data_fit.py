@@ -152,24 +152,21 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
 
     monkeypatch.setattr(_FullDataMeanField, "__call__", counted)
     unbounded = fit()
-    spent = sum(int(oracle.model_passes[0]) for oracle in oracles)
-    assert not any(oracle.allowance_spent[0] for oracle in oracles)
-    # An allowance that the stage of one variance leaves room in, and the next one's first solve and one more trial spend.
-    one_variance, densities = (int(oracle.model_passes[0]) for oracle in oracles)
+    (oracle,) = oracles
+    assert not oracle.allowance_spent[0]
+    spent = int(oracle.model_passes[0])
     oracles.clear()
-    allowance = one_variance + densities // 3
+    allowance = spent // 2
     monkeypatch.setattr(full_data_fit, "EB_PASSES", allowance)
     ended = fit()
-    # The stage of one variance came first, within the allowance.
-    first, oracle = oracles
-    assert not first.allowance_spent[0]
+    (oracle,) = oracles
     assert oracle.allowance_spent[0] and refused_calls[0] > 0
     certificate = ended.certificate
     assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
     assert any(f"spent its allowance of {allowance} sweeps" in refusal for refusal in certificate.refusals)
     # Past its allowance the stage solved only once more, at its held point (the outer loop's last call).
     assert len(solved_after) <= 1
-    assert int(first.model_passes[0]) + int(oracle.model_passes[0]) < spent
+    assert int(oracle.model_passes[0]) < spent
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
     assert float(oracle.elbo[0]) >= highest[0] - 0.5 / DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
@@ -885,7 +882,7 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
         return full_data_fit._Average(priors, main.mean[:, model], held.laws, weights, np.zeros(1, dtype=np.int64), 1.0, None, 1.0, None), None
 
     monkeypatch.setattr(full_data_fit, "_average", average)
-    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (SimpleNamespace(coefficients=None),) * 2, **search), weighed
+    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (SimpleNamespace(coefficients=None, log_smoothing=None),) * 2, **search), weighed
 
 
 class _TwoModels:
@@ -922,6 +919,9 @@ class _TwoModels:
 
     def _in_metric(self, image, models):
         return image
+
+    def _less_penalty(self, elbo, _weights, _coefficients):
+        return elbo
 
 
 def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) -> None:

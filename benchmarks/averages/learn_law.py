@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.averages.law_slopes import placed
-from benchmarks.law_test import NAMES, STRUCTURAL, Trait, commit, write_law
+from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
 
@@ -390,9 +390,11 @@ def summed(height: np.ndarray) -> list[float]:
     return [round(float(value), 1) for value in (each_one.sum(), each_one.std(ddof=1) * np.sqrt(each_one.size), np.sqrt(np.square((height[0] - height[1]) / 2.0).sum()))]
 
 
-def true_law(file: Path, trait: Trait, products: Products) -> Law:
-    """``law_test``'s true law of a trait, per standard deviation in the trait's own unit."""
+def true_law(file: Path, trait: Trait, products: Products) -> Law | None:
+    """``law_test``'s true law of a trait, per standard deviation in the trait's own unit; None for one of more parts than acting or not, whose r2 ``law_test test`` gives."""
     kept = np.load(file)
+    if kept["share"].shape != (len(products.gram), 2):
+        return None
     size = kept["scale"] * (trait.slope**2 if str(kept["unit"]) == "liability" else 1.0) / CODES_PER_ALLELE**2 * np.diag(products.gram) / products.people
     middle = np.log(np.maximum(size, 1e-30))
     return np.clip(kept["share"][:, 1], 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
@@ -414,13 +416,14 @@ def told(found: dict, names: list[str]) -> dict:
     return row
 
 
-def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> np.ndarray:
-    """The columns ``NAMES``, centred; the frequency's is the log of the genotype's variance."""
-    found = [np.log(np.maximum(spread, 1e-12)), records["kind"] >= STRUCTURAL, *(records[name] for name in NAMES[2:])]
-    return np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1)
+def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[list[str], np.ndarray]:
+    """The names, ``law_test``'s, and the columns, centred: the log of the genotype's variance, structural or not, and the annotations that the cohort names."""
+    names = [str(name) for name in records["annotation_names"]]
+    found = [np.log(np.maximum(spread, 1e-12)), records["kind"] >= STRUCTURAL, *(records[name] for name in names)]
+    return ["frequency", "SV", *names], np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1)
 
 
-def write(path: Path, found: dict, columns: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
+def write(path: Path, found: dict, names: list[str], columns: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
     """The law as ``law_test`` reads it, in the trait's own unit per allele."""
     chance, middle, width, small = each(found["numbers"], columns)
     _mean, *ends = factors(found) - np.where(np.arange(columns.shape[1]) == 0, 1.0, 0.0)  # the frequency's from an effect per standard deviation to one per allele
@@ -428,7 +431,7 @@ def write(path: Path, found: dict, columns: np.ndarray, people: int, diagonal: n
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
     write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
-              names=np.array(NAMES), low=ends[0], high=ends[1])
+              names=np.array(names), low=ends[0], high=ends[1])
 
 
 def schedule(asked: str) -> tuple[int, int]:
@@ -451,7 +454,7 @@ def main() -> None:
     given = parser.parse_args()
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
-    gram, columns = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
+    gram, (names, columns) = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
     offset = offsets(gram, spread, np.load(given.cohort / "spreads.npz")["left"])
     diagonal = np.diag(gram).astype(np.float64)
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
@@ -463,6 +466,8 @@ def main() -> None:
             products = Products.of(gram, scores[name], trait.variance * people, people, 1)
             if given.walk:
                 truth = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
+                if truth is None:
+                    raise ValueError(f"{name}: a walk needs a true law in which a record acts or doesn't")
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
                 expected = float((truth[0] * np.exp(truth[1])).sum())
@@ -491,15 +496,16 @@ def main() -> None:
                 together, *alone = (trait.judged(mean.astype(np.float32) @ held) for mean in (0.5 * (means[0] + means[1]), *means))
                 return [round(value, 5) for value in (*together, *(one[0] for one in alone))]
 
-            truth = judged(true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products))
+            law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
+            truth = None if law is None else judged(law)
             print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for begin, (rounds, share) in product(given.starts, given.rounds):
                 found = learn(learned_on, columns, begin, rounds, given.sweeps, pool, 11, share)
                 own, passes = judged(each(found["numbers"], columns)), round(1 + (rounds - 1) / share, 1)
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
-                write(kept, found, columns, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""), own[0])
-                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": round(own[0] - truth[0], 5), "seconds": found["seconds"],
-                                                          **told(found, list(NAMES)), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
+                write(kept, found, names, columns, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""), own[0])
+                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "seconds": found["seconds"],
+                                                          **told(found, names), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 
 if __name__ == "__main__":

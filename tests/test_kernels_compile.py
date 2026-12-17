@@ -18,6 +18,7 @@ CONSTANTS: dict[str, list[dict[str, int]]] = {
     "chain": [dict(WIDTH=1024, STRETCHES=1, NODES=136), dict(WIDTH=256, STRETCHES=8, NODES=1)],
     "codes": [{}],
     "direct": [dict(COLUMNS=1, COVARIATES=1), dict(COLUMNS=8, COVARIATES=40)],
+    "draw": [dict(WIDTH=1024, NODES=136), dict(WIDTH=1024, NODES=1)],
     "genotypes": [dict(COVARIATES=1), dict(COVARIATES=40)],
     "spread": [dict(COVARIATES=1), dict(COVARIATES=40)],
 }

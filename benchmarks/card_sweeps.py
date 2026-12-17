@@ -83,8 +83,8 @@ def genotypes(cupy: Any, rng: Any, people: int, fractions: float) -> Any:
     return codes
 
 
-def clocked(cupy: Any, spent: dict[str, float]) -> list[tuple[Any, str, Any]]:
-    """Every launch of a sweep waits for its end from now on, and ``spent`` has the seconds by kernel. Returns what undoes it."""
+def clocked(cupy: Any, spent: dict[str, float], *others: Any) -> list[tuple[Any, str, Any]]:
+    """Every launch of a sweep, and of the ``others`` among the modules that launch kernels, waits for its end from now on, and ``spent`` has the seconds by kernel. Returns what undoes it."""
     stream = cupy.cuda.get_current_stream()
 
     def timed(name: str, launch: Any) -> Any:
@@ -97,12 +97,42 @@ def clocked(cupy: Any, spent: dict[str, float]) -> list[tuple[Any, str, Any]]:
 
         return run
 
-    before = [(module, "kernel", module.kernel) for module in (card_genotypes, card_sweep)] + [(CardGenotypes, "_product", CardGenotypes._product)]
-    for module, name, kernel in before[:2]:
+    before = [(module, "kernel", module.kernel) for module in (card_genotypes, card_sweep, *others)] + [(CardGenotypes, "_product", CardGenotypes._product)]
+    for module, name, kernel in before[:-1]:
         setattr(module, name, lambda file, launched, kernel=kernel, **constants: timed(launched, kernel(file, launched, **constants)))
     product = CardGenotypes._product
     CardGenotypes._product = lambda self, right, columns, records, back: timed("X'r by the library" if back else "X d by the library", product)(self, right, columns, records, back)
     return before
+
+
+def simulated(cupy: Any, people: int, most: int, fractions: float) -> SimpleNamespace:
+    """``BASE`` records' codes with their means and scales, and ``most`` yes/no traits: covariates [person][.], weights and residuals [trait][person] at a fit's
+    beginning. ``host`` and ``rng`` are the generators, for what follows."""
+    host, rng = np.random.default_rng(1), cupy.random.default_rng(2)
+    codes, means, scales = SharedCodes(BASE, people), np.empty(BASE), np.empty(BASE)
+    effects = np.where(host.random((BASE, most)) < 0.01, host.normal(0.0, np.sqrt(50.0 / BASE), (BASE, most)), 0.0)
+    genetic = cupy.zeros((most, people))
+    for first in range(0, BASE, BLOCK):
+        made = genotypes(cupy, rng, people, fractions)
+        for start in range(0, BLOCK, PIECE):
+            part, here = made[start : start + PIECE].astype(cupy.float32), slice(first + start, first + start + PIECE)
+            mean, scale = part.mean(axis=1, dtype=np.float64), part.std(axis=1, dtype=np.float64)
+            means[here], scales[here] = mean.get(), scale.get()
+            genetic += cupy.asarray(effects[here] / scales[here, None], dtype=np.float32).T @ (part - mean[:, None].astype(cupy.float32))
+        codes.put(first, (made.view(cupy.uint8) + cupy.uint8(127)).get(), np.arange(people))
+    del made, part
+    cupy.get_default_memory_pool().free_all_blocks()
+
+    covariates = np.column_stack([np.ones(people), host.normal(size=(people, COVARIATES - 1))])
+    share = np.resize(CASES, most)[:, None]
+    chance = 1.0 / (1.0 + np.exp(-(np.log(share / (1.0 - share)) + 0.5 * covariates[:, 1])))
+    weights = chance * (1.0 - chance)
+    residuals = np.sqrt(weights) * genetic.get() + host.normal(size=(most, people))
+    for trait in range(most):
+        basis = np.linalg.qr(np.sqrt(weights[trait])[:, None] * covariates)[0]
+        residuals[trait] -= basis @ (basis.T @ residuals[trait])
+    del genetic
+    return SimpleNamespace(codes=codes, means=means, scales=scales, covariates=covariates, weights=weights, residuals=residuals, host=host, rng=rng)
 
 
 def main() -> None:
@@ -122,30 +152,8 @@ def main() -> None:
     parser.add_argument("--columns", type=int, default=151, help="the columns of a curvature's block over the people")
     given, began = parser.parse_args(), time.perf_counter()
     people, most, stream = given.people, max(given.traits), cupy.cuda.get_current_stream()
-    host, rng = np.random.default_rng(1), cupy.random.default_rng(2)
-    codes, means, scales = SharedCodes(BASE, people), np.empty(BASE), np.empty(BASE)
-    effects = np.where(host.random((BASE, most)) < 0.01, host.normal(0.0, np.sqrt(50.0 / BASE), (BASE, most)), 0.0)
-    genetic = cupy.zeros((most, people))
-    for first in range(0, BASE, BLOCK):
-        made = genotypes(cupy, rng, people, given.fractions)
-        for start in range(0, BLOCK, PIECE):
-            part, here = made[start : start + PIECE].astype(cupy.float32), slice(first + start, first + start + PIECE)
-            mean, scale = part.mean(axis=1, dtype=np.float64), part.std(axis=1, dtype=np.float64)
-            means[here], scales[here] = mean.get(), scale.get()
-            genetic += cupy.asarray(effects[here] / scales[here, None], dtype=np.float32).T @ (part - mean[:, None].astype(cupy.float32))
-        codes.put(first, (made.view(cupy.uint8) + cupy.uint8(127)).get(), np.arange(people))
-    del made, part
-    cupy.get_default_memory_pool().free_all_blocks()
-
-    covariates = np.column_stack([np.ones(people), host.normal(size=(people, COVARIATES - 1))])
-    share = np.resize(CASES, most)[:, None]
-    chance = 1.0 / (1.0 + np.exp(-(np.log(share / (1.0 - share)) + 0.5 * covariates[:, 1])))
-    weights = chance * (1.0 - chance)
-    residuals = np.sqrt(weights) * genetic.get() + host.normal(size=(most, people))
-    for trait in range(most):
-        basis = np.linalg.qr(np.sqrt(weights[trait])[:, None] * covariates)[0]
-        residuals[trait] -= basis @ (basis.T @ residuals[trait])
-    del genetic
+    made = simulated(cupy, people, most, given.fractions)
+    codes, means, scales, covariates, weights, residuals, host, rng = made.codes, made.means, made.scales, made.covariates, made.weights, made.residuals, made.host, made.rng
 
     def laid(source: Source) -> tuple[Pieces, CardCodes]:
         pieces, records = Pieces([np.arange(*bound) for bound in source.bounds]), source.order.size
