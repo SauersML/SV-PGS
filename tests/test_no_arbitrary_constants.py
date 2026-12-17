@@ -334,7 +334,6 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('fit_memory.py', 'PROCESS_BYTES'): (frozenset({30}), "1 GB: measured (benchmarks.held_memory --plain); replaced once the process's own memory is read before a fit and its compiled kernels' is counted"),
     ('fit_memory.py', 'CURVATURE_COLUMNS'): (frozenset({189}), "the most of 2,449 measured solves; replaced once a curvature's columns are made in pieces and no longer held for every record"),
     ('fit_memory.py', 'CURVATURE_PRODUCTS'): (frozenset({12}), "three times the most of 2,449 solves over the records; to be replaced by what fits with the solve over the people take"),
-    ('fit_memory.py', 'NODES'): (frozenset({300}), "twice the most that a fit began with; replaced once the derivatives are made in pieces and no longer held at every node"),
     ('memory_broker.py', 'HOST_PIECE_BYTES'): (frozenset({25}), "32 MB, a quarter of the least memory a fit is tested with: where a sum is cut has to be one number for all, and no number is the right one"),
     ('memory_broker.py', 'DEVICE_PIECE_BYTES'): (frozenset({28}), "256 MB, so that a card has thousands of records at once: where a sum is cut has to be one number for all, and no number is the right one"),
     ('full_data_fit.py', 'MODE_ORDERS'): (frozenset({16}), "the random orders of a mode search, from one trait of 100,000 people: try orders until the average's own error, which the certificate reports, is below what the scorer needs"),

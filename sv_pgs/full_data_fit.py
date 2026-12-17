@@ -529,10 +529,9 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int, on_c
     return sweeps + _FLOAT_BYTES * (per_member * members + per_sample * samples) + laws * members
 
 
-def turn_bytes(members: int, nodes: int, columns: int) -> int:
-    """The host's bytes that a curvature on a card holds in its turn: the derivatives of each record's mean and variance at the ``nodes`` of its lattice, and the
-    ``columns`` of its solve with their sums over tied records."""
-    return 2 * _FLOAT_BYTES * members * (nodes + columns)
+def turn_bytes(members: int, columns: int) -> int:
+    """The host's bytes that a curvature on a card holds in its turn: the ``columns`` of its solve."""
+    return _FLOAT_BYTES * members * columns
 
 
 _METRICS = ("the main fixed point's oracle", "a mode's", "the accepted fixed point's", "the trial's")
@@ -1137,15 +1136,12 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
-    def _reserved(self, nbytes: int, purpose: str) -> contextlib.AbstractContextManager[Any]:
-        """``nbytes`` of the host asked for while the context lasts."""
-        return contextlib.nullcontext() if self._broker is None else self._broker.reserve(HOST, nbytes, purpose)
-
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
         """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
-        their groups' sums, and the groups' form over the samples."""
+        their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
         started = time.perf_counter()
-        grouped = self.ties.sums(split.weight, right)
+        conditional = split.conditional_form(right)
+        grouped = self.ties.gathered(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
         models, root = metric
@@ -1162,12 +1158,12 @@ class _FullDataMeanField:
                 "curvature_form", time.perf_counter() - started, directions=self.directions.count, columns=right.shape[1], rank=solved.rank,
                 products=solved.products, error=solved.error, negative=solved.negative,
             )
-            return split.conditional_form(right) + solved.form, solved.error
+            return conditional + solved.form, solved.error
         strong = strong_records(split.group_precision, group_omega).size
         weight, scale, leases, spent = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise), [], [0.0]
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
         if self._broker is not None:
-            leases.append(self._broker.reserve(HOST, right.nbytes + grouped.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
+            leases.append(self._broker.reserve(HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
 
         def projected(values: Any) -> Any:
             return models.complement(values, xp.full(values.shape[1], model, dtype=xp.int64))
@@ -1195,7 +1191,7 @@ class _FullDataMeanField:
             "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
             error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
         )
-        return split.conditional_form(right) + solved.form, solved.error
+        return conditional + solved.form, solved.error
 
     def _predictor(self, residual: F64Array, model: int) -> F64Array:
         """X m, but for a combination of the covariates, on the model's people from its state's ``residual`` y_P - Xp m: no read of
@@ -1808,12 +1804,10 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # On the host its solve keeps a dense block for every product, in all more than anything else in the fit. A card solves many fits'
-                # together, and what they wait with is in the host's memory. The derivatives stay until its end.
-                source, members, nodes = self.gaussian.source, self.prior.variant_count, self.prior.grid_size
-                alone = self.card_codes(source) is None
-                held = turn_bytes(members, nodes, 0 if alone else min(count, RANK + self.prior.scale_size) + 1)
-                with source.turn(0 if alone else held), self._reserved(held, "the derivatives of the records' laws") if alone else contextlib.nullcontext():
+                # On the host its solve holds its columns for every record, more than anything else in the fit, so one fit at a time has one and
+                # asks for the room where it takes it. A card solves many fits' together, and what they wait with is in the host's memory.
+                source, columns = self.gaussian.source, min(count, RANK + self.prior.scale_size) + 1
+                with source.turn(0 if self.card_codes(source) is None else turn_bytes(self.prior.variant_count, columns)):
                     noise_response = None if known_noise else (
                         float(self.residual_dimension[model]), *self._higher_moments(hyperparameters.coefficients, omega, state.shift),
                     )

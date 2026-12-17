@@ -186,7 +186,7 @@ def host_memory(share: int, members: int, samples: int, covariates: int, orders:
 def host_beside_card(size: FitSize, orders: int, columns: int, free: int) -> Memory:
     """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and one
     curvature with so many ``columns``: it has the room for its turn whatever the fits beside it hold."""
-    taken = unasked_bytes(size) + turn_bytes(size.records, size.nodes, columns)
+    taken = unasked_bytes(size) + turn_bytes(size.records, columns)
     return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders, on_card=True)
 
 

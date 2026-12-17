@@ -133,10 +133,11 @@ def _gain_past_top(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparame
     return gain
 
 
-def _row_chunks(rows: I64Array, grid_size: int, working_bytes: int) -> Iterator[I64Array]:
+def _row_chunks(rows: I64Array, grid_size: int, working_bytes: int, together: int = 1) -> Iterator[I64Array]:
     """Pieces of ``rows`` whose (rows x K) float64 intermediates (``_ROW_INTERMEDIATES`` of them) are one piece of a sum
-    (``memory_broker.piece_rows``)."""
+    (``memory_broker.piece_rows``), or the least multiple of ``together`` rows above it."""
     chunk = piece_rows(_DEVICE.get(), _ROW_INTERMEDIATES * np.dtype(np.float64).itemsize * max(grid_size, 1), rows.shape[0], working_bytes)
+    chunk = -(-chunk // together) * together
     for start in range(0, rows.shape[0], chunk):
         yield rows[start : start + chunk]
 

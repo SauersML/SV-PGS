@@ -30,16 +30,6 @@ CURVATURE_PRODUCTS = 12
 """The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
 counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""
 
-_RIGHT_SIDES = ("the members'", "their groups'")
-"""What a curvature holds in blocks of its columns over the records."""
-
-NODES = 300
-"""The most nodes that a prior's lattice is taken to have, before Stage 0 says how many it begins with: fits began with up to 138, and a check can halve
-their spacing once."""
-
-_NODES_BESIDE = 2
-"""The curvature holds the derivatives of each record's mean and variance at every node of the lattice."""
-
 _RECORD_ARRAYS = (
     "candidates", "active rows", "scales", "means", "member of its group", "its sign", "class", "offset", "genotype variance", "reliability", "codes per unit",
     "the packed row", "its base", "its exceptions", "its sum", "its square sum", "order of the classes",
@@ -49,8 +39,8 @@ _RECORD_ARRAYS = (
 
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
-    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``nodes``,
-    ``columns`` and ``products`` are known only once a fit has run."""
+    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``columns`` and
+    ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -60,7 +50,6 @@ class FitSize(NamedTuple):
     chromosomes: tuple[int, ...]
     threads: int
     traits: int = 1
-    nodes: int = NODES
     columns: int = CURVATURE_COLUMNS
     products: int = CURVATURE_PRODUCTS
 
@@ -92,9 +81,7 @@ def search_bytes(size: FitSize) -> int:
 
 def curvature_bytes(size: FitSize) -> int:
     """What the one curvature takes that is under way at a time."""
-    return _FLOAT_BYTES * (
-        size.records * (len(_RIGHT_SIDES) * size.columns + _NODES_BESIDE * size.nodes) + size.people * size.columns * (len(_SOLVING_BLOCKS) + size.products)
-    )
+    return _FLOAT_BYTES * size.columns * (size.records + size.people * (len(_SOLVING_BLOCKS) + size.products))
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int) -> int:

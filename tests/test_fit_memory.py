@@ -22,7 +22,7 @@ def test_more_of_anything_never_takes_less() -> None:
     least = peak_bytes(SIZE, 16)
     larger = [
         SIZE._replace(people=40_000), SIZE._replace(covariates=20), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
-        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(nodes=2 * SIZE.nodes), SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(products=2 * SIZE.products),
+        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(products=2 * SIZE.products),
     ]
     assert all(peak_bytes(size, 16) > least for size in larger)
     assert peak_bytes(SIZE, 16, 2) > least and peak_bytes(SIZE, 64, 1, 64) > peak_bytes(SIZE, 64)

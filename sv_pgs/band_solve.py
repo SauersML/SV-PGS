@@ -171,10 +171,10 @@ def mean_field_curvature(
         Y'U - U'R^-1 U - (2 / s) a a',   a = (W'omega - Y'(omega k3 / v)) / 2 - U'R^-1 c,
         s = n' - 2 c'R^-1 c - sum_j omega_j^2 (k4 - v^2 - k3^2 / v) / 2,
     the last term the noise's own response; a known noise (None) has none, and nothing else reads k3 and k4. ``inverse_form`` is
-    T -> T'R^-1 T and its error. A variant with no variance does not respond.
+    T -> T'R^-1 T and its error, and may write over T. A variant with no variance does not respond.
 
     Of many coefficients few move the variants independently (``RANK``). Y'U tells which, to
-    float64, and U is held on those alone; over all variants it is the largest array of a fit."""
+    float64, and U is held on those alone, the largest array of a fit all the same."""
     mean, variance, shift = moments
     live = variance > 0.0
     inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)

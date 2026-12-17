@@ -990,5 +990,5 @@ def test_fits_on_a_card_leave_a_turn_its_room_on_the_host(records: int) -> None:
             if seats > 1:
                 several += 1
                 fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
-                assert unasked_bytes(size) + fits + turn_bytes(records, size.nodes, columns) <= free
+                assert unasked_bytes(size) + fits + turn_bytes(records, columns) <= free
     assert several
