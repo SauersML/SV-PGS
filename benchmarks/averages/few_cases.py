@@ -1,6 +1,7 @@
 """Diseases with few cases: does a chain that draws the overall size of its effects do as well as the package's average over sizes?
 
     python -m benchmarks.averages.few_cases COHORT STORE OUT [--cases .005 .01 .03] [--heritability .3] [--workers 5]
+    python -m benchmarks.averages.few_cases COHORT STORE OUT --traits sparse5_0 --workers 1        the cohort's own diseases
 
 ``COHORT`` is a folder of ``law_test``'s, ``STORE`` its genotypes as a store. A disease has the genetic value of one of the cohort's measured traits, at the given heritability on the liability scale,
 and the given share of cases. One fit gives every way its law, its people's weights and its start: the package's average over orders, sizes and one variance for every effect; the chains at the fit's own
@@ -36,8 +37,8 @@ def disease(genetic: np.ndarray, cases: float, heritability: float, seed: int) -
 
 
 def one(task: tuple[Path, Path, Path, str, float, float, int]) -> list[dict]:
-    cohort, store_folder, out, name, cases, heritability, seed = task
-    kept = out / f"{name}.{cases:g}.{heritability:g}.jsonl"
+    cohort, store_folder, out, name, cases, heritability, seed = task  # no cases: the cohort's own disease
+    kept = out / (f"{name}.{cases:g}.{heritability:g}.jsonl" if cases else f"{name}.jsonl")
     if kept.exists():
         return [json.loads(line) for line in kept.read_text().splitlines()]
     try:
@@ -59,7 +60,8 @@ def fitted(cohort: Path, store_folder: Path, name: str, cases: float, heritabili
 
     people, average, scoring = np.load(cohort / "people.npz"), full_data_fit._average_priors, stage2_wiring.scoring_models
     training, covariates = people["training"], people["covariates"]
-    ill, liability = disease(np.load(cohort / "traits.npz")[f"genetic_{name}"], cases, heritability, seed)
+    traits = np.load(cohort / "traits.npz")
+    ill, liability = disease(traits[f"genetic_{name}"], cases, heritability, seed) if cases else (traits[name], traits[f"genetic_{name}"])
     truth = beyond(covariates[~training], liability[~training])
     held = np.take(np.load(cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
     ways: dict[str, tuple[np.ndarray, float]] = {}
@@ -97,7 +99,7 @@ def fitted(cohort: Path, store_folder: Path, name: str, cases: float, heritabili
         score = score_beyond(covariates[~training], effects @ held)
         both, own = float(score @ truth), float(score @ score)
         rows.append({
-            "trait": name, "cases": cases, "ill": int(ill[inside].sum()), "way": way, "r2": both**2 / own / float(truth @ truth) if own > 0.0 else 0.0, "slope": both / own if own > 0.0 else None,
+            "trait": name, "cases": cases or round(float(ill.mean()), 4), "ill": int(ill[inside].sum()), "way": way, "r2": both**2 / own / float(truth @ truth) if own > 0.0 else 0.0, "slope": both / own if own > 0.0 else None,
             "seconds": round(seconds, 1), "converged": bool(fit.certificate.outer_criterion_met[0]),
         })
     return rows
@@ -123,12 +125,15 @@ def main() -> None:
     parser.add_argument("out", type=Path)
     parser.add_argument("--cases", type=float, nargs="+", default=[0.005, 0.01, 0.03])
     parser.add_argument("--heritability", type=float, default=0.3)
+    parser.add_argument("--traits", nargs="+", help="diseases of the cohort, as they are")
     parser.add_argument("--workers", type=int, default=5)
     asked = parser.parse_args()
     asked.out.mkdir(parents=True, exist_ok=True)
     traits = np.load(asked.cohort / "traits.npz").files
     names = [f"{kind}_{draw}" for draw in range(DRAWS) for kind in KINDS if f"genetic_{kind}_{draw}" in traits]
     tasks = [(asked.cohort, asked.store, asked.out, name, share, asked.heritability, 1_000 * index + position) for index, name in enumerate(names) for position, share in enumerate(asked.cases)]
+    if asked.traits:
+        tasks = [(asked.cohort, asked.store, asked.out, name, 0.0, 0.0, 1_000 * index) for index, name in enumerate(asked.traits)]
     rows: list[dict] = []
     with multiprocessing.get_context("spawn").Pool(asked.workers, maxtasksperchild=1) as pool:
         for count, more in enumerate(pool.imap_unordered(one, tasks), 1):
@@ -136,6 +141,8 @@ def main() -> None:
             for row in more:
                 if row["way"] == "failed":
                     print("FAILED", json.dumps(row), flush=True)
+            if asked.traits:
+                print(*map(json.dumps, more), sep="\n", flush=True)
             if count % 12 == 0:
                 print(f"{count} of {len(tasks)} diseases on {os.uname().nodename}", flush=True)
                 compared(rows)
