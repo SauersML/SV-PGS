@@ -6,7 +6,7 @@ q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over
 noise variance at its stationary value. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
 densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
-less evidence than a start without penalty is taken back to that start (``keep_start``): between no effect and a weak signal the evidence has
+less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
 ascent has at the fitted prior (``_mode_mixture``). With K draws at scoring, everything is solved to 1 / (2K) nats, the
 draws' own resolution.
@@ -398,20 +398,22 @@ def _transposed_products(source: Any, wanted: list[Any]) -> BlockWork:
     return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))
 
 
-def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array]]) -> BlockWork:
-    """For each (group variances V, the groups' regressions b): sum_g V_g x_g^2 (n) and sum_g x_g V_g b_g' (n x k)."""
-    regressions = [own for _variances, own in wanted]
+def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array, F64Array]]) -> BlockWork:
+    """For each (group variances V, the groups' regressions b, their means m): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and X m (n)."""
+    regressions = [own for _variances, own, _means in wanted]
+    width = sum(own.shape[1] for own in regressions)
 
     def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any, squares: Any) -> None:
         for number in range(len(wanted)):
             squares[:, number] += tile.weighted_row_squares(rows["variances", number])
         scaled = [rows["variances", number][:, None] * rows["regressions", number] for number in range(len(wanted))]
-        tile.accumulate_matmat(joined(source.array_module, scaled), image, 0.5 * _EPSILON)
+        means = [rows["means", number][:, None] for number in range(len(wanted))]
+        tile.accumulate_matmat(joined(source.array_module, [*scaled, *means]), image, 0.5 * _EPSILON)
 
     return BlockWork(
-        block=block, images=(sum(own.shape[1] for own in regressions), len(wanted)),
-        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions"), request, strict=True)},
-        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), strict=True)),
+        block=block, images=(width + len(wanted), len(wanted)),
+        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions", "means"), request, strict=True)},
+        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), image[:, width:].T, strict=True)),
     )
 
 
@@ -698,9 +700,9 @@ class _FullDataMeanField:
         self.best: list[tuple[_ModelState, MixtureHyperparameters] | None] = [None] * model_count
         self._best_answered = list(self.best)
         # Each model's first fixed point, where its hyperparameters have every penalty weight at infinity, and whether the
-        # model was taken back to it (``keep_start``).
+        # model was taken back to it or to its best state (``restore_best``).
         self.start: list[tuple[_ModelState, MixtureHyperparameters] | None] = [None] * model_count
-        self.kept_start = np.zeros(model_count, dtype=bool)
+        self.restored = np.zeros(model_count, dtype=bool)
         # Each model's held fixed point (``_fixed_point``: its hyperparameters, its state and the point), and the held
         # state the model is at now (a fixed point's, or one ``_restore_state`` put back; None once a solve moves it):
         # where the two are one at the same hyperparameters, a call keeps the point (``__call__``). A fixed point's
@@ -808,10 +810,10 @@ class _FullDataMeanField:
             )
             self.version += 1
 
-    def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
+    def _reweight(self, model: int, sites: BernoulliSites, fitted: Any) -> None:
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it, from its X m."""
         self._move_sites(model, sites)
-        self.residual[model], = self._sample_residuals([model])
+        self.residual[model] = self.projected_targets[model] - self._in_metric(fitted[:, None], [model])[:, 0]
         self.reweights += 1
 
     def _dense_columns(self) -> int:
@@ -820,10 +822,10 @@ class _FullDataMeanField:
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         return max(1, grantable(self.gaussian.array_module, self.working_bytes) // column_bytes)
 
-    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``).
+    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array, Any]:
+        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``), and X m.
 
-        E eta_i = z_i - r_i / sqrt(omega_i). With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        With U = C F (F F' = (C'WC)^+), E eta = X m + U U'W (z - X m), and a group's column less its weighted regression on
         the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
         independent factor) and the covariates' coefficients have (C'WC)^+, so
 
@@ -832,8 +834,8 @@ class _FullDataMeanField:
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
         (``_group_columns``)."""
-        rows, root = self.training[:, model] > 0.0, self.root[:, model]
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
+        rows, sites = self.training[:, model] > 0.0, self.sites[model]
+        assert sites is not None
         xp = self.gaussian.array_module
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
@@ -841,12 +843,13 @@ class _FullDataMeanField:
         moment = np.eye(held.shape[1])
         for start, stop in self.gaussian.source.block_bounds:
             moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
-        squares, image = self.gaussian.source.together(_variance_sums, (variances, held))
+        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(self.mean[:, model])))
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
         variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
-        return mean, np.where(rows, np.asarray(to_host(variance), dtype=np.float64), 0.0)
+        mean = fitted + basis @ (basis.T @ (xp.asarray(sites.pull) - xp.asarray(sites.weights) * fitted))
+        return *(np.where(rows, np.asarray(to_host(values), dtype=np.float64), 0.0) for values in (mean, variance)), fitted
 
     # state
 
@@ -946,9 +949,12 @@ class _FullDataMeanField:
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
         ``model``'s metric or each column in its own of r models."""
+        return self._in_metric(_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
+
+    def _in_metric(self, image: Any, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
+        """``_image`` from the plain X c."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        image = _times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64)))
         masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
         columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
         return np.asarray(to_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
@@ -1160,6 +1166,7 @@ class _FullDataMeanField:
         started = time.perf_counter()
         sweeps = 0
         ascent = SiteAscent(tolerance)
+        fitted: Any = None  # X m at the state whose sites move next
 
         def done(outcome: str) -> None:
             seconds = time.perf_counter() - started
@@ -1167,9 +1174,11 @@ class _FullDataMeanField:
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
-        def back(state: _ModelState) -> None:
+        def back(kept: tuple[_ModelState, Any]) -> None:
             # What a device's sweeps hold belongs to the state that is given up.
+            nonlocal fitted
             self._fetch_moments()
+            state, fitted = kept
             self._rewind(state, model)
 
         while True:
@@ -1198,7 +1207,7 @@ class _FullDataMeanField:
             if self.sites[model] is not None:
                 shorter = ascent.overshot(value, float(self._bernoulli_ceiling[model]), back)
                 if shorter is not None:
-                    self._reweight(model, shorter)
+                    self._reweight(model, shorter, fitted)
                     elbo, gain, previous_gain = ascent.bound, None, None
                     continue
             self.elbo[model] = value
@@ -1222,16 +1231,16 @@ class _FullDataMeanField:
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
                 # read for the predictor variances.
                 self._fetch_moments()
+                center, spread, fitted = self._predictor_moments(model)
                 following = ascent.advance(
-                    model_sites, value, rounding, self._predictor_moments(model), remaining,
-                    lambda: self._state(model), back,
+                    model_sites, value, rounding, (center, spread), remaining, lambda: (self._state(model), fitted), back,
                 )
                 if following is None:
                     self.noise_gain[model] = ascent.pending
                     self.elbo[model] = ascent.bound
                     done("solved")
                     return
-                self._reweight(model, following)
+                self._reweight(model, following, fitted)
                 elbo = ascent.bound
                 gain = previous_gain = None
 
@@ -1387,54 +1396,42 @@ class _FullDataMeanField:
             if not taken[model]:
                 continue
             self._restore_state(own(other._state(model)), model)
-            best = other.best[model]
-            self.best[model] = None if best is None else (own(best[0]), best[1])
-            self.start[model], self.kept_start[model] = None, other.kept_start[model]
+            self.restored[model] = other.restored[model]
             self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
             kept[model] = another
         return kept, taken
 
-    def keep_start(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
-        """``fits`` with each model that ended with less evidence than it started put back at its start, uncertified.
+    def restore_best(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
+        """``fits`` with each model at the best place its search knows: one whose search ended more than ``tolerance`` nats below it is put
+        back there, uncertified, and its refusal says so.
 
-        With every penalty weight at infinity nothing is penalized, and V is the ELBO: such a start needs no certificate to be
-        compared with ``ended_at``. The start is then the model's best state (``restore_best``): a richer prior's higher ELBO alone doesn't take it from there."""
+        - Its start, where the search ended with less evidence (``ended_at``). With every penalty weight at infinity nothing is penalized,
+          and V is the ELBO: such a start needs no certificate to be compared.
+        - Else its highest-ELBO refreshed state, where that is higher less the penalty at the weights the search ended at: a freer prior
+          always reaches a higher ELBO, and the search may have refused it for that.
+
+        The search is over with this: nothing goes back to a trial's state, and what follows runs beside what is held."""
         kept = list(fits)
-        for model, (fit, start) in enumerate(zip(fits, self.start)):
-            if start is None:
+        for model, (fit, start, best) in enumerate(zip(fits, self.start, self.best)):
+            ended, weights = fit.hyperparameters, fit.hyperparameters.log_smoothing
+            place, name = start, "its start"
+            below = -np.inf if start is None else start[0].elbo - self.ended_at(model, fit, tolerance)
+            if not below > tolerance and best is not None and not np.any((weights == np.inf) & (best[1].log_smoothing < np.inf)):
+                place, name = best, "a state it had visited"
+                below = self._less_penalty(best[0].elbo, weights, best[1].coefficients) - self._less_penalty(float(self.elbo[model]), weights, ended.coefficients)
+            if not below > tolerance:
                 continue
-            lost = start[0].elbo - self.ended_at(model, fit, tolerance)
-            if lost > tolerance:
-                self._restore_state(start[0], model)
-                self.best[model], self.kept_start[model] = start, True
-                kept[model] = replace(
-                    fit, hyperparameters=start[1], certified=False, fell=0.0,
-                    refusal=f"model {model}: its empirical Bayes ended {lost:.4g} nats below its start, and it is back there",
-                )
-                log(f"mean-field oracle: {kept[model].refusal}")
-        return kept
-
-    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
-        """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``, both less the penalty at the weights it ended at: a freer prior always reaches a higher ELBO, and the loop
-        may have refused it for that. Returns each model's hyperparameters and which models are not where the loop ended, those back at their start
-        (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
-        chosen, restored = list(hyperparameters), self.kept_start.copy()
-        for model, best in enumerate(self.best):
-            if best is None:
-                continue
-            ended, (state, visited) = hyperparameters[model], best
-            weights = ended.log_smoothing
-            if np.any((weights == np.inf) & (visited.log_smoothing < np.inf)):
-                continue
-            if self._less_penalty(state.elbo, weights, visited.coefficients) > self._less_penalty(float(self.elbo[model]), weights, ended.coefficients) + tolerance:
-                self._restore_state(state, model)
-                chosen[model], restored[model] = visited, True
-        # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
+            self._restore_state(place[0], model)
+            self.restored[model] = True
+            kept[model] = replace(
+                fit, hyperparameters=place[1], certified=False, fell=0.0,
+                refusal=f"{fit.refusal + '; ' if fit.refusal else f'model {model}: '}its empirical Bayes ended {below:.4g} nats below {name}, and it is back there",
+            )
+            log(f"mean-field oracle: {kept[model].refusal}")
         nothing: list = [None] * self.model_count
         self.best, self._best_answered, self.start = list(nothing), list(nothing), list(nothing)
         self._held, self._at = list(nothing), list(nothing)
-        return tuple(chosen), restored
+        return kept
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
         """Model ``model``'s state as the outer loop's fixed point, with its curvature in the hyperparameters x.
@@ -1504,7 +1501,7 @@ class _FullDataMeanField:
         cross = _transposed_times(self.gaussian.source, self.weights[:, model:model + 1] * covariates)
         factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
-        mean, variance = self._predictor_moments(model)
+        mean, variance, _fitted = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
         anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
         return BinaryComponent(
@@ -1611,8 +1608,8 @@ def fit_empirical_bayes(
     - ``directions``: the cohort's (``fitted_directions``), made here where the caller has none to share between fits.
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
-    The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
-    (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
+    Every search ends at the best place it knows (``restore_best``), and what follows starts there. The certificate describes the returned
+    state: where that isn't the one the outer loop ended at, the loop's terms are withheld (NaN) and its outer criterion is unmet. A fit from the prior whose outer
     loop makes no certified progress returns its best states too, uncertified (``_ended_fits``); a continuation raises, for
     its caller to decide (``stage2_wiring``)."""
     continued = starts is not None
@@ -1675,7 +1672,7 @@ def fit_empirical_bayes(
         try:
             with device_scope(device):
                 fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
-                return oracle, ended(model_prior, oracle.keep_start(fits, 0.5 / draw_count))
+                return oracle, ended(model_prior, oracle.restore_best(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
@@ -1694,7 +1691,7 @@ def fit_empirical_bayes(
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, (state, _hyperparameters) in enumerate(oracle.best):
                     oracle._restore_state(state, model)
-                return oracle, ended(model_prior, oracle.keep_start(_ended_fits(oracle, 0.5 / draw_count, reason), 0.5 / draw_count))
+                return oracle, ended(model_prior, oracle.restore_best(_ended_fits(oracle, 0.5 / draw_count, reason), 0.5 / draw_count))
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
         finally:
@@ -1759,20 +1756,13 @@ def fit_empirical_bayes(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
-    hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
-    for model in np.flatnonzero(restored):
-        refusals.append(
-            f"model {int(model)}: the fit returns its {'start' if fixed_points.kept_start[model] else 'best-ELBO state'}, not the one the outer loop ended at; the outer loop's "
-            "remaining gain, Newton decrement and prediction move describe that other state and are withheld"
-        )
     # The search's oracles sweep in other orders, over other panels.
     fixed_points._panel_grams.clear()
     for model, (course, fit) in enumerate(zip(courses, fits)):
-        # A model put back at its best state is not where its last stage ended.
-        course.fell = max(course.fell, 0.0 if restored[model] else fit.fell)
+        course.fell = max(course.fell, fit.fell)
         refusals.extend(f"model {model}: {note}" for note in course.open)
     unresolved = allowance_spent.astype(np.int64)
-    certified = np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0)
+    certified = np.array([fit.certified for fit in fits], dtype=bool) & (unresolved == 0)
 
     fixed_points._check_residuals(range(gaussian.model_count), returned=True)
 
@@ -1784,7 +1774,7 @@ def fit_empirical_bayes(
         )
         timing("mode_search", time.perf_counter() - started, models=len(models))
         return _searched_fit(
-            gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
+            gaussian, fixed_points, fits, hyperparameters, courses, unresolved, tuple(refusals),
             mixture, draw_count, working_bytes,
         )
 
@@ -1796,7 +1786,7 @@ def fit_empirical_bayes(
 
 
 def _searched_fit(
-    gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...], restored: BoolArray,
+    gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...],
     courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int, working_bytes: int,
 ) -> FullDataFit:
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
@@ -1807,7 +1797,7 @@ def _searched_fit(
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
     noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
-    withheld = np.where(restored, np.nan, 1.0)
+    withheld = np.where(fixed_points.restored, np.nan, 1.0)
     digests = np.stack([
         state_digest(
             [mixture.mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
@@ -1849,8 +1839,8 @@ def _searched_fit(
             outer_history=tuple(fit.history for fit in fits),
             refreshes=fixed_points.refreshes,
             passes=fixed_points.passes,
-            outer_criterion_met=np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0),
-            restored_best=restored,
+            outer_criterion_met=np.array([fit.certified for fit in fits], dtype=bool) & (unresolved == 0),
+            restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,
             mixture_settled=np.asarray(mixture.settled, dtype=bool),

@@ -297,10 +297,11 @@ _NO_FIT = (ArithmeticError, np.linalg.LinAlgError, MemoryError)
 """What a model's fit raises where it has no solution or no room: it costs that model alone."""
 
 
-def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, reason: str) -> _ModelFit:
+def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, cause: Exception | str) -> _ModelFit:
     """The place of a model whose fit failed, so that the request still returns one fit per model: no effect, not even the
-    covariates', its outer criterion unmet and ``reason`` as its refusal, by which ``model_acceptance`` knows it. It is saved
+    covariates', its outer criterion unmet and ``cause`` as its refusal, by which ``model_acceptance`` knows it. It is saved
     and never scored."""
+    reason = str(cause) or type(cause).__name__  # Python's own MemoryError says nothing
     log(f"stage2 wiring: {FIT_FAILED}{reason}")
     nothing = np.zeros((covariate_count, covariate_count))
     empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
@@ -469,7 +470,7 @@ def _fit_group(
             try:
                 assert_no_separation(covariates[training[:, model]], labels[training[:, model], model])
             except (SeparatedLabels, ArithmeticError) as error:
-                results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, str(error))
+                results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, error)
             else:
                 sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
                 targets[:, model] = sites[model].response
@@ -830,7 +831,7 @@ def fit_models(
                     )
             except _NO_FIT as error:
                 # It costs its models, not the request: each is kept as failed like any finished one, and every other group is fitted.
-                group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error)) for _model in group]
+                group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, error) for _model in group]
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
                 if unit.record() is None:

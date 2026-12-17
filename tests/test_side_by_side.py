@@ -141,7 +141,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     wanted = {
         full_data_fit._products: rights,
         full_data_fit._transposed_products: lefts,
-        full_data_fit._variance_sums: [(variances[:, 0], held), (variances[:, 1], 2.0 * held)],
+        full_data_fit._variance_sums: [(variances[:, 0], held, held[:, 0]), (variances[:, 1], 2.0 * held, held[:, 1])],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
         dual_solve._column_squares: [(own, None) for own in models],
     }
