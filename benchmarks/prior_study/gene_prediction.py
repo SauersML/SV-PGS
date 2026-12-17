@@ -143,7 +143,7 @@ def case(task: tuple[str, float, str, int, int]) -> list[dict[str, object]]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--traits", type=int, default=1000)
+    parser.add_argument("--traits", type=int, default=10_000)
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
     studies = ("all", TRAINING), ("EUR", TRAINING), ("all", 99_999)
