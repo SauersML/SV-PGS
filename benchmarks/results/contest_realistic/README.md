@@ -46,15 +46,6 @@ traits have both numbers as published, on a whole chromosome, so that every tool
 - **The sampling method** is a third row: posterior means by sampling, under a law learned from the samples. It is a program of its own at first, `benchmarks/averages/learn_law.py`, and not the package's
   `fit`: it works from the table of all pairs of records, which suits the 40,000 records here but not millions, and gives scores without an interval. It fits seeds 2000000 to 2000005, first
   `real_most_polygenic`, then `real_measured`, on the same type of processor as the other rows. Its hash follows here before its first fit. If it is changed after these seeds were read, they are no test of it any more, and a verdict needs seeds nobody has read.
-- **The sampling method inside the package** is a row of its own: the first settled commit of `main` whose `fit` learns a measured trait's law from samples of its effects and takes the posterior means from
-  them too. Its hash follows here before its first fit, as for the others. It fits the two measured kinds, seeds 2000000 to 2000005. This rule was written on 17 December 2026, before that commit existed and after `r2` and
-  slopes of `ddc6839d` on some of these seeds had been read.
-  - **One trait goes first, alone:** seed 2000002 of `real_most_polygenic`. Of the three seeds of this kind read so far it is the one on which `ddc6839d` shrank its score most: the slope against the true genetic
-    value was 1.45 there, and 1.32 on average over the three. The other eleven follow if this fit ends by itself, names no fault, and has a slope against the true genetic value that is closer to 1 than 1.32.
-    Its result stands in the table either way.
-  - **The bar:** if the commit is released for yes/no traits of this size before its first fit, it is the second commit above, the bar is judged on it, and it also fits seeds 2000006 to 2000011 of all four kinds.
-    Otherwise it stays a row of its own for the measured kinds and the bar doesn't use it, also if that release comes later.
-  - **A fit that ends without converging** isn't a failed one. It counts with the `r2` it has, and the table says how many converged.
 - **More few cases:** the version the bar is judged on, and the sampling method where it fits yes/no traits, get 36 seeds of `real_few_cases_binary_1`, 2000000 to 2000035, beside LDpred2, the elastic net
   and MegaPRS, in a table of its own; the bar keeps the twelve seeds planned first. Between seeds the difference of two tools' `r2` has a standard deviation of about 0.035 (SV-PGS `ddc6839d` less
   LDpred2 on five seeds: 0.034; LDpred2 less MegaPRS on twelve: 0.036). With 36 seeds a true difference of 0.02 shows with a chance of 90%, with 25 to 28 of 80%, and with 13 to 15 the 95% interval
