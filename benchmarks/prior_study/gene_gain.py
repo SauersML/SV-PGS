@@ -17,6 +17,9 @@ A name before the folder goes behind the scenario's, for fits on another draw of
   and ``more_than_genes`` are what it keeps beyond the fits with one of the two, on the same traits. In standard deviations of the
   trait, ``true_size`` is how far these variants really move a person, and ``moved`` how far the score does (root mean squares).
   ``right`` is how often in the right direction, and ``right_by_size`` the same with each person weighted by how far.
+- ``sets.tsv``: each difference between two scores on the first set of genes and on the second, for the cases that were fitted on both.
+  If they ``agree`` within two standard errors, ``together`` is their mean with its error over the traits. If not, its error is half
+  their distance: then the draw of the genes decides, and more traits wouldn't help.
 """
 
 from __future__ import annotations
@@ -41,9 +44,12 @@ STILL = 1e-9
 SQUARES = "people", "true_squares", "error_squares"
 MOVES = "with an effect", "moved", "right", "right_by_size"
 CARRIERS_COLUMNS = (
-    *CELL, "who", "method", "variants", "traits", "people", "kept", "se", "predicted", "more_than_own", "more_than_own_se", "more_than_genes", "more_than_genes_se",
+    *CELL, "who", "method", "variants", "traits", "people_scored", "kept", "se", "predicted", "more_than_own", "more_than_own_se", "more_than_genes", "more_than_genes_se",
     "true_size", "moved", "right", "right_by_size",
 )
+
+SECOND = "second genes"
+SETS_COLUMNS = (*CELL, "measure", "what", "first", "first_se", "second", "second_se", "agree", "together", "together_se")
 
 
 def fit_row(record: dict, name: str) -> dict[str, object]:
@@ -100,6 +106,21 @@ def carrier_rows(fits: Rows, predicted: Rows) -> Iterator[list]:
             ]
 
 
+def sets_rows(summary: list[dict[str, object]], carriers: list[list]) -> Iterator[list]:
+    gains = {(*(row[name] for name in CELL), row["measure"], row["what"]): (row.get("mean"), row.get("se")) for row in summary if row["fits"] == "all" and " - " in row["what"]}
+    for row in (dict(zip(CARRIERS_COLUMNS, values)) for values in carriers):
+        for less, gain in (("own", "more_than_own"), ("genes", "more_than_genes")) if row["variants"] == "all" else ():
+            gains[*(row[name] for name in CELL), f"{row['who']} kept", f"{row['method']} - {row['method']}, {VARIANTS[less]}"] = row[gain], row[f"{gain}_se"]
+    for (scenario, *cell), first in gains.items():
+        case, *name = scenario.split(", ")
+        second = gains.get((", ".join((case, SECOND, *name)), *cell), (None, None))
+        if None in (*first, *second) or not np.isfinite([*first, *second]).all():
+            continue
+        apart, error = abs(first[0] - second[0]), float(np.hypot(first[1], second[1]))
+        agree = apart <= 2.0 * error
+        yield [scenario, *cell, *first, *second, "yes" if agree else "no", (first[0] + second[0]) / 2.0, (error if agree else apart) / 2.0]
+
+
 def tables(folder: Path) -> dict[str, str]:
     """What this experiment has beside its fits. What was predicted for the carriers stands in their table, not in the summary."""
     if not (folder / "fits.tsv").exists():
@@ -107,9 +128,10 @@ def tables(folder: Path) -> dict[str, str]:
     predicted = read(folder / "predicted.tsv") if (folder / "predicted.tsv").exists() else []
     elsewhere = {f"{who} kept" for who in WHO}
     summary = [row for row in summary_rows(folder) if row["measure"] not in elsewhere]
+    carriers = list(carrier_rows(read(folder / "fits.tsv"), predicted))
     return {
         "summary.tsv": table(SUMMARY, ([row.get(name) for name in SUMMARY] for row in summary)),
-        "carriers.tsv": table(CARRIERS_COLUMNS, carrier_rows(read(folder / "fits.tsv"), predicted)),
+        "carriers.tsv": table(CARRIERS_COLUMNS, carriers), "sets.tsv": table(SETS_COLUMNS, sets_rows(summary, carriers)),
     }
 
 

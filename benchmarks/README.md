@@ -47,6 +47,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | With 40 cases among 2,000 people, is there more to find than SV-PGS finds? | Not known yet. | [`forty_cases`](results/forty_cases) |
 | How much could it help a score to know what each variant does to the genome? | If effects follow function as strongly as published, the annotations can raise r2 by 5.5% (standard error 0.8) at 10,000 people, which is four fifths of what the true prior gives. That is the exact limit, in traits where three very large SVs hold about half of the expected variance; in the small variants' part of the score alone it is 6.9% (0.9). Whether the package's own fit gets there isn't known yet. | [`function_annotations`](results/function_annotations) |
 | Do the annotations of a structural variant predict which genes it moves? | Not known yet. | [`function_expression`](results/function_expression) |
+| Should the package learn what the variants of a gene share? | Not known yet. | [`gene_columns`](results/gene_columns) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
 | What must not change a score, and does it? | Not known yet. | [`harmless`](results/harmless) |

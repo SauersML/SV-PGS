@@ -94,8 +94,8 @@ are described in the next section. In r2 of the genes' part, at strength 1 with 
 - **At rho 0 a learned prior should lose about .01** of the genes' part, .0002 in r2 of the whole trait, far less than the limit below.
 - **The two sets are judged together.** One set on its own is no answer.
 
-**What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; rows
-"new traits" of `predicted.tsv`.
+**What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; from
+`predicted.tsv` in [`gene_columns`](../gene_columns/README.md), where these traits' fits go too.
 
 | 10,000 of all groups, strength 1 | Own effects only | Genes only | Both | Both less own |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ is there to be gained, and that a fit finds it. In r2 of the genes' part, everyb
 
 - **The fits do what was calculated.** Where nothing is shared, gene columns cost nothing; where much is shared, both gain what they should. So the way a fit
   works out the effects loses nothing. What a learned prior loses is still open.
-- **The two sets of genes agree** at rho 0.7, .039 and .030. Together both gain .035 (.011), or .0009 (.0004) in r2 of the whole trait: in everybody it is little, because these variants
+- **The two sets of genes agree** at rho 0.7, .039 and .030 (`sets.tsv`). Together both gain .035 (.011), or .0009 (.0004) in r2 of the whole trait: in everybody it is little, because these variants
   hold a fiftieth of the genetic variance.
 - **A variant's own part adds little to genes only at strength 1,** .004 (.004) at rho 0.7, and .041 (.014) at strength 10. At rho 0 it is worth .054 (.015) at strength 1:
   genes only lose where nothing is shared, both don't.
