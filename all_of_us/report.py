@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -35,6 +36,25 @@ from sv_pgs.config import TraitType
 from sv_pgs.content_identity import bytes_digest
 from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
 from sv_pgs.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
+
+
+LOGGER = logging.getLogger(__name__)
+NULL_VARIANCE = 1e-12
+"""An arm whose held-out genetic score varies by no more than this, in the outcome's units squared, scores everyone alike: its fits found
+no genetic signal. It is the threshold of the pre-registered test of SV gain, where the least variance of a pair that counted was 1.3e-11
+(benchmarks/bench_real/SV_GAIN_PRESPEC.txt). The two collapsed fits seen so far had effects of mean 2.8e-21 and 5.4e-18."""
+
+
+def _without_signal(readings: Mapping[str, _Reading]) -> dict[str, list[str]]:
+    """Each trait of ``readings`` with an arm that found no genetic signal (NULL_VARIANCE), and its arms that did not. The difference of
+    such a pair of arms is no measure of what structural variants add, whatever the tables say of it."""
+    found = {}
+    for trait, reading in readings.items():
+        genetic = reading.genetic[:, np.isfinite(reading.targets)]
+        if arms := [arm for arm, scores in zip(ARMS, genetic) if scores.size and not np.var(scores) > NULL_VARIANCE]:
+            LOGGER.warning("workspace pipeline: the fits of %s found no genetic signal in %s; its comparison of the arms is no test of SVs", trait, ", ".join(arms))
+            found[trait] = arms
+    return found
 
 
 def fold_weighted(values: Sequence[tuple[int, float]]) -> float:
@@ -310,6 +330,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         **write_tables(directory, tables),
         "quarantined": sorted(quarantined),
         "uncertified": sorted(uncertified),
+        "no_genetic_signal": _without_signal({cohort.trait_names[trait]: readings[trait] for trait in reported}),
         "panel": panel_summary,
         "baselines": sorted(baselines),
         "baselines_refused": refused_baselines,

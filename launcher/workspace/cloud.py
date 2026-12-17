@@ -62,11 +62,11 @@ class Gcloud:
     def url(self, path: str) -> str:
         return f"gs://{self.bucket}/svpgs/{path}"
 
-    def _run(self, arguments: list, change: bool = False, text: bool = True) -> subprocess.CompletedProcess:
+    def _run(self, arguments: list, change: bool = False) -> subprocess.CompletedProcess:
         if change and not self.execute:
             raise RuntimeError("a change to the cloud outside --execute")
         try:
-            done = subprocess.run(["gcloud", *arguments], capture_output=True, text=text, check=False, timeout=COMMAND_SECONDS)
+            done = subprocess.run(["gcloud", *arguments], capture_output=True, text=True, check=False, timeout=COMMAND_SECONDS)
         except subprocess.TimeoutExpired:
             raise (RoundError if change else Unavailable)(f"gcloud {' '.join(arguments[:3])} did not finish in {COMMAND_SECONDS} s") from None
         if change and done.returncode != 0:
@@ -75,24 +75,18 @@ class Gcloud:
             raise RoundError(f"gcloud {' '.join(arguments[:2])} failed: {done.stderr.strip()[-500:]}")
         return done
 
-    def _read(self, arguments: list, text: bool = True):
-        """A read's output (bytes where not ``text``), or None where what it reads is absent; Unavailable where it failed
-        otherwise."""
-        done = self._run(arguments, text=text)
+    def _read(self, arguments: list):
+        """A read's output, or None where what it reads is absent; Unavailable where it failed otherwise."""
+        done = self._run(arguments)
         if done.returncode == 0:
             return done.stdout
-        error = done.stderr if text else done.stderr.decode("utf-8", "replace")
-        if budget_guard.ABSENT.search(error):
+        if budget_guard.ABSENT.search(done.stderr):
             return None
-        raise Unavailable(f"gcloud {' '.join(arguments[:3])} failed: {error.strip()[-300:]}")
+        raise Unavailable(f"gcloud {' '.join(arguments[:3])} failed: {done.stderr.strip()[-300:]}")
 
     def read(self, *paths: str):
         """The objects' text, one after the other as named, or None where one is absent."""
         return self._read(["storage", "cat", *map(self.url, paths)])
-
-    def read_range(self, path: str, start: int, end: int):
-        """An object's bytes ``start`` to ``end``, both included, or None where there is none."""
-        return self._read(["storage", "cat", "-r", f"{start}-{end}", self.url(path)], text=False)
 
     def _json(self, arguments: list):
         """A read's JSON, or None where what it reads is absent."""
@@ -133,12 +127,6 @@ class Gcloud:
         """The steps a run's mirror holds completed, by their directory under its run/: its own, or those ``within`` its
         regions (REGIONS/*/)."""
         return {path[len(f"{run}/run/"):-len(f"/{COMPLETE}")] for path in self.matching(f"{run}/run/{within}*/{COMPLETE}")}
-
-    def models(self, run: str) -> dict:
-        """The directory under svpgs/ of each model that a run's fit holds on the mirror, by (arm, trait), from one listing of their
-        model.json."""
-        folders = [path[:-len("/model.json")] for path in self.matching(f"{run}/run/fit/models/*/*/model.json")]
-        return {tuple(folder.split("/")[-2:]): folder for folder in folders}
 
     def copy(self, source: str, target: str) -> None:
         """One object, server-side."""

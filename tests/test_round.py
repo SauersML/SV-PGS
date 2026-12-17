@@ -16,7 +16,6 @@ import tarfile
 import time
 from pathlib import Path
 
-import numpy as np
 
 import pytest
 
@@ -277,33 +276,6 @@ def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, 
     assert config["diseases"] == ["ldl_cholesterol"] and config["seed"] == 7
     with pytest.raises(RuntimeError, match="outside --execute"):
         planner.Gcloud(BUCKET, False).copy("a", "b")
-
-
-def _arrays(path: Path, scale: float, count: int = 100_000) -> None:
-    """A saved model's arrays.npz as artifact.save_model writes it, its coefficients of mean |b| ``scale``."""
-    signs = np.where(np.arange(count) % 2 == 0, 1.0, -1.0)
-    np.savez(path, **{"noise_variance": np.ones(count), "scoring/0/store_rows": np.arange(count), "scoring/0/coefficients": scale * signs,
-                      "scoring/0/alpha": np.zeros(count)})
-
-
-def test_a_model_s_effect_scale_is_read_from_a_small_part_of_its_archive(tmp_path, cloud) -> None:
-    fake = _bucket(tmp_path, _repository(tmp_path / "repo")[0], "l")
-    folder = fake / "gcs" / BUCKET / "svpgs/aou-wl1/run/fit/models/snv_indel/ldl_cholesterol"
-    folder.mkdir(parents=True)
-
-    def scale() -> float:
-        return planner.effect_scale(planner.Gcloud(BUCKET, False), str(folder.relative_to(fake / "gcs" / BUCKET / "svpgs")))
-
-    _arrays(folder / "arrays.npz", 1e-20)
-    assert scale() == pytest.approx(1e-20)
-    ranges = [line.split() for line in _calls(fake) if line.startswith("storage cat -r")]
-    fetched = sum(int(last) - int(first) + 1 for first, last in (line[3].split("-") for line in ranges))
-    assert 0 < len(ranges) <= 3 and fetched < (folder / "arrays.npz").stat().st_size / 2
-    _arrays(folder / "arrays.npz", np.nan)
-    assert np.isnan(scale())
-    (folder / "arrays.npz").write_bytes(b"a")
-    with pytest.raises(ValueError, match="not a zip file"):
-        scale()
 
 
 def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_make(tmp_path, cloud, monkeypatch) -> None:

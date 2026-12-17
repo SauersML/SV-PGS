@@ -21,7 +21,7 @@ import pytest
 from launcher.workspace import budget_guard
 from launcher.workspace.cloud import Contended
 from launcher.workspace import round as planner
-from tests.test_round import BUCKET, LAUNCHER, _arrays, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
+from tests.test_round import BUCKET, LAUNCHER, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
 
 MARK = "20261022T120000Z"
 """A marker time after every fixture job's creation (CREATED)."""
@@ -488,47 +488,23 @@ def test_a_root_job_execute_did_not_submit_is_submitted_and_a_deleted_one_is_not
     assert follower.state(plan.jobs[1]) == "SUBMITTED" and len(_submitted(fake)) == 1
 
 
-def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked(tmp_path, cloud) -> None:  # noqa: F811
+def test_the_end_of_a_round_names_each_trait_whose_report_found_no_genetic_signal(tmp_path, cloud) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)
-    gcloud = planner.Gcloud(BUCKET, True)
-    svpgs = fake / "gcs" / BUCKET / "svpgs"
-    trait = plan.runs[0]["trait"]
+    run, trait = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run", plan.runs[0]["trait"]
 
-    def model(arm: str, scale: float) -> None:
-        folder = svpgs / "aou-r7-l/run/fit/models" / arm / trait
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "model.json").write_text("{}")
-        _arrays(folder / "arrays.npz", scale)
+    def reported(where: str, **summary) -> None:
+        (run / where).mkdir(parents=True, exist_ok=True)
+        (run / where / "_COMPLETE.json").write_text(json.dumps({"key": "k", "summary": summary}))
 
-    # The snv_indel arm stayed at the null, as two live runs did from a collapsed seed.
-    model("snv_indel", 2.8e-21)
-    model("with_sv", 4e-3)
-    _set(fake, "svpgs-aou-r7-l-train-1", "SUCCEEDED")
-    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING")
-    follower = planner.Follower(plan, gcloud, cloud, "p", "r", log=tmp_path / "follow.log")
-    # Nothing is said while a job of the run goes on.
-    assert planner.follow(follower) == [] and not (svpgs / "aou-r7-l" / planner.NULL_COLLAPSE).exists()
-    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
-    follower.forget()
-    assert planner.follow(follower) == [] and not _submitted(fake)
-    marked = json.loads((svpgs / "aou-r7-l" / planner.NULL_COLLAPSE).read_text())
-    assert marked["null_collapse"] and marked["run"] == "aou-r7-l" and marked["arms"]["with_sv"]["mean_abs_effect"] == pytest.approx(4e-3)
-    assert marked["why"] == "EB fitted no genetic signal: the snv_indel arm's mean |b| is 2.8e-21, under 1e-12; the pair is no SV test"
-    verdict = svpgs / f"_rounds/r7/follow/signal/{trait}.json"
-    assert json.loads(verdict.read_text()) == marked
-    assert [json.loads(line)["action"] for line in (tmp_path / "follow.log").read_text().splitlines()] == ["null collapse"]
-    # A follower started again takes the verdict from the bucket and reads no model again.
-    (fake / "calls.log").write_text("")
-    follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    assert planner.follow(follower) == [] and follower.signals == {trait: marked}
-    assert not [line for line in (fake / "calls.log").read_text().splitlines() if "arrays.npz" in line]
-    # Both arms fitted a signal: no mark.
-    verdict.unlink()
-    (svpgs / "aou-r7-l" / planner.NULL_COLLAPSE).unlink()
-    model("snv_indel", 9e-4)
-    follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    assert planner.follow(follower) == [] and not (svpgs / "aou-r7-l" / planner.NULL_COLLAPSE).exists()
-    assert not json.loads(verdict.read_text())["null_collapse"]
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    assert follower.without_signal() == {}
+    reported("report", no_genetic_signal={})
+    reported("fit", no_genetic_signal={trait: ["not a report's"]})
+    assert follower.without_signal() == {}
+    reported("report", no_genetic_signal={trait: ["snv_indel"]})
+    reported("regions/apoe/report", no_genetic_signal={trait: ["with_sv"]})
+    reported("regions/hla/report")
+    assert follower.without_signal() == {trait: ["snv_indel", "with_sv"]}
 
 
 def test_every_job_s_attempt_is_capped(tmp_path) -> None:

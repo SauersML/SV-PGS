@@ -11,12 +11,10 @@ Standard library only, Python 3.8 or later (the workspace app's). It prints name
 from __future__ import annotations
 
 import argparse
-import array
 import ast
 import contextlib
 import datetime
 import hashlib
-import io
 import itertools
 import json
 import math
@@ -29,20 +27,19 @@ import sys
 import tempfile
 import time
 import uuid
-import zipfile
 from pathlib import Path
 
 try:
     from launcher.workspace import budget_guard, spend
     from launcher.workspace.cloud import (
-        ARMS, COMMAND_SECONDS, PREPARED, REGIONS, Gcloud, RoundError, Unavailable, holders, records, reusable, same_versions, step_versions,
+        ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, records, reusable, same_versions, step_versions,
     )
     from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
     from cloud import (
-        ARMS, COMMAND_SECONDS, PREPARED, REGIONS, Gcloud, RoundError, Unavailable, holders, records, reusable, same_versions, step_versions,
+        ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, records, reusable, same_versions, step_versions,
     )
     from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
 
@@ -56,15 +53,6 @@ CONFIG_OVERRIDES = (
 """The run config's keys a round may set apart from its base runs' without moving a step before the fit's key: the
 fit's and the export's own, which no step before the fit reads (mode_seed_models and mode_orders: the seeded mode search
 alike in both arms, all_of_us.config.WorkspaceConfig). A key the commit's driver does not name fails the plan."""
-NULL_EFFECT = 1e-12
-"""A saved model whose coefficients' mean |b| (``effect_scale``) is below this is a collapsed null: EB fitted no genetic
-signal. The two collapsed fits seen so far had 2.8e-21 and 5.4e-18, real ones 8e-7 and more."""
-NULL_COLLAPSE = "run/NULL_COLLAPSE.json"
-"""In a run one of whose fitted arms is a collapsed null (``Follower.signal``): each arm's model and mean |b|. The pair
-is no SV test, and its report is no gain."""
-READ_AHEAD = 1 << 16
-"""The least a byte-range read of a model's arrays.npz fetches (``_Ranged``): the zip's end records and central
-directory in one read, a member's local header in another."""
 ROUNDS = "_rounds"
 """The ops bucket's directory under svpgs/ of each round's one staging (STAGED_SOURCE) and its record (round.json)."""
 OPS_MOUNT = "/mnt/disks/ops/svpgs"
@@ -221,84 +209,6 @@ def config_keys(source: str) -> set:
     batch's two files as keys of their own."""
     config = next(entry for entry in ast.parse(source).body if isinstance(entry, ast.ClassDef) and entry.name == "WorkspaceConfig")
     return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped"} | {"strata_directory", "bubble_split"}
-
-
-class _Ranged(io.RawIOBase):
-    """A bucket object read by byte ranges, for zipfile: a read fetches at least READ_AHEAD bytes (the last READ_AHEAD
-    near the end) and keeps the last span fetched, so one member of a model's arrays.npz takes three reads, not the
-    whole archive."""
-
-    def __init__(self, cloud: Gcloud, path: str, size: int) -> None:
-        super().__init__()
-        self.cloud, self.path, self.size, self.position, self.span = cloud, path, size, 0, (0, b"")
-
-    def readable(self) -> bool:
-        return True
-
-    def seekable(self) -> bool:
-        return True
-
-    def tell(self) -> int:
-        return self.position
-
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        self.position = {io.SEEK_SET: 0, io.SEEK_CUR: self.position, io.SEEK_END: self.size}[whence] + offset
-        return self.position
-
-    def readinto(self, buffer) -> int:
-        count = max(0, min(len(buffer), self.size - self.position))
-        if count == 0:
-            return 0
-        start, kept = self.span
-        if not start <= self.position <= self.position + count <= start + len(kept):
-            start = max(0, min(self.position, self.size - READ_AHEAD))
-            end = min(self.size, max(self.position + count, start + READ_AHEAD)) - 1
-            kept = self.cloud.read_range(self.path, start, end)
-            if kept is None or len(kept) != end - start + 1:
-                raise Unavailable(f"{self.path}: bytes {start}-{end} were not read whole")
-            self.span = (start, kept)
-        offset = self.position - start
-        buffer[:count] = kept[offset:offset + count]
-        self.position += count
-        return count
-
-
-def _mean_absolute(data: bytes) -> float:
-    """The mean |value| of a .npy array of float64 or float32 (the format's versions 1 to 3), without numpy."""
-    if data[:6] != b"\x93NUMPY":
-        raise ValueError("not a .npy array")
-    width = 2 if data[6] == 1 else 4
-    length = int.from_bytes(data[8:8 + width], "little")
-    header = ast.literal_eval(data[8 + width:8 + width + length].decode("latin1"))
-    kinds = {"<f8": "d", "<f4": "f"}
-    if header.get("descr") not in kinds:
-        raise ValueError(f"a .npy array of {header.get('descr')!r}, not float64 or float32")
-    values = array.array(kinds[header["descr"]])
-    values.frombytes(data[8 + width + length:])
-    if sys.byteorder != "little":
-        values.byteswap()
-    if len(values) != math.prod(header["shape"]):
-        raise ValueError(f"a .npy array of {len(values)} values for its shape {header['shape']}")
-    return math.fsum(map(abs, values)) / len(values) if len(values) else 0.0
-
-
-def effect_scale(cloud: Gcloud, folder: str) -> float:
-    """The mean |b| of a saved model's coefficients (arrays.npz's scoring/<i>/coefficients, the largest over its
-    models), one aggregate of the model's parameters. Only those members are read (``_Ranged``), and zipfile checks
-    each one's CRC. Unavailable or ValueError where it cannot be read."""
-    path = f"{folder}/arrays.npz"
-    size = cloud.number(path, "size")
-    if not size:
-        raise ValueError(f"{path} is absent")
-    try:
-        with zipfile.ZipFile(_Ranged(cloud, path, size)) as archive:
-            names = [name for name in archive.namelist() if re.fullmatch(r"scoring/\d+/coefficients\.npy", name)]
-            if not names:
-                raise ValueError(f"{path} holds no scoring coefficients")
-            # A NaN is the largest: ``max`` alone would pass over one that is not the first.
-            return max((_mean_absolute(archive.read(name)) for name in names), key=lambda scale: (math.isnan(scale), scale))
-    except zipfile.BadZipFile as error:
-        raise ValueError(f"{path}: {error}") from None
 
 
 def run_config(base: dict, run_id: str, spec: dict) -> dict:
@@ -561,8 +471,7 @@ def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
 # ---------------------------------------------------------------------------
 FOLLOW = "follow"
 """Under the round's staging, --follow's own objects: chains/<job>.json (each job it submitted for a planned job, with
-why), follow.log (every action), signal/<trait>.json (whether EB fitted the trait's arms any genetic signal,
-``Follower.signal``), and STOP, which a person writes to stop every follower of the round."""
+why), follow.log (every action), and STOP, which a person writes to stop every follower of the round."""
 KILLED = ("exit-137", "exit-139")
 """run_step.sh's markers of a driver the kernel killed (out of host memory) or that crashed: the same code fails the same
 way on the same data, like an error the driver names."""
@@ -638,8 +547,6 @@ class Follower:
         # The generation each chain's record was read at, 0 where there was none.
         self.generations: dict = {}
         self.ended: dict = {}
-        # Each trait's verdict on its fitted arms (``signal``), None where they left no model to read.
-        self.signals: dict = {}
         self.cap = plan.spec["spend_cap_usd"]
 
     def say(self, action: str, **fields) -> None:
@@ -777,10 +684,6 @@ class Follower:
             self.ended[entry["name"]] = ("FAILED", why)
             self.say("ended", job=entry["name"], why=why)
 
-    def over(self, run_id: str) -> bool:
-        """Whether every job of the run has ended."""
-        return all(self.state(entry) in ("SUCCEEDED", "FAILED", "DELETED") for entry in self.plan.jobs if entry["run_id"] == run_id)
-
     def unfinished(self) -> dict:
         """Each run that both arms' jobs should have finished and whose mirror does not hold it finished, with why. A trait is finished
         by its run's last step alone, never by its jobs' own success: one that made its arm has succeeded."""
@@ -790,44 +693,17 @@ class Follower:
         return {run["run_id"]: f"{run['trait']} is not finished: its run holds no {through}" for run in self.plan.runs
                 if through not in {name.rpartition("/")[2] for within in ("", f"{REGIONS}/*/") for name in self.cloud.completed(run["run_id"], within)}}
 
-    def signal(self) -> None:
-        """Each trait whose jobs have all ended, read once: each arm's saved model's mean |b| (``effect_scale``). A trait any of
-        whose arms is under NULL_EFFECT is a collapsed null, where EB fitted no genetic signal: its pair is no SV test, whatever
-        its report says, so its run gets NULL_COLLAPSE. Each verdict is kept in FOLLOW/signal/<trait>.json, so a follower
-        started again reads no model twice."""
-        arms = self.plan.spec["arms"]
+    def without_signal(self) -> dict:
+        """Each trait whose report names an arm that found no genetic signal, with those arms: its difference of the arms is no test of
+        SVs (all_of_us/report.py's NULL_VARIANCE)."""
+        found: dict = {}
         for run in self.plan.runs:
-            name, run_id = run["trait"], run["run_id"]
-            if name in self.signals or not self.over(run_id):
-                continue
-            path = f"{self.root}/signal/{name}.json"
-            text = self.cloud.read(path)
-            if text is not None:
-                self.signals[name] = json.loads(text)
-                continue
-            self.signals[name] = None
-            models = {arm: folder for (arm, held), folder in self.cloud.models(run_id).items() if held == name}
-            if not set(arms) <= set(models):
-                # An arm whose fit left no model (its chain ended failed): nothing to read.
-                continue
-            try:
-                scales = {arm: effect_scale(self.cloud, models[arm]) for arm in arms}
-            except ValueError as error:
-                self.say("signal not read", trait=name, why=str(error)[-300:])
-                continue
-            null = [arm for arm in arms if not scales[arm] >= NULL_EFFECT]
-            why = ("EB fitted no genetic signal: " + ", ".join(f"the {arm} arm's mean |b| is {scales[arm]:.1e}" for arm in null)
-                   + f", under {NULL_EFFECT:g}; the pair is no SV test") if null else None
-            verdict = {"trait": name, "run": run_id, "null_collapse": bool(null), "why": why,
-                       "arms": {arm: {"model": f"svpgs/{models[arm]}", "mean_abs_effect": scales[arm]} for arm in arms}}
-            shown = json.dumps(verdict, indent=2) + "\n"
-            if null:
-                self.cloud.write(f"{run_id}/{NULL_COLLAPSE}", shown)
-                self.say("null collapse", trait=name, run=run_id, why=why)
-            else:
-                self.say("signal", trait=name, mean_abs_effect={arm: f"{scale:.1e}" for arm, scale in scales.items()})
-            self.cloud.write(path, shown)
-            self.signals[name] = verdict
+            for within in ("", f"{REGIONS}/*/"):
+                for step in self.cloud.completed(run["run_id"], within):
+                    record = self.cloud.read(f"{run['run_id']}/run/{step}/{COMPLETE}") if step.rpartition("/")[2] == "report" else None
+                    for trait, arms in json.loads(record or "{}").get("summary", {}).get("no_genetic_signal", {}).items():
+                        found[trait] = sorted({*found.get(trait, ()), *arms})
+        return found
 
     def resubmit(self) -> None:
         """Each chain whose latest job FAILED: resubmitted on a free slot of its run where its reason allows (RESUBMITTED)
@@ -879,16 +755,13 @@ class Follower:
 
 
 def follow(follower: Follower) -> list:
-    """What a pass does beside the resubmissions, all with --execute: the verdict on each trait whose jobs have ended
-    (``Follower.signal``), and the jobs that --execute stopped before (a refused submission). Returns the jobs that still wait,
-    each with why."""
+    """What a pass of --follow --execute does beside the resubmissions: it submits the jobs that --execute stopped before (a refused
+    submission). Returns the jobs that still wait, each with why."""
     plan, cloud, waiting = follower.plan, follower.cloud, []
-    if cloud.execute:
-        follower.signal()
-        if cloud.read(f"{plan.staging}/round.json") is not None:
-            for entry in plan.jobs:
-                if not follower.chain(entry) and entry["name"] not in follower.ended:
-                    follower.send_planned(entry, waiting)
+    if cloud.execute and cloud.read(f"{plan.staging}/round.json") is not None:
+        for entry in plan.jobs:
+            if not follower.chain(entry) and entry["name"] not in follower.ended:
+                follower.send_planned(entry, waiting)
     return waiting
 
 
@@ -929,9 +802,8 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
                 failed = {name: follower.ended.get(name, ("FAILED", state or "never submitted (round.py --execute submits it)"))[1]
                           for name, state in states.items() if state != "SUCCEEDED"}
                 failed.update(follower.unfinished())
-                null = {name: verdict["why"] for name, verdict in follower.signals.items() if verdict and verdict["null_collapse"]}
                 follower.say("follow ended", succeeded=sum(state == "SUCCEEDED" for state in states.values()), failed=failed,
-                             **({"no_genetic_signal": null} if null else {}))
+                             no_genetic_signal=follower.without_signal())
                 if cloud.execute:
                     recorded.unlink(missing_ok=True)
                 return 1 if failed else 0
