@@ -43,3 +43,21 @@ The law of a part is a product of powers of the knobs, by least squares on the l
 20,000 records and one knob moved. It holds if it is within 25% of three sizes that had no part in it: 40,000 people, 40,000 records, and both at
 once. For the large fits, a part outside `low` to `high` is a miss: the page then names the cause or says that it is unknown. Wrong predictions
 stay in the table.
+
+## Where the two predictions came from
+
+**30,000 people: 900 s predicted, 894 s observed. This is a weaker success than it looks.**
+- *Seen before:* the reading (108 s) and seven rounds, 172 of the 458 s of all rounds.
+- *Copied, not derived:* how the rest of the path goes. The same trait had been fitted before by an older version (b68b8537), and the prediction
+  took over its number of forms (11, one of them on about 940 columns) and its one long plan of the prior.
+- *Counted:* the search for other solutions, 65 solves of 0.9 s and nine sweeps of 0.45 s each.
+- *Errors that cancelled:* the rounds took 28 s more than predicted and the search for other solutions 44 s less.
+
+So the 900 s show that the same trait takes the same path twice. They say little about a trait or a size that nobody has fitted.
+
+**100,000 people: the same recipe with less to copy.** Only four rounds were seen, and no finished fit of this size gave a path. Three assumptions
+carry it, and each can fail by itself:
+- *A sweep costs what it costs at 30,000 people.* That holds for a sweep over the stored LD. A sweep over the genotypes reads the people:
+  0.60 s at 30,000 and 0.91 s at 100,000 (84a23460). The search for other solutions used the first kind of cost.
+- *The prior's plans cost the same at both sizes*, because no people occur in them. Their number may still grow with the people.
+- *About 22 forms.*
