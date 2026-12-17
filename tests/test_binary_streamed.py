@@ -4,6 +4,7 @@ Synthetic data only: machinery checks, never accuracy."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,7 @@ from scipy.special import expit
 from all_of_us.held_out_comparison import auc_components
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
-from sv_pgs.binary_likelihood import BernoulliSites
+from sv_pgs.binary_likelihood import BernoulliSites, logistic_expectations
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -103,6 +104,43 @@ def test_a_solve_from_sites_that_are_wrong_about_everybody_ends_where_one_from_t
     (first, passes, ceiling), (second, more, _ceiling) = ends
     assert max(first, second) < ceiling and abs(first - second) <= 2.0 * (0.5 / DRAWS)
     assert more <= 2 * passes + 10
+
+
+def test_a_binary_trait_s_evidence_rises_at_least_as_far_as_expected(tmp_path: Path) -> None:
+    """``FixedPoint.rise`` is the model's own objective at the effects' laws moved with their cavities held, against dense arithmetic, for moves of the prior of
+    many lengths. The solve's maximum stands no lower, and the oracle is left at the point it was asked from."""
+    from tests.test_full_data_fit import law_at
+
+    _store_, _covariate, labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites]), np.random.default_rng(12)
+    (point,) = oracle([start])
+    evidence, final, told = float(oracle.elbo[0]), oracle.sites[0], []
+    rows = final.training
+    weights, x, c = final.weights[rows], standardized[rows], covariates[rows]
+    gram = c.T @ (weights[:, None] * c)
+    oblique = x - c @ np.linalg.solve(gram, c.T @ (weights[:, None] * x))
+    own = np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
+
+    def objective(hyperparameters) -> float:
+        normalizer, mean, variance = law_at(prior, hyperparameters, point.cavity.precision, point.cavity.shift)
+        fitted = x @ mean
+        center = fitted + c @ np.linalg.solve(gram, c.T @ (weights * (final.response[rows] - fitted)))
+        spread = np.square(oblique) @ variance + own
+        likelihood = float(np.sum(labels[rows] * center - logistic_expectations(center, spread)[2]))
+        return likelihood + normalizer - float(point.cavity.shift @ mean) + 0.5 * float(point.cavity.precision @ (mean**2 + variance))
+
+    for length in np.tile([0.1, 1.0, 5.0, 30.0], 6):
+        way = generator.standard_normal(prior.coefficient_size)
+        moved = replace(start, coefficients=start.coefficients + length * way / np.linalg.norm(way))
+        expected = point.rise(moved)
+        assert oracle.sites[0] is final
+        # The point's own value is at its sites, which its last sweep left within the noise gain.
+        assert abs(expected - (objective(moved) - objective(start))) <= oracle.noise_gain[0] + 1e-6
+        assert None not in oracle([moved])
+        told.append((expected, float(oracle.elbo[0]) - evidence))
+        assert told[-1][1] >= expected - 2.0 / DRAWS, told[-1]
+    assert min(expected for expected, _rose in told) < 0.0 < max(expected for expected, _rose in told), told
 
 
 def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
