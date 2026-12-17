@@ -824,13 +824,42 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
     assert _tree(mirror / "report") == _tree(run / "report")
 
 
-def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path) -> None:
+@pytest.mark.parametrize("made_again", [False, True])
+@pytest.mark.parametrize("lost_there", [False, True])
+def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path, made_again: bool, lost_there: bool) -> None:
+    """Also where the mirror lacks a file of it that is still here, which is sent."""
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
-    pushed = _tree(mirror)
+    pushed, record = _tree(mirror), f"store/{COMPLETE_FILE}"
     shutil.rmtree(run / "store" / "store")
+    if made_again:
+        _write(run / record, '{"key": "b", "finished": "later"}')
+    if lost_there:
+        (mirror / "store" / KEY_FILE).unlink()
     push(run, DirectoryRemote(mirror))
+    if made_again and lost_there:
+        pushed[record] = (run / record).read_bytes()
     assert _tree(mirror) == pushed
+
+
+def test_a_finished_step_of_another_key_is_replaced_only_where_the_driver_set_it_aside(tmp_path: Path) -> None:
+    """A disk that never held the mirror's finished store makes one under another key, as a job of other code would: its push stops, whether
+    the new store is begun or finished, and nothing there is removed."""
+    mirror, other = tmp_path / "mirror", tmp_path / "other"
+    remote = DirectoryRemote(mirror)
+    push(_run(tmp_path / "run"), remote)
+    pushed = _tree(mirror)
+    _write(other / "store" / KEY_FILE, "newstore")
+    for finished in (False, True):
+        if finished:
+            _complete(other / "store", "newstore")
+        with pytest.raises(PushIncomplete, match="the mirror holds store under the key b, not this job's newstore"):
+            push(other, remote)
+        assert _tree(mirror) == pushed
+    supersede(remote, "store", "b")
+    push(other, remote)
+    assert _tree(mirror / "store") == _tree(other / "store")
+    assert _tree(mirror / superseded("store", "b")) == {name.removeprefix("store/"): content for name, content in pushed.items() if name.startswith("store/")}
 
 
 def test_a_finished_step_s_key_on_the_mirror_is_its_record_s(tmp_path: Path) -> None:
