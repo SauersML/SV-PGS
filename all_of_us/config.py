@@ -53,8 +53,8 @@ KEY_HINTS = {
         "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz}."
     ),
     "fit_memory_gb": (
-        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit plans with of the machine's memory and of each GPU's: what they have, "
-        "divided by how many times its budget a fit was measured to take at its peak."
+        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit may take of the machine's memory, and what it plans with of each GPU's: what that has, "
+        "divided by how many times its budget a fit was measured to take at its peak. `all-of-us memory` says what the fits need of the machine's."
     ),
 }
 """What to point a key at, for the keys whose file is a public download or whose null changes what the run does."""
