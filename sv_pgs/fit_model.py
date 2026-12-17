@@ -254,7 +254,7 @@ def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
     size, orders = _memory(request)
-    stage2_wiring.require_memory(size, request.model_count, orders, request.budget)
+    stage2_wiring.require_memory(size, orders, request.budget)
 
 
 def memory_report(request: FitRequest, free: int) -> str:
@@ -262,10 +262,11 @@ def memory_report(request: FitRequest, free: int) -> str:
     size, orders = _memory(request)
     if size is None:
         return "no record of the store can be fitted"
-    lines = [f"{size.people:,} people, {size.records:,} records, {request.model_count} traits, {orders} orders each; genotypes {size.genotypes / GB:.1f} GB"]
-    for models in sorted({1, request.model_count}):
-        lines.append(f"{models} trait{'s, one after the other' if models > 1 else ''}: {peak_bytes(size, models, orders) / GB:.1f} GB")
-    return "\n".join([*lines, f"free here: {free / GB:.1f} GB. With more memory than a line says, more runs side by side, which is faster."])
+    return "\n".join([
+        f"{size.people:,} people, {size.records:,} records, {request.model_count} traits, {orders} orders each; genotypes {size.genotypes / GB:.1f} GB",
+        f"one trait after the other, however many: {peak_bytes(size, orders) / GB:.1f} GB",
+        f"free here: {free / GB:.1f} GB. With more memory than that, more runs side by side, which is faster.",
+    ])
 
 
 def fit(request: FitRequest) -> FittedModel | None:
@@ -378,8 +379,10 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     try:
         fitted = fit(request)
         save_model(target, fitted)
+        failed = fitted.failed
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
+    del fitted  # its arrays are files in there
     remove_tree(work_dir)
-    return fitted.failed
+    return failed
