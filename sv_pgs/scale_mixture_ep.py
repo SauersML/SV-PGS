@@ -6277,7 +6277,7 @@ def fit_hyperparameters(
                 # gain is undefined (either gain not finite, a prediction of no gain, or a quotient past double
                 # precision's range) is refused and shortened.
                 accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
-            left = False
+            left, unmoved = False, False
             # A step as long as the trust radius was cut short by it: where the fixed point stands, a longer one may still move it.
             cut = length >= entry.radius * (1.0 - _HALF_PRECISION)
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
@@ -6317,7 +6317,8 @@ def fit_hyperparameters(
                 if previous_state is None and trial_state is None and last_steps[model] is not None:
                     current = points[model]
                     moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                    if bool(np.all(moves <= 2.0 * tolerance)) and not (cut and (searching or anchors[model] is not None)):
+                    unmoved = bool(np.all(moves <= 2.0 * tolerance))
+                    if unmoved and not (cut and (searching or anchors[model] is not None)):
                         # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
                         # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing
                         # the fit could certify changes along the walk. On ENSG00000135100.19 snv_sv [real] 782 such
@@ -6379,8 +6380,9 @@ def fit_hyperparameters(
                 mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
                 grows = np.isfinite(inner_gain) or searching or walks
                 radii[model] = _next_radius(newton, proposal, entry.radius, length, mode_gain, mode_rounding) if grows else entry.radius
-                # A polishing step continues at the same weights; one that left a saddle leads to a new plan.
-                pending[model] = inner(model, entry.step, entry.remaining, True) if entry.polishes else None
+                # A polishing step continues at the same weights; one that left a saddle leads to a new plan, which is the last one
+                # where the fixed point stands.
+                pending[model] = inner(model, entry.step, entry.remaining, entry.polishes) if entry.polishes or unmoved else None
                 continue
             halvings[model] += 1
             inner_gains[model] = []
