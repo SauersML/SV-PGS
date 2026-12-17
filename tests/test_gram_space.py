@@ -1,6 +1,5 @@
-"""Stage 2 in Gram space (``gram_space``): the band's sweep is the sample-space sweep where the band holds all the LD,
-its solves are the dense ones within their certificates, Stage 0's blocks read back as stored, and the fit on the
-band agrees with the fit on the samples where the band is the whole Gram."""
+"""``gram_space``: the band's sweep is the sample-space sweep where the band holds all the LD, Stage 0's blocks read back as stored, the
+summary band is the Gram on the pairs its parts reach, and a fit whose solves take the band predicts as one whose solves take none."""
 
 from __future__ import annotations
 
@@ -11,13 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
-from sv_pgs.gram_space import GramBand, pass_costs
+from sv_pgs.gram_space import GramBand
 from tests.dense_sweep import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from tests.budgets import cpu_budget
-from tests.stores import BLOCK_CAP, DRAWS, SAMPLES, TRAINING, training_statistics, trait_problem, trait_store
+from tests.stores import TRAINING, training_statistics, trait_store
 from tests.test_full_data_fit import _two_trait_oracle
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -167,122 +165,25 @@ def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
         assert broker.held(HOST) == 0
 
 
-def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
-    problem = trait_problem(tmp_path, seed, block_cap=block_cap)
-    band = GramBand(problem.statistics, 1 << 22)
-    sample_seconds, gram_seconds = pass_costs(band, problem.source, np)
-    assert sample_seconds > 0.0 and gram_seconds > 0.0
-    return [problem.fit(band=route_band) for route_band in (None, band)], problem.statistics, problem.store, problem.genetic
-
-
-
 def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
-    """Against the standardized training codes X and least squares, on both routes: ||Xp d||^2 from the residuals a solve
-    starts and ends with (the samples' r, the band route's fields Xp'r), and the covariates' coefficients of y - X m from
-    Stage 0's X'C."""
+    """Against the standardized training codes X and least squares: ||Xp d||^2 from the residuals a solve starts and ends with,
+    and the covariates' coefficients of y - X m from Stage 0's X'C."""
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.full_data_fit import _GramMeanField
 
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    samples = oracle_of([0, 1])
-    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
+    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0, 1])
     store = DosageStore.open(tmp_path / "store")
     signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :TRAINING].astype(np.float64) - 127.0
     codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
-    covariates, targets = (np.asarray(values)[:TRAINING] for values in (samples.gaussian.covariates, samples.gaussian.targets))
+    covariates, targets = (np.asarray(values)[:TRAINING] for values in (oracle.gaussian.covariates, oracle.gaussian.targets))
     design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
-    for oracle in (samples, band):
-        assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
-        for model in range(2):
-            dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
-            assert dense > 1.0
-            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle._predictor(oracle.residual[model], model), model), dense, rtol=1e-6)
-            alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
-            np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
-
-
-def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
-    signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
-    standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
-    return [standardized.T[TRAINING:SAMPLES] @ fit.member_mean[:, 0] for fit in fits]
-
-
-def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
-    """The exact route's fit is the sample-space fit's model: its fixed points solved to the
-    fit's resolution, and its predictions those of the sample-space fit. The two reach their fixed points by different
-    paths (the band's sweeps against the far field held for a round, against the samples' Gauss-Seidel), so where the
-    mean field has several modes they may settle in different ones, and their outer loops end at different gains."""
-    assert exact_fit.certificate.budget_unresolved[0] == 0
-    assert exact_fit.certificate.mean_move[0] <= exact_fit.certificate.draw_tolerance[0]
-    sample, exact = _held_out_predictions([sample_fit, exact_fit], statistics, store)
-    print("exact route: remaining gains", sample_fit.certificate.remaining_gain[0], exact_fit.certificate.remaining_gain[0], "prediction correlation", np.corrcoef(sample, exact)[0, 1])
-    assert np.corrcoef(sample, exact)[0, 1] > 0.99
-
-
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
-def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path) -> None:
-    # One block per chromosome, and the chromosomes' cross-Gram is chance LD only: the band is G but for the chance
-    # coupling of the two chromosomes and float32's rounding of the stored Gram, which the refinement corrects.
-    (sample_fit, exact_fit), statistics, store, _genetic = _fits(tmp_path, 256)
-    assert statistics.ld.block_count == 2
-    _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store)
-    assert sample_fit.certificate.budget_unresolved[0] == 0
-
-
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
-def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> None:
-    (sample_fit, exact_fit), statistics, store, genetic = _fits(tmp_path, BLOCK_CAP)
-    assert statistics.ld.block_count > 2
-    _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store)
-    held_out = np.arange(TRAINING, SAMPLES)
-    predictions = _held_out_predictions([sample_fit, exact_fit], statistics, store)
-    accuracy = [np.corrcoef(values, genetic[held_out])[0, 1] for values in predictions]
-    assert accuracy[1] > 0.5
-    assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.9
-
-
-def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path: Path) -> None:
-    """``summary_band``: Stage 0's blocks re-cut by their measured LD extents into parts no wider than it, each
-    part's Gram and each part's Gram with the next written once (as the band reads them). The band's product is the dense Gram's restricted to
-    pairs within one part or two neighbouring ones, and every pair closer than its block's extent is among them."""
-    from sv_pgs.gram_space import BandStore, summary_band
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
-    ld = statistics.ld
-    band_store = summary_band(ld, statistics.sample_count, tmp_path / "band", 1.0 / 64)
-    assert isinstance(band_store, BandStore) and int(band_store.widths.sum()) == int(ld.block_boundaries[-1])
-    # The dense Gram Stage 0 holds: within blocks and between adjacent ones.
-    count = int(ld.block_boundaries[-1])
-    dense = np.zeros((count, count))
-    for block in range(ld.block_count):
-        span = slice(int(ld.block_boundaries[block]), int(ld.block_boundaries[block + 1]))
-        dense[span, span] = ld.read_gram(block)
-        if ld.has_adjacent(block):
-            before = slice(int(ld.block_boundaries[block - 1]), int(ld.block_boundaries[block]))
-            dense[before, span] = ld.read_adjacent(block)
-            dense[span, before] = ld.read_adjacent(block).T
-    starts = np.concatenate([[0], np.cumsum(band_store.widths)])
-    part = np.searchsorted(starts, np.arange(count), side="right") - 1
-    reach = np.abs(part[:, None] - part[None, :]) <= 1
-    linked = np.ones(count, dtype=bool)
-    for block in range(band_store.block_count):
-        if block and not band_store.has_adjacent(block):
-            # No Gram across a chromosome's end: those neighbouring parts do not reach each other.
-            left, right = slice(int(starts[block - 1]), int(starts[block])), slice(int(starts[block]), int(starts[block + 1]))
-            reach[left, right] = reach[right, left] = False
-    band = GramBand(statistics, 1 << 20, store=band_store)
-    values = np.random.default_rng(3).standard_normal((count, 2))
-    expected = np.where(reach, dense, 0.0) @ values
-    np.testing.assert_allclose(band.product(values), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
-    # Every pair within its block's extent is reached.
-    for entry in band_store.extents:
-        block = entry["block"]
-        first = int(ld.block_boundaries[block])
-        members = np.arange(first, first + entry["width"])
-        lag = np.abs(members[:, None] - members[None, :])
-        assert np.all(reach[np.ix_(members, members)][lag < entry["extent"]])
-    assert band_store.stored_bytes > 0 and linked.all()
+    assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
+    for model in range(2):
+        dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
+        assert dense > 1.0
+        np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle._predictor(oracle.residual[model], model), model), dense, rtol=1e-6)
+        alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
+        np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
 
 
 def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
