@@ -1259,6 +1259,36 @@ def test_the_curvature_of_a_check_is_that_of_the_evidence_itself(seed):
         assert abs(check.curvature[position, position] - rows[1]) <= spread + 0.1 * abs(rows[1]) + 4.0 * precise / 0.2**2, (position, check.curvature[position, position], rows)
 
 
+def test_a_check_on_the_way_measures_no_slope_beside_its_place_and_certifies_nothing(monkeypatch):
+    """Where the search only wants a step, the corrections' slopes are taken at the place itself. The gain stays open, however flat V is there."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, interior = _ascended(prior, cavity)
+    slopes, places = engine._correction_slopes, []
+    monkeypatch.setattr(engine, "_correction_slopes", lambda view, at, *rest: places.append(at.copy()) or slopes(view, at, *rest))
+    arguments = (prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    light = engine._stationarity(*arguments, certifying=False)
+    assert places and all(np.array_equal(place, weights) for place in places)
+    assert light.better is None and light.gain == np.inf and np.all(np.isfinite(light.curvature))
+    places.clear()
+    full = engine._stationarity(*arguments)
+    assert np.isfinite(full.gain) and any(not np.array_equal(place, weights) for place in places)
+    np.testing.assert_array_equal(light.steps, full.steps)
+
+
+def test_a_search_ends_by_a_measured_curvature(monkeypatch):
+    prior, cavity = annotated_problem(101)
+    stationarity, checks = engine._stationarity, []
+
+    def recorded(*arguments, **keywords):
+        found = stationarity(*arguments, **keywords)
+        checks.append((keywords.get("certifying", True), found.gain))
+        return found
+
+    monkeypatch.setattr(engine, "_stationarity", recorded)
+    step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert not checks[0][0] and checks[-1] == (True, step.stationarity_gain) and np.isfinite(step.stationarity_gain)
+
+
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
     # The basin ends just past the stop on the side the gradient climbs: the weight's gain is at most what V can climb
     # before the fold, and the curvature comes from the other side.
@@ -2500,8 +2530,8 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
             effective_degrees=np.ones(count), penalty_sizes=np.ones(count),
         )
 
-    def stationarity(view, weights, *arguments):
-        checks.append(weights.copy())
+    def stationarity(view, weights, *arguments, certifying):
+        checks.append(certifying)
         assert len(checks) < 20, "the search goes round"
         towards = 0.5 if np.array_equal(weights, here) else -0.5
         return engine._Stationarity(
@@ -2516,7 +2546,7 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None)
     monkeypatch.setattr(engine, "_corrected", lambda *arguments: reading(0.0))
     step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert len(checks) == 2 and step.stationarity_gain == 1.0
+    assert checks == [False, False, True] and step.stationarity_gain == 1.0
     np.testing.assert_array_equal(step.hyperparameters.log_smoothing, here + 0.5)
 
 
