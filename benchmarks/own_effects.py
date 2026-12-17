@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import resource
 import time
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
@@ -146,7 +147,7 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
         weights, variances, noise, before = start
         scales[1:], linked = ratio, False
         means[:, : before.shape[1]] = before
-        residual -= np.einsum("vep,ve->p", design[:, : before.shape[1]], before.astype(np.float32), optimize=True)
+        residual -= predictor(design, before)
     scales[0] = 1.0  # the first effect's stays 1, since the lattice carries the size
     started, bounds = time.perf_counter(), []
     for round_ in range(SWEEPS):
@@ -174,6 +175,15 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
     return means, expected, learned | {"bounds": bounds}, (weights, variances, noise, means)
 
 
+def predictor(design: np.ndarray, means: np.ndarray) -> np.ndarray:
+    """Every person's sum of the columns times ``means``, whose effects may be the first few only. In parts: one product over all of it would copy the design,
+    once in every worker."""
+    total = np.zeros(design.shape[2], dtype=np.float32)
+    for start in range(0, len(design), 256):
+        total += np.einsum("vep,ve->p", design[start : start + 256, : means.shape[1]], means[start : start + 256].astype(np.float32))
+    return total
+
+
 def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
     """The posterior means [variants, 1 + ancestries] by one of ``METHODS``."""
     variants, effects, people = design.shape
@@ -187,7 +197,7 @@ def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarr
     shared, expected, learned, last = fit(design[:, :1], grams[:, :1, :1], outcome, degrees, name)
     means = np.concatenate([shared, np.zeros((variants, effects - 1))], axis=1)
     if method == "own_after_shared":
-        left = outcome - np.einsum("vp,v->p", design[:, 0], shared[:, 0].astype(np.float32), optimize=True)
+        left = outcome - predictor(design, shared)
         means[:, 1:], _, second, _ = fit(design[:, 1:], grams[:, 1:, 1:], left, degrees, name, sizes=expected, linked=False)
         learned = second | {"seconds": learned["seconds"] + second["seconds"], "converged": learned["converged"] and second["converged"], "shared": learned}
     if method == "own_averaged":
@@ -248,6 +258,7 @@ def main() -> None:
     traits_of = {name: traits[name][:trained] for name in names}
     with ThreadPoolExecutor(arguments.workers) as pool:
         list(pool.map(one, [(name, method) for name in names for method in arguments.methods]))
+    print(f"peak memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2:.1f} GB")
 
 
 if __name__ == "__main__":
