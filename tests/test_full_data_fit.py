@@ -358,7 +358,7 @@ def test_a_search_with_a_v_at_its_end_keeps_it_over_an_earlier_state_of_higher_e
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import _penalized_gradient
 
-    fit = _mean_field_fit(tmp_path)
+    fit = trait_problem(tmp_path, 7).fit
     plain = fit()
     assert plain.certificate.outer_criterion_met[0]
     search = full_data_fit.fit_hyperparameters

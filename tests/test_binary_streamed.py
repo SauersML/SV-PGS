@@ -123,7 +123,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     variant but ``apart`` leaves them within the rounding of those sums, and that far below what a site update's gain is
     read to."""
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5, apart)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     rows = sites.training
     weights, x = sites.weights[rows], standardized[rows]
     root = np.sqrt(weights)[:, None]
