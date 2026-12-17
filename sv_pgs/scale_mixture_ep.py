@@ -4079,9 +4079,10 @@ def _stationarity(
     refined = _corrected(view, weights, _evidence(view, weights, evidence.coefficients, cavity, correction, working_bytes, 0.0), cavity, correction, working_bytes, tolerance)
     base = evidence if refined is None else refined
     # Where no x is resolved to double precision (a ray along which the objective only approaches its supremum: the
-    # density there is its limit's, and V is smooth in rho), the sides have the base's own decrement, whose error
-    # the step is chosen for. Asked for more, they fail at every step down to the least.
-    resolved = 0.0 if refined is not None else base.inner_decrement
+    # density there is its limit's, and V is smooth in rho), the sides are asked for V to the tolerance, as the
+    # base was. They start at the base's x, moved to first order, and so end with its decrement, whose error the step is chosen for.
+    # Asked for more, they fail at every step down to the least.
+    resolved = 0.0 if refined is not None else tolerance
     # The corrections' slopes first to the error the curvature bound s allows (cheap), for the gradient's sign; once
     # the difference curvature K is in, again where K asks for less: E^2 / (2 K) = tolerance / (4 n).
     coarse = _coarse_targets(base, interior, tolerance)
