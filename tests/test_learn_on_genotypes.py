@@ -1,0 +1,51 @@
+"""The learner that reads the genotypes (``benchmarks/averages/learn_on_genotypes.py``), on a made-up store."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from benchmarks.averages import learn_on_genotypes
+from tests.stores import SAMPLES, TRAINING, trait_store
+
+ACTING = 15
+"""How many records act in ``trait_store``'s trait."""
+
+
+@pytest.fixture(scope="module")
+def cohort(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("cohort")
+    store, covariate, target, genetic = trait_store(folder / "store", 5)
+    count = store.n_variants
+    spread = np.concatenate([store.read_codes(0, count)]).astype(np.float64).std(axis=1) / 127.0
+    store.close()
+    np.savez(folder / "people.npz", training=np.arange(SAMPLES) < TRAINING, covariates=covariate[:, None])
+    np.savez(folder / "traits.npz", made_up=target, genetic_made_up=genetic)
+    np.savez(folder / "records.npz", kind=np.random.default_rng(6).integers(0, 7, count), sv_length=np.full(count, 60))
+    (folder / "laws").mkdir()
+    share = ACTING / count
+    np.savez(
+        folder / "laws" / "made_up.true.npz", share=np.array([[1.0 - share, share]]), kind=np.zeros(count, dtype=np.int64), variance=np.array([0.0, 1.0]),
+        scale=np.full(count, 0.5 / (ACTING * np.square(spread).mean())),
+    )
+    return folder
+
+
+def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), "made_up", "--rounds", "25/2", "--truth"])
+    found = [json.loads(line.split(maxsplit=3)[3]) for line in capsys.readouterr().out.splitlines() if line.startswith("LEARNED")]
+    assert len(found) == 2 and all((tmp_path / f"made_up.{name}.npz").exists() for name in ("few", "wide"))
+    for own in found:
+        assert own["with the true law"]["r2"] > 0.5, own
+        assert abs(own["r2"] - own["with the true law"]["r2"]) < 0.1, own
+        assert abs(own["way"][-1]["noise"] - 0.5) < 0.15, own
+
+
+def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path) -> None:
+    def fails(_engine: learn_on_genotypes.Engine) -> None:
+        raise FloatingPointError("on the way")
+
+    with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem, pytest.raises(FloatingPointError, match="on the way"):
+        learn_on_genotypes.on_genotypes(problem, 1, fails)

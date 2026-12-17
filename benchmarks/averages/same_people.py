@@ -105,7 +105,7 @@ def main() -> None:
                 place, width = name.removeprefix("normal-").rsplit("-", 1)
                 own = learn_law.log_normal(float(place), float(width), offset)
                 for label, start in (("second program, from nothing", np.zeros(len(gram))), ("second program, from the package's", package[0])):
-                    sets[label] = np.stack([learn_law.means_of(regions, own, given.rounds, 7_000_000 * copy, pool, start) for copy in (1, 2)])
+                    sets[label] = np.stack([learn_law.means_of(regions, [own], given.rounds, 7_000_000 * copy, pool, start) for copy in (1, 2)])
             np.savez(given.out / f"{given.trait}.{name}.means.npz", package=package, **{label: means.astype(np.float32) for label, means in sets.items()})
             for label, means in sets.items():
                 scores = scored(means)

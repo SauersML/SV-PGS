@@ -13,9 +13,9 @@ A **trait** is one of ``evolve.TRAITS`` in one of three forms:
 Every form is scaled to the same heritability in Europeans. The genetic value counts every variant, also those too rare to be given to a method.
 
 The **scores**: SV-PGS as shipped, without the structural variants, and with the true relation of size, frequency and type given
-(``given``), and that once more without the structural variants (``given_without_svs``); ridge regression; the exact posterior mean under that relation (``best``), and under the same one without frequency
-(``best_no_frequency``); LDpred2 and MegaPRS, each as it is usually run, on variants with a frequency of 1% or more, and once on all
-(``ldpred2_rare``, ``megaprs_rare``). The true relation is that of all other seeds' regions together (``Relation``), for ``shuffled`` traits the one
+(``given``), and that once more without the structural variants (``given_without_svs``); ridge regression; the exact posterior mean under that relation and the true noise (``best``), with the noise
+that ``given`` estimated just before (``best_fit_noise``), and under the same relation without frequency (``best_no_frequency``); LDpred2 and MegaPRS, each as it is usually run, on variants with a
+frequency of 1% or more, and once on all (``ldpred2_rare``, ``megaprs_rare``). The true relation is that of all other seeds' regions together (``Relation``), for ``shuffled`` traits the one
 without frequency.
 """
 from __future__ import annotations
@@ -529,6 +529,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
     design = Design.of(people)
     about = {"region": folder.name, "seed": seed, "heritability": heritability, "train": train, "cases": cases, "records": people.genotypes.shape[0], "svs": int(np.sum(people.records["kind"] >= SVS))}
     held = np.arange(people.group.size) >= people.training
+    fitted_noise: dict[str, float] = {}
     if keep is not None:
         np.savez_compressed(keep / f"{folder.name}_{job['name']}_records.npz", **{name: people.records[name] for name in ("place", "kind", "sv_length", "frequency", "harm", "in_exon")}, **{f"effect_{name}": values for name, values in people.effects.items()})
     for number, name in enumerate(dict.fromkeys(job["traits"])):
@@ -536,7 +537,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             yield about | {"trait": name, "method": None, "failed": "no variance"}
             continue
         outcome = measured(people, seed, name, heritability)
-        noise, factor = 1 - heritability, 1.0
+        factor = 1.0
         if cases:
             level = np.sort(outcome[: people.training])[-cases]
             outcome, share = (outcome >= level).astype(float), cases / people.training
@@ -545,7 +546,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
         for method in job["methods"]:
             if (name, method) in done:
                 continue
-            line, started = about_trait | {"method": method}, time.perf_counter()
+            line, started, noise = about_trait | {"method": method}, time.perf_counter(), 1 - heritability
             relation = relations.get(relation_of(name, not method.endswith("no_frequency")))
             if relation is None and method.startswith(("given", "best")):
                 continue
@@ -554,8 +555,12 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
                     found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name])
                     per_record = found.pop("effects")
+                    if method == "given":
+                        fitted_noise[name] = found["noise"]
                     effects, line = per_record["mean"], line | found
-                elif method in ("best", "best_no_frequency"):
+                elif method in ("best", "best_no_frequency", "best_fit_noise"):
+                    if method == "best_fit_noise":
+                        noise = line["noise"] = fitted_noise[name]
                     weights, variances = relation.weights[relation.at(people.records)], relation.variances(people.scale[name])
                     chains = [design.posterior(outcome[: people.training], noise, weights, variances, seed * 10 + chain) for chain in range(CHAINS)]
                     effects, square = (np.mean(part, axis=0) for part in zip(*chains))

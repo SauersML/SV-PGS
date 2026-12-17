@@ -27,7 +27,7 @@ import argparse
 import json
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import product
@@ -39,6 +39,7 @@ from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
+from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE
 
 REGION = 1500
 SIDE_BY_SIDE = 4
@@ -166,15 +167,16 @@ class Nodes:
     """[4, nodes]: how a node's log weight and log variance change with each number of ``TRAIT``."""
 
 
-def nodes_of(numbers: np.ndarray, columns: np.ndarray) -> Nodes:
+def nodes_of(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Nodes:
+    """``base``: what of a record's log scale is not learned (``columns_of``)."""
     own, acts, along = columns.shape[1], np.arange(1 + SPREAD.size) > 0, np.concatenate([[0.0], np.exp(numbers[2]) * SPREAD])
     odds, none = numbers[0] + columns @ numbers[4 : 4 + own], np.zeros(acts.size)
-    return Nodes(np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), columns @ numbers[4 + own :], acts, np.log(np.concatenate([[1.0], SHARES])), np.where(acts, numbers[1], numbers[3]) + along,
+    return Nodes(np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), base + columns @ numbers[4 + own :], acts, np.log(np.concatenate([[1.0], SHARES])), np.where(acts, numbers[1], numbers[3]) + along,
                  np.stack([acts, none, none, none]), np.stack([none, acts, along, ~acts]))
 
 
-def each(numbers: np.ndarray, columns: np.ndarray) -> Law:
-    nodes = nodes_of(numbers, columns)
+def each(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Law:
+    nodes = nodes_of(numbers, columns, base)
     return nodes.acting, numbers[1] + nodes.log_scale, float(np.exp(numbers[2])), numbers[3] + nodes.log_scale
 
 
@@ -321,14 +323,15 @@ def swept(products: Products, law: Law, effect: np.ndarray, explained: np.ndarra
     return [found[at] for at in moving], means
 
 
-def means_of(products: Products, law: Law, rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
-    """The effects' means with the law held, per code; ``start`` holds the first effects, none if not given."""
+def means_of(products: Products, laws: Sequence[Law], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
+    """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given."""
     effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
-    for turn in range(rounds):
-        _slopes, means = swept(products, law, effect, explained, 0, 10, seed + 1000 * turn, pool)
-        if turn >= rounds // 5:
+    own = rounds // len(laws)
+    for turn in range(own * len(laws)):
+        _slopes, means = swept(products, laws[turn // own], effect, explained, 0, 10, seed + 1000 * turn, pool)
+        if turn % own >= own // 5:
             total += means
-    return total / (rounds - rounds // 5)
+    return total / (len(laws) * (own - own // 5))
 
 
 class Update:
@@ -377,14 +380,14 @@ class Update:
         return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "moved": np.round(moved[:4], 2).tolist()}
 
 
-def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1) -> dict:
+def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1) -> dict:
     """What ``Update`` has found with the slopes from the table of products, and the way there. After the first round one stretch in ``share`` moves a round."""
     began, stretches = time.perf_counter(), len(products.stretches)
     update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed)
     effect, explained, way = np.zeros(len(products.gram)), np.zeros(stretches), []
     for turn in range(rounds):
         by, first = (1, 0) if turn == 0 else (share, turn % share)
-        parts, _means = swept(products, each(update.numbers, columns), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
+        parts, _means = swept(products, each(update.numbers, columns, base), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
         gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)])
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
@@ -468,25 +471,30 @@ def factors(found: dict) -> np.ndarray:
 
 
 def told(found: dict, names: list[str]) -> dict:
-    """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, with its 95 % interval, and the chance that the column matters."""
+    """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, or for frequency the power per allele, with its 95 % interval, and the chance that the column matters."""
     numbers, errors, count = found["numbers"], found["draws"].std(axis=0), len(names)
     row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)} | {"moved": found["moved"]}
-    for name, interval, odds, variance, matters in zip(names, np.exp(factors(found)).T, numbers[4:], numbers[4 + count :], found["matters"]):
-        row[name] = {"factor": [float(f"{value:.3g}") for value in interval], "odds": round(float(odds), 2), "variance": round(float(variance), 2), "matters": round(float(matters), 2)}
+    for name, interval, odds, variance, matters in zip(names, factors(found).T, numbers[4:], numbers[4 + count :], found["matters"]):
+        said = {"power": np.round(interval + FREQUENCY_SLOPE[0], 3).tolist()} if name == "frequency" else {"factor": [float(f"{value:.3g}") for value in np.exp(interval)]}
+        row[name] = {**said, "odds": round(float(odds), 2), "variance": round(float(variance), 2), "matters": round(float(matters), 2)}
     return row
 
 
-def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[list[str], np.ndarray]:
-    """The names, ``law_test``'s, and the columns, centred: the log of the genotype's variance, structural or not, and the annotations that the cohort names."""
-    names = [str(name) for name in records["annotation_names"]]
-    found = [np.log(np.maximum(spread, 1e-12)), records["kind"] >= STRUCTURAL, *(records[name] for name in names)]
-    return ["frequency", "SV", *names], np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1)
+def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, bend: float) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """The names, ``law_test``'s; the columns, centred: log(the genotype's variance + ``bend``), structural or not, the log of a structural variant's length less their mean and 0 for all others, so that
+    the step to structural variants keeps its own number, and the annotations that the cohort names; and every record's log scale where all their numbers are 0. There an effect's variance per allele goes with (the genotype's variance + ``bend``) to the published power, so the frequency's number is how far a trait is from it."""
+    names, bent = [str(name) for name in records["annotation_names"]], np.log(np.maximum(spread + bend, 1e-12))
+    base = np.log(np.maximum(spread, 1e-12)) + FREQUENCY_SLOPE[0] * bent
+    structural, length = records["kind"] >= STRUCTURAL, np.log(np.maximum(records["sv_length"], 1).astype(np.float64))
+    length = np.where(structural, length - length[structural].sum() / max(np.count_nonzero(structural), 1), 0.0)
+    found = [bent, structural, length, *(records[name] for name in names)]
+    return ["frequency", "SV", "SV length", *names], np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1), base - np.log(np.exp(base).mean())
 
 
-def write(path: Path, found: dict, names: list[str], columns: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
+def write(path: Path, found: dict, names: list[str], columns: np.ndarray, base: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
     """The law as ``law_test`` reads it, in the trait's own unit per allele."""
-    chance, middle, width, small = each(found["numbers"], columns)
-    _mean, *ends = factors(found) - np.where(np.arange(columns.shape[1]) == 0, 1.0, 0.0)  # the frequency's from an effect per standard deviation to one per allele
+    chance, middle, width, small = each(found["numbers"], columns, base)
+    _mean, *ends = factors(found) + np.where(np.arange(columns.shape[1]) == 0, FREQUENCY_SLOPE[0], 0.0)
     ends = [np.where(np.arange(end.size) == 0, end, np.exp(end)) for end in ends]
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
@@ -510,13 +518,15 @@ def main() -> None:
     parser.add_argument("--rounds", type=schedule, nargs="+", default=[(60, 1)], help="ROUNDS, or ROUNDS/SHARE")
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
+    parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains")
     parser.add_argument("--starts", nargs="+", default=["few", "many", "wide"])
+    parser.add_argument("--bend", type=float, default=RARE_VARIANCE, help="the genotype's variance below which an effect's size hardly depends on frequency; 0: a straight line in the logarithms")
     parser.add_argument("--walk", nargs="+", help="learn nothing: the exact log evidence of all records together along each walk, there and back, less that of its first law. A walk is laws with commas: PLACE@WIDTH, a log-normal "
                         "placed as the package's prior; @WIDTH, one with the true law's expected variance; true")
     given = parser.parse_args()
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
-    gram, (names, columns) = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
+    gram, (names, columns, base) = np.load(given.cohort / "gram.npy"), columns_of(records, spread, given.bend)
     offset = offsets(gram, spread, np.load(given.cohort / "spreads.npz")["left"])
     diagonal = np.diag(gram).astype(np.float64)
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
@@ -556,21 +566,23 @@ def main() -> None:
                 continue
             learned_on = products if given.take == 1 else products_of(given.take)
 
-            def judged(law: Law) -> list[float]:
-                """r2 and ``lost`` of two chains together, and the r2 of each."""
-                means = [products.per_code(means_of(products, law, given.last, 7_000_000 * copy, pool)) for copy in (1, 2)]
+            def judged(*chains: Sequence[Law]) -> list[float]:
+                """r2 and ``lost`` of two chains together, and the r2 of each, from the laws of each."""
+                means = [products.per_code(means_of(products, laws, given.last, 7_000_000 * copy, pool)) for copy, laws in enumerate(chains, 1)]
                 together, *alone = (trait.judged(mean.astype(np.float32) @ held) for mean in (0.5 * (means[0] + means[1]), *means))
                 return [round(value, 5) for value in (*together, *(one[0] for one in alone))]
 
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
-            truth = None if law is None else judged(law)
+            truth = None if law is None else judged([law], [law])
             print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for begin, (rounds, share) in product(given.starts, given.rounds):
-                found = learn(learned_on, columns, begin, rounds, given.sweeps, pool, 11, share)
-                own, passes = judged(each(found["numbers"], columns)), round(1 + (rounds - 1) / share, 1)
+                found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share)
+                one, passes = [each(found["numbers"], columns, base)], round(1 + (rounds - 1) / share, 1)
+                drawn = [each(numbers, columns, base) for numbers in found["draws"][np.linspace(0, len(found["draws"]) - 1, 2 * given.laws).astype(int)]]
+                own, averaged = judged(one, one), judged(drawn[::2], drawn[1::2])
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
-                write(kept, found, names, columns, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""), own[0])
-                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "seconds": found["seconds"],
+                write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else ""), own[0])
+                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"],
                                                           **told(found, names), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 

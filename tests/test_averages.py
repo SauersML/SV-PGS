@@ -140,7 +140,8 @@ def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
     columns = np.stack([rng.standard_normal(count), rng.random(count) < 0.3], axis=1)
     numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.5, -1.0, 0.3, 0.8])
     omega, shift = rng.uniform(2e3, 5e4, count), rng.normal(0.0, 400.0, count)
-    nodes, law = learn_law.nodes_of(numbers, columns), learn_law.each(numbers, columns)
+    base = rng.normal(0.0, 0.5, count)
+    nodes, law = learn_law.nodes_of(numbers, columns, base), learn_law.each(numbers, columns, base)
     slopes, _field, _mean = learn_law.sampled(np.diag(omega).astype(np.float32), shift, omega, 1.0, *law, np.zeros((0, 2), dtype=np.int64), np.zeros(count), 2, 0, 1)
     seen = np.exp(nodes.log_scale[:, None] + nodes.log_variance) * omega[:, None]
     share = seen / (1.0 + seen)
@@ -151,6 +152,24 @@ def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
     expected[0] -= nodes.acting
     for half in slopes:
         np.testing.assert_allclose(half, expected, rtol=2e-3, atol=1e-3)
+
+
+def test_frequency_moves_the_variance_per_allele_by_a_power_that_bends_among_rare_records():
+    spread, names = np.array([1e-4, 1e-3, 0.012, 0.1, 0.5]), np.array([], dtype=str)
+    records = {"annotation_names": names, "kind": np.zeros(spread.size, dtype=np.int64), "sv_length": np.array([1, 5, 40, 1, 1])}
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0])
+    for bend in (0.0, 0.012):
+        _names, columns, base = learn_law.columns_of(records, spread, bend)
+        np.testing.assert_allclose(np.exp(base).mean(), 1.0)
+        per_allele = learn_law.each(numbers, columns, base)[1] - np.log(spread)
+        np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread + bend)))
+
+
+def test_only_a_structural_variant_has_a_length():
+    records = {"annotation_names": np.array([], dtype=str), "kind": np.array([0, 3, 4, 5, 6]), "sv_length": np.array([1, 5000, 100, 1000, 10000])}
+    names, columns, _base = learn_law.columns_of(records, np.full(5, 0.3), 0.012)
+    assert names == ["frequency", "SV", "SV length"]
+    np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
 
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
@@ -190,7 +209,7 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
     with ThreadPoolExecutor(4) as pool:
         for name, rounds, share in (("few", 40, 1), ("wide", 40, 1), ("wide", 65, 4)):
-            found = learn_law.learn(products, columns, name, rounds, 40, pool, 3, share)
+            found = learn_law.learn(products, columns, np.zeros(len(columns)), name, rounds, 40, pool, 3, share)
             told = learn_law.told(found, ["useful", "noise"])
             assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
             assert told["useful"]["factor"][1] > 1.5, told
