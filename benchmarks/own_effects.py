@@ -33,13 +33,13 @@ SWEEPS = 400
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
 def sweep(design, grams, residual, means, noise, variances, weights, scales, counts, squares):
     """One pass over the variants. ``design`` [variants, effects, people]; ``grams`` [variants, effects, effects]. Adds each variant's node probabilities to
-    ``counts`` and, over nodes with a variance, E b^2 / v to ``squares``. Returns the sum of trace(gram x posterior covariance), the scores' squared move and the bound's
-    part of the variants."""
+    ``counts`` and, over the nodes with a variance v, E b^2 / v to ``squares``. Returns the sum of trace(gram x posterior covariance), the scores' squared move and the
+    variants' part of the bound.
+
+    Along the eigenvectors of a variant's scaled information its effects have one prior variance v and independent likelihoods, so every node is a few divisions."""
     variants, effects, people = design.shape
-    spread, moved, bound = 0.0, 0.0, 0.0
-    shift, change, new = np.empty(effects), np.empty(effects), np.empty(effects)
-    precision, centre, inverse = np.empty((effects, effects)), np.empty((variances.size, effects)), np.empty((variances.size, effects, effects))
-    log_weight, second = np.empty(variances.size), np.empty((effects, effects))
+    spread, moved, bound, root, nodes = 0.0, 0.0, 0.0, np.sqrt(scales), variances.size
+    shift, log_weight, narrowed, centres = np.empty(effects), np.empty(nodes), np.empty((nodes, effects)), np.empty((nodes, effects))
     for variant in range(variants):
         own = grams[variant] / noise
         for effect in range(effects):
@@ -48,48 +48,36 @@ def sweep(design, grams, residual, means, noise, variances, weights, scales, cou
             for person in range(people):
                 along += row[person] * residual[person]
             shift[effect] = along / noise
-        shift += own @ means[variant]
-        for node in range(variances.size):
-            if variances[node] == 0.0:
-                log_weight[node] = np.log(weights[node])
-                centre[node] = 0.0
-                inverse[node] = 0.0
-                continue
-            precision[:] = own
-            determinant = 0.0
-            for effect in range(effects):
-                precision[effect, effect] += 1.0 / (variances[node] * scales[effect])
-                determinant += np.log(variances[node] * scales[effect])
-            factor = np.linalg.cholesky(precision)
-            for effect in range(effects):
-                determinant += 2.0 * np.log(factor[effect, effect])
-            inverse[node] = np.linalg.inv(precision)
-            centre[node] = inverse[node] @ shift
-            log_weight[node] = np.log(weights[node]) - 0.5 * determinant + 0.5 * shift @ centre[node]
+        information, axes = np.linalg.eigh(root.reshape(-1, 1) * own * root)
+        turned = axes.T @ (root * (shift + own @ means[variant]))
+        for node in range(nodes):
+            log_weight[node] = np.log(weights[node])
+            for axis in range(effects):
+                narrowed[node, axis] = variances[node] / (1.0 + variances[node] * information[axis])
+                centres[node, axis] = turned[axis] * narrowed[node, axis]
+                log_weight[node] += 0.5 * (turned[axis] * centres[node, axis] - np.log1p(variances[node] * information[axis]))
         peak = log_weight.max()
         share = np.exp(log_weight - peak)
         total = share.sum()
         share /= total
-        new[:] = 0.0
-        second[:] = 0.0
-        for node in range(variances.size):
-            counts[node] += share[node]
-            if share[node] < 1e-12 or variances[node] == 0.0:
+        counts += share
+        mean, second, relative = np.zeros(effects), np.zeros(effects), np.zeros((effects, effects))
+        for node in range(nodes):
+            if variances[node] == 0.0:
                 continue
-            new += share[node] * centre[node]
             for one in range(effects):
+                mean[one] += share[node] * centres[node, one]
+                second[one] += share[node] * (narrowed[node, one] + centres[node, one] ** 2)
+                relative[one, one] += share[node] * narrowed[node, one] / variances[node]
                 for other in range(effects):
-                    second[one, other] += share[node] * (inverse[node, one, other] + centre[node, one] * centre[node, other])
-                squares[one] += share[node] * (inverse[node, one, one] + centre[node, one] ** 2) / variances[node]
-        change[:] = new - means[variant]
+                    relative[one, other] += share[node] * centres[node, one] * centres[node, other] / variances[node]
+        squares += scales * np.diag(axes @ relative @ axes.T)
+        spread += noise * (information * (second - mean**2)).sum()
+        bound += peak + np.log(total) - (turned * mean).sum() + 0.5 * (information * second).sum()
+        new = root * (axes @ mean)
+        change = new - means[variant]
         means[variant] = new
-        whole = 0.0
-        for one in range(effects):
-            for other in range(effects):
-                spread += grams[variant, one, other] * (second[one, other] - new[one] * new[other])
-                whole += own[one, other] * second[one, other]
-                moved += change[one] * grams[variant, one, other] * change[other]
-        bound += peak + np.log(total) - shift @ new + 0.5 * whole
+        moved += change @ grams[variant] @ change
         for effect in range(effects):
             step = np.float32(change[effect])
             row = design[variant, effect]
