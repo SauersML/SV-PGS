@@ -62,7 +62,7 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
 )
 from sv_pgs.phase_timer import GB, timing
-from sv_pgs.piece_sweeps import PIECE
+from sv_pgs.piece_sweeps import PIECE, table_bytes
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
@@ -201,10 +201,10 @@ def host_memory(share: int, members: int, samples: int, covariates: int, orders:
 
 
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
-    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for. Where there are several sets of people and covariates, each fit can be of
-    another one and holds that set's records."""
+    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and the pieces' correlations, which the first fit that is averaged asks for at
+    its end. Where there are several sets of people and covariates, each fit can be of another one and holds that set's records."""
     several = size.sets > 1
-    left = free - unasked_bytes(size) - design_bytes(size) - (0 if several else set_bytes(size))
+    left = free - unasked_bytes(size) - table_bytes(size.records) - design_bytes(size) - (0 if several else set_bytes(size))
     further = order_bytes(size.records, size.people, size.covariates, on_card=True)
     model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True)) + (set_bytes(size) if several else 0)
     return Memory(left, HOST_PIECE_BYTES, model, further, curvature_bytes(size, on_card=True))
