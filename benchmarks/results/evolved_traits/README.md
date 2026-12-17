@@ -64,9 +64,22 @@ selection on the traits and the direct harm. The h where the curve turns and the
 
 The second prediction for `harsh` uses the genes and elements of the regions themselves, seeds 0 to 23. It also gives the curvature, -.15 (-.23 to
 -.10), and the variance per allele in eight classes of frequency, from the rarest: 2.0, 1.5, .7, .5, .23, .06, .04 and .01; the first had 1.9, 1.3,
-.9, .6, .24, .12, .03 and .015. The regions of `harsh` were counted at 04:45, after both. **The second prediction holds:** turn, power and curvature,
-measured -.12 (.04), lie in its ranges. The eight classes were measured at 2.03, 1.03, .86, .20, .20, .14, .023 and .012, with errors of .09, .14, .23,
-.06, .05, .10, .016 and .004; the fourth is far below the predicted .5.
+.9, .6, .24, .12, .03 and .015. The regions of `harsh` were counted at 04:45, after both. **The second prediction holds for the
+curve as a whole:** turn, power and curvature, measured -.12 (.04), lie in its ranges. By class of frequency it holds only in part:
+
+| Frequency | Variance per allele, predicted (16% to 84%) | Measured (error) | |
+|---|---|---|---|
+| .07% to .2% | 1.97 (1.77 to 2.04) | 2.03 (.09) | inside |
+| .2% to .5% | 1.46 (1.17 to 1.60) | 1.03 (.14) | below |
+| .5% to 1% | .72 (.59 to .94) | .86 (.23) | inside |
+| 1% to 2% | .49 (.37 to .83) | .20 (.06) | far below |
+| 2% to 5% | .23 (.16 to .38) | .20 (.05) | inside |
+| 5% to 10% | .06 (.05 to .10) | .14 (.10) | above |
+| 10% to 20% | .04 (.03 to .09) | .023 (.016) | below |
+| 20% to 50% | .01 (.01 to .02) | .012 (.004) | inside |
+
+Four of eight are inside, where five or six would be expected. The ranges come from 15 imitated counts, too few to say how rare the .20 at 1% to 2%
+is.
 
 If only the selection on the traits acted, the turn would be at .28, .20 and .13 for the first three and at .08 for `harsh`. The measured turns are far
 below that, so the direct harm of the variants makes most of the relation. The range for `strong` was wrong: it came from too few variants and left
