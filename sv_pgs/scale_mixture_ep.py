@@ -3773,8 +3773,11 @@ def _ascend_evidence(
     radius, projected onto the bounds, and the radius follows the ratio of actual to predicted gain
     (Nocedal and Wright, Algorithm 4.1). A trial's x starts from the first-order predictor
     x_rho + (dx/drho) delta; a trial whose inner answer is not a certified maximum counts as V = -infinity.
-    It stops when the model's predicted gain falls to ``tolerance`` nats, or the radius to half of double
-    precision.
+    It stops when the whole Newton step promises at most ``tolerance`` nats by the model. Once a trial from the current
+    weights was refused, the promise that counts is that of the best step inside the radius: the whole step's stays as it
+    is while refusals shorten the radius, and a climb then ended only at half of double precision, after about thirteen
+    trials that could gain nothing, each with its line integrals. Before a refusal the radius says nothing yet: a first
+    step of the gradient's length promises little on a long flat stretch that has much to gain.
     """
     weights = np.clip(start_weights, lower, upper)
     current = start
@@ -3783,18 +3786,19 @@ def _ascend_evidence(
     gradient = current.gradient
     hessian = np.eye(weights.shape[0])
     radius = float(np.linalg.norm(gradient))
+    refused = False
     while True:
         free = ~(((weights <= lower) & (gradient < 0.0)) | ((weights >= upper) & (gradient > 0.0)))
-        if not np.any(free):
+        if not np.any(free) or not radius > 0.0:
             return weights, current
         free_hessian = hessian[np.ix_(free, free)]
-        if 0.5 * float(gradient[free] @ np.linalg.solve(free_hessian, gradient[free])) <= max(tolerance, _EPSILON * current.magnitude):
-            return weights, current
-        # A NaN radius cannot contract to the limit either.
-        if not radius > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))):
-            return weights, current
         step = np.zeros_like(weights)
         step[free] = _trust_region_step(free_hessian, gradient[free], radius)
+        # Before the step is cut at the range's ends: the cut can take one weight's gain away while others have theirs.
+        reach = step[free] if refused else np.linalg.solve(free_hessian, gradient[free])
+        promised = float(gradient[free] @ reach) - 0.5 * float(reach @ free_hessian @ reach)
+        if not promised > max(tolerance, _EPSILON * current.magnitude):
+            return weights, current
         trial_weights = np.clip(weights + step, lower, upper)
         step = trial_weights - weights
         predicted = float(gradient @ step) - 0.5 * float(step @ hessian @ step)
@@ -3807,7 +3811,8 @@ def _ascend_evidence(
         elif ratio > 0.75 and step_norm >= radius * (1.0 - _HALF_PRECISION):
             radius = 2.0 * radius
         # A NaN realized change is no rise (``actual <= 0`` is False on NaN, which accepted it).
-        if trial is None or not actual > 0.0:
+        refused = trial is None or not actual > 0.0
+        if trial is None or refused:
             continue
         trial_gradient = trial.gradient
         gradient_change = gradient - trial_gradient
@@ -3932,6 +3937,7 @@ def _maximize_evidence(
     tolerance: float,
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
+    first_release: bool = False,
 ) -> tuple[F64Array, F64Array, _Evidence]:
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
@@ -3943,6 +3949,10 @@ def _maximize_evidence(
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
     global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
+
+    With ``first_release`` it returns at the first weight it releases, at the centre of its range. V is a local model about the fixed point,
+    and every release moves x far: searched on, the model promised 422 nats for five released weights together, of which the fit found
+    none, and all five were then held at their edge.
     """
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
@@ -4041,6 +4051,8 @@ def _maximize_evidence(
                     released_once.add(position)
                     infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
                     coefficients = trial[0] @ trial[1].coefficients
+                    if first_release:
+                        evidence, moved = trial[1], False
                     break
         if not moved:
             log_smoothing = weights.copy()
@@ -4275,7 +4287,7 @@ def hyper_step(
     their edge: those whose edge the outer loop took on this model's proposal and refused at its own fixed point
     (the same measurement, the other way: on the mean-field test problem the model put a block back at its edge
     from the interior state whose E stood 2.9 nats above the edge's, and the edge lost there by 0.14). With
-    ``release_provisional`` (the outer loop's call), a search that released a block returns at once with an infinite
+    ``release_provisional`` (the outer loop's call), a search returns at the first block it releases, with an infinite
     stationarity gain: the outer loop takes the release at its own fixed point and its next hyper step there searches
     the weights afresh, so the released weights' polish and certificate here would be discarded; a standalone call
     keeps the full certificate.
@@ -4293,7 +4305,8 @@ def hyper_step(
         hyperparameters, log_smoothing=np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
     )
     log_smoothing, coefficients, evidence = _maximize_evidence(
-        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite
+        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite,
+        release_provisional,
     )
     final_infinite = frozenset(int(position) for position in np.flatnonzero(log_smoothing == np.inf))
     final_view, final_allowed = _restricted_prior(prior, final_infinite)
@@ -4402,7 +4415,8 @@ def hyper_step(
             prior, _data_objective(prior, final_allowed @ evidence.coefficients, cavity, working_bytes)
         ) if structural_retry else bounds
         resumed = _maximize_evidence(
-            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite
+            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite,
+            release_provisional,
         )
         if resumed[2].value > evidence.value:
             bounds = resumed_bounds
@@ -4414,6 +4428,8 @@ def hyper_step(
             lower = np.array([bound[0] for bound in bounds])[finite_final]
             upper = np.array([bound[1] for bound in bounds])[finite_final]
             evidence = replace(evidence, coefficients=final_allowed.T @ coefficients)
+            interior = (weights > lower) & (weights < upper)
+            released = release_provisional and bool(np.any(finite_final & ~np.isfinite(hyperparameters.log_smoothing)))
     log_smoothing = log_smoothing.copy()
     log_smoothing[finite_final] = weights
     if released:
@@ -5288,6 +5304,8 @@ def fit_hyperparameters(
         refused_releases[model].add(blocks)
         courses[model].refused.update(names[position] for position in blocks)
         unjudged[model] += max(promised, 0.0)
+        # The budget is for a walk without end. A block is refused once at most.
+        stalled[model] = 0
         hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
         anchors[model], radii[model], displaced[model] = None, None, True
         inner_gains[model] = anchor_gains[model]
@@ -5991,6 +6009,9 @@ def fit_hyperparameters(
                 # precision's range) is refused and shortened.
                 accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
             left = False
+            # E - P measured at both fixed points: such a step is no blind one, whether or not V has a value there. It is bounded above, so a walk
+            # whose every step raises it by more than the tolerance ends.
+            climbs = rise > tolerance
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
             # state): the model has never held a certified state, and the walk is the search for a first one.
             searching = states[model] is None and anchors[model] is None and departures[model] is None
@@ -6025,7 +6046,7 @@ def fit_hyperparameters(
                 left = not departs and previous_state is not None and (trial_state is None or not np.isfinite(inner_gain))
                 accepted = not left
             if accepted:
-                if previous_state is None and trial_state is None and last_steps[model] is not None:
+                if not climbs and previous_state is None and trial_state is None and last_steps[model] is not None:
                     current = points[model]
                     moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
                     if bool(np.all(moves <= 2.0 * tolerance)):
@@ -6050,11 +6071,13 @@ def fit_hyperparameters(
                         iterations[model] += 1
                         uncertified(model, replace(entry, remaining=np.inf), last_steps[model], newton.decrement, "fixed point unmoved outside every basin")
                         continue
-                if previous_state is None and trial_state is None and anchors[model] is not None:
+                if not climbs and previous_state is None and trial_state is None and anchors[model] is not None:
                     # A release's polish judges the release by x's certified V at the freed weights (``settle_release``),
-                    # and a step with no certified value at either end measures none: it is refused and shortened, as
-                    # a step that leaves a basin is, so the polish reaches a basin by shorter steps or the release is
-                    # settled against the state it left. On hyperlipidemia's whole-genome fit [real, aou-m3f-y1] a
+                    # and a step with no certified value at either end that raises E - P by no more than the tolerance measures none: it is
+                    # refused and shortened, as a step that leaves a basin is, so the polish reaches a basin by shorter steps or the release is
+                    # settled against the state it left. A step that does raise it is the way there: on a trait of 15,000 people and 30,000
+                    # records [sim-only] such steps rose by 18, 14, 13 and 11 nats, were all refused, and every released weight went back
+                    # to its edge. On hyperlipidemia's whole-genome fit [real, aou-m3f-y1] a
                     # release of blocks [4, 5, 7] stood at a fixed point with no certified value (x moved 472 units),
                     # and its polish accepted six steps of "decrement inf indefinite, gain nan, state error inf" on the
                     # mode objective's own ratio while the radius grew from 0.332 to 130, until a trial's dual solve
@@ -6083,13 +6106,16 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
+                elif climbs:
+                    stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem
-                # moved its fixed point too little to tell from unmoved, and ended outside every basin). Every other
-                # step without a measured gain of V (a departure, a walk from one, a step into a basin) keeps it.
-                mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
+                # moved its fixed point too little to tell from unmoved, and ended outside every basin), or that raised E - P: then by the
+                # measured rise. Every other step without a measured gain of V (a departure, a walk from one, a step into a basin) keeps it.
                 grows = np.isfinite(inner_gain) or searching
+                mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal) if grows or not climbs else (rise, tolerance)
+                grows = grows or climbs
                 radii[model] = _next_radius(newton, proposal, entry.radius, length, mode_gain, mode_rounding) if grows else entry.radius
                 # A polishing step continues at the same weights; one that left a saddle leads to a new plan.
                 pending[model] = inner(model, entry.step, entry.remaining, True) if entry.polishes else None
