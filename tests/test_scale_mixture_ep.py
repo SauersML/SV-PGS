@@ -1001,6 +1001,21 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
 
 
+def test_a_search_never_leaves_the_weights_it_began_at_for_a_lower_evidence(monkeypatch):
+    """The resolvable range moves with x, and the weights a state holds can lie outside the range at its own x. The search was held to that
+    range all the same: it promised a loss against the state it began at, and the fit ended there uncertified."""
+    prior, cavity = annotated_problem(101)
+    first = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    held = first.hyperparameters.log_smoothing
+    assert np.any(np.isfinite(held))
+    for side in (1.0, -1.0):
+        moved = [tuple(sorted((weight + side, weight + 9.0 * side))) if np.isfinite(weight) else (-9.0, 9.0) for weight in held]
+        monkeypatch.setattr(engine, "_smoothing_bounds", lambda *arguments, moved=moved: moved)
+        again = hyper_step(prior, first.hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+        assert again.evidence >= first.evidence - _EVIDENCE_TOLERANCE, (side, again.evidence, first.evidence)
+        assert again.stationarity_gain <= _EVIDENCE_TOLERANCE
+
+
 def test_a_search_near_the_maximum_begins_with_a_step_that_moves_x():
     """What is left of the gradient lies on a stiff direction, and the soft one still has a gain: Cauchy's length is below x's
     resolution, and the search for x ended where it began, 2e-5 nats short. A direction without a resolved gain sets no length."""
