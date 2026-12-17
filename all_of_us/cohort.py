@@ -31,6 +31,7 @@ DUPLICATE_KINSHIP = 2.0 ** -1.5
 
 LONG_READ_SOURCE = "long_read"
 IMPUTED_SOURCE = "imputed"
+CALLED_SOURCE = "called"
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,9 +51,10 @@ def resolve_cohort_rows(
     halves: Sequence[HalfSamples],
     crosswalk: SampleCrosswalk,
     kinship_pairs: Sequence[tuple[ResearchId | SequencingId, ResearchId | SequencingId, float]],
+    called_source: str = LONG_READ_SOURCE,
 ) -> CohortRows:
-    """Resolve the store's halves into one row per person. Halves named by research ID are long-read truth rows; the others are
-    imputed rows, mapped to research IDs through the crosswalk only, never by name. A person listed twice in the truth halves, a
+    """Resolve the store's halves into one row per person. Halves named by research ID hold calls, of ``called_source``; the others are
+    imputed rows, mapped to research IDs through the crosswalk only, never by name. A person listed twice in the called halves, a
     sequencing name in two imputed halves, or a pair of ``kinship_pairs`` naming a sample in no half is an error."""
     truth_rows: list[tuple[int, int, ResearchId]] = []
     imputed_rows: list[tuple[int, int, ResearchId]] = []
@@ -70,7 +72,7 @@ def resolve_cohort_rows(
     truth_research_ids = [research_id for _half, _column, research_id in truth_rows]
     imputed_research_ids = [research_id for _half, _column, research_id in imputed_rows]
     if len(set(truth_research_ids)) != len(truth_research_ids):
-        raise ValueError("the long-read truth halves list a research ID more than once.")
+        raise ValueError("the called halves list a research ID more than once.")
     truth = set(truth_research_ids)
 
     def as_research_id(sample: ResearchId | SequencingId) -> ResearchId:
@@ -96,7 +98,7 @@ def resolve_cohort_rows(
         if truth_side in truth and imputed_side in imputed_only
     }
     kept = sorted(
-        [(half, column, research_id, LONG_READ_SOURCE) for half, column, research_id in truth_rows]
+        [(half, column, research_id, called_source) for half, column, research_id in truth_rows]
         + [
             (half, column, research_id, IMPUTED_SOURCE)
             for half, column, research_id in imputed_rows
@@ -184,13 +186,12 @@ def read_kinship_pairs(
 def pipeline_half_levels(half_labels: Sequence[str], genotype_source: Sequence[str]) -> tuple[str, ...]:
     """Each row's ``pipeline_half`` level for ``build_cohort``: its imputation half, and for a long-read row, which went through
     no imputation, the reference level (the first imputed label). A label of its own would make the column the same as
-    ``genotype_source``'s."""
+    ``genotype_source``'s. Where nobody was imputed all have one level, and there is no column."""
     if len(half_labels) != len(genotype_source):
         raise ValueError("pipeline_half_levels needs one genotype source per row.")
     imputed = sorted({label for label, source in zip(half_labels, genotype_source) if source == IMPUTED_SOURCE})
-    if not imputed:
-        raise ValueError("the cohort has no imputed row, so the pipeline half has no reference level.")
-    return tuple(label if source == IMPUTED_SOURCE else imputed[0] for label, source in zip(half_labels, genotype_source))
+    reference = imputed[0] if imputed else CALLED_SOURCE
+    return tuple(label if source == IMPUTED_SOURCE else reference for label, source in zip(half_labels, genotype_source))
 
 
 def indicator_columns(levels: Sequence[str]) -> tuple[tuple[str, ...], F64Array]:
