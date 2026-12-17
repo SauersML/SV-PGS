@@ -391,7 +391,8 @@ def watch_halves(folder: Path) -> dict:
     (1319b76f), and go on as they are. After a quarter, half and all of the K orders, with one early look at a sixteenth, a HALVES line has
     how far the averages over the even and the odd orders are apart, as a share of the posterior's spread, and the seconds until then. The
     average the search held there is kept for ``stopped_on``, and with the main solution alone (0 orders) written to ``folder`` at once, one
-    file a look, with all that a score needs: a fit that ends early leaves them."""
+    file a look, with all that a score needs: a fit that ends early leaves them. Every solution goes there too, as it is found: a row of
+    ``solutions.tsv`` and one of each raw file of float64, its members' means and shifts and its people's predictor."""
     from sv_pgs import full_data_fit
 
     search, kept, started = full_data_fit._mode_mixture, {}, time.time()
@@ -448,7 +449,20 @@ def watch_halves(folder: Path) -> dict:
             partial.replace(folder / f"look{line['orders']}.npz")
 
         @watching
+        def keep(oracle, start: str) -> None:
+            table = folder / "solutions.tsv"
+            if not table.exists():
+                table.write_text("start\telbo\tnoise\teffective\tseconds\n")
+            for name, values in (("means", oracle.mean[:, 0]), ("shifts", oracle.shift[:, 0]), ("predictors", oracle._predictor(oracle.residual[0], 0))):
+                with (folder / f"{name}.f64").open("ab") as raw:
+                    raw.write(np.ascontiguousarray(values, dtype=np.float64).tobytes())
+            with table.open("a") as rows:
+                rows.write(f"{start}\t{float(oracle.elbo[0])!r}\t{float(oracle.noise[0])!r}\t{float(oracle.effective[0])!r}\t{time.time() - begun:.1f}\n")
+
+        @watching
         def first() -> None:
+            np.savez(folder / "prior.npz", omega=main.member_squares[:, 0] / main.noise[0], coefficients=named.get("hyperparameters", given[6] if len(given) > 6 else None)[0].coefficients)
+            keep(main, "main")
             admit(main, {0, 1})
             write(held[0][0], {"orders": 0, "solutions": 1, "search_seconds": 0.0, "fit_seconds": round(time.time() - started, 1)})
 
@@ -464,6 +478,8 @@ def watch_halves(folder: Path) -> dict:
         @watching
         def follow(oracle, done) -> None:
             nonlocal tried, admitted
+            if 0 in done:
+                keep(oracle, "ridge" if oracle.order_watched is None else str(oracle.order_watched))
             if oracle.order_watched is None:
                 if 0 in done:
                     admit(oracle, {0, 1})
