@@ -363,7 +363,8 @@ def test_a_long_read_half_joins_the_imputed_halves_on_the_same_sites(tmp_path) -
     assert codes.shape == (3, 7)
     np.testing.assert_array_equal(codes[:, 5:], [[127, 254], [0, 127], [254, 0]])
     assert long_read.zeroed.tolist() == [0, 0, 0] and long_read.reported_info.size == 0
-    assert store.statistic("no_calls").tolist() == [0, 0, 0]
+    for half in (0, 1):
+        assert open_column(statistic_column_directory(root, half, "chr22", "no_calls"))[0].tolist() == [0, 0, 0]
     assert read_manifest(root)["attributes"]["half_measurements"] == ["imputed_dosage", "long_read_calls"]
 
 
