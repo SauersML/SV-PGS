@@ -1,17 +1,22 @@
 """The growth of about 910 wild yeast strains as cohorts of the contest, with and without their structural variants.
 
-    python -m benchmarks.yeast_strains DATA COHORTS
+    python -m benchmarks.yeast_strains build DATA COHORTS
     python -m benchmarks.contest fit --cohort COHORTS/fifth_* --methods svpgs ridge --traits '*' --commit COMMIT --limit SECONDS --out FITS
+    python -m benchmarks.yeast_strains read COHORTS FITS
 
 The structural variants, the genes' copy numbers and the growth are those of Loegler et al., Nature 2025 (doi
 10.1038/s41586-025-09637-0), the SNPs and short indels those of Peter et al., Nature 2018 (doi 10.1038/s41586-018-0030-5),
 who sequenced the same strains. All are fetched into DATA, 6.2 GB. ``fifth_0`` to ``fifth_4`` each hold out a fifth of the
 strains, near copies of each other always together, and beside each lies the same cohort without structural variants.
+``read`` turns the fits into ``fits.tsv`` and ``errors.tsv`` of ``results/yeast_strains``, by the rules of its page, and
+``benchmarks.summarize`` makes ``summary.tsv`` and ``traits.tsv`` from them.
 """
 from __future__ import annotations
 
 import argparse
 import gzip
+import io
+import re
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,8 +27,9 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 from scipy.stats import norm, rankdata
 
-from benchmarks import yeast_crosses
+from benchmarks import compare_commits, contest, yeast_crosses
 from benchmarks.contest import records_of, write_cohort
+from benchmarks.expression_gain import ARMS, NOTABLE, discoveries, judged
 from benchmarks.fetch import File, fetched
 from benchmarks.prior_study.cohort import annotate
 from benchmarks.prior_study.traits import study_table
@@ -43,6 +49,9 @@ CENTIMORGANS = 5_981 / 12_071_326  # a base's share of the genetic map, taken as
 RELATED = 0.1  # percent of the bases that differ between two strains that must not be split
 FIFTHS, COMPONENTS, SEED = 5, 10, 1086
 KINDS = {"CONTR": "DEL", "TRA": "BND"}  # a contraction of a repeat is a deletion
+METHODS = {"svpgs": "SV-PGS", "ridge": "ridge"}
+BLOCKS = 12  # of strains in each fifth, groups whole: what is drawn again and swapped
+RESULTS = Path(__file__).with_name("results") / "yeast_strains"
 FIELDS = ("chromosome", "pos", "end", "ref_len", "alt_len", "len_change", "symbolic", "svtype")
 
 
@@ -172,12 +181,94 @@ def build(data: Path, out: Path) -> None:
         np.save(folder / "group.npy", group[arranged])
 
 
+def medium(trait: str) -> str:
+    """What was added to or changed in a growth medium, by its first letters or its number: the same at every hour and dose."""
+    return re.match(r"(?:SC|YPD|YNB|YP)(\d+|[a-z]{2,3})", trait, re.IGNORECASE)[1].lower()
+
+
+def in_blocks(group: np.ndarray, blocks: int) -> np.ndarray:
+    """The block of each strain: whole groups, the largest first, each to the block that is smallest so far."""
+    numbers, label, counts = np.unique(group, return_inverse=True, return_counts=True)
+    block, sizes = np.empty(numbers.size, dtype=np.int64), np.zeros(blocks, dtype=np.int64)
+    for number in np.argsort(-counts, kind="stable"):
+        block[number] = sizes.argmin()
+        sizes[block[number]] += counts[number]
+    return block[label]
+
+
+def read(cohorts: Path, fits: Path, out: Path) -> None:
+    """A row for each fit; and for each trait and method the squared errors in the held-out strains, by block of strains: of
+    the covariates alone, and how much smaller the score's are with structural variants than without."""
+    folders = [cohorts / f"fifth_{fifth}" for fifth in range(FIFTHS)]
+    rows, errors = [], {}
+    for fifth, folder in enumerate(folders):
+        with np.load(folder / "people.npz") as people, np.load(folder / "traits.npz") as traits:
+            held_out = ~people["training"]
+            covariates, outcomes = people["covariates"][held_out], {name: traits[name][held_out] for name in traits.files}
+        block = fifth * BLOCKS + in_blocks(np.load(folder / "group.npy")[held_out], BLOCKS)
+        for trait, outcome in outcomes.items():
+            text = contest.rows([folder.with_name(folder.name + ending) for ending in ARMS.values()], fits, list(METHODS), [trait])
+            found = pd.read_csv(io.StringIO(text), sep="\t", dtype=str, keep_default_na=False)
+            rows.append(found.assign(scenario=trait, seed=str(fifth), r2=found["trait_r2"]).drop(columns=["trait_r2", "auc", "cases", "log_loss"]))
+            left = compare_commits.beyond(covariates, outcome)
+            for method in METHODS:
+                scores = [fits / f"{folder.name}{ending}" / trait / f"{method}.npz" for ending in ARMS.values()]
+                if all(path.exists() for path in scores):
+                    without, with_them = ((left - compare_commits.score_beyond(covariates, np.load(path)["genetic_mean"])) ** 2 for path in scores)
+                    for quantity, values in {"covariates": left**2, "without": without, "gain": without - with_them}.items():
+                        errors.setdefault((method, trait, quantity), np.full(FIFTHS * BLOCKS, np.nan))[fifth * BLOCKS : (fifth + 1) * BLOCKS] = np.bincount(block, values, minlength=(fifth + 1) * BLOCKS)[fifth * BLOCKS :]
+    pd.concat(rows).to_csv(out / "fits.tsv", sep="\t", index=False)
+    pd.DataFrame(errors, index=[f"block_{number}" for number in range(FIFTHS * BLOCKS)]).T.rename_axis(["method", "trait", "quantity"]).to_csv(out / "errors.tsv", sep="\t", float_format="%.3g")
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``, what was found beside what was expected, and ``traits.tsv``, a row for each trait and method. A
+    trait counts for a method if all its fits ended."""
+    if not (folder / "errors.tsv").exists():
+        return {}
+    errors = pd.read_csv(folder / "errors.tsv", sep="\t", index_col=["method", "trait", "quantity"])
+    predicted = pd.read_csv(folder / "predicted.tsv", sep="\t").rename(columns={"expected": "predicted", "low": "predicted_low", "high": "predicted_high"})
+    lines, by_trait = [], []
+    for method, called in METHODS.items():
+        if method not in errors.index.get_level_values("method"):
+            continue
+        base, without, drop = (errors.loc[method].xs(quantity, level="quantity").dropna() for quantity in ("covariates", "without", "gain"))
+        said = judged(base.to_numpy().T, drop.to_numpy().T, np.array([medium(trait) for trait in base.index]))
+        gain, sure = said["gain"], discoveries(said["p"])
+        explained = 1 - without.to_numpy().sum(axis=1) / base.to_numpy().sum(axis=1)
+        by_trait.append(pd.DataFrame({"trait": base.index, "method": method, "explained_without": explained, "explained_with": explained + gain, "gain": gain, "p": said["p"], "sure": np.where(sure, "yes", "no")}))
+
+        def say(quantity: str, value: float, draws: np.ndarray | None = None, kind: str = "") -> None:
+            low, high = np.percentile(draws, [2.5, 97.5]) if draws is not None else (np.nan, np.nan)
+            lines.append({"quantity": f"{called}: {quantity}", "value": value, "low": low, "high": high, "range": kind})
+
+        chance = "95% of what chance gives, the two fits swapped within blocks of strains"
+        say("traits with all fits", len(gain))
+        say("variance explained without SVs, mean over traits", explained.mean())
+        say("gain from SVs, mean over traits", gain.mean(), said["means"][1:], "95% interval, strains and media drawn again")
+        say("gain from SVs, median over traits", np.median(gain))
+        say("share of the traits with a sure gain", np.mean(sure & (gain > 0)))
+        say("share of the traits with a sure loss", np.mean(sure & (gain < 0)))
+        say(f"share of the traits that gain more than {NOTABLE}", np.mean(gain > NOTABLE), said["chance_above"], chance)
+        say(f"share of the traits that lose more than {NOTABLE}", np.mean(gain < -NOTABLE), said["chance_below"], chance)
+        say("share of the traits with a gain above 0", np.mean(gain > 0))
+    summary = pd.DataFrame(lines).merge(predicted, on="quantity", how="outer", sort=False)
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("traits.tsv", pd.concat(by_trait).sort_values(["method", "p", "trait"])))}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("data", type=Path)
-    parser.add_argument("cohorts", type=Path)
+    steps = parser.add_subparsers(dest="step", required=True)
+    for name, first, second in (("build", "data", "cohorts"), ("read", "cohorts", "fits")):
+        step = steps.add_parser(name)
+        step.add_argument(first, type=Path)
+        step.add_argument(second, type=Path)
+    step.add_argument("--out", type=Path, default=RESULTS)
     args = parser.parse_args()
-    build(args.data, args.cohorts)
+    if args.step == "build":
+        build(args.data, args.cohorts)
+    else:
+        read(args.cohorts, args.fits, args.out)
 
 
 if __name__ == "__main__":
