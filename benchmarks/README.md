@@ -61,6 +61,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 | What drives the time and memory of a fit, and can small fits predict a large one? | Not known yet. | [`time_law`](results/time_law) |
 | How much does each type of variant matter, and does the fit know how sure it is? | Not known yet. | [`variant_effects`](results/variant_effects) |
+| Does a fit need tables of the correlation between records? | Not known yet. | [`without_tables`](results/without_tables) |
 <!-- /results -->
 
 ## Where things are
