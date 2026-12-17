@@ -21,6 +21,7 @@
 #define DESIGN_SIDE (SCALES | 1)
 #define TILE (16 * STEPS)
 #define OUT (TILE + 1 + (SCALES ? 1 + 4 * COLUMNS + SQUARES : 0) + 1)
+#define VALUE_THREADS 128
 #define NOTHING __longlong_as_double(0xfff0000000000000ULL)
 #define LOST_BELOW 1e-292  // below this subnormal terms could matter, and the sum is taken from its logarithms
 
@@ -217,12 +218,68 @@ extern "C" __global__ void rows(
     mine[THREADS * at] = me < 2 ? value : (me == 2 ? (double)improper : 0.0);
 }
 
-// Adds a run of pieces, each class's in their order, to the sums of their (task, class): ``whole`` is [task][class][OUT][THREADS].
+// The weighted sum of log Z alone, for the trials of a climb and the points along a line: ``out`` has one number a piece, not a number
+// where some 1 + v P is not positive. A thread holds one record and walks its nodes. Per record and task: 24 bytes in, 8 more with weights
+// and 8 SCALES for the design; about 60 NODES operations.
+extern "C" __global__ void values(
+    const Piece* __restrict__ pieces, const int records,
+    const double* __restrict__ log_scale, const double* __restrict__ precision, const double* __restrict__ shift_square,
+    const double* __restrict__ record_weight, const double* __restrict__ design,
+    const int classes, const double* __restrict__ density, const double* __restrict__ log_density, const double* __restrict__ theta,
+    const double* __restrict__ nodes, const double* __restrict__ node_exp, double* __restrict__ out)
+{
+    __shared__ double part[VALUE_THREADS];
+    const Piece piece = pieces[blockIdx.x];
+    const int me = threadIdx.x;
+    const double* pi = density + ((long long)piece.task * classes + piece.class_position) * NODES;
+    const double* log_pi = log_density + ((long long)piece.task * classes + piece.class_position) * NODES;
+    double added = 0.0;
+    for (int at = piece.start + me; at < piece.start + piece.count; at += VALUE_THREADS) {
+        const long long record = (long long)piece.disease * records + at;
+        const double P = precision[record], h2 = shift_square[record];
+        double scale = log_scale[record];
+#if SCALES
+        for (int l = 0; l < SCALES; ++l) scale += design[(long long)at * SCALES + l] * theta[(long long)piece.task * SCALES + l];
+#endif
+        const double u = exp(scale), low = u * node_exp[0], top = u * node_exp[NODES - 1];
+        double total = 0.0, peak = 0.0;
+        if (lattice_is_normal(low, top, P)) {
+            peak = 0.5 * h2 * (top / (1.0 + top * P));
+            for (int k = 0; k < NODES; ++k) {
+                const double variance = u * node_exp[k], root = rsqrt(1.0 + variance * P);
+                total += pi[k] * root * exp(0.5 * h2 * (variance * (root * root)) - peak);
+            }
+        }
+        if (!(total >= LOST_BELOW && isfinite(total))) {
+            peak = NOTHING;
+            total = 0.0;
+            for (int k = 0; k < NODES; ++k) {
+                Node node;
+                double log_root;
+                if (!node_terms_anywhere(scale + nodes[k], P, h2, &node, &log_root)) added = -NOTHING * 0.0;
+                const double exponent = log_pi[k] + 0.5 * node.signal + log_root;
+                if (!isfinite(exponent)) continue;
+                if (exponent > peak) { total = total * exp(peak - exponent) + 1.0; peak = exponent; }
+                else total += exp(exponent - peak);
+            }
+        }
+        added += (record_weight ? record_weight[record] : 1.0) * (log(total) + peak);
+    }
+    part[me] = added;
+    __syncthreads();
+    for (int width = VALUE_THREADS / 2; width; width /= 2) {
+        if (me < width) part[me] += part[me + width];
+        __syncthreads();
+    }
+    if (me == 0) out[blockIdx.x] = part[0];
+}
+
+// Adds a run of pieces, each class's in their order, to the sums of their (task, class): ``parts`` is [piece][width], ``whole`` [task * class][width].
 extern "C" __global__ void fold(
     const int runs, const int* __restrict__ target, const int* __restrict__ first, const int* __restrict__ end,
-    const double* __restrict__ parts, double* __restrict__ whole)
+    const long long width, const double* __restrict__ parts, double* __restrict__ whole)
 {
-    const long long me = (long long)blockIdx.x * blockDim.x + threadIdx.x, width = (long long)OUT * THREADS;
+    const long long me = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (me >= runs * width) return;
     const int run = me / width;
     const long long entry = me % width;

@@ -98,7 +98,7 @@ class Records:
         self.node_exp = cupy.exp(self.nodes)
         self.shape = Shape(int(self.nodes.shape[0]), int(self.design.shape[1]))
         module = _module(cupy, self.shape)
-        self._rows, self._fold = module.get_function("rows"), module.get_function("fold")
+        self._rows, self._values, self._fold = (module.get_function(name) for name in ("rows", "values", "fold"))
         self._parts = cupy.empty((max(1, WAVE_BYTES // (8 * self.shape.out * self.shape.threads)), self.shape.out, self.shape.threads))
 
     @property
@@ -123,12 +123,17 @@ class Records:
     def sums(self, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any) -> Any:
         """[task][class][out][threads]: every task's sums, class by class, where ``cuda/prior.cu`` puts them. ``density`` and its logarithm are
         [task][class][node], ``theta`` [task][column]."""
-        cupy, shape = self.cupy, self.shape
-        whole = cupy.zeros((density.shape[0], self.classes, shape.out, shape.threads))
-        entries = shape.out * shape.threads
+        return self._added(self._rows, self.shape.threads, waves, density, log_density, theta, (self.shape.out, self.shape.threads))
+
+    def values(self, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any) -> Any:
+        """[task][class]: the weighted sums of log Z alone, not a number where some 1 + v P is not positive."""
+        return self._added(self._values, 128, waves, density, log_density, theta, (1,))[..., 0]
+
+    def _added(self, kernel: Any, threads: int, waves: list[tuple[Any, ...]], density: Any, log_density: Any, theta: Any, shape: tuple[int, ...]) -> Any:
+        whole, entries = self.cupy.zeros((density.shape[0], self.classes, *shape)), int(np.prod(shape))
         for count, pieces, runs, target, first, end in waves:
-            self._rows((count,), (shape.threads,), (
+            kernel((count,), (threads,), (
                 pieces, np.int32(self.offset.shape[1]), self.offset, self.precision, self.shift_square, np.uint64(0) if self.weight is None else self.weight, self.design,
                 np.int32(self.classes), density, log_density, theta, self.nodes, self.node_exp, self._parts))
-            self._fold((-(-runs * entries // 256),), (256,), (np.int32(runs), target, first, end, self._parts, whole))
+            self._fold((-(-runs * entries // 256),), (256,), (np.int32(runs), target, first, end, np.int64(entries), self._parts, whole))
         return whole

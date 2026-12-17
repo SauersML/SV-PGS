@@ -85,13 +85,15 @@ def test_the_sums_are_the_engines(annotated, node_count):
     z = points @ prior.coefficient_map.T
     logs = np.stack([engine.class_log_density(prior, x) for x in points])
     records = Records(cupy, prior.class_rows, prior.log_variance_offset[None], cavity.precision[None], cavity.shift[None], prior.scale_design, prior.log_variance_grid)
-    whole = cupy.asnumpy(records.sums(records.waves([0, 0, 0]), cupy.asarray(np.exp(logs)), cupy.asarray(logs), cupy.asarray(z[:, prior.density_size :])))
+    given = records.waves([0, 0, 0]), cupy.asarray(np.exp(logs)), cupy.asarray(logs), cupy.asarray(z[:, prior.density_size :])
+    whole, values = cupy.asnumpy(records.sums(*given)), cupy.asnumpy(records.values(*given)).sum(axis=1)
     for task, x in enumerate(points):
         value, gradient, hessian, size = expanded(records.shape, whole[task], np.exp(logs[task]))
         found = engine._Objective(value, gradient, hessian, size, 0.0)
         engine._balance(prior, x, found)
         wanted = engine._data_objective(prior, x, cavity, _WORKING_BYTES, np)
         assert found.value == pytest.approx(wanted.value, abs=2.0 * wanted.rounding)
+        assert values[task] == pytest.approx(wanted.value, abs=2.0 * wanted.rounding)
         assert found.magnitude == pytest.approx(wanted.magnitude, rel=1e-12)
         np.testing.assert_allclose(found.gradient, wanted.gradient, atol=1e-12 * prior.variant_count)
         np.testing.assert_allclose(found.hessian, wanted.hessian, atol=1e-12 * prior.variant_count)
