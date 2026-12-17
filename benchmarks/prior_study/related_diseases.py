@@ -4,12 +4,10 @@ A hundred made-up diseases on the same real mosaics. Relatives have effects at t
 related, and what else makes diseases occur together, is the scenario's. The steps:
 
     python -m benchmarks.prior_study.related_diseases part --cohort COHORT --parts OUT --seeds 0
-    python -m benchmarks.prior_study.related_diseases again --cohort COHORT --parts OUT --seeds 0
     python -m benchmarks.prior_study.related_diseases join --parts OUT --out fits.tsv
     python -m benchmarks.prior_study.related_diseases cost
 
-``part`` simulates and fits one sixtieth of a genome. ``again``, once all parts are there, fits new traits in it, the sums of
-relatives that all parts show. ``forecast`` says what a larger genome would give. ``join`` learns from all parts who is related and adds up the finished
+``part`` simulates and fits one sixtieth of a genome. ``forecast`` says what a larger genome would give. ``join`` learns from all parts who is related and adds up the finished
 effects of the relatives (``combined``). It needs a few matrices of diseases x diseases from every part and no genotypes. ``cost``
 times what that adds to separate fits, on random numbers of a real study's size.
 """
@@ -288,44 +286,37 @@ def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps:
     return weights, chances[0]
 
 
-def correlations(seen: Pairs) -> np.ndarray:
-    """The posterior mean of the correlation of two diseases' true effects [diseases, diseases], each pair by itself: most are 0, the
-    others N(0, ``square``), and how many and how large is learned from all pairs."""
+def correlations(seen: Pairs, most: int = 20, rounds: int = 600) -> np.ndarray:
+    """The correlations of the diseases' true effects [diseases, diseases], from what finished scores say about each pair.
+
+    For a rare disease a single pair is measured badly, but its relation to a hundred others has a pattern. So every disease gets a few numbers l ~ N(middle, spread), at most ``most``, and a
+    pair's correlation is l_d'l_e and a small rest. Their posterior by mean fields, with the middle, the spread and the size of the rest learned from all pairs: what the data
+    don't show has a spread of 0."""
     own, count = np.diag(seen.covariance), len(seen.covariance)
     precision = seen.information[:, None] * own[None, :]
     measured = precision * (seen.met / own[:, None]).T
     # Both directions of a pair come from nearly the same data: the two together are no more precise than the better one.
     measured, precision = (measured + measured.T) / (precision + precision.T), np.maximum(precision, precision.T)
-    upper = np.triu_indices(count, 1)
-    value, exact = measured[upper], precision[upper]
-    often, square = 1.0 / count, 0.25
-    for _step in range(1000):
-        passed = square * exact / (1.0 + square * exact)
-        odds = np.log(often / (1.0 - often)) + 0.5 * np.log1p(-passed) + 0.5 * exact * value**2 * passed
-        chance = 1.0 / (1.0 + np.exp(-np.clip(odds, -500.0, 500.0)))
-        found = chance.sum()
-        square = (np.sum(chance * ((passed * value) ** 2 + passed / exact)) + 0.25) / (found + 1.0)
-        often = (found + 1.0) / (len(value) + count)
-    result = np.eye(count)
-    result[upper] = np.clip(chance * passed * value, -0.99, 0.99)
-    return np.maximum(result, result.T) + np.minimum(result, result.T) - np.eye(count)
-
-
-def pooled(known: np.ndarray, errors: np.ndarray, slope: np.ndarray, least: float = 0.02) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """New traits whose scores are sums of relatives' scores: the weights [new traits, diseases], the curvature of each and the
-    variance of its effects, for effects of variance 1 on the liability.
-
-    What the data of all relatives say about an effect of disease d is the slope of the likelihood, the sum over e of ``known`` [d, e] x slope_e x
-    score_e. A new trait's effects are the average of its diseases' effects with the weights known x k x slope^2, and it is scaled so that its score is gram x
-    effects x curvature with chance errors of covariance gram x curvature, as for any trait. A disease without a relative above ``least`` gets none."""
-    curvature = np.diag(errors)
-    chosen = known[np.max(np.abs(known - np.eye(len(known))), axis=1) > least]
-    pull = chosen * curvature * slope**2
-    total = np.abs(pull).sum(axis=1)
-    weights = chosen * slope
-    own = total**2 / np.einsum("nd,de,ne->n", weights, errors, weights)
-    average = pull / total[:, None]
-    return weights * (own / total)[:, None], own, np.einsum("nd,de,ne->n", average, known, average)
+    np.fill_diagonal(measured, 0.0)
+    apart, few = ~np.eye(count, dtype=bool), min(most, count - 1)
+    signal = max(float(np.mean((measured**2 - 1.0 / precision)[apart])), 1e-4)
+    values, vectors = np.linalg.eigh(measured * signal / (signal + 1.0 / precision))
+    mean, cover = vectors[:, -few:] * np.sqrt(np.maximum(values[-few:], 1e-4)), np.repeat(0.01 * np.eye(few)[None], count, axis=0)
+    rest = 1e-3
+    for _round in range(rounds):
+        middle = mean.mean(axis=0)
+        spread = ((mean - middle).T @ (mean - middle) + cover.sum(axis=0) + 1e-3 * np.eye(few)) / (count + 1)
+        inner = np.linalg.inv(spread)
+        weight = np.where(apart, 1.0 / (1.0 / precision + rest), 0.0)
+        for disease in range(count):
+            cover[disease] = np.linalg.inv(inner + (mean * weight[disease][:, None]).T @ mean + np.einsum("e,eab->ab", weight[disease], cover))
+            mean[disease] = cover[disease] @ (inner @ middle + (weight[disease] * measured[disease]) @ mean)
+        given = mean @ mean.T
+        doubt = np.einsum("da,eab,db->de", mean, cover, mean)
+        square = (measured - given) ** 2 + doubt + doubt.T + np.einsum("dab,eab->de", cover, cover)
+        passed = rest * precision / (1.0 + rest * precision)
+        rest = max(float(np.mean((passed**2 * square + rest * (1.0 - passed))[apart])), 1e-8)
+    return np.where(apart, np.clip(given + passed * (measured - given), -0.99, 0.99), 1.0)
 
 
 def rows_of(kinds: list[tuple[str, np.ndarray]], name: str, seed: int, arm: str, scores: np.ndarray, truth: np.ndarray, genetic: np.ndarray, commit: str) -> list[dict[str, object]]:
@@ -333,7 +324,7 @@ def rows_of(kinds: list[tuple[str, np.ndarray]], name: str, seed: int, arm: str,
     return [{
         "scenario": name, "heritability": HERITABILITY, "seed": seed, "trained": "all", "people": 99_999, "records": COPIES * 10_000, "variants": "all",
         "method": arm, "scored": f"{cases} cases", "r2": float(np.mean((truth**2 / (scores * genetic))[members])),
-        "slope": float(truth[members].sum() / scores[members].sum()), "diseases": int(members.sum()), "python": platform.python_version(), "commit": commit,
+        "slope": float(truth[members].sum() / scores[members].sum()), "diseases": int(members.sum()), "score_size": float(scores[members].sum()), "python": platform.python_version(), "commit": commit,
     } for cases, members in kinds]
 
 
@@ -343,7 +334,7 @@ def kinds_of_cases() -> list[tuple[str, np.ndarray]]:
 
 
 def parts_of(folder: Path, name: str) -> dict[int, dict[str, np.ndarray]]:
-    """Seed -> what ``part`` or, in the folder ``again``, the second round wrote."""
+    """Seed -> what ``part`` or a second round wrote."""
     return {int(path.stem.rsplit("_", 1)[1]): dict(np.load(path)) for path in sorted(folder.glob(f"{name}_[0-9]*.npz")) if path.stem.rsplit("_", 1)[0] == name}
 
 
@@ -352,39 +343,19 @@ def pairs_of(parts: Sequence[dict[str, np.ndarray]]) -> Pairs:
     return pairs(*sums, np.mean([values["errors"] for values in parts], axis=0), parts[0]["slope"])
 
 
-def again(region: Region, folder: Path, name: str, study: Study, share: np.ndarray, seed: int) -> None:
-    """The second round of one part. All parts together say how the diseases' effects correlate; then every disease with relatives gets a new trait, the sum
-    of what their data say about it (``pooled``), and that is fitted like any other. What is written has the diseases first and then the new traits."""
-    first = list(parts_of(folder, name).values())
-    errors, slope = np.mean([values["errors"] for values in first], axis=0), odds_per_liability(share)
-    weights, curvature, spread = pooled(correlations(pairs_of(first)), errors, slope)
-    effects, score = alone(region, study, share, seed), study.score
-    if len(weights):
-        new = score.astype(np.float64) @ weights.T
-        fitted = posterior(region.gram, new, np.arange(len(weights)), np.diag(curvature), HERITABILITY * np.diag(spread), curvature, ACTIVE * region.share, region.variance, seed)
-        effects, score = np.concatenate([effects, fitted], axis=1), np.concatenate([score, new], axis=2)
-    lift = np.concatenate([np.eye(len(share)), weights])
-    (folder / "again").mkdir(exist_ok=True)
-    np.savez(folder / "again" / f"{name}_{seed}.npz", **matrices(region, study, effects, score, lift @ study.errors @ lift.T, np.concatenate([slope, np.ones(len(weights))])))
-
-
 def joined(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str, np.ndarray]], commit: str,
            further: Callable[[list[dict[str, np.ndarray]]], dict[str, np.ndarray]] = lambda _parts: {}) -> list[dict[str, object]]:
     """The rows of one scenario in every part: each disease by itself (``nothing``), ``told``, and the finished effects added up with weights
-    from all parts (``relatives``), from this one alone (``relatives_part``) and with the new traits of the second round among them (``pooled``). ``further`` gives other arms' weights
-    from all parts, and the folder ``known`` has the finished scores of other arms."""
-    first, second, known_ways, rows = parts_of(folder, name), parts_of(folder / "again", name), parts_of(folder / "known", name), []
+    from all parts (``relatives``) and from this one alone (``relatives_part``). ``further`` gives other arms' weights
+    from all parts, and the folders ``known`` and ``data_first`` have the finished scores of other arms."""
+    first, others_scores, rows = parts_of(folder, name), [parts_of(folder / way, name) for way in ("known", "data_first")], []
     if not first:
         return rows
-    weights = {}
-    for arm, parts in (("relatives", first), ("pooled", second)):
-        if parts:
-            started = time.time()
-            weights[arm], chances = combined(pairs_of(list(parts.values())), len(related))
-            print(f"{name}, {arm}: {len(parts)} parts, {weights[arm].shape[1]} traits, weights in {time.time() - started:.0f} s; relatives expected {chances.sum():.1f}, true {related.sum()}, "
-                  f"found {chances[:, : len(related)][related].sum():.1f}", flush=True)
+    started, seen = time.time(), pairs_of(list(first.values()))
+    weights, chances = combined(seen, len(related))
+    print(f"{name}: {len(first)} parts, {len(related)} traits, weights in {time.time() - started:.0f} s; relatives expected {chances.sum():.1f}, true {related.sum()}, found {chances[related].sum():.1f}", flush=True)
     others_weights = further(list(first.values()))
-    known = correlations(pairs_of(list(first.values())))
+    known = correlations(seen)
     others = ~np.eye(len(related), dtype=bool) & ~related
     print(f"{name}: mean correlation of relatives {known[related].mean() if related.any() else 0.0:.3f}, root mean square of the others {np.sqrt(np.mean(known[others] ** 2)) if others.any() else 0.0:.3f}", flush=True)
 
@@ -396,13 +367,12 @@ def joined(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str, 
         rows += added("nothing", seed, values, np.eye(len(related)))
         if "told_scores" in values:
             rows += rows_of(kinds, name, seed, "told", np.diag(values["told_scores"]), np.diag(values["told_truth"]), values["genetic"], commit)
-        rows += added("relatives", seed, values, weights["relatives"]) + added("relatives_part", seed, values, combined(pairs_of([values]), len(related))[0])
-        if seed in second:
-            rows += added("pooled", seed, second[seed], weights["pooled"])
+        rows += added("relatives", seed, values, weights) + added("relatives_part", seed, values, combined(pairs_of([values]), len(related))[0])
         for arm, weight in others_weights.items():
             rows += added(arm, seed, values, weight)
-        for arm in [key.removesuffix("_scores") for key in known_ways.get(seed, {}) if key.endswith("_scores")]:
-            rows += rows_of(kinds, name, seed, arm, np.diag(known_ways[seed][f"{arm}_scores"]), np.diag(known_ways[seed][f"{arm}_truth"]), values["genetic"], commit)
+        for way in others_scores:
+            for arm in [key.removesuffix("_scores") for key in way.get(seed, {}) if key.endswith("_scores")]:
+                rows += rows_of(kinds, name, seed, arm, np.diag(way[seed][f"{arm}_scores"]), np.diag(way[seed][f"{arm}_truth"]), values["genetic"], commit)
     return rows
 
 
@@ -434,17 +404,19 @@ def forecast(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str
 
 
 def report(rows: list[dict[str, object]], out: Path) -> None:
-    """Writes the rows and prints r2 and slope, and the change of r2 against the first arm with its standard error over the parts."""
-    out.write_text(table_text((*FITS, "diseases"), rows))
+    """Writes the rows and prints r2, the slope of the whole score, which is the sum of the parts' scores, the mean of the parts' own slopes, and the change
+    of r2 against the first arm with its standard error over the parts."""
+    out.write_text(table_text((*FITS, "diseases", "score_size"), rows))
     table = {}
     for row in rows:
-        table.setdefault((row["scenario"], row["method"]), {}).setdefault(row["scored"].removesuffix(" cases"), {})[row["seed"]] = (row["r2"], row["slope"])
+        table.setdefault((row["scenario"], row["method"]), {}).setdefault(row["scored"].removesuffix(" cases"), {})[row["seed"]] = (row["r2"], row["slope"], row["score_size"])
     for (name, arm), cells in table.items():
         base = next(own for (scenario, _arm), own in table.items() if scenario == name)
         line = []
         for scored, some in cells.items():
-            gains = [r2 - base[scored][seed][0] for seed, (r2, _slope) in some.items()]
-            line.append(f"{scored}: {np.mean([r2 for r2, _slope in some.values()]):.4f} ({np.mean([slope for _r2, slope in some.values()]):.2f}; {np.mean(gains):+.4f} +- {np.std(gains, ddof=1) / np.sqrt(len(gains)) if len(gains) > 1 else np.nan:.4f})")
+            r2, slope, size = np.array(list(some.values())).T
+            gains = r2 - np.array([base[scored][seed][0] for seed in some])
+            line.append(f"{scored}: {np.mean(r2):.4f} ({np.average(slope, weights=size):.2f}, parts {np.mean(slope):.2f}; {np.mean(gains):+.4f} +- {np.std(gains, ddof=1) / np.sqrt(len(gains)) if len(gains) > 1 else np.nan:.4f})")
         print(name, arm, ", ".join(line), flush=True)
 
 
@@ -478,7 +450,7 @@ def cost(records: int = 10_000_000, block: int = 8000) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("step", choices=("part", "again", "join", "forecast", "cost"))
+    parser.add_argument("step", choices=("part", "join", "forecast", "cost"))
     parser.add_argument("--parts", type=Path)
     parser.add_argument("--cohort", type=Path)
     parser.add_argument("--seeds", type=int, nargs="+", default=[])
@@ -489,16 +461,13 @@ def main() -> None:
     if args.step == "cost":
         cost()
         return
-    if args.step in ("part", "again"):
+    if args.step == "part":
         region = Region(args.cohort)
         args.parts.mkdir(parents=True, exist_ok=True)
         for seed in args.seeds:
             for name in args.scenarios:
                 started, scenario = time.time(), scenarios()[name]
-                if args.step == "part":
-                    np.savez(args.parts / f"{name}_{seed}.npz", **part(region, name, scenario, seed))
-                else:
-                    again(region, args.parts, name, simulated(region, name, scenario, seed), case_counts() / 100_000, seed)
+                np.savez(args.parts / f"{name}_{seed}.npz", **part(region, name, scenario, seed))
                 print(f"{name} {seed}: {time.time() - started:.0f} s", flush=True)
         return
     apart = ~np.eye(DISEASES, dtype=bool)
