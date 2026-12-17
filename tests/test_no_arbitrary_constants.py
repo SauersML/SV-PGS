@@ -94,7 +94,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('shared_codes.py', '_SPREAD'): ('math', frozenset({0x9E3779B97F4A7C15}), '2^64 over the golden ratio, to the nearest odd number (Knuth, The Art of Computer Programming, volume 3, section 6.4)'),
     ('shared_codes.py', '_HALF_WORD'): ('definitional', frozenset({32}), 'half the bits of a word of 64'),
     ('shared_rows.py', '_WIDTHS'): ('derived', frozenset({64, 16, 4}), 'columns multiplied at once: whole 64-byte cache lines of float64, or half a line; a column has the same bits in each, so it changes the time alone'),
-    ('host_sweep.py', '_lane'): ('definitional', frozenset(range(3, 19)), 'the places of the fields of Lane in its row of addresses'),
     ('host_kernels.py', '_LINE'): ('spec', frozenset({8}), 'bytes in a 64-bit word, and float64 values in a 64-byte cache line'),
     ('host_kernels.py', 'one_processor_free'): ('derived', frozenset({4}), 'the processors from which leaving one free costs at most a quarter of the speed, against a wait of 12 to 20 times beside one busy process; it changes the time alone'),
     ('host_kernels.py', '_block_side'): ('derived', frozenset({1024, 18}), 'bytes per KiB, the unit of sysfs cache sizes; 2^18 bytes, a small second-level cache, where none is listed: it changes the time alone'),

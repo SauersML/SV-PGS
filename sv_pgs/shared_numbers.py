@@ -62,7 +62,7 @@ def give_way(_context):
     """Lets another thread have the processor."""
 
     def code(context, builder, _kinds, _values):
-        builder.call(cgutils.get_or_insert_function(builder.module, ir.FunctionType(ir.IntType(32), []), "sched_yield"), [])
+        builder.call(cgutils.get_or_insert_function(builder.module, ir.FunctionType(context.get_value_type(types.intc), []), "sched_yield"), [])
         return context.get_dummy_value()
 
     return signature(types.none), code
