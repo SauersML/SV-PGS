@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from sv_pgs import cli
 
 
@@ -15,6 +17,23 @@ def test_main_reports_keyboard_interrupt_without_traceback(monkeypatch, capsys):
     assert captured.out == ""
     assert captured.err == "[sv-pgs] interrupted: signal SIGTERM\n"
     assert "Traceback" not in captured.err
+
+
+def test_a_failed_card_or_too_little_memory_ends_with_one_sentence(monkeypatch, capsys):
+    class CUDARuntimeError(RuntimeError):
+        """CuPy's, by name."""
+
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda: None)
+    for error, sentence in ((CUDARuntimeError("cudaErrorECCUncorrectable"), "the graphics card failed. Run the same command again"), (MemoryError("needs 9 GB"), "needs 9 GB")):
+        def fail(*_arguments, error=error):
+            raise error
+
+        monkeypatch.setattr(cli, "write_model", fail)
+        assert cli.main(["fit", "store", "cohort.npz", "model"]) == 1
+        assert sentence in capsys.readouterr().err.splitlines()[-1]
+    monkeypatch.setattr(cli, "write_model", lambda *_arguments: 1 // 0)
+    with pytest.raises(ZeroDivisionError):
+        cli.main(["fit", "store", "cohort.npz", "model"])
 
 
 def test_a_run_reads_the_bases_it_is_given_and_those_its_mirror_names_and_says_whether_it_is_finished(monkeypatch, tmp_path):

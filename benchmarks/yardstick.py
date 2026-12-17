@@ -1,0 +1,222 @@
+"""The yardstick: twelve settings, made to be hard, with the scores of four other methods stored. One command says how a version of the package does.
+
+    uv run --with msprime==1.3.4 --with numpy==1.26.4 python -m benchmarks.yardstick fit FOLDER NAME=COMMIT ... --workers 7
+    uv run python -m benchmarks.summarize yardstick
+
+``fit`` makes the same 144 studies every time (``SETTINGS`` x ``SEEDS``, two traits each), fits every trait by itself with each COMMIT, in the
+study code of that commit, and adds the rows to ``results/yardstick/fits.tsv``. A study that a version already has there is left out, so a run that
+was cut off goes on where it stopped, and ``--seeds`` splits it into several. The other methods are fitted only for a study that ``rivals.tsv`` lacks
+(R and LDAK on the PATH). ``add`` takes the lines of a run made elsewhere.
+
+A setting's rival is the one with the highest mean over all its stored traits, whatever the version. A FAILED fit has an r2 of 0; one that
+was stopped or crashed has no r2 and is counted by itself.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+import tempfile
+import time
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from statistics import fmean, median
+
+from benchmarks import hunt
+from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
+
+FOLDER = REPOSITORY / "benchmarks" / "results" / "yardstick"
+SETTINGS = (
+    "strong_ld_rare_large", "strong_ld_rare_larger", "strong_ld_usual", "strong_ld_flat", "all_causal", "all_causal_weak", "one_size",
+    "step_at_frequency", "ancestries_apart", "middle", "useless_annotations", "sv_copies",
+)
+SEEDS = range(hunt.CONFIRM_SEEDS + 200, hunt.CONFIRM_SEEDS + 212)
+TRAIT = ("setting", "seed", "trait")
+STORED = (*TRAIT, "genetic_variance", *(f"{name}{end}" for name in hunt.RIVALS for end in ("", "_slope")))
+FITS = ("version", "commit", "note", *TRAIT, "ended", "r2", "slope", "converged", "never_tried", "rounds", "sweeps", "seconds", "why")
+SUMMARY = (
+    "version", "commit", "note", "setting", "studies", "traits", "stopped", "failed", "rival", "rival_r2", "r2", "loss", "se", "compared", "studies_lost",
+    "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds",
+)
+BEST = ("setting", *hunt.RIVALS, *(f"{name}_best" for name in hunt.RIVALS))
+
+
+def stored(folder: Path = FOLDER) -> dict[tuple[str, int], dict[str, list]]:
+    """The other methods' scores for each study, as ``hunt.one`` gives them, with the genetic variances that say whether it is the same study."""
+    studies: dict[tuple[str, int], dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    for row in sorted(read_table(folder / "rivals.tsv", STORED), key=lambda row: int(row["trait"])):
+        study = studies[row["setting"], int(row["seed"])]
+        study["genetic_variance"].append(float(row["genetic_variance"]))
+        for name in hunt.RIVALS:
+            study[name].append({"r2": float(row[name]), "slope": float(row[f"{name}_slope"] or "nan")})
+    return studies
+
+
+def rival_rows(studies: Iterable[Mapping]) -> Iterable[dict[str, object]]:
+    for study in studies:
+        for trait, variance in enumerate(study["genetic_variance"]):
+            scores = {name: study[name][trait] for name in hunt.RIVALS}
+            yield {"setting": study["setting"], "seed": study["seed"], "trait": trait, "genetic_variance": variance} | {name: score["r2"] for name, score in scores.items()} | {
+                f"{name}_slope": score["slope"] for name, score in scores.items()}
+
+
+def fit_rows(studies: Iterable[Mapping], commits: Mapping[str, str], note: str) -> Iterable[dict[str, object]]:
+    """The rows of the versions in ``commits`` (name: commit) in the lines of a run."""
+    for study in studies:
+        for name, commit in commits.items():
+            for trait, fit in enumerate(study["engines"].get(name, ())):
+                ended = "failed" if fit.get("converged") == "failed" else "yes" if hunt.scored(fit) else "stopped" if "at the limit" in fit["why"] else "crashed"
+                yield {"version": name, "commit": commit, "note": note, "setting": study["setting"], "seed": study["seed"], "trait": trait, "ended": ended} | {
+                    key: fit.get(key) for key in ("converged", "never_tried", "seconds")} | {key: fit.get("log", {}).get(key) for key in ("rounds", "sweeps")} | {
+                    "r2": fit["r2"] if hunt.scored(fit) else None, "slope": fit["slope"] if hunt.scored(fit) else None,
+                    "why": " ".join((fit.get("why") or (" ".join(fit["refusals"][:1]) if ended == "failed" else "")).split())[:200]}
+
+
+def add(rows: Iterable[Mapping[str, object]], folder: Path = FOLDER) -> None:
+    """The rows join ``fits.tsv``; one that is there already, of the same commit and trait, is replaced."""
+    held = {tuple(str(row[name]) for name in ("commit", *TRAIT)): row for row in (*read_table(folder / "fits.tsv", FITS), *rows)}
+    order: dict[str, int] = {}
+    for row in held.values():
+        order.setdefault(str(row["commit"]), len(order))
+    text = table_text(FITS, sorted(held.values(), key=lambda row: (order[str(row["commit"])], SETTINGS.index(str(row["setting"])), int(str(row["seed"])), int(str(row["trait"])))))
+    (folder / "fits.tsv").write_text(text, encoding="utf-8")
+
+
+def _mean(by_study: Mapping[object, Sequence[float]]) -> tuple[float | None, float | None, list[float]]:
+    """The mean over studies of their traits' means, its standard error, and the studies' means."""
+    means = [fmean(values) for values in by_study.values()]
+    return (fmean(means), hunt.error_of(means), means) if means else (None, None, means)
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: each version's loss of r2 against the setting's rival, both over the traits that the version ended, and its ``change`` against the first version
+    in the file, over the traits that both ended. ``compared``: the studies with a trait that ended. The row ``all`` has the mean over the settings. ``best.tsv``: the other methods' mean r2 in
+    each setting, and in how many of its studies each of them is the best of the four."""
+    others = stored(folder)
+    studies = {setting: [study for (name, _seed), study in others.items() if name == setting] for setting in SETTINGS}
+    means = {setting: {name: fmean(score["r2"] for study in of for score in study[name]) for name in hunt.RIVALS} for setting, of in studies.items() if of}
+    best = {setting: max(scores, key=lambda name: scores[name]) for setting, scores in means.items()}
+    winners = {setting: [max(hunt.RIVALS, key=lambda name: fmean(score["r2"] for score in study[name])) for study in studies[setting]] for setting in means}
+    made = {"best.tsv": table_text(BEST, ({"setting": setting} | scores | {f"{name}_best": winners[setting].count(name) for name in hunt.RIVALS} for setting, scores in means.items()))}
+    groups: dict[str, dict[str, list[Row]]] = defaultdict(lambda: defaultdict(list))
+    for row in read_table(folder / "fits.tsv", FITS):
+        groups[row["commit"]][row["setting"]].append(row)
+    first = {tuple(row[name] for name in TRAIT): row["r2"] for rows in next(iter(groups.values()), {}).values() for row in rows}
+    table: list[dict[str, object]] = []
+    for at, (commit, settings) in enumerate(groups.items()):
+        lines = []
+        for setting, rows in settings.items():
+            ended = [row for row in rows if row["r2"]]
+            own, theirs, lost, change = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+            for row in ended:
+                own[row["seed"]].append(float(row["r2"]))
+                theirs[row["seed"]].append(others[setting, int(row["seed"])][best[setting]][int(row["trait"])]["r2"])
+                lost[row["seed"]].append(theirs[row["seed"]][-1] - own[row["seed"]][-1])
+                if at and (before := first.get(tuple(row[name] for name in TRAIT))):
+                    change[row["seed"]].append(float(row["r2"]) - float(before))
+            (loss, error, each), (moved, moved_error, _each) = _mean(lost), _mean(change)
+            line = {name: rows[0][name] for name in ("version", "commit", "note")} | {
+                "setting": setting, "studies": len({row["seed"] for row in rows}), "traits": len(rows), "stopped": sum(row["ended"] in ("stopped", "crashed") for row in rows),
+                "failed": sum(row["ended"] == "failed" for row in rows), "rival": best[setting], "rival_r2": _mean(theirs)[0], "r2": _mean(own)[0], "loss": loss, "se": error,
+                "compared": len(each), "studies_lost": sum(value > 0 for value in each), "change": moved, "change_se": moved_error}
+            if ended:
+                slopes, sweeps = [float(row["slope"]) for row in ended if row["slope"]], [float(row["sweeps"]) for row in ended if row["sweeps"]]
+                line |= {"converged": fmean(row["converged"] == "yes" for row in ended), "slope": median(slopes) if slopes else None,
+                         "median_sweeps": median(sweeps) if sweeps else None, "median_seconds": median(float(row["seconds"]) for row in ended)}
+            lines.append(line)
+        table += [*lines, _over_all(lines)]
+    return made | ({"summary.tsv": table_text(SUMMARY, table)} if table else {})
+
+
+def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
+    """One row for all settings, each with the same weight."""
+    whole = {name: lines[0][name] for name in ("version", "commit", "note")} | {"setting": "all", **{name: sum(line[name] for line in lines) for name in ("studies", "traits", "stopped", "failed", "compared", "studies_lost")}}
+    for name, error in (("loss", "se"), ("change", "change_se")):
+        known = [line for line in lines if line.get(name) is not None and line.get(error) is not None]
+        if known:
+            whole |= {name: fmean(line[name] for line in known), error: math.sqrt(sum(line[error] ** 2 for line in known)) / len(known)}
+    return whole | {name: fmean(line[name] for line in lines if line.get(name) is not None) for name in ("r2", "converged") if any(line.get(name) is not None for line in lines)}
+
+
+def unpacked(commit: str, folder: Path) -> str:
+    """The checkout of ``commit`` in ``folder``, with this one's ``hunt.py``: its package, and the study code that belongs to it. Returns its short name."""
+    short = subprocess.run(["git", "rev-parse", "--short=10", f"{commit}^{{commit}}"], cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout.strip()
+    folder.mkdir()
+    archive = subprocess.run(["git", "archive", short, "sv_pgs", "all_of_us", ":(glob)benchmarks/*.py", ":(glob)benchmarks/prior_study/*.py"], cwd=REPOSITORY, check=True, capture_output=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(folder)], input=archive, check=True)
+    shutil.copy(Path(hunt.__file__), folder / "benchmarks" / "hunt.py")
+    return short
+
+
+def keep(studies: Sequence[Mapping], commits: Mapping[str, str], note: str) -> None:
+    """The lines of a run join both files; the other methods' scores that are there already stay as they are."""
+    held = stored()
+    keep_rivals(study for study in studies if (study["setting"], study["seed"]) not in held)
+    add(fit_rows(studies, commits, note))
+
+
+def fit(folder: Path, commits: Mapping[str, str], note: str, seeds: Sequence[int], minutes: float, workers: int, threads: int, limit: int) -> None:
+    """The studies that a version of ``commits`` lacks in ``fits.tsv``, seed by seed, so that a run that is cut off has some of every setting."""
+    others, end = stored(), time.monotonic() + 60 * minutes
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as trees:
+        short = {name: unpacked(commit, Path(trees) / name) for name, commit in commits.items()}
+        held = {(row["commit"], row["setting"], int(row["seed"])) for row in read_table(FOLDER / "fits.tsv", FITS)}
+        out = folder / "yardstick.jsonl"
+        runner = hunt.Runner(out, {name: str(Path(trees) / name) for name in short}, workers, threads, limit)
+        runner.warm()
+
+        def one(task: tuple[int, str]) -> None:
+            seed, setting = task
+            if time.monotonic() < end and any((commit, setting, seed) not in held for commit in short.values()):
+                runner(hunt.MIDDLE | hunt.SETTINGS[setting], seed, {"setting": setting}, others=others.get((setting, seed)))
+
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(one, [(seed, setting) for seed in seeds for setting in SETTINGS]))
+    if out.exists():
+        keep(hunt.read(out), short, note)
+
+
+def keep_rivals(studies: Iterable[Mapping], folder: Path = FOLDER) -> None:
+    """The other methods' scores of ``studies`` join ``rivals.tsv``."""
+    known = ({"setting": setting, "seed": seed} | study for (setting, seed), study in stored(folder).items())
+    rows = sorted(rival_rows((*known, *studies)), key=lambda row: (SETTINGS.index(str(row["setting"])), row["seed"], row["trait"]))
+    (folder / "rivals.tsv").write_text(table_text(STORED, rows), encoding="utf-8")
+
+
+def named(text: str) -> tuple[str, str]:
+    name, _equals, commit = text.partition("=")
+    if not name or not commit:
+        raise argparse.ArgumentTypeError("a version is NAME=COMMIT")
+    return name, commit
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("fit")
+    command.add_argument("folder", type=Path, help="where the lines of this run go")
+    command.add_argument("--workers", type=int, default=1)
+    command.add_argument("--threads", type=int, default=2, help="processors for each study")
+    command.add_argument("--seeds", type=int, nargs=2, default=(SEEDS.start, SEEDS.stop), metavar=("FIRST", "END"), help="only these, END not among them")
+    command.add_argument("--minutes", type=float, default=1e6, help="after which no study is begun")
+    command.add_argument("--limit", type=int, default=900, help="seconds for each fit")
+    commands.add_parser("add").add_argument("lines", type=Path)
+    for name in ("fit", "add"):
+        commands.choices[name].add_argument("versions", type=named, nargs="+", metavar="NAME=COMMIT")
+        commands.choices[name].add_argument("--note", default="", help="what a reader has to know about these versions")
+    given = parser.parse_args()
+    if given.command == "fit":
+        fit(given.folder, dict(given.versions), given.note, range(*given.seeds), given.minutes, given.workers, given.threads, given.limit)
+    else:
+        keep([study for study in hunt.read(given.lines) if study.get("setting") in SETTINGS and study["seed"] in SEEDS], dict(given.versions), given.note)
+    for name, text in tables(FOLDER).items():
+        (FOLDER / name).write_text(text, encoding="utf-8")
+        print(name, text, sep="\n")
+
+
+if __name__ == "__main__":
+    main()

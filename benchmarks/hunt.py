@@ -253,11 +253,14 @@ def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[s
     return found
 
 
-def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit: int, ladder: bool) -> dict[str, object]:
-    """One study's line: its setting, every method's scores and every engine's fits."""
+def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit: int, ladder: bool, others: Mapping[str, list] | None = None) -> dict[str, object]:
+    """One study's line: its setting, every method's scores and every engine's fits. ``others`` are the other methods' scores where they are known already,
+    with the genetic variances of the study that they belong to."""
     study = simulate(knobs, seed)
+    if others and not np.allclose(study.genetic.var(axis=0), others["genetic_variance"], rtol=1e-4):
+        raise SystemExit(f"study {seed} is not the one whose scores are stored; msprime 1.3.4 and numpy 1.26.4 made that one")
     row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
-                              **rivals(study, threads), "best": best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
+                              **({name: others[name] for name in RIVALS} if others else rivals(study, threads)), "best": best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
                               "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         path = Path(directory) / "study"
@@ -413,10 +416,10 @@ class Runner:
         self.environment = os.environ | {name: str(threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
         self.about, self.lock = {name: value for name, value in drivers.provenance().items() if name != "commit"} | {"cores": threads}, threading.Lock()
 
-    def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True) -> None:
+    def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True, others: Mapping[str, list] | None = None) -> None:
         mine = self.free.get()
         try:
-            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder})
+            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others})
             command = [sys.executable, "-m", "benchmarks.hunt", "one", task]
             ended = subprocess.run(command, capture_output=True, text=True, env=self.environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         finally:

@@ -151,7 +151,7 @@ class AncestryPcs:
         row_of = {research_id: row for row, research_id in enumerate(self.research_ids)}
         missing = [research_id for research_id in values if research_id not in row_of]
         if missing:
-            raise ValueError(f"{len(missing)} samples have no genetic PCs.")
+            raise ValueError(f"{reportable_count(len(missing))} samples have no genetic PCs.")
         return self.components[[row_of[research_id] for research_id in values]]
 
 

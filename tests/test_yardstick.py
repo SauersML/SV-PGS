@@ -1,0 +1,70 @@
+"""The yardstick (``benchmarks/yardstick.py``): what it stores, what it leaves out, and what its table says."""
+import csv
+import io
+import math
+
+import numpy as np
+import pytest
+
+from benchmarks import hunt, yardstick
+from tests.test_drivers import haplotypes  # noqa: F401  a fixture
+
+SEED = yardstick.SEEDS[0]
+
+
+def score(r2):
+    return {"r2": r2, "slope": 1.0}
+
+
+def fit(r2, converged="yes", **more):
+    return score(r2) | {"converged": converged, "seconds": 5.0, "never_tried": 0, "refusals": ["no certified start"] * (converged == "failed"), "log": {"rounds": "3", "sweeps": "40"}} | more
+
+
+def study(setting, seed, ridge, ldpred2, **engines):
+    others = {name: [score(0.0)] * 2 for name in hunt.RIVALS} | {"ridge": [score(value) for value in ridge], "ldpred2": [score(value) for value in ldpred2]}
+    return {"setting": setting, "seed": seed, "genetic_variance": [0.1, 0.2]} | others | {"engines": engines}
+
+
+def table(text):
+    return list(csv.DictReader(io.StringIO(text), delimiter="\t"))
+
+
+def test_the_table_counts_failures_as_nothing_and_stops_by_themselves(tmp_path):
+    stopped = {"r2": 0.0, "slope": math.nan, "why": "Stopped: at the limit of 900 s", "log": {"rounds": "9", "sweeps": "800"}}
+    studies = [
+        study("middle", SEED, (0.5, 0.4), (0.3, 0.3), old=[fit(0.4), fit(0.0, "failed", slope=math.nan)], new=[fit(0.5), stopped]),
+        study("middle", SEED + 1, (0.2, 0.2), (0.5, 0.1), old=[fit(0.3), stopped], new=[fit(0.2, "no"), fit(0.3)]),
+    ]
+    yardstick.keep_rivals(studies, tmp_path)
+    yardstick.add(yardstick.fit_rows(studies, {"old": "a" * 10, "new": "b" * 10}, "a note"), tmp_path)
+    made = yardstick.tables(tmp_path)
+    best, = table(made["best.tsv"])
+    assert (best["ridge"], best["ldpred2"], best["ridge_best"], best["ldpred2_best"]) == ("0.325", "0.3", "1", "1")
+    old, all_old, new, all_new = table(made["summary.tsv"])
+    assert (old["rival"], old["traits"], old["stopped"], old["failed"], old["note"]) == ("ridge", "4", "1", "1", "a note")
+    assert float(old["loss"]) == pytest.approx(((0.1 + 0.4) / 2 - 0.1) / 2) and old["studies_lost"] == "1" and old["change"] == ""
+    assert float(old["rival_r2"]) - float(old["r2"]) == pytest.approx(float(old["loss"]), abs=1e-4)
+    assert float(new["change"]) == pytest.approx((0.1 - 0.1) / 2, abs=1e-9) and float(new["change_se"]) == pytest.approx(0.1)  # one trait of each study ended in both
+    assert float(old["converged"]) == pytest.approx(2 / 3, abs=1e-4) and new["stopped"] == "1" and all_old["setting"] == all_new["setting"] == "all"
+    assert all_new["loss"] == new["loss"] and all_new["change"] == new["change"]
+
+
+def test_new_rows_join_the_old_ones_and_replace_their_own(tmp_path):
+    first, again = study("one_size", SEED, (0.1, 0.1), (0.2, 0.2), main=[fit(0.1), fit(0.2)]), study("one_size", SEED, (0.9, 0.9), (0.9, 0.9), main=[fit(0.3), fit(0.4)])
+    yardstick.keep_rivals([first], tmp_path)
+    held = yardstick.stored(tmp_path)["one_size", SEED]
+    assert held["genetic_variance"] == [0.1, 0.2] and [value["r2"] for value in held["ldpred2"]] == [0.2, 0.2]
+    yardstick.add(yardstick.fit_rows([first], {"main": "a" * 10}, ""), tmp_path)
+    yardstick.add(yardstick.fit_rows([again], {"main": "b" * 10}, ""), tmp_path)
+    yardstick.add(yardstick.fit_rows([again], {"main": "a" * 10}, ""), tmp_path)
+    assert [(row["commit"][0], row["r2"]) for row in table((tmp_path / "fits.tsv").read_text())] == [("a", "0.3"), ("a", "0.4"), ("b", "0.3"), ("b", "0.4")]
+
+
+def test_stored_scores_stand_only_beside_their_own_study(haplotypes, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(hunt, "rivals", lambda *_: pytest.fail("the other methods are stored"))
+    small = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}
+    others = {name: [score(0.25)] * 2 for name in hunt.RIVALS} | {"genetic_variance": hunt.simulate(small, 3).genetic.var(axis=0).tolist()}
+    row = hunt.one(small, 3, {}, 1, 60, False, others)
+    assert row["ldpred2"] == others["ldpred2"] and np.allclose(row["genetic_variance"], others["genetic_variance"])
+    with pytest.raises(SystemExit, match="not the one whose scores are stored"):
+        hunt.one(small, 4, {}, 1, 60, False, others)

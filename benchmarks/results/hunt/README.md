@@ -2,6 +2,8 @@
 
 *Written before the first fit. Not known yet.*
 
+The twelve settings where the package lost most, or was expected to, are now a yardstick for every new version: [`yardstick`](../yardstick).
+
 ## What is done
 
 SV-PGS should be the most accurate method on every trait. This page looks for the traits where it isn't, on purpose: every one is a

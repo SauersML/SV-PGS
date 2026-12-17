@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs import scale_mixture_ep as engine
+from sv_pgs import memory_broker, scale_mixture_ep as engine
 from sv_pgs.condensed_records import condense
 from tests.oracles import INDEPENDENT_EFFECTS
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
@@ -88,16 +88,17 @@ def _plain_problem(count=20000):
     return prior, cavity, _hyperparameters(prior, 62, log_smoothing=1.0)
 
 
-def test_the_objective_over_condensed_records_is_the_pass_over_every_record():
+def test_the_objective_over_condensed_records_is_the_pass_over_every_record(monkeypatch):
     prior, cavity, hyperparameters = _plain_problem()
     x = hyperparameters.coefficients
     records, _cavity, weights = engine._condensed(prior, x, cavity)
     assert weights.shape[0] < prior.variant_count / 2 and records.variant_count == weights.shape[0]
-    direct = engine._host_objective(prior, x, cavity, _WORKING_BYTES, True)
-    for working_bytes in (_WORKING_BYTES, 1 << 14):
-        few = engine._data_objective(prior, x, cavity, working_bytes)
+    direct = engine._host_objective(prior, x, cavity, True)
+    for piece in (1 << 25, 1 << 14):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        few = engine._data_objective(prior, x, cavity, _WORKING_BYTES)
         assert abs(few.value - direct.value) <= few.rounding + direct.rounding
-        assert abs(engine._data_value(prior, x, cavity, working_bytes) - direct.value) <= few.rounding + direct.rounding
+        assert abs(engine._data_value(prior, x, cavity, _WORKING_BYTES) - direct.value) <= few.rounding + direct.rounding
         np.testing.assert_allclose(few.gradient, direct.gradient, rtol=0.0, atol=1e-11 * np.max(np.abs(np.diag(direct.hessian))))
         np.testing.assert_allclose(few.hessian, direct.hessian, rtol=0.0, atol=1e-11 * np.max(np.abs(direct.hessian)))
     gradient_alone = engine._data_objective(prior, x, cavity, _WORKING_BYTES, hessian_too=False)
@@ -113,25 +114,26 @@ def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_eve
     step = 1e-5
 
     def trace_at(point):
-        return -float(np.sum(weight * (mapping.T @ engine._host_objective(prior, point, cavity, _WORKING_BYTES, True).hessian @ mapping)))
+        return -float(np.sum(weight * (mapping.T @ engine._host_objective(prior, point, cavity, True).hessian @ mapping)))
 
     numerical = np.array([(trace_at(x + step * unit) - trace_at(x - step * unit)) / (2.0 * step) for unit in np.eye(x.shape[0])])
     analytic = engine._curvature_trace_gradient(prior, x, cavity, weight, _WORKING_BYTES)
     np.testing.assert_allclose(analytic, numerical, rtol=1e-6, atol=1e-6 * np.max(np.abs(numerical)))
 
 
-def test_the_lines_over_condensed_records_are_the_passes_over_every_record():
+def test_the_lines_over_condensed_records_are_the_passes_over_every_record(monkeypatch):
     # Also far out, where a density of few nodes leaves most records' sums below the normal range.
     prior, cavity, hyperparameters = _plain_problem()
     x, log_smoothing = hyperparameters.coefficients, hyperparameters.log_smoothing
     directions = np.random.default_rng(64).standard_normal((prior.coefficient_size, 3))
     requests = {0: np.linspace(-3.0, 3.0, 40), 1: np.array([0.0, 30.0]), 2: np.array([-300.0, 0.5, 300.0])}
-    for working_bytes in (_WORKING_BYTES, 1 << 14):
-        got = engine._lines(prior, log_smoothing, x, directions, cavity, working_bytes)(requests)
+    for piece in (1 << 25, 1 << 14):
+        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
+        got = engine._lines(prior, log_smoothing, x, directions, cavity, _WORKING_BYTES)(requests)
         for column, steps in requests.items():
             for value, t in zip(got[column], steps):
                 point = x + t * directions[:, column]
-                direct = engine._host_objective(prior, point, cavity, _WORKING_BYTES, False)
+                direct = engine._host_objective(prior, point, cavity, False)
                 penalty = engine._penalty_value(prior, log_smoothing, point)[0]
                 assert abs(value - (direct.value - penalty)) <= 1e-12 * (direct.magnitude + abs(penalty)) + direct.rounding
 
