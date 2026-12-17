@@ -3,6 +3,7 @@
 import itertools
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -847,7 +848,8 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "restore_best", back)
     oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), restored=np.array([False, True]), ended_at=lambda model, _fit, tolerance: oracle.elbo[model] - tolerance)
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
-    with arms.learning_watched() as stages:
+    with arms.learning_watched() as seen:
+        stages = seen.stages
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle, 0, 0.5)
         # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
@@ -857,6 +859,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
         arms.full_data_fit._FullDataMeanField.restore_best(oracle, fits, 0.5)
         del fits
+        # Another trait's fit runs in another thread: neither ends the other's record.
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(lambda: (arms.stage2_wiring.fit_empirical_bayes(), seen.stages)[1]).result() == []
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
     assert stages[0].bounds == [-5.0, -6.0] and stages[0].evidence == [-5.5, -5.75]
@@ -876,10 +881,11 @@ def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(mon
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "take_better", lambda _oracle, _other, fits, others, _tolerance: ([others[0], fits[1]], np.array([True, False])))
     prior, ended_at = SimpleNamespace(smoothing_blocks=[]), lambda _model, fit, _tolerance: fit.step.evidence
-    with arms.learning_watched() as stages:
+    with arms.learning_watched() as seen:
         first = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-9.5, -10.5]), ended_at=ended_at), 0, 0.01)
         second = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-7.5, -8.5]), ended_at=ended_at), 0, 0.01)
         kept, _taken = arms.full_data_fit._FullDataMeanField.take_better(None, None, first, second, 0.01)
+    stages = seen.stages
     assert kept == [second[0], first[1]] and len(stages) == 1
     assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
     assert stages[0].bounds == [-7.5, -10.5] and stages[0].evidence == [-7.0, -10.0]
@@ -902,7 +908,7 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     assert np.isclose(prior_second_moment(prior, near).sum(), 2e-4, rtol=1e-6) and np.all(near.log_smoothing == np.inf)
     assert np.all(np.exp(class_log_density(prior, near.coefficients))[:, np.abs(nodes - np.log(1e-6)) > 3.0].sum(axis=1) < 1e-3)
     first_stage = full_data_fit.fit_place
-    with arm_prior("full_sparse_start", None, np.zeros(0), 1):
+    with arm_prior("full_sparse_start", None, np.zeros(0)):
         begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
         own = full_data_fit.initial_hyperparameters(prior, 1e-6)
     assert full_data_fit.fit_place is first_stage
