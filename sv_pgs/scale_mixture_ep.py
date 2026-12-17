@@ -3603,25 +3603,28 @@ def _unit_penalty(prior: ScaleMixturePrior, log_smoothing: F64Array) -> _UnitPen
 class _Profiled:
     """B + S with the null space N of S profiled, from one Cholesky factor in the basis Q = [N, T] in which S is [0, I]
     (``_UnitPenalty``): ``log_determinant`` = log|B + S| - log|N'BN| - log|S|_+, ``weight`` W = (B + S)^-1 - N (N'BN)^-1 N',
-    ``penalized_weight`` W over T, ``inverse`` (B + S)^-1, and ``rounding``, a bound on the log-determinant's rounding error.
+    ``penalized_weight`` W over T, ``data_share`` I - W there, ``inverse`` (B + S)^-1, and ``rounding``, a bound on the
+    log-determinant's rounding error.
 
     Only B is formed in Q; the identity is added to it exactly. So a weight that outgrows the data by more than double
     precision holds, B's own digits are never added to S's, and the log-determinant falls to 0 with B's share of the
     direction as a weight goes to infinity. With Q'(B + S)Q = L L', the Schur complement's factor is L's trailing block,
     and L^-1's trailing rows G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses.
+    ``data_share`` is W_TT C, C = B_TT - B_TN B_NN^-1 B_NT: under a strong penalty W_TT is the identity to rounding, and C is not.
     So a direction of N that the data barely curve (the profiled location and width where the density's mass has no
     kernel to see it) costs nothing: rounding reaches the complement only through its products with N, at second order.
 
     An error E of Q'(B + S)Q moves the log-determinant by tr(Q^-1 W Q'^-1 E) at first order. ``rounding`` sums it over
     three errors, entry by entry: the factor's, (n + 1) eps sqrt(M_ii M_jj) for M = Q'(B + S)Q (Demmel 1989: each row of L has
     norm sqrt(M_ii)); the two products' that form Q'BQ, 2 n eps |Q|'|B||Q|; and S's leak F out of the identity, which acts
-    as the basis Q (I - F) would. The last is 2 tr(W Q'BQ F), and W Q'BQ, whose two factors mostly cancel, is taken as what it
-    is: -(N'BN)^-1 N'BT over I, times B's share I - W_TT of T. B's own error is not in it (``_curvature_rounding``).
+    as the basis Q (I - F) would. The last is 2 tr(W Q'BQ F), less the tr((I - W_TT) F_TT) that log|S|_+ takes along, and W Q'BQ,
+    whose two factors mostly cancel, is taken as what it is: -(N'BN)^-1 N'BT over I, times ``data_share``. B's own error is not in it (``_curvature_rounding``).
     """
 
     log_determinant: float
     weight: F64Array
     penalized_weight: F64Array
+    data_share: F64Array
     inverse: F64Array
     rounding: float
 
@@ -3667,15 +3670,18 @@ def _profiled_factor(curvature: F64Array, null_basis: F64Array, penalty: _UnitPe
     inverse_factor = solve_triangular(factor, np.eye(size), lower=True)
     trailing = inverse_factor[profiled:]
     weight = trailing.T @ trailing
-    share = np.eye(size - profiled) - weight[profiled:, profiled:]
-    moved = np.vstack([-np.linalg.solve(data[:profiled, :profiled], data[:profiled, profiled:]), np.eye(size - profiled)]) @ share
+    beside = factor[profiled:, :profiled]
+    share = weight[profiled:, profiled:] @ (data[profiled:, profiled:] - beside @ beside.T)
+    # A leak between N and T enters twice, one within T once.
+    moved = np.vstack([2.0 * solve_triangular(factor[:profiled, :profiled], beside.T, lower=True, trans="T"), np.eye(size - profiled)]) @ share
     errors = _EPSILON * ((size + 1) * scales + 2 * basis.shape[0] * (np.abs(basis.T) @ np.abs(curvature) @ np.abs(basis)))
     return _Profiled(
         log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
         weight=basis @ weight @ basis.T,
         penalized_weight=weight[profiled:, profiled:],
+        data_share=share,
         inverse=basis @ (inverse_factor.T @ inverse_factor) @ basis.T,
-        rounding=float(np.sum(np.abs(weight) * errors) + 2.0 * np.sum(np.abs(moved) * penalty.leak(null_basis).T)),
+        rounding=float(np.sum(np.abs(weight) * errors) + np.sum(np.abs(moved) * penalty.leak(null_basis).T)),
     )
 
 
@@ -3821,7 +3827,7 @@ def _evidence_once(
     # N'S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i). It and log|S|_+'s slope are both taken where S is the identity: in x a
     # weight far above the data's curvature multiplies W_B's rounding.
     effective_degrees = unit_penalty.shares(prior, profiled_total.penalized_weight)
-    determinant_slopes = unit_penalty.shares(prior, np.eye(unit_penalty.rows.shape[1]) - profiled_total.penalized_weight)
+    determinant_slopes = unit_penalty.shares(prior, profiled_total.data_share)
     penalty_sizes = np.empty(len(prior.smoothing_blocks))
     responses = np.empty((coefficients.shape[0], len(prior.smoothing_blocks)))
     for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
