@@ -4,9 +4,8 @@
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
 noise variance at its stationary value. ``_GramMeanField`` reaches the same fixed points with its sweeps on Stage 0's
-banded Gram. The priors are nested: the class densities first, from one variance for every effect where that is learned before
-them (``ONE_VARIANCE_FIRST``), then the annotation groups. The first starts from each trait's residual variance split into a genetic
-and a noise part by
+banded Gram. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
+densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``keep_start``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
@@ -89,10 +88,6 @@ _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
 work; past this the model is refused every new trial and returns its best state, uncertified."""
-ONE_VARIANCE_FIRST = False
-"""Whether a fit first learns one variance for every effect (``fit_place``) and its class densities from there. Off: from one variance the
-densities' search can be refused its first step. A weak trait of 30,000 people then stayed there, with a genetic r2 of .215 instead of .259, and
-yes/no traits of 5,000 people took 4 to more than 10 minutes instead of 2 at most [sim-only]."""
 
 
 def stage0_lattice(
@@ -2140,7 +2135,10 @@ def fit_empirical_bayes(
         fixed_points, fits = solve(priors, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites)
     else:
-        # Nested empirical Bayes: the class densities, then the annotation groups.
+        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
+        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
+        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
+        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         annotated = bool(priors[0].annotation_groups)
         bases = list(priors)
         if annotated:
@@ -2149,14 +2147,13 @@ def fit_empirical_bayes(
                 replace(on_lattice(plain, prior.log_variance_grid, prior.kernel_floor, prior.kernel_top), log_variance_offset=prior.log_variance_offset)
                 for prior in priors
             ]
-        if ONE_VARIANCE_FIRST:
-            # The solves from there still start from zero: one variance has a dense posterior mean, and a sparser prior can have a better
-            # fixed point elsewhere.
-            fixed_points, starts = one_variance(bases)
-            fixed_points, fits = solve(bases, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-        else:
+        if binary.any():
+            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
             starts = [initial_hyperparameters(base, moment.mean_variance) for base, moment in zip(bases, moments, strict=True)]
             fixed_points, fits = solve(bases, starts, noise, None, model_sites)
+        else:
+            fixed_points, starts = one_variance(bases)
+            fixed_points, fits = solve(bases, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
         if annotated:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.

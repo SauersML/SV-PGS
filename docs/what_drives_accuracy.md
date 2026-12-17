@@ -132,10 +132,10 @@ yes/no traits of this kind it finds 0.3 to 0.8, and ridge regression that is tol
 0.020 ± 0.002 with 50% cases and by 0.012 ± 0.001 with 10%.
 
 - **How sure:** likely, on five quantitative and two times four yes/no traits.
-- **What follows:** if you expect thousands of small effects, try ridge regression too. Two repairs are being tested. One
-  learns a single variance first and keeps it unless a richer prior has more evidence. It is switched off, because some
-  fits got stuck there. The other estimates what the fit's bound on the evidence leaves out. It brings the learned
-  variance of yes/no traits to 0.5 to 1.5, but r2 rises by only 0.007 ± 0.004 with 50% cases and 0.0005 with 10%.
+- **What follows:** if you expect thousands of small effects, try ridge regression too. Since these fits were made, the
+  package learns one variance first for quantitative traits, and keeps it unless a richer prior has more evidence. Another repair is being tested
+  that estimates what the fit's bound on the evidence leaves out. It brings the learned variance of yes/no traits to 0.5
+  to 1.5, but r2 rises by only 0.007 ± 0.004 with 50% cases and 0.0005 with 10%.
 - **Where:** [`contest`](../benchmarks/results/contest), [`binary`](../benchmarks/results/binary).
 
 ## What made little or no difference
