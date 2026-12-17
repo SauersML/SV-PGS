@@ -1,0 +1,112 @@
+# What drives the accuracy of SV-PGS: people, heritability, the share of causal variants, or something else?
+
+*Written before the first fit. Not known yet.*
+
+## What is done
+
+1,024 small simulated studies. Each is one setting of twelve knobs that all move at once and are spread evenly over their ranges:
+
+| Knob | From | To |
+|---|---|---|
+| people in training | 1,000 | 8,000 |
+| records (variants) | 500 | 6,000 |
+| heritability | .01 | .5 |
+| share of the records that are causal (of the SVs at least a tenth) | .005 | 1 |
+| share of the genetic variance in SVs, which are 5% of the records; in one study of sixteen the SVs' effects are drawn exactly like the others' instead | 0 | .8 |
+| power of 2p(1 - p) in an effect's variance: below 0, rare alleles have larger effects | -1 | .25 |
+| records per megabase, which sets how strong the LD is | 150 | 2,000 |
+| share of cases; four studies in ten have a measured trait instead | .005 | .5 |
+| how much the distance to a gene says about an effect (standard deviation of its log variance) | 0 | 1.5 |
+| r2 that errors take from the SVs' genotypes, and an eighth of it from the others' | 0 | .6 |
+| share of people from the two smaller populations | 0 | .67 |
+| traits fitted together | 1 | 4 |
+
+In each study every trait gets four scores, judged in 3,000 other people against the true genetic value:
+
+- **the package**, as shipped, and **the package without SVs**, where every SV has one value in everybody;
+- **ridge regression** with its variance by restricted maximum likelihood, on zeros and ones for a yes/no trait;
+- **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from.
+
+A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and where its time went ([the columns](../README.md)).
+Traits fitted together share one time.
+
+**How much the SVs matter**, by the fit and in truth: for the SVs and for the others, `fits.tsv` gives the sum of squared effects (the
+posterior's mean, the range that holds 90% of its draws, and what the learned prior says) beside the true sum, over the true genotypes and
+over the observed ones. [`variant_effects`](../variant_effects) asks the same of each type, from the same fits.
+
+## What is read from it
+
+Seven numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
+best r2 is at least .02), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether
+its search found a **better solution** than the one it stopped at, whether it **settled**, and its **seconds** (in the logarithm).
+
+Some studies have so few cases or so little heritability that even the best r2 is below .02. They stay in the table, and count for the SVs,
+the SVs' share, settling and the seconds.
+
+For each, a smooth model over all knobs is fitted with `gamfit`: a curve for each knob, then a surface for each of the 66 pairs.
+
+- **A knob matters** if shuffling it makes the model's error in left-out studies larger by at least 1% of the number's variance, and by
+  more than two standard errors.
+- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance.
+- **Chance** is what differs between traits of one study, and between 64 studies and their repeats with other people. No model can explain it.
+
+**Are 1,000 enough?** For the knobs, yes: a curve that explains 2% of what the others leave is found four times in five, with room for twelve
+tests. For pairs it takes 3%. Three knobs that matter only together would need many times as many studies, and are not looked for.
+
+## What is expected
+
+The order in which the knobs matter, the strongest first, and the share of the explained variation I'd give them:
+
+| | loses against the best | lead over ridge | SVs add |
+|---|---|---|---|
+| 1 | causal share, 30% | causal share, 50% | share of variance in SVs, 50% |
+| 2 | heritability, 15% | heritability, 12% | heritability, 15% |
+| 3 | people, 12% | people, 10% | people, 10% |
+| 4 | cases, 12% | records, 8% | cases, 8% |
+| 5 | records, 10% | cases, 6% | errors of SV genotypes, 7% |
+| 6 | annotation, 6% | annotation, 6% | records per megabase, 4% |
+| 7 | records per megabase, 6% | share of variance in SVs, 4% | causal share, 3% |
+| 8 | share of variance in SVs, 4% | the others | the others |
+| 9 | the others, 5% | | |
+| last | traits fitted together, nothing | the same | the same |
+
+- **On average** a fit loses a tenth of the best r2. It loses least where few records carry strong effects, and most at medium strength,
+  where people x heritability / causal records lies between 3 and 30. With few cases it loses about a third.
+- **Against ridge** it leads wherever fewer than about a third of the records are causal, and is up to .02 behind above that.
+- **Only together:** causal share with heritability, and causal share with people. Both come from the one number above: put in place of
+  people, heritability, records and causal share, it should explain at least two thirds of what these four explain.
+- **Errors in SV genotypes** take from the SVs' gain about the share of r2 they take from the genotypes.
+- **The SVs' share:** where the best r2 is above .1 the posterior is right within a tenth on average; where it's below .02 it says what the
+  prior started from, about the SVs' share of the records. Its 90% ranges hold the truth in only 65% of the studies, as they leave out
+  what isn't known about the prior. The learned prior itself says too much, 1.2 to 2 times the truth.
+- **SVs drawn like the others:** SVs come out right on average, but in one study of ten the 90% range says they matter more than the others.
+- **A better solution** than its own is found by one fit in four, most often in yes/no traits with many people or strong LD.
+- **Settled:** 7 fits in 10; fewest where many records per megabase meet many causal ones.
+- **Seconds** grow with people to the power .7 and with records to the power 1.3; a yes/no trait takes three times as long.
+
+## Then: are they causes?
+
+A model over many settings shows what goes with what. So for the five knobs that matter most for the loss, 40 new studies are each fitted
+again with one knob moved from its lower to its upper quartile, and all else the same: people, causal records, effects and noise. A knob
+**is a cause** if the mean difference has the sign the map says and is more than two standard errors from 0. If it is also within two
+standard errors of the map's own difference, the map can be trusted for that knob.
+
+## What it can't show
+
+These are regions of a genome, with at most 6,000 variants and 8,000 people. The shape of the LD comes from a simulation, not from people. What
+only appears with hundreds of thousands of people, or with a trait spread over a whole genome, isn't here.
+
+## Run it again
+
+    uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 --out drivers.jsonl
+    uv run python -m benchmarks.drivers_map fits benchmarks/results/drivers drivers.jsonl
+    uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map benchmarks/results/drivers --workers 16
+    PYTHONPATH=. python -m benchmarks.summarize drivers
+
+For the causes, the 40 new studies with each of the five knobs, here heritability, at its lower and at its upper quartile. `fits` then writes
+these studies to `moved.tsv`, and `summarize` makes `causes.tsv` of them:
+
+    uv run --with msprime python -m benchmarks.drivers --points 1024 1064 --methods reference package --move heritability=lower --workers 8 --out moved.jsonl
+    uv run --with msprime python -m benchmarks.drivers --points 1024 1064 --methods reference package --move heritability=upper --workers 8 --out moved.jsonl
+
+Two processors and about 4 GB of memory for each study; how long it takes follows after the first 32.
