@@ -9,9 +9,9 @@ Asians. No tool here models such differences. The cause of what else is lost, an
 compares priors. Whether that repair changes this table is being tested.
 
 **Of the 337 fits of SV-PGS only 3 converged** (`converged` in `fits.tsv`; `summary.tsv` counts them beside every mean). Each of its numbers here is over all fits. `open_gain` is what the
-search for the prior still promised at its last look, in nats; a fit has converged at 0.0039 or less if nothing else is open.
+search for the prior still promised at its last look, in nats; 0.0039 is about where a fit counts as converged if nothing else is open.
 
-- 208 fits were at or below that. Of these 2 converged; the others don't count as converged for another reason, such as penalty weights that were never tried, and what those would
+- 208 fits were at or below that. Of these 2 converged, and one fit above it did, at 0.0051; the others don't count as converged for another reason, such as penalty weights that were never tried, and what those would
   gain nobody knows.
 - 58 were above it, 13 of them above 0.1. For 71 it isn't known.
 
@@ -23,7 +23,9 @@ heritability 0.05, SV-PGS less ridge (standard error):
 | 30,000 | -.030 (.009), 8 fits | -.080 (.012), 5 fits | -.064 (.013), 7 fits |
 | 100,000 | -.072 (.003), 2 fits | -.102 (.005), 7 fits | -.103 (.005), 9 fits |
 
-A search that ended early is therefore not all of the gap. How much it is can't be read here: the groups were formed after the fact, hold different seeds and mix *same* with *differ*.
+The gap is also the smaller one at a low open gain within *same* (-.023 against -.094 above, 30,000 people, 3 fits each) and within *differ* (-.035 against -.059, 5 and 2 fits; with 100,000
+people -.072 against -.099, 2 and 3 fits), so it isn't the mixture of the two that makes it smaller. A search that ended early is therefore not all of the gap. How much it is can't be read
+here: the groups were formed after the fact, are tiny and hold different seeds.
 
 *Design, bar and expectation were written before a trait was drawn.*
 
