@@ -2702,9 +2702,7 @@ def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault
         )
 
     trial_gradient = np.full(size, {"trial gradient": np.nan, "boundary": 0.0}.get(fault, 1.0))
-    # A plan is made only where V has a value.
-    state = _stub_state(size, gradient=np.ones(size), error=4.0, decrement=1.0) if fault == "weights quadratic" else None
-    _stub_engine(monkeypatch, outer_state=lambda *arguments: state, hyper_step=no_hyper_step, newton=newton, gradient=lambda *arguments: trial_gradient.copy())
+    _stub_engine(monkeypatch, outer_state=lambda *arguments: None, hyper_step=no_hyper_step, newton=newton, gradient=lambda *arguments: trial_gradient.copy())
     if fault in ("zero radius", "nan radius"):
         monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 0.0 if fault == "zero radius" else np.nan)
     if fault in ("proposal", "resolution"):
@@ -3233,9 +3231,6 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
         monkeypatch, outer_state=outer_state, hyper_step=lambda *arguments, **keywords: _stub_step(start, 0.0), newton=newton,
         gradient=lambda *arguments: np.ones(size),
     )
-    if ending == "unmoved":
-        # Newton's step fits inside the radius: one cut short by it would be followed by a longer one.
-        monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 2.0 * float(np.sqrt(size)))
     if ending == "budget":
         monkeypatch.setattr(engine, "EB_STALL_TRIALS", 1)
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
@@ -3573,34 +3568,41 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     assert planned[:2] == [-1.0, -1.0] and fit.certified and fit.remaining_gain == 0.0
 
 
-def test_where_v_has_no_value_x_climbs_and_nothing_is_planned(monkeypatch):
-    """V has a value only 3 units of x from the start. A plan made nearer promised hundreds of nats that nothing could judge."""
+@pytest.mark.parametrize("fall", (0.0, 10.0))
+@pytest.mark.parametrize(("own", "weight"), [(np.inf, 0.0), (0.0, np.inf)], ids=["to a finite weight", "to infinity"])
+def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weight):
+    """The start has no certified value and the first plan places x elsewhere, where the value is certified and the evidence stands
+    ``fall`` nats below the start's. Such a step was accepted whatever it lost."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
+    start = replace(start, log_smoothing=np.full_like(start.log_smoothing, own))
     size = start.coefficients.size
-    planned = []
+    placed = MixtureHyperparameters(coefficients=start.coefficients + 1e-6, log_smoothing=np.full_like(start.log_smoothing, weight))
 
-    def valued(coefficients):
-        return float(np.linalg.norm(coefficients - start.coefficients)) >= 3.0
+    def stands(hyperparameters, place):
+        return np.array_equal(hyperparameters.coefficients, place.coefficients)
 
-    def step(_prior, hyperparameters, *arguments, **keywords):
-        planned.append(valued(hyperparameters.coefficients))
-        return _stub_step(hyperparameters, 0.0)
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, curvature=independent_curvature, mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=-fall if stands(model, placed) else 0.0,
+        ) for model in hyperparameters]
 
-    def newton(view, weights, coefficients, *arguments):
-        left = np.zeros(size) if valued(coefficients) else np.ones(size)
-        return _stub_newton(view, weights, coefficients, left, 0.5 * float(left @ left))
-
-    _stub_engine(
-        monkeypatch, outer_state=lambda _prior, hyperparameters, *arguments: _stub_state(size) if valued(hyperparameters.coefficients) else None,
-        hyper_step=step, newton=newton, gradient=lambda *arguments: np.ones(size),
-    )
-    monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: 1.0)
-    monkeypatch.setattr(engine, "_penalized_evidence", lambda _view, _weights, coefficients, *arguments: float(np.sum(coefficients)))
-    fixed_points = lambda models: [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0) for _model in models]  # noqa: E731
+    slope = np.full(size, 1e-3)
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: None if stands(hyperparameters, start) else engine._State(
+        value=0.0, rest=0.0, gradient=slope, fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, offset=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", lambda _prior, hyperparameters, *arguments, **keywords: _stub_step(
+        placed if stands(hyperparameters, start) else hyperparameters, 0.0
+    ))
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: 0.5 * slope)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
+    ))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert fit.certified and fit.iterations >= 2, fit.refusal
-    assert planned and all(planned)
+    assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
@@ -3692,3 +3694,79 @@ def test_an_annotation_that_matters_is_never_left_out_of_a_certified_fit():
     # The effects share one variance along the annotation, so the density ends on one node, and V sees its roughness only near the edge.
     assert fit.certified, fit.refusal
     assert _most_gained_by_opening_one(prior, cavity, fit, 17) <= 2.0 * _EVIDENCE_TOLERANCE
+
+
+def test_a_search_over_the_range_finds_a_rise_behind_a_fall():
+    """The function falls from its lower end, where a search uphill stays, and rises to its maximum further on."""
+    lowest, highest, tolerance = -0.4, 4.2, _EVIDENCE_TOLERANCE
+
+    def function(place):
+        bump = 5.0 * np.exp(-np.square((place - 3.0) / 0.8))
+        return bump - 0.1 * place, -2.0 * (place - 3.0) / 0.64 * bump - 0.1
+
+    def reached(search):
+        asked, values = next(search), []
+        while asked is not None:
+            assert lowest <= asked <= highest
+            values.append(function(asked))
+            try:
+                asked = search.send(values[-1])
+            except StopIteration:
+                asked = None
+        return max(values)[0]
+
+    best = max(function(place)[0] for place in np.linspace(lowest, highest, 100_001))
+    assert reached(engine._uphill(lowest, lowest, highest, 0.35, tolerance)) < best - 1.0
+    assert reached(engine._over_range(lowest, highest, 0.7, tolerance)) >= best - tolerance
+
+
+@pytest.mark.parametrize("share", [0.05, 1.0], ids=["few effects", "one variance"])
+def test_the_first_stage_widens_its_density_where_that_has_more_evidence(share):
+    """600 independent effects, 5% of them not zero, or all from one normal. The evidence over a log-normal's place and width is known at
+    every pair. The first stage ends no lower than any width one spacing wide or more with its own mean; with few effects that is nats above
+    the best single variance, where V has no value: the evidence curves upwards along the width there. At what is returned V has one. Every
+    fixed point is asked for from the highest before it, and the oracle is left at the one returned."""
+    generator = np.random.default_rng(31)
+    count, precision = 600, 200.0
+    effects = np.where(generator.random(count) < share, generator.normal(0.0, 0.05 / np.sqrt(share), count), 0.0)
+    cavity = Cavity(precision=np.full(count, precision), shift=precision * effects + np.sqrt(precision) * generator.standard_normal(count))
+    nodes = np.linspace(np.log(1e-6), np.log(4.0), 40)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    spacing = float(nodes[1] - nodes[0])
+    solved, oracle_at = [], [None]
+
+    def value(model):
+        return engine._data_value(prior, model.coefficients, cavity, _WORKING_BYTES)
+
+    def points(models):
+        (model,) = models
+        assert not solved or value(oracle_at[0]) == max(solved)
+        solved.append(value(model))
+        oracle_at[0] = model
+        return [replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0, restore=lambda: oracle_at.__setitem__(0, model))]
+
+    def evidence(centre, width):
+        return value(engine.log_normal_hyperparameters(prior, centre, width))
+
+    def state(model):
+        point = replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0)
+        return engine._outer_state(prior, model, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+
+    (found,) = engine.fit_place(prior, [0.0025], points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert oracle_at[0] is found
+    square, linear, _constant = np.polyfit(nodes, class_log_density(prior, found.coefficients)[0], 2)
+    width = (-2.0 * square) ** -0.5
+    mean, reached = linear * width * width + 0.5 * width * width, value(found)
+    places = np.arange(nodes[0], nodes[-1], 0.1 * spacing)
+    singles = [evidence(place, spacing) for place in places]
+    widths = np.geomspace(spacing, nodes[-1] - nodes[0], 60)
+    assert width >= spacing * (1.0 - 1e-6)
+    assert reached >= max(evidence(mean - 0.5 * wide * wide, wide) for wide in widths) - 2.0 * _EVIDENCE_TOLERANCE
+    assert reached >= max(singles) - 2.0 * _EVIDENCE_TOLERANCE
+    if share < 1.0:
+        assert width > 2.0 * spacing and reached > max(singles) + 1.0
+        assert state(engine.log_normal_hyperparameters(prior, float(places[int(np.argmax(singles))]), spacing)) is None
+        assert state(found) is not None
