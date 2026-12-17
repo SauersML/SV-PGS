@@ -84,7 +84,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('effects.py', 'JACKKNIFE_BLOCKS'): ('spec', frozenset({200}), "LD score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291)"),
     ('effects.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), 'minor allele frequency display bins of the effects summary at 1-2-5 steps per decade up to 0.5, never a fit input'),
     ('held_out.py', 'STACKING_SPLITS'): ('spec', frozenset({5}), 'five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1'),
-    ('packed_genotypes.py', 'PIECE'): ('budget', frozenset({1024}), 'records sent to a card at once, 26 MB for 100,000 people; no result depends on it'),
+    ('packed_genotypes.py', 'PIECE'): ('derived', frozenset({1024}), 'records sent to a card at once: 26 MB for 100,000 people, so that the two on their way take little of either memory; no result depends on it'),
     ('packed_genotypes.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32; no result depends on it'),
     ('packed_codes.py', 'WARP'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32)'),
     ('packed_codes.py', 'GROUP'): ('definitional', frozenset({4}), 'bytes of a 32-bit word'),
