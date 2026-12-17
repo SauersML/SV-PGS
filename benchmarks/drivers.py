@@ -7,6 +7,9 @@ seed. Every trait gets four scores: the package's, the package's with the SVs hi
 the exact posterior mean under the prior the effects came from. The same seed with one knob moved keeps the rest as it was: the
 people in training are the first of one list, and causal records, effects and noise come from random numbers of their own.
 
+``--panel`` gives the same settings to people made of real haplotypes (``panel_people``), whose SVs are real ones with their real
+neighbours. The knob ``density`` then sets the length of the stretch of chromosome 22, and thereby how many of its records are taken.
+
 One JSON line per point is added to ``--out``. A fit that fails or reaches ``--limit`` is a result, with its reason. Each fit also
 says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
 """
@@ -37,7 +40,7 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
 
-from benchmarks import profile_log
+from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
 from benchmarks.polygenic_binary import Stopped
 from benchmarks.prior_study.arms import accuracy, provenance
@@ -137,17 +140,23 @@ class Study:
     beyond the covariates [people, draws]."""
 
 
-def simulate(knobs: Mapping[str, float | None], seed: int) -> Study:
-    """The people and traits of one setting of ``KNOBS`` (a measured trait has ``cases`` 0). A function of both arguments alone."""
+def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.Panel | None = None) -> Study:
+    """The people and traits of one setting of ``KNOBS`` (a measured trait has ``cases`` 0), the people from the coalescent or of the
+    haplotypes of ``panel``. A function of the arguments alone."""
     draws = [np.random.default_rng([SEED, seed, stream]) for stream in range(6)]
     most = int(KNOBS["people"][1]) + TEST
     small = round(knobs["minority"] * most / 2)
-    counts = {"YRI": small, "CEU": most - 2 * small, "CHB": small}
+    counts = {name: count for name, count in (("YRI", small), ("CEU", most - 2 * small), ("CHB", small)) if count}
     length = int(1e6 * knobs["records"] / knobs["density"])
-    position, centimorgans, alleles = chromosome({name: count for name, count in counts.items() if count}, length, int(knobs["records"]), draws[0].permutation(most), int(draws[0].integers(2**31)), True)
+    order, own = draws[0].permutation(most), int(draws[0].integers(2**31))
+    if panel is None:
+        position, centimorgans, alleles = chromosome(counts, length, int(knobs["records"]), order, own, True)
+    else:
+        position, centimorgans, alleles, records = panel.people(counts, length, int(knobs["records"]), SV_SHARE, order, own)
     training, frequency = int(knobs["people"]), alleles.mean(axis=1)
     share = np.where(np.arange(CLASS_SHARE.size) >= SVS, SV_SHARE / CLASS_SHARE[SVS:].sum(), (1 - SV_SHARE) / CLASS_SHARE[:SVS].sum()) * CLASS_SHARE
-    records = records_of(position, frequency, draws[1], share)
+    if panel is None:
+        records = records_of(position, frequency, draws[1], share)
     structural = records["kind"] >= SVS
     lost = np.clip(knobs["sv_error"] * np.where(structural, 1.0, 0.125), 1e-3, None)
     records["quality"] = draws[2].beta(20 * (1 - lost), 20 * lost)
@@ -182,7 +191,7 @@ def simulate(knobs: Mapping[str, float | None], seed: int) -> Study:
     table = {
         **records, "chromosome": np.ones(position.size, dtype=np.int64), "position": position, "centimorgans": centimorgans, "frequency": frequency,
         "annotation_noise": draws[1].normal(size=position.size), "annotation_names": np.array(["log_tss_distance", "in_exon", "annotation_noise"]),
-        "class_names": np.array(CLASSES),
+        "class_names": np.array(CLASSES if panel is None else panel_people.CLASSES),
     }
     return Study(codes[:, kept], genotypes[:, kept].astype(np.uint8), table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance, spread,
                  1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects)
@@ -415,13 +424,13 @@ METHODS = {
 }
 
 
-def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Sequence[str], limit: int, keep: Path | None) -> dict[str, object]:
+def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Sequence[str], limit: int, keep: Path | None, panel: panel_people.Panel | None) -> dict[str, object]:
     """One point's line: its knobs, some of them ``moved`` to other values, what its traits came out as, and every score."""
     knobs, started = setting(number) | moved, time.perf_counter()
-    study = simulate(knobs, seed)
+    study = simulate(knobs, seed, panel)
     structural, expected = study.records["kind"] >= SVS, study.causal * study.variance * study.spread
     row: dict[str, object] = {
-        "point": number, "seed": seed, "knobs": knobs, "moved": sorted(moved), "seconds_to_simulate": time.perf_counter() - started,
+        "point": number, "seed": seed, "haplotypes": "simulated" if panel is None else "real", "knobs": knobs, "moved": sorted(moved), "seconds_to_simulate": time.perf_counter() - started,
         "sv_share": float(expected[structural].sum() / expected.sum()), "genetic_variance": study.genetic.var(axis=0).tolist(),
         "causal_records": np.count_nonzero(study.effects, axis=1).tolist(), "causal_svs": np.count_nonzero(study.effects[:, structural], axis=1).tolist(), "failed": {},
     }
@@ -429,7 +438,7 @@ def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Se
         began = time.perf_counter()
         try:
             with at_most(limit):
-                row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *sorted(moved)])}.npz")
+                row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *(['real'] if panel else []), *sorted(moved)])}.npz")
         except (Exception, Stopped) as error:  # a fit that fails is a result
             row["failed"][name] = {"why": f"{type(error).__name__}: {error}"[:300], "where": traceback.format_exc().splitlines()[-3:-1], "log": getattr(error, "__notes__", []), "seconds": time.perf_counter() - began}
     return row
@@ -454,6 +463,7 @@ def main() -> None:
     parser.add_argument("--points", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
     parser.add_argument("--seed-from", type=int, default=0, help="a point's seed is its number plus this")
     parser.add_argument("--move", type=moved_knob, action="append", default=[], metavar="KNOB=VALUE", help="the same studies with this knob at a number, or at the lower or upper quartile of its range; sv_variance=none draws the SVs' effects like the others'")
+    parser.add_argument("--panel", type=Path, help="the folder that panel_people prepared: people made of its real haplotypes instead of the coalescent's")
     parser.add_argument("--methods", choices=METHODS, nargs="+", default=list(METHODS))
     parser.add_argument("--workers", type=int, default=1, help="points at a time, each in a process and on processors of its own")
     parser.add_argument("--threads", type=int, default=2, help="processors for each")
@@ -463,15 +473,16 @@ def main() -> None:
     arguments = parser.parse_args()
     numbers = range(*arguments.points)
     if arguments.out is None:
+        panel = panel_people.Panel(arguments.panel) if arguments.panel else None
         for number in numbers:
-            print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep)), flush=True)
+            print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep, panel)), flush=True)
         return
     processors, free = sorted(os.sched_getaffinity(0)), Queue()
     for worker in range(arguments.workers):
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     about = provenance()
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
-    once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []),
+    once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--panel", str(arguments.panel)] if arguments.panel else []),
             *[f"--move={name}={'none' if value is None else value}" for name, value in arguments.move]]
 
     def one(number: int) -> None:
@@ -480,7 +491,7 @@ def main() -> None:
         ended = subprocess.run(command, capture_output=True, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         free.put(mine)
         lines = ended.stdout.splitlines()
-        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
+        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "haplotypes": "real" if arguments.panel else "simulated", "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
         with arguments.out.open("a") as handle:
             handle.write(json.dumps(row | {"cores": arguments.threads} | about) + "\n")
         print(number, "failed:", row["failed"], *[f"{name} {[round(entry['r2'], 3) for entry in row[name]]}" for name in ("best", "ridge", "package", "without_svs") if name in row], flush=True)
