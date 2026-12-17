@@ -355,22 +355,22 @@ class Memory(NamedTuple):
     order: int
 
 
-def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
-    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders), order_bytes(members, samples, covariates))
+def host_memory(share: int, members: int, samples: int, covariates: int, orders: int, on_card: bool = False) -> Memory:
+    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders, on_card), order_bytes(members, samples, covariates, on_card))
 
 
 def host_beside_card(size: FitSize, models: int, orders: int, columns: int, free: int) -> Memory:
     """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for, what all ``models`` but one hold once they are finished, and one
     curvature with so many ``columns``: it has the room for its turn whatever the fits beside it hold."""
     taken = unasked_bytes(size) + (models - 1) * finished_bytes(size, orders) + turn_bytes(size.records, size.nodes, columns)
-    return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders)
+    return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders, on_card=True)
 
 
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
     """The card that ``source`` is on, less what the models share there and one curvature with so many ``columns``, the usual number. The genotypes give
     way: what has no room is sent again for every read. TooLittleMemory where one model has none even with a single column."""
     ties, people = TieGroups.from_tie_map(statistics.tie_map), statistics.sample_count
-    of_block = np.bincount(np.searchsorted(np.asarray(statistics.ld.block_boundaries), ties.group, side="right") - 1)
+    of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
     codes = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE))))
     shared, least = (codes + solves_bytes(directions, people, count) for count in (columns, 1))
     model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)

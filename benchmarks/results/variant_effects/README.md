@@ -93,8 +93,18 @@ Written down before the split was seen: at least half of the gap stays at the sa
 Why the real haplotypes link their variants less isn't shown. Chromosome 22 recombines more than most, and the genotypes, those of SVs above all, are read from short reads with errors.
 The studies have up to two records per kilobase. With all variants of a real genome, all these shares would be smaller.
 
-Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
-The command that writes the report comes into the package with estimates alone once rule 2 holds, and its intervals follow with draws that hold what they say.
+Until 1 to 3 hold, every row of the report says "experimental, no interval", it draws no conclusions, and this page names the coverage reached so far.
+The command `sv-pgs effects` writes it with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
+
+**First with the exact posterior.** (Written on 17 December, before any of these runs.) The package's learned prior is being repaired, so its fits come later. The exact posterior under the prior that the effects
+came from doesn't depend on that (`drivers --methods reference --keep`). It shows what the report can say at best, on the 128 settings with real haplotypes. What follows from it:
+
+- Rules 1 and 2 hold: the report's definitions are right, and what a fit misses is the fit's fault.
+- The intervals hold but the estimates are beyond 10%: the report takes the mean over the draws in place of the median. The median of a skewed share lies below its mean.
+- The intervals don't hold: the definitions are repaired before any further fit of the package.
+
+I expect the intervals to hold the truth in 87 to 93% for all SVs and for the small variants, and the share of all SVs to be within 10% in every bin of $r^2$. For single classes of SVs, of which few act, I expect
+the median to be 10 to 30% too low, so the second case.
 
 **Known before the first fit here:** for traits that few variants carry, the intervals are too narrow. In blocks of 10 variants in LD, where the exact answer can be worked out,
 the posterior that the draws come from states .39 to .81 of the real squared error of single effects. Averaging over the fit's solutions doesn't repair it.
