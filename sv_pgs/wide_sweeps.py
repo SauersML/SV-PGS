@@ -212,6 +212,11 @@ def model_bytes(people: int, records: int) -> int:
     return laws * records + 2 * (len(_WHILE_JOINING) * single + half + single) * people
 
 
+def passing_bytes(records: int) -> int:
+    """The host's bytes of a model's arrays on their way to its sweeps and back (``entering``, ``WideSweeps.moments``)."""
+    return np.dtype(np.float64).itemsize * len(("squares", "log_scale", "mean", *MOMENTS)) * records
+
+
 @functools.cache
 def _sums(cupy: Any) -> tuple[Any, Any, Any]:
     """The sums over an axis of r^2 / w where w is positive, of |v w| and of 1 + (v w)^2, in double without an array between."""
