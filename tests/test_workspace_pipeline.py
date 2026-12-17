@@ -440,6 +440,10 @@ def test_the_memory_of_a_run_is_counted_from_its_finished_steps_and_nothing_is_m
     sizes = [re.match(rf"{arm}: [\d,]+ people, ([\d,]+) records, \d+ traits, \d+ orders each", line) for arm in ARMS for line in said if line.startswith(f"{arm}: ")]
     with_sv, without = (int(size[1].replace(",", "")) for size in sizes)
     assert with_sv > without and said[-1] == "fit_memory_gb lets a fit take 3 GB"
+    # The job before the fit's can ask on its own small machine, and before anybody has chosen fit_memory_gb.
+    small = memory_report(dataclasses.replace(config, fit_memory_gb=None), bindings, dataclasses.replace(BUDGET, host_bytes=10**8)).splitlines()
+    needs = [[line for line in lines if re.search(r": \d+\.\d GB$", line)] for lines in (said, small)]
+    assert needs[0] == needs[1] != [] and small[-1] == "no fit_memory_gb is set"
 
 
 def test_a_marker_that_cannot_be_written_does_not_stop_the_run(workspace, monkeypatch) -> None:
