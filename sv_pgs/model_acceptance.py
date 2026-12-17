@@ -36,7 +36,7 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
     return tuple(selected)
 
 
-ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance", "prior_settled")
+ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance")
 
 
 def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
@@ -48,7 +48,7 @@ def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
 
 def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     """What stands with the word "converged" for model ``index``: it speaks for the last stage of the fit, whose criterion
-    looks only at the penalty weights its plans were free to move, from the place it reached
+    knows of a penalty weight at infinity only what it gained at the places where it was tried
     (``full_data_fit.FitCertificate``'s last terms), and it may have found nothing there (``found_nothing``)."""
     open_stages, weights, untried, names, refused, fell, *_ = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
     return [note for said, note in (
@@ -64,8 +64,6 @@ def what_was_left(terms: Mapping[str, np.ndarray], index: int) -> str:
     """How far model ``index``, whose fit did not converge, was from its criterion, as far as the search measured it: the gain its
     last look at the prior still promised. No measure of the scores: a fit can be close here and predict badly, or the reverse."""
     gain, enough = float(np.asarray(terms["remaining_gain"])[index]), 0.5 * float(np.asarray(terms["draw_tolerance"])[index])
-    if gain <= enough and np.asarray(terms["never_tried"])[index]:
-        return "its prior promised no more where it was searched, and nobody knows what the weights it never tried would gain"
     if np.isfinite(gain):
         return f"its prior still promised a gain of {gain:.3g} nats, and {enough:.2g} is where a fit has converged"
     looks = np.asarray(terms["outer_history"])[index][: int(np.asarray(terms["outer_history_count"])[index])]

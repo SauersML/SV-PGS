@@ -58,7 +58,7 @@ def test_ridge_is_the_contests_and_reaches_what_it_promises(tmp_path):
     np.save(tmp_path / "cross.npy", cross)
     np.savez(tmp_path / "people.npz", training=training, covariates=covariates)
     np.savez(tmp_path / "traits.npz", **outcomes)
-    promised = yeast_crosses.ridge(tmp_path, tmp_path / "fits", cross[~training])
+    promised = yeast_crosses.ridge(tmp_path, tmp_path / "fits")
     reached = []
     for trait, outcome in outcomes.items():
         score = np.load(tmp_path / "fits" / tmp_path.name / trait / "ridge.npz")["genetic_mean"]

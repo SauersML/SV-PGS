@@ -18,7 +18,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import ARM_PARTS, STEP_NAMES
 from benchmarks import profile_log, round_timeline
 from tests.sources import SOURCES
-from tests.workspace import (  # noqa: F401
+from tests.test_workspace_pipeline import (  # noqa: F401
     BUDGET,
     _bindings,
     _Recorder,
@@ -103,7 +103,7 @@ def _run_log(skip: tuple[str, ...] = (), extra: tuple[str, ...] = (), reused: bo
         if name == "fit" and not reused:
             lines += [
                 _line(at, "stage2 wiring: group 1 of 1: models 0 on 300 training rows"),
-                *(_line(at, f"timing: {phase} 0.5 s") for phase in ("tree_digest", "genotype_read", "stage0", "directions") if phase not in skip),
+                *(_line(at, f"timing: {phase} 0.5 s") for phase in ("tree_digest", "stage0", "directions") if phase not in skip),
                 *(_line(at, "timing: mean_field_solve 0.2 s model=0 outcome=solved sweeps=7") for _ in range(2) if "mean_field_solve" not in skip),
                 *(_line(at, line) for line in ("timing: eb_iteration 0.3 s round=1", "timing: eb 0.4 s rounds=1") if "eb" not in skip),
                 *(_line(at, line) for line in extra),
@@ -140,7 +140,7 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     assert any("export failed" in problem for problem in _problems(failed))
     # A finishing fit finds every arm's models there and fits nothing; a fit that made an arm's request and
     # logged no group skipped its work.
-    merged = [line for line in _run_log() if not any(marker in line for marker in ("stage2 wiring", "genotype_read", "stage0", "directions", "mean_field_solve", "eb"))]
+    merged = [line for line in _run_log() if not any(marker in line for marker in ("stage2 wiring", "stage0", "directions", "mean_field_solve", "eb"))]
     fit_at = next(index for index, line in enumerate(merged) if "step_fit " in line)
     merged.insert(fit_at, _line(30, "timing: fit_open 0.1 s load=0.1"))
     assert _problems(merged) == []

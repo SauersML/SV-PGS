@@ -29,7 +29,6 @@ from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, sta
 from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 
@@ -135,11 +134,6 @@ def trait_request(store: DosageStore, covariate: np.ndarray, target: np.ndarray,
     return FitRequest(**{**fields, **changes})
 
 
-def all_codes(store: DosageStore) -> TrainingCodes:
-    """Everybody's codes of every record."""
-    return TrainingCodes(store, np.arange(store.n_variants), np.arange(store.n_samples))
-
-
 def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray, directory: Path, block_cap: int = BLOCK_CAP) -> GenotypeSufficientStatistics:
     """Stage 0 on the first ``TRAINING`` samples: ``targets`` one trait or a column per trait, the covariates a constant
     and ``covariate`` (one or several columns)."""
@@ -202,5 +196,5 @@ def trait_problem(
         class_index=classes(count), log_variance_offset=log_variance_offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
         nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
     return TraitProblem(store, targets, genetic, covariates, training, statistics, prior, source)

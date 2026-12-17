@@ -1,11 +1,10 @@
 # Can a fit learn how effect sizes change with allele frequency before anything else?
 
-*The rules below were written before any fit was read. The slope is not in the package.*
+*The strong LD part is done. The other 82 traits are still being fitted. How it is judged was written before any fit was read.*
 
-**Answer.** It can, but outside strong LD it gains nothing, so it stays out. Over 68 simulated traits r2 changes by -.003 (95% interval -.009 to +.003). For the 58 measured ones among them
-it is +.000 (-.003 to +.003), and yes/no traits with 5% cases lose .050 on average (five traits, -.141 to +.041). In strong LD r2 does rise: by .008 (.003 to .014) where effects depend on allele frequency as they do on
-average in 25 real traits (a slope of -.38), by .027 (.014 to .041) at -.7, which fits stronger selection, and by .074 (.058 to .090) only at -1, which takes more selection than is
-estimated for real traits.
+**Answer.** In strong LD it can, and in real traits the gain would probably be small: r2 rises by .008 (95% interval .003 to .014) where effects depend on allele frequency as
+they do on average in 25 real traits (a slope of -.38), and by .027 (.014 to .041) at -.7, which fits stronger selection. Only at -1 is it .074 (.058 to .090), and that takes more
+selection than is estimated for real traits. Where effects don't depend on frequency, nothing changes on average. 16 simulated traits each. For traits outside strong LD it isn't known yet.
 
 ## The question
 
@@ -86,43 +85,9 @@ slope back. The test of this step compares it with a full search.
   selection as strong as they estimate, about -.5 to -.8 with stronger selection, and -1 only with selection harder than any published estimate.
 - **Time:** the prior's search took no longer than before at any of the four slopes. With 3,000 people and 1,800 records this says nothing about large studies.
 
-`fits.tsv` has these 128 fits first. One true slope at a time, each into a folder of its own, from a clean checkout:
+`fits.tsv` has the 128 fits. One true slope at a time, each into a folder of its own, from a clean checkout:
 
     uv run --with msprime python benchmarks/prior_study/strong_ld.py slope OUT --slope=-0.38 --seeds 32 33 34 35 --at-once 4
-
-## The other 82 traits, measured
-
-The two versions with one way to fit, without and with the slope. Both runs were stopped after two hours; 68 traits had both fits by then.
-
-| Traits | Number | r2 of `base` | Difference (95% interval) | Converged |
-|---|---|---|---|---|
-| SVs often have an effect | 22 | .573 | +.001 (-.003 to +.006) | 18 and 17 |
-| `infinitesimal` | 4 | .397 | +.001 (-.002 to +.003) | 3 and 3 |
-| `sparse` | 5 | .776 | -.001 (-.006 to +.004) | 5 and 5 |
-| `classes` | 3 | .587 | +.002 (-.034 to +.037) | 1 and 0 |
-| `sv_per_record` | 5 | .524 | -.001 (-.030 to +.029) | 3 and 3 |
-| `sv_per_base` | 4 | .589 | -.009 (-.051 to +.033) | 4 and 3 |
-| `annotated` | 5 | .571 | +.002 (-.006 to +.010) | 3 and 4 |
-| `wrong` | 5 | .685 | +.001 (-.005 to +.007) | 5 and 5 |
-| `structured` | 5 | .591 | +.003 (-.002 to +.008) | 5 and 5 |
-| yes/no, 20% cases | 5 | .251 | +.004 (-.006 to +.015) | 4 and 4 |
-| yes/no, 5% cases | 5 | .117 | -.050 (-.141 to +.041) | 2 and 3 |
-| **all measured traits** | 58 | .587 | +.000 (-.003 to +.003) | 47 and 45 |
-| **all** | 68 | .528 | -.003 (-.009 to +.003) | 53 and 52 |
-
-- **Rule 1 fails:** the mean over all is lower, and so are two kinds by more than .002, `sv_per_base` and yes/no traits with 5% cases. **So does rule 2:** one fit fewer converges.
-- **For measured traits alone** it fails as well, on `sv_per_base` and on two fits fewer that converge.
-- **There were too few SV traits for the rule,** 22 of the 24 it asks for. By the letter nothing is decided there. For yes/no traits all ten are in.
-- **The unfinished fits speak against the slope, not for it.** For five traits (`sv_10_often` 2, 15, 24, 29 and `sv_per_base` 3) `base` took two to six minutes, and with the slope the fit was still running
-  after more than 70. `sv_10_often` 3, 9 and 16, `infinitesimal` 0 and `classes` 3 have only the fit of `base`, which took most of the time itself; `sv_10_often` 7, 20 and 30 and `classes` 4 have none.
-- **Long fits are not the slope's doing.** 14 of 75 fits of `base` took over 25 minutes, and 15 of 73 with the slope, mostly for other traits. In 18 of the 24 that ended, the search over the prior had come back to a place it had already planned from, in both versions.
-- **What is lost with 5% cases** comes mostly from one trait, whose r2 falls from .194 to .017. The evidence for its two ends differs by about a tenth of a nat, so 500 cases can't tell them apart.
-
-The comparison is made once more when that search is repaired, on the same 82 traits and by the same rules. That one is final.
-
-`fits.tsv` has these fits too (10,000 people, 10,000 records, one core each). In a checkout of each of the two commits named there, with the cohort `wide` for `sv_10_often` and `small` for all others:
-
-    uv run python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm full --train 10000 --scenarios sparse --heritabilities 0.05 --seeds 0 --out OUT
 
 ## Together with a learned width
 

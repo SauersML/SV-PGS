@@ -75,7 +75,7 @@ def test_the_directions_hold_what_stands_out_of_a_block() -> None:
     assert np.linalg.eigvalsh(strong.T @ strong)[-6] > 20.0 * left[-1]
 
 
-@pytest.mark.parametrize(("samples", "variants"), [(100_000, 100_000), (10_000, 10_000_000), (5, 1_000), (1_000, 3), (1, 1)])
+@pytest.mark.parametrize(("samples", "variants"), [(100_000, 100_000), (12_000, 10_000_000), (5, 1_000), (1_000, 3), (1, 1)])
 def test_there_are_as_many_directions_as_their_small_matrix_is_worth(samples: int, variants: int) -> None:
     count = direction_count(samples, variants)
     assert 1 <= count <= min(samples, variants) and count**3 <= samples * variants

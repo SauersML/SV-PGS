@@ -1,8 +1,7 @@
-"""The growth of 888 wild yeast strains as cohorts of the contest, with and without their structural variants.
+"""The growth of about 885 wild yeast strains as cohorts of the contest, with and without their structural variants.
 
     python -m benchmarks.yeast_strains build DATA COHORTS
-    python -m benchmarks.yeast_strains ridge COHORTS FITS
-    python -m benchmarks.contest fit --cohort COHORTS/fifth_* --methods svpgs --traits '*' --commit COMMIT --limit SECONDS --out FITS
+    python -m benchmarks.contest fit --cohort COHORTS/fifth_* --methods svpgs ridge --traits '*' --commit COMMIT --limit SECONDS --out FITS
     python -m benchmarks.yeast_strains read COHORTS FITS
 
 The structural variants, the genes' copy numbers and the growth are those of Loegler et al., Nature 2025 (doi
@@ -288,7 +287,7 @@ def tables(folder: Path) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
-    for name, first, second in (("build", "data", "cohorts"), ("ridge", "cohorts", "fits"), ("read", "cohorts", "fits")):
+    for name, first, second in (("build", "data", "cohorts"), ("read", "cohorts", "fits")):
         step = steps.add_parser(name)
         step.add_argument(first, type=Path)
         step.add_argument(second, type=Path)
@@ -296,10 +295,6 @@ def main() -> None:
     args = parser.parse_args()
     if args.step == "build":
         build(args.data, args.cohorts)
-    elif args.step == "ridge":
-        for number, folder in enumerate(sorted(path.parent for path in args.cohorts.glob("fifth_*/people.npz"))):
-            alike = np.zeros(np.count_nonzero(~np.load(folder / "people.npz")["training"]))
-            print(pd.DataFrame(yeast_crosses.ridge(folder, args.fits, alike)).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
     else:
         read(args.cohorts, args.fits, args.out)
 

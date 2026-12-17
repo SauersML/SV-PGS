@@ -93,7 +93,6 @@ def _store_oracles(tmp_path: Path, budget):
     from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
-    from sv_pgs.training_codes import TrainingCodes
     from tests.stores import BLOCK_CAP, DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store
 
     store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
@@ -114,10 +113,9 @@ def _store_oracles(tmp_path: Path, budget):
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
-    codes = TrainingCodes(store, np.arange(store.n_variants), training)
     sources = {
-        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, cpu_budget(), WORKSPACE_BYTES)),
-        "cuda": stage2_source(codes, statistics, budget, WORKSPACE_BYTES),
+        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES, training)),
+        "cuda": stage2_source(store, statistics, budget, WORKSPACE_BYTES, training),
     }
 
     def oracle(kind: str) -> _FullDataMeanField:

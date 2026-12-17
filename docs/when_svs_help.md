@@ -99,12 +99,7 @@ effect up to about 0.95. This is the worst case, as most real SNPs still say som
 **People of the other ancestry in training help the whole score more than its SVs.** With 1,000 admixed Africans among 10,000 training people the $r^2$ in admixed Africans rose from 0.29 to 0.38, and without SVs from 0.18
 to 0.26. What SVs add per share of the variance didn't change measurably (+0.015, standard error 0.016). With 3,000 it may have (+0.06, 0.03).
 
-**A yes/no trait counts as fewer people.** If all that is known is who is ill, 5,000 cases among 10,000 people tell as much as 6,400 people whose trait was measured, 1,000 cases as much as 3,400 and 200 cases as much as 1,200.
-For a share $K$ of cases it is $\varphi^2 / (K (1 - K))$ of the people, with $\varphi$ the height of the normal curve at the threshold. With the people counted this way the rule of 30 held in the simulated traits: SVs above it kept
-0.95 or more of their effect. With 200 cases the data still gave 0.38 per share of the variance (standard error 0.05), against 0.41 (0.04) with the trait measured. The prior that the fit learns got 0.28 (0.05) of the 0.38, and what it
-missed were SVs below 30.
-
-These four come from [`benchmarks/results/sv_pays`](../benchmarks/results/sv_pays/README.md), with 14 to 18 traits each.
+These three come from [`benchmarks/results/sv_pays`](../benchmarks/results/sv_pays/README.md), with 14 to 18 traits each.
 
 ## How well SNPs predict SVs in real people
 

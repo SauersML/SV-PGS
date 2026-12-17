@@ -43,8 +43,6 @@ SOURCES = {
 recombination is that of the real window instead of ``simulate.recombination_map``."""
 
 
-WIDEST_GAP = 100_000
-"""The most bases between two neighbouring points of the recombination map."""
 Measure = Callable[[np.ndarray, np.ndarray, int], np.ndarray | None]
 
 
@@ -65,15 +63,6 @@ def real_map(maps: Path, chromosome: int, start: int, length: int):
     edges = np.concatenate([[start], np.unique(inside[:, 1]), [start + length]])
     morgans = np.interp(edges, known[:, 1], known[:, 0]) / 100
     return msprime.RateMap(position=edges - start, rate=np.maximum(np.diff(morgans), 0) / np.diff(edges))
-
-
-def stretch(maps: Path, length: int, rng: np.random.Generator):
-    """The recombination of a random stretch of the genome, drawn again where the map has a gap, as at a centromere."""
-    while True:
-        chromosome = int(rng.choice(22, p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
-        rates = real_map(maps, chromosome, int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - length)), length)
-        if np.diff(rates.position).max() < WIDEST_GAP:
-            return rates
 
 
 def spectrum(position: np.ndarray, dosages: np.ndarray, _seed: int) -> np.ndarray | None:

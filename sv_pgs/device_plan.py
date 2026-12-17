@@ -216,10 +216,12 @@ class ShardedDualSource(DualTileSource):
 
     @classmethod
     def from_statistics(
-        cls, codes: Any, statistics: Any, budget: ComputeBudget, workspace_bytes: int,
+        cls, store: Any, statistics: Any, budget: ComputeBudget, workspace_bytes: int, sample_indices: NDArray[np.int64] | None = None,
+        code_cache: Any = None, codes: Any = None,
     ) -> ShardedDualSource:
-        """One Stage 0 pass's reduced LD blocks over every device of ``budget``, each device taking its own from the fit's ``codes``
-        (``training_codes.TrainingCodes``). They do so at once, so each plans with an equal share of the host's memory."""
+        """One Stage 0 pass's reduced LD blocks over every device of ``budget``, each device reading its own from ``store``, or from
+        ``codes`` where the pass kept them (``training_codes.TrainingCodes``), for the people ``sample_indices`` only. The devices read
+        at once, so each plans with an equal share of the host's memory. ``code_cache`` keeps each block's codes as a unit of its own."""
         from sv_pgs.compute_budget import _try_import_cupy
         from sv_pgs.store_block_source import StoreGenotypeBlockSource, reduced_block_layout
 
@@ -230,7 +232,8 @@ class ShardedDualSource(DualTileSource):
             raise RuntimeError("the compute budget names CUDA devices but CuPy cannot be imported")
         block_rows, block_indices, means, scales = reduced_block_layout(statistics)
         budget = devices_for_blocks(budget, len(block_rows))
-        plan = plan_blocks(budget.device_ids, [rows.shape[0] for rows in block_rows], codes.people)
+        sample_count = int(store.n_samples if sample_indices is None else np.asarray(sample_indices).shape[0])
+        plan = plan_blocks(budget.device_ids, [rows.shape[0] for rows in block_rows], sample_count)
         log(f"  device plan: {plan.describe()}")
         shard_host_bytes = budget.host_bytes // len(budget.device_ids)
         shards = []
@@ -246,13 +249,16 @@ class ShardedDualSource(DualTileSource):
             )
             with _cupy_device_context(cupy, device_id):
                 shards.append(StoreGenotypeBlockSource(
-                    codes,
+                    store,
                     [block_rows[block] for block in blocks],
                     [block_indices[block] for block in blocks],
                     np.concatenate([means[block] for block in blocks]),
                     np.concatenate([scales[block] for block in blocks]),
                     shard_budget,
                     workspace_bytes,
+                    sample_indices,
+                    code_cache,
+                    codes,
                 ))
         bounds = [(int(indices[0]), int(indices[-1]) + 1) for indices in block_indices]
         return cls(shards, plan, bounds, shards[0].sample_count, cupy)

@@ -674,7 +674,7 @@ def level_posterior(
     if np.any(outcome == _NOT_FINITE):
         raise FloatingPointError("a person's level integral is not finite")
     if np.any(outcome == _TOO_MANY_NODES):
-        raise PastMemoryBudget("a person needs more level nodes than allowed")
+        raise PastMemoryBudget(f"{np.count_nonzero(outcome == _TOO_MANY_NODES)} persons need more level nodes than allowed")
     mass, probabilities = mass.sum(axis=0), tables.probabilities
     counts = np.einsum("gd,gdk->k", mass, probabilities)
     missing = np.zeros((grid_size, grid_size))
@@ -1061,9 +1061,14 @@ class _Model:
         warm-started from the nearest weight fitted), moved to infinity exactly when the ascent reaches the upper end
         of that range, where the penalized directions are gone and the evidence is at its limit. At weight 0 it has
         none, so the lower end's fit stands with its own evidence, which the exponents' search compares."""
+        if len(start.prior.smoothing_blocks) != 1:
+            raise ValueError("the occasion noise density has one class and one roughness penalty")
         fits: dict[float, tuple[_State, LevelPosterior, float]] = {}
+        unevaluated: set[float] = set()
 
         def at(log_weight: float) -> float:
+            if log_weight in unevaluated:
+                return -np.inf
             if log_weight not in fits:
                 nearest = min(fits, key=lambda known: abs(known - log_weight)) if fits else None
                 origin = start if nearest is None else fits[nearest][0]
@@ -1072,6 +1077,7 @@ class _Model:
                 except (MemoryError, FloatingPointError):
                     # Not evaluable within the model's size, or with finite integrals: never approximated, it
                     # counts as an uncertified maximum.
+                    unevaluated.add(log_weight)
                     return -np.inf
                 # An uncertified maximum counts as the lowest evidence (the engine's rule).
                 fits[log_weight] = (state, expectation, self.evidence(state, expectation) if certified else -np.inf)

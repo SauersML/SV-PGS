@@ -42,8 +42,8 @@ SVs that SNPs predict well have little left to add, and here SNPs predict them b
 from a few thousand haplotypes. So this set gives a lower end of the gain, as `sv_gain` gives an upper one.
 
 *A third prediction* was made trait by trait, by somebody who hadn't seen this table, and is in [`theory`](../theory/README.md) with its
-verdict. For the true prior at 0.05 it gave a gain per share of 0.34 in Europeans and 0.20 in admixed Africans, trained on Europeans, and 0.32
-in both, trained on all groups. That is 1.5 to 2.3 times what the fits gain, so it is wrong there. It treats the other records as many small effects, where the prior knows that few have one. At
+verdict. For the true prior, trained on Europeans at 0.05, it gave a gain per share of 0.34 in Europeans and 0.20 in admixed Africans. That is
+twice what the fits gain, so it is wrong there. It treats the other records as many small effects, where the prior knows that few have one. At
 0.008 it was right, trained on all groups and on Europeans, though always a little high.
 
 **Two predictions disagree.** For the true prior, trained on all groups, the judgement had been a gain of 0.035 (0.015 to 0.06) at 0.05 and

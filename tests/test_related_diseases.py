@@ -66,37 +66,14 @@ def test_weights_find_relatives_and_not_diseases_that_only_occur_together() -> N
     fitted = score / (people * curvature * slope) * signal / (1.0 + signal)
     covariance, cross = people * fitted.T @ fitted, fitted.T @ (score / slope)
     overlap = heritability * people / records * np.diag(covariance)
-    seen = related_diseases.pairs(covariance, cross, overlap, correlation * np.sqrt(np.outer(curvature, curvature)), slope)
-    weights, chances = related_diseases.combined(seen, diseases)
+    weights, chances = related_diseases.combined(covariance, cross, overlap, correlation, share, heritability * people)
 
     def r2(values: np.ndarray) -> np.ndarray:
         return np.array([np.corrcoef(values[:, d], effects[:, d])[0, 1] ** 2 for d in range(diseases)])
 
     before, after = r2(fitted), r2(fitted @ weights.T)
-    known = related_diseases.correlations(seen)
-    assert known[0, 10] == pytest.approx(0.6, abs=0.15)
-    known[0, 10] = known[10, 0] = 0.0
-    assert np.abs(known - np.eye(diseases)).max() < 0.15
     assert chances[0, 10] > 0.99
     assert after[0] > 3.0 * before[0]
     assert chances[1, 11] < 0.2
     assert np.all(after[1:10] > before[1:10] - 0.002)
     assert np.all(after[11:] > before[11:] - 0.002)
-
-
-def test_a_pooled_trait_is_one_like_any_other() -> None:
-    """Two relatives and a disease that has none. The sum of the relatives' scores is gram x effects x curvature plus chance errors of covariance
-    gram x curvature, with the effects that are their weighted average."""
-    share, known = np.array([0.002, 0.2, 0.05]), np.array([[1.0, 0.6, 0.0], [0.6, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    curvature, slope = share * (1.0 - share), related_diseases.odds_per_liability(share)
-    errors = np.array([[1.0, 0.1, 0.0], [0.1, 1.0, 0.0], [0.0, 0.0, 1.0]]) * np.sqrt(np.outer(curvature, curvature))
-    weights, own, spread = related_diseases.pooled(known, errors, slope)
-    assert weights.shape == (2, 3)
-    assert np.diag(weights @ errors @ weights.T) == pytest.approx(own)
-    # The scores without noise, for effects of 1 on the liability in all three diseases.
-    assert weights @ (curvature * slope) == pytest.approx(own)
-    # The rare disease gets most of the common one's information; less than all, for their chance errors are correlated.
-    assert 20.0 * (curvature * slope**2)[0] < own[0] < (curvature * slope**2)[1]
-    average = known[:2] * curvature * slope**2
-    average /= average.sum(axis=1, keepdims=True)
-    assert spread == pytest.approx(np.diag(average @ known @ average.T))

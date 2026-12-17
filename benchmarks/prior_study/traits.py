@@ -55,12 +55,12 @@ from sv_pgs.variant_typing import (
 
 STUDY_SEED = 20261215
 CONTEST = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
-OPEN_SEEDS = {*range(10), *range(20, 30), *range(40, 64), *range(300, 312), *range(330, 342), *range(342, 366)}
+OPEN_SEEDS = {*range(10), *range(20, 30), *range(40, 64), *range(300, 312)}
 """Every other seed of these scenarios is kept for a final table of the contest (benchmarks/CONTEST.md)."""
 SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "sv_10": (10.0, 0.01), "sv_30": (30.0, 0.01), "sv_10_often": (10.0, 0.1)}
 """A causal SV's variance relative to another causal record's, and the share of SVs that are causal."""
 CASE_SCENARIOS = {"cases_50": 0.5, "cases_10": 0.1, "cases_2": 0.02}
-FEW_CASES = {f"{scenario}_binary_{share}": (scenario, float(share) / 100) for scenario in ("sparse", "infinitesimal") for share in ("0.1", "0.5", "1", "2", "5", "50")}
+FEW_CASES = {f"{scenario}_binary_{share}": (scenario, float(share) / 100) for scenario in ("sparse", "infinitesimal") for share in ("0.5", "1", "2", "5")}
 """The quantitative scenario behind each, and the share of cases."""
 SV_CASES = {f"sv_10_often_binary_{share}": ("sv_10_often", share / 100) for share in (50, 10, 2)}
 BEHIND = {**FEW_CASES, **SV_CASES}

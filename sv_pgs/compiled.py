@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import os
 import pickle
-import threading
 import warnings
 from collections.abc import Callable, Iterator
 from types import CodeType
@@ -23,17 +22,6 @@ import numpy as np
 from numba.core.caching import FunctionCache
 from numba.core.dispatcher import Dispatcher
 from numba.core.serialize import dumps
-
-
-# Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
-# Every launch holds this lock and uses every worker anyway.
-LAUNCH = threading.Lock()
-
-
-def launch(kernel: Any, *arguments: Any) -> Any:
-    """``kernel(*arguments)`` with no other parallel kernel running in the process."""
-    with LAUNCH:
-        return kernel(*arguments)
 
 
 def compiled(**options: Any) -> Callable[[Callable[..., Any]], Any]:

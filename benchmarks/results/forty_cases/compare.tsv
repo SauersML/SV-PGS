@@ -1,7 +1,0 @@
-first	second	measure	per
-svpgs	logistic_ridge	r2	
-svpgs	gblup	r2	
-svpgs	ridge	r2	
-best	svpgs	r2	
-best	logistic_ridge	r2	
-best	gblup	r2	

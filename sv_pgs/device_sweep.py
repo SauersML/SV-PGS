@@ -43,8 +43,6 @@ from sv_pgs.memory_broker import device_pool, to_host
 
 PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
-DIRECT_MODELS = 6
-"""The most models whose sweeps the host makes straight from the int8 codes, model by model: more share the conversion of the codes to float64."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
 MOMENTS = ("mean", "variance", "shift", "third", "fourth")
@@ -599,7 +597,7 @@ class SweepLayout:
 class _DeviceState:
     """One device's arrays of M models' sweeps, its members in ``_DeviceLayout``'s order: the moments (members x M, those of
     ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and coupling F (x_j'M^2 C F)' to the covariates, the models'
-    masks (M x n) and covariate factors, class densities, lattice, its nodes' number and noise; whether they go ``direct``; a launch's block of ``threads`` samples and its ``blocks``; and what
+    masks (M x n) and covariate factors, class densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what
     one launch leaves the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
     and the piece's node terms."""
 
@@ -616,8 +614,6 @@ class _DeviceState:
     factors: Any
     log_density: Any
     grid: Any
-    node_counts: np.ndarray
-    direct: bool
     noise: Any
     threads: int
     blocks: int
@@ -675,22 +671,19 @@ class PanelSweeps:
 
     ``layout`` places the members. Per model: ``grams`` its panels' cache, ``names`` its number there, ``masks`` M (n),
     ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) and ``grid`` their nodes (C x K),
-    of which the first ``node_counts`` are its own (all where not given), ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member
-    (members x M), ``covariate_factors`` F (k x k),
+    ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_factors`` F (k x k),
     F F' = (C'M^2 C)^+, on the caller's device, and with it ``regressions`` X'M^2 C F of the groups' columns (groups x k, on the host). F F' is
     never multiplied out: a residual moved by M C (F F') C'M^2 X would be off by the square of M C's condition number, and keep a part in
     the covariates' span. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
 
-    ``direct``: the host makes each model's products straight from the codes, not all models' as matrix products; where not given, for up to
-    ``DIRECT_MODELS``. Either way every sum is a model's own and runs in one order, so each model's sweep is the same to the bit whichever share it, on a device where
-    their lattices are of one length."""
+    Every sum is a model's own, so whichever models share a sweep, each one's is the same but for rounding, and to the bit where the
+    kernels run its sums in one order (a device's, and the host's for few models)."""
 
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], names: Sequence[int], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
-        regressions: Sequence[np.ndarray], gram_columns: Callable[[], int], every_panel: bool = False, node_counts: Sequence[int] | None = None,
-        direct: bool | None = None,
+        regressions: Sequence[np.ndarray], gram_columns: Callable[[], int], every_panel: bool = False,
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._names = xp, kernels, layout, grams, names
         self._gram_columns = gram_columns
@@ -718,9 +711,7 @@ class PanelSweeps:
                     mean=put(mean[members]), variance=xp.empty(shape), shift=xp.empty(shape), third=xp.empty(shape), fourth=xp.empty(shape),
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
                     couplings=couplings, factors=factors,
-                    log_density=put(log_density), grid=put(grid), node_counts=np.array([nodes] * models if node_counts is None else node_counts, dtype=np.int64),
-                    direct=models <= DIRECT_MODELS if direct is None else direct,
-                    noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
+                    log_density=put(log_density), grid=put(grid), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
                     base=xp.empty((layout.widest_piece, models, nodes)),

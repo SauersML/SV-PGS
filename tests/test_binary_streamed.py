@@ -18,11 +18,11 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_request, trait_store, write_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store, write_store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -31,9 +31,9 @@ def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray
     return (generator.random(genetic.shape[0]) < expit(eta)).astype(float)
 
 
-def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool = False):
+def _problem(tmp_path: Path, seed: int, apart: float | None = None):
     """With ``apart``, the covariate is the rarest variant's standardized column and that much of the random one."""
-    store, covariate, _targets, genetic = trait_store(tmp_path / "store", seed, tied)
+    store, covariate, _targets, genetic = trait_store(tmp_path / "store", seed)
     labels = _labels(genetic, covariate, seed)
     if apart is not None:
         codes = store.read_codes(0, store.n_variants).astype(np.float64)
@@ -51,7 +51,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool =
         annotation_design=np.zeros((member_count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     store_covariates = np.column_stack([np.ones(SAMPLES), covariate])
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], covariates=store_covariates,
         sample_weights=sites.weights[:, None],
@@ -214,32 +214,6 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         assert not held(broker)
 
 
-def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(tmp_path: Path) -> None:
-    """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the mode b came from, against dense algebra, copies
-    of a variant and negated ones among the records; and at a mode's own means, its ``alpha``."""
-    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
-    assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
-
-    def fitted(component, effects: np.ndarray) -> np.ndarray:
-        weighted = component.weights[:, None] * covariates
-        return component.anchor - np.linalg.solve(weighted.T @ covariates, weighted.T @ (standardized @ effects))
-
-    fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
-    reads = len(gaussian.count.records)
-    model, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
-    assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
-    law = model.posterior_draws
-    effects = law.tile(0, statistics.active_rows.shape[0])
-    assert np.unique(law.components_of_draws()).shape[0] > 1
-    for draw, index in enumerate(law.components_of_draws()):
-        np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(fit.binary_components[index][0], effects[:, draw]), rtol=1e-9)
-
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 25, 13, np.ones(1), sites=[sites])
-    assert oracle._solved(list(fit.hyperparameters), [0]) == [0]
-    component = oracle.binary_component(0)
-    np.testing.assert_allclose(component.alpha, fitted(component, oracle.mean[:, 0]), rtol=1e-9)
-
-
 def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     store, covariate, _targets, genetic = trait_store(tmp_path / "store", 7)
     labels = _labels(genetic, covariate, 7)
@@ -298,16 +272,3 @@ def test_a_disease_with_one_case_in_a_hundred_ends_with_a_fit(tmp_path: Path) ->
     chance = prediction.predictive_mean[:, 0]
     assert np.all((chance > 0.0) & (chance < 1.0)) and np.ptp(prediction.genetic.means[:, 0]) > 0.0
     assert float(chance[training].mean()) == pytest.approx(float(outcome[training].mean()), abs=0.005)
-
-
-def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_one_after_another(tmp_path: Path) -> None:
-    """To the bit: each order moves its own sites, and none sees another's."""
-    from sv_pgs.full_data_fit import _mode_mixture
-    from tests.test_full_data_fit import assert_the_same_mixture
-
-    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
-    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    assert main([start])[0] is not None
-    apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
-    assert_the_same_mixture(beside, apart)

@@ -37,15 +37,3 @@ question	scenario	heritability	trained	scored	what	traits	converged	measured	se	
 3	sv_10_often	0.05	EUR+AFR_admixed:3000	EUR	gain per share, less that without others in training	14	55 of 56	-0.023504	0.028376	0.01245	
 3	sv_10_often	0.05	EUR+AFR_admixed:3000	AFR_admixed	gain per share	14	27 of 28	0.24357	0.041858	0.29233	right
 3	sv_10_often	0.05	EUR+AFR_admixed:3000	AFR_admixed	gain per share, less that without others in training	14	55 of 56	0.061001	0.033873	0.12577	
-4	sv_10_often	0.2	all	all	gain per share, oracle	18	35 of 36	0.41352	0.036478	0.43692	right
-4	sv_10_often	0.2	all	all	gain per share, one_density	18	20 of 36	0.40039	0.035088	0.41873	
-4	sv_10_often	0.2	all	all	gain per share, learned less true prior	18	55 of 72	-0.01313	0.0055935		
-4	sv_10_often_binary_50	0.2	all	all	gain per share, oracle	18	35 of 36	0.41409	0.035515	0.42788	right
-4	sv_10_often_binary_50	0.2	all	all	gain per share, one_density	18	30 of 36	0.35564	0.037075	0.39097	
-4	sv_10_often_binary_50	0.2	all	all	gain per share, learned less true prior	18	65 of 72	-0.058454	0.017479		shown
-4	sv_10_often_binary_10	0.2	all	all	gain per share, oracle	18	36 of 36	0.38919	0.032682	0.40848	right
-4	sv_10_often_binary_10	0.2	all	all	gain per share, one_density	18	36 of 36	0.30765	0.033318	0.33923	
-4	sv_10_often_binary_10	0.2	all	all	gain per share, learned less true prior	18	72 of 72	-0.081536	0.017998		shown
-4	sv_10_often_binary_2	0.2	all	all	gain per share, oracle	18	36 of 36	0.37978	0.046598	0.34901	right
-4	sv_10_often_binary_2	0.2	all	all	gain per share, one_density	18	31 of 36	0.2792	0.046407	0.21137	
-4	sv_10_often_binary_2	0.2	all	all	gain per share, learned less true prior	18	67 of 72	-0.10058	0.022294		shown

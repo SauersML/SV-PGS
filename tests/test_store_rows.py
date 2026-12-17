@@ -102,10 +102,10 @@ def test_a_reader_s_buffers_are_charged_while_it_lives(store_and_codes) -> None:
         assert broker.held(HOST) == before
 
 
-@pytest.mark.parametrize("charged", [StoreRowReader, lambda store: TrainingCodes(store, np.arange(3), np.arange(5))])
+@pytest.mark.parametrize("charged", [StoreRowReader, lambda store: TrainingCodes(np.arange(3), np.arange(5))])
 def test_a_charge_does_not_keep_the_cache_of_its_holder(store_and_codes, charged) -> None:
-    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the source has the
-    fit's packed codes. When the ledger goes, so do all."""
+    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the source has a reader and
+    the codes Stage 0 kept. When the ledger goes, so do all."""
     store, _codes = store_and_codes
 
     class Holder:
