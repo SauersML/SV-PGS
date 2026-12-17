@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import pickle
+import sys
 import threading
 import time
 import traceback
@@ -36,7 +37,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
 from benchmarks.compare_commits import family, resident_gb
 from benchmarks.prior_study.cohort import table_rows
-from sv_pgs import all_of_us as phenotypes
+from sv_pgs import all_of_us as phenotypes, cli
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 
@@ -352,7 +353,7 @@ def rehearse(arguments: argparse.Namespace) -> None:
         writer.writerows([STEPS, *lines] if handle.tell() == 0 else lines)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     study = commands.add_parser("study")
@@ -368,9 +369,10 @@ def main() -> None:
     run.add_argument("--card-gb", type=float, default=1.0)
     run.add_argument("--likelihood", choices=("gaussian_working", "bernoulli"), default="gaussian_working")
     run.add_argument("--single-split", action="store_true", help="one model per disease and arm, trained without one fold, instead of six")
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
     {"study": write_study, "run": rehearse}[arguments.command](arguments)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(cli.run(main, sys.argv[1:], ("sv_pgs", "all_of_us")))  # with the log the pipeline's own command writes
