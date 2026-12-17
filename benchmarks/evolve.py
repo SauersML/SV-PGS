@@ -1,0 +1,147 @@
+"""Traits that evolved: people whose variants, frequencies, LD and effects all come out of one forward simulation.
+
+    benchmarks/slim_environment.sh SLIM
+    uv run --with msprime --with pyslim python -m benchmarks.evolve genomes --slim SLIM/bin/slim --strength middle --seeds 0 16 --workers 16 --out GENOMES
+
+``evolve.slim`` holds the history of the four groups and what a mutation does. This module writes the region's layout for it: where the
+genes' exons and the regulatory elements are, what losing each one costs, and what it does to each of three traits, which differ in how many
+places of the genome they depend on. ``STRENGTHS`` scales what a loss costs.
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks.simulate import recombination_map
+
+SEED = 20261217
+LENGTH = 2_000_000
+BURN_IN = 73_100
+"""Ten times the 7,310 people of the oldest epoch."""
+GROUPS = ("African", "European", "East Asian", "admixed")
+SAMPLE = {"African": 10_000, "European": 35_000, "East Asian": 10_000, "admixed": 10_000}
+SMALL_RATE = 1.4e-8
+"""Small mutations per base and generation: 1.25e-8 single letters, and a ninth of all are indels."""
+INDEL_SHARE = 1 / 9
+SILENT = 0.3
+"""The share of small mutations inside an element that do nothing, such as synonymous ones. They are laid on the trees afterwards."""
+SV_RATE = 5e-11
+"""Structural mutations per base and generation: .29 a birth (Collins et al. 2020)."""
+SV_SHARES = (0.55, 0.3, 0.15)
+"""Deletions, insertions, duplications."""
+SV_TAIL = (0.4, 0.3)
+"""Of a new deletion's and a new duplication's length above 50 bases: the share longer than x is (50 / x) to this power."""
+LONGEST_SV = 500_000
+INSERTION_SIZES, INSERTION_SHARES = (300, 1_500, 6_000), (0.8, 0.08, 0.12)
+"""Alu, SVA and L1."""
+GAIN = 0.25
+"""What a second copy of a whole unit does, as a share of its loss, with the other sign for a trait."""
+DAMAGE = (0.3, 0.7)
+"""The beta distribution of the share of a unit's work that a new letter in it takes away."""
+WIDTH = 20.0
+"""The variance of the fitness curve of each trait, in units of the trait's variance."""
+STRENGTHS = {"weak": 0.2, "middle": 1.0, "strong": 5.0}
+GENE_SPACING, EXONS, EXON, GENE_SPAN = 145_000, 9, 150, 27_000
+REGULATORY_SHARE, REGULATORY = 0.068, 250
+"""The share of the sequence in regulatory elements, and their mean length. With the exons it is the 8% that selection keeps (Rands et al. 2014)."""
+GENE_HARM, REGULATORY_HARM = (5e-3, 1.5), (4e-4, 1.2)
+"""What losing one copy costs: the median and the standard deviation of the logarithm."""
+TRAITS = {"few": 0.003, "some": 0.01, "many": 0.04}
+"""Each trait's target: the share of the sequence it depends on."""
+PLACE_VARIANCE = 1.8e-6
+"""The variance of what losing a unit does to a trait, times the trait's target."""
+
+
+def layout(folder: Path, seed: int, strength: str) -> None:
+    """Write the region's elements, units and recombination map to ``folder``. The places are those of the seed, whatever the strength."""
+    rng = np.random.default_rng([SEED, seed])
+    taken = np.zeros(LENGTH, dtype=bool)
+    pieces: list[tuple[int, int, int]] = []
+    genes = max(1, rng.poisson(LENGTH / GENE_SPACING))
+    for gene in range(genes):
+        span = int(np.clip(rng.lognormal(np.log(GENE_SPAN) - 0.5, 1.0), EXONS * EXON * 3, LENGTH // 4))
+        start = int(rng.integers(0, LENGTH - span))
+        for place in start + np.sort(rng.choice(span // (2 * EXON), size=EXONS, replace=False)) * 2 * EXON:
+            if not taken[place : place + EXON + 1].any():
+                pieces.append((int(place), int(place) + EXON - 1, gene))
+                taken[place : place + EXON + 1] = True
+    kept = np.unique([unit for *_, unit in pieces], return_inverse=True)[1]
+    pieces = [(start, end, int(unit)) for (start, end, _), unit in zip(pieces, kept)]
+    genes = int(kept.max()) + 1
+    units, wanted = genes, REGULATORY_SHARE * LENGTH
+    while wanted > 0:
+        size = 20 + int(rng.exponential(REGULATORY - 20))
+        start = int(rng.integers(1, LENGTH - size - 1))
+        if not taken[start - 1 : start + size + 1].any():
+            pieces.append((start, start + size - 1, units))
+            taken[start - 1 : start + size + 1] = True
+            units, wanted = units + 1, wanted - size
+    gene = np.arange(units) < genes
+    median, spread = (np.where(gene, *values) for values in zip(GENE_HARM, REGULATORY_HARM))
+    relative = np.exp(spread * rng.standard_normal(units))
+    working = REGULATORY_SHARE + EXONS * EXON / GENE_SPACING
+    harm = np.minimum(STRENGTHS[strength] * median * relative, 0.5)
+    effects = [(rng.random(units) < target / working) * rng.standard_normal(units) * np.sqrt(PLACE_VARIANCE / target * median * relative / REGULATORY_HARM[0]) for target in TRAITS.values()]
+    pieces.sort()
+    (folder / "elements.csv").write_text("start,end,unit\n" + "".join(f"{start},{end},{unit}\n" for start, end, unit in pieces))
+    rows = zip(gene.astype(int), harm, *effects)
+    (folder / "units.csv").write_text(f"gene,harm,{','.join(TRAITS)}\n" + "".join(",".join(f"{value:.6g}" for value in row) + "\n" for row in rows))
+    rates = recombination_map(LENGTH, rng)
+    ends = rates.position[1:].astype(np.int64) - 1
+    (folder / "recombination.csv").write_text("rate,end\n" + "".join(f"{rate:.8g},{end}\n" for rate, end in zip(rates.rate, ends)))
+
+
+def evolved(slim: Path, folder: Path, seed: int, strength: str, burn_in: int) -> str:
+    """Evolve one region in the new directory ``folder``; the program's last line."""
+    folder.mkdir(parents=True)
+    layout(folder, seed, strength)
+    constants = {
+        "SEED": seed + 1, "FOLDER": f"'{folder}'", "LENGTH": LENGTH, "BURN_IN": burn_in, "SMALL_RATE": SMALL_RATE * (1 - SILENT), "SV_RATE": SV_RATE, "INDEL_SHARE": INDEL_SHARE,
+        "DAMAGE_A": DAMAGE[0], "DAMAGE_B": DAMAGE[1], "SV_SHARES": SV_SHARES, "SV_TAIL": SV_TAIL, "LONGEST_SV": LONGEST_SV, "INSERTION_SIZES": INSERTION_SIZES,
+        "INSERTION_SHARES": INSERTION_SHARES, "GAIN": GAIN, "WIDTH": WIDTH, "SAMPLE": tuple(SAMPLE[group] for group in GROUPS),
+    }
+    told = [part for name, value in constants.items() for part in ("-d", f"{name}={'c' + str(value) if isinstance(value, tuple) else value}")]
+    with open(folder / "log.txt", "w") as log:
+        ended = subprocess.run([str(slim), *told, str(Path(__file__).with_suffix(".slim"))], stdout=log, stderr=subprocess.STDOUT)
+    last = (folder / "log.txt").read_text().splitlines()[-1:]
+    if ended.returncode:
+        raise RuntimeError(f"{folder.name}: SLiM ended with {ended.returncode}: {last}")
+    return last[0]
+
+
+def genomes(arguments: argparse.Namespace) -> None:
+    def one(seed: int) -> None:
+        folder, started = arguments.out / f"{arguments.strength}_{seed}", time.perf_counter()
+        if (folder / "evolved.trees").exists():
+            return
+        try:
+            print(folder.name, evolved(arguments.slim, folder, seed, arguments.strength, arguments.burn_in), f"{time.perf_counter() - started:.0f} s", flush=True)
+        except RuntimeError as error:
+            print(error, flush=True)
+
+    with ThreadPoolExecutor(arguments.workers) as pool:
+        list(pool.map(one, range(*arguments.seeds)))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    command = commands.add_parser("genomes", help="evolve regions")
+    command.add_argument("--slim", type=Path, required=True)
+    command.add_argument("--strength", choices=STRENGTHS, required=True)
+    command.add_argument("--seeds", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
+    command.add_argument("--workers", type=int, default=1)
+    command.add_argument("--burn-in", type=int, default=BURN_IN, help="generations before the first growth")
+    command.add_argument("--out", type=Path, required=True)
+    command.set_defaults(run=genomes)
+    arguments = parser.parse_args()
+    arguments.run(arguments)
+
+
+if __name__ == "__main__":
+    main()
