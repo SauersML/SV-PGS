@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.host_kernels import _FOUR, _LINE, launch, workers_for
+from sv_pgs.host_kernels import _LINE, launch, workers_for
 from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
 from sv_pgs.shared_numbers import add, give_way, load
@@ -112,7 +112,7 @@ def _put(target, t, value, source, s, lanes):
             g, h = target[t, k + 6] + value * source[s, k + 6], target[t, k + 7] + value * source[s, k + 7]
             target[t, k], target[t, k + 1], target[t, k + 2], target[t, k + 3] = a, b, c, d
             target[t, k + 4], target[t, k + 5], target[t, k + 6], target[t, k + 7] = e, f, g, h
-    elif len(lanes) == _FOUR:
+    elif len(lanes) == _LINE // 2:
         a, b, c, d = target[t, 0] + value * source[s, 0], target[t, 1] + value * source[s, 1], target[t, 2] + value * source[s, 2], target[t, 3] + value * source[s, 3]
         target[t, 0], target[t, 1], target[t, 2], target[t, 3] = a, b, c, d
     else:

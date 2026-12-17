@@ -1,5 +1,4 @@
 """The study of a prior learned on a sample of regions (``benchmarks/prior_regions.py``)."""
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -13,12 +12,7 @@ from benchmarks.prior_regions import (
     true_law,
 )
 from sv_pgs.annotation_design import annotation_design
-from sv_pgs.scale_mixture_ep import (
-    class_log_density,
-    log_scale,
-    prior_second_moment,
-    scale_mixture_prior,
-)
+from sv_pgs.scale_mixture import class_log_density, log_scale, prior_second_moment, scale_mixture_prior
 
 
 def test_a_sampled_record_has_the_prior_it_has_among_all():
@@ -85,7 +79,7 @@ def test_numbers_learned_on_a_sample_give_its_records_the_variances_they_had_the
         class_index=np.repeat([0, 1], [250, 50]), log_variance_offset=offsets, annotation_design=np.zeros((300, 0)), annotation_groups=(),
         nodes=np.linspace(-12.0, 0.0, 25), floor=-12.0, top=0.0,
     )
-    whole = Whole(prior, rows, np.ones(300), SimpleNamespace(design=design, centres=np.zeros(2), names=("a", "b")))
+    whole = Whole(prior, rows, np.ones(300), design)
     chosen = np.sort(rng.choice(300, 40, replace=False))
     # As the package has it on the sample alone: counted from the largest there, on a lattice of its own.
     alone = (offsets + design @ numbers)[chosen]

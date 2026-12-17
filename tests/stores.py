@@ -4,9 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import patch
 
 import numpy as np
 
+from sv_pgs import product_statistics
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -26,8 +28,8 @@ from sv_pgs.dosage_store import (
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
-from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, compute_genotype_statistics
-from sv_pgs.scale_mixture_ep import ScaleMixturePrior, scale_mixture_prior
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
+from sv_pgs.scale_mixture import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
@@ -140,14 +142,15 @@ def all_codes(store: DosageStore) -> TrainingCodes:
     return TrainingCodes(store, np.arange(store.n_variants), np.arange(store.n_samples))
 
 
-def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray, directory: Path, block_cap: int = BLOCK_CAP) -> GenotypeSufficientStatistics:
-    """Stage 0 on the first ``TRAINING`` samples: ``targets`` one trait or a column per trait, the covariates a constant
-    and ``covariate`` (one or several columns)."""
+def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray) -> GenotypeSufficientStatistics:
+    """Stage 0 on the first ``TRAINING`` samples, in blocks of at most ``BLOCK_CAP`` records: ``targets`` one trait or a column per
+    trait, the covariates a constant and ``covariate`` (one or several columns)."""
     training = np.arange(TRAINING)
-    return compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(TRAINING), covariate[training]]),
-        targets.reshape(SAMPLES, -1)[training], cpu_budget(), block_cap, directory,
-    )
+    with patch.object(product_statistics, "BLOCK_RECORDS", BLOCK_CAP):
+        return product_statistics.compute_product_statistics(
+            store, TrainingCodes(store, np.arange(store.n_variants), training), np.column_stack([np.ones(TRAINING), covariate[training]]),
+            targets.reshape(SAMPLES, -1)[training], 1, cpu_budget(), WORKSPACE_BYTES,
+        )
 
 
 @dataclass(frozen=True)
@@ -184,12 +187,12 @@ def _every_fifth(count: int) -> np.ndarray:
 
 
 def trait_problem(
-    directory: Path, seed: int, *, tied: bool = False, block_cap: int = BLOCK_CAP,
+    directory: Path, seed: int, *, tied: bool = False,
     offsets: Callable[[int], np.ndarray] = np.zeros, classes: Callable[[int], np.ndarray] = _every_fifth,
 ) -> TraitProblem:
     """``trait_store``'s trait, Stage 0, and a prior of these log variance offsets and classes per fitted variant."""
     store, covariate, targets, genetic = trait_store(directory / "store", seed, tied)
-    statistics = training_statistics(store, covariate, targets, directory / "ld", block_cap)
+    statistics = training_statistics(store, covariate, targets)
     count = statistics.active_rows.shape[0]
     covariates = np.column_stack([np.ones(SAMPLES), covariate])
     training = np.zeros((SAMPLES, 1))

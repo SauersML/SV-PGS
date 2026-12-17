@@ -4,7 +4,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.data import TieMap
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 
 
@@ -40,7 +39,7 @@ def _split_sites():
 @pytest.mark.parametrize("sites, shift", _split_sites())
 def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior(sites, shift):
     reduced, members, group, sign, _precision, _shift, target = _problem(3)
-    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
+    ties = TieGroups(kept=np.unique(group, return_index=True)[1], group=group, sign=sign)
     dense_mean, dense_covariance = _posterior(members, sites, shift, target)
     # Two models at once (columns): these sites, and the plain ones.
     precision, shifts = np.column_stack([sites, _problem(3)[4]]), np.column_stack([shift, shift])
@@ -67,14 +66,14 @@ def test_a_group_s_sum_adds_its_members_in_their_order(shape):
     values = generator.standard_normal((400, *shape)) * 10.0 ** generator.integers(-9, 9, (400, *shape))
     expected = np.zeros((91, *shape))
     np.add.at(expected, group, weight.reshape((-1,) + (1,) * len(shape)) * values)
-    ties = TieGroups(group=group, sign=np.ones(400), group_count=91)
+    ties = TieGroups(kept=np.zeros(91, dtype=np.int64), group=group, sign=np.ones(400))
     for order in "CF":
         np.testing.assert_array_equal(ties.sums(weight, np.array(values, order=order)), expected)
 
 
 def test_sites_of_any_sign_split_and_a_group_with_no_site_is_refused():
     reduced, _members, group, sign, precision, _shift, _target = _problem(3)
-    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
+    ties = TieGroups(kept=np.unique(group, return_index=True)[1], group=group, sign=sign)
 
     def split(changes):
         sites = precision.copy()
@@ -91,22 +90,36 @@ def test_sites_of_any_sign_split_and_a_group_with_no_site_is_refused():
             split(changes)
 
 
-def test_from_tie_map_reads_groups_and_signs():
-    tie_map = TieMap(
-        kept_indices=np.array([0, 1, 3], dtype=np.int32),
-        original_to_reduced=np.array([0, 1, 1, 2], dtype=np.int32),
-        signs=np.array([1.0, 1.0, -1.0, 1.0], dtype=np.float32),
-    )
-    ties = TieGroups.from_tie_map(tie_map)
+@pytest.mark.parametrize("tied", [False, True])
+def test_the_groups_sums_take_the_room_of_their_members_values(tied: bool) -> None:
+    """Groups whose own member is their first, their last or one between, and none that is tied."""
+    generator = np.random.default_rng(8)
+    representative = np.arange(200)
+    if tied:
+        for members in ([0, 7, 9], [30, 20, 199], [198, 1, 2, 3], [100, 101]):  # the first named stands for the others
+            representative[members] = members[0]
+    ties = TieGroups.of_representatives(representative, np.where(generator.random(200) < 0.5, -1.0, 1.0))
+    weight, values = generator.standard_normal(200), generator.standard_normal((200, 6))
+    expected = ties.sums(weight, values)
+    found = ties.gathered(weight, values)
+    assert found.shape == (ties.group_count, 6) and np.shares_memory(found, values) and (ties.group_count < 200) is tied
+    np.testing.assert_allclose(found, expected, rtol=1e-13, atol=1e-15)
+
+
+def test_groups_follow_the_members_that_stand_for_them():
+    ties = TieGroups.of_representatives(np.array([0, 1, 1, 3]), np.array([1.0, 1.0, -1.0, 1.0], dtype=np.float32))
+    np.testing.assert_array_equal(ties.kept, [0, 1, 3])
     np.testing.assert_array_equal(ties.group, [0, 1, 1, 2])
     np.testing.assert_array_equal(ties.sign, [1.0, 1.0, -1.0, 1.0])
     assert ties.group_count == 3
+    with pytest.raises(ValueError, match="represents itself"):
+        TieGroups.of_representatives(np.array([0, 2, 1]), np.ones(3))
 
 
 def test_the_members_form_is_the_dense_covariance_s():
     # T' Sigma T over the members from the one over the groups, as the total curvature takes it (``full_data_fit._inverse_form``).
     reduced, members, group, sign, precision, _shift, _target = _problem(9)
-    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
+    ties = TieGroups(kept=np.unique(group, return_index=True)[1], group=group, sign=sign)
     split = MemberSplit(ties, precision)
     right = np.random.default_rng(11).standard_normal((group.shape[0], 3))
     grouped = ties.sums(split.weight, right)
@@ -114,14 +127,12 @@ def test_the_members_form_is_the_dense_covariance_s():
     np.testing.assert_allclose(form, right.T @ np.linalg.solve(members.T @ members + np.diag(precision), right), rtol=1e-9, atol=1e-12)
 
 
-def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():
-    # Stage 0's map over millions of active variants with exact ties among them (rare variants carried by the same
+def test_the_groups_of_a_genome_are_built_in_linear_numpy():
+    # Stage 0's groups over millions of active variants with exact ties among them (rare variants carried by the same
     # samples tie under standardization). A Python object per group held about 530 bytes per member and took about 20 s
     # for these 2M; the arrays hold 24 bytes per member at their peak and take a fraction of one sort of the members.
     import time
     import tracemalloc
-
-    from sv_pgs.tie_map import tie_map_from_representatives
 
     count = 2_000_000
     generator = np.random.default_rng(5)
@@ -132,7 +143,7 @@ def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():
     sign[tied] = generator.choice([-1.0, 1.0], size=tied.shape[0])
 
     def build() -> TieGroups:
-        return TieGroups.from_tie_map(tie_map_from_representatives(representative, sign))
+        return TieGroups.of_representatives(representative, sign)
 
     def seconds(work) -> float:
         times = []
@@ -158,9 +169,4 @@ def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():
     assert ties.group_count == count - tied.shape[0]
     np.testing.assert_array_equal(ties.group[tied], ties.group[tied - 1])
     np.testing.assert_array_equal(ties.sign, sign)
-    tie_map = tie_map_from_representatives(representative, sign)
-    group = int(ties.group[tied[-1]])
-    members = np.flatnonzero(tie_map.original_to_reduced == group)
-    assert tie_map.kept_indices[group] == tied[-1] - 1
-    np.testing.assert_array_equal(members, [tied[-1] - 1, tied[-1]])
-    np.testing.assert_array_equal(tie_map.signs[members], [1.0, sign[tied[-1]]])
+    assert ties.kept[ties.group[tied[-1]]] == tied[-1] - 1

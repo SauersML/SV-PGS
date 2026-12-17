@@ -5,7 +5,11 @@
 **Answer.** In strong LD it can: r2 rises by .008 (95% interval .003 to .014) where effects depend on allele frequency as they do on average in 25 real traits (a slope of -.38), by .027
 (.014 to .041) at -.7, which fits stronger selection, and by .074 (.058 to .090) only at -1, which takes more selection than is estimated for real traits. Outside strong LD it isn't settled. On 58
 simulated measured traits r2 changed by +.000 (-.003 to +.003), and on ten yes/no traits by -.023 (-.064 to +.018). The rule written before wasn't met, but with so few traits it would mostly
-have failed with a small true gain too. The slope is in the package since 17 December 2026, before the comparison on new traits below; whether it stays is decided by that comparison.
+have failed with a small true gain too.
+
+**What the package does now is not what was measured here.** Since 17 December 2026 it learns such a slope, with a narrower prior: N(-.5, .15^2), from published slopes of real traits, where every number on this
+page was made with N(-.38, .5^2). Right after it, it learns the structural variants' own variance. Neither has a result on this page. A narrower prior should gain less where the true slope is -1 and lose less where few
+people have the disease. The comparison on new traits below decides whether this start stays.
 
 ## The question
 
@@ -150,8 +154,9 @@ So the slope is compared again, by the rule below.
 
 Every trait is fitted by itself. Its two fits run one after the other on the same single core, for every other trait the one with the slope first. A fit gets six hours.
 
-*Changed later that day, still before any of its fits:* the slope went into the package first, for its gain in strong LD and because no loss outside it has been shown. The rule itself is unchanged, but it now
-decides whether the slope stays. If one of its conditions fails, the slope comes out again. "Goes in" below reads "stays in".
+*Changed later that day, still before any of its fits:* the learned start went into the package first, for the slope's gain in strong LD and because no loss outside it has been shown. It is the start described at the top
+of this page, so the two versions compared are the package as it is and the same commit without that start. The conditions are unchanged, but they now decide whether it stays. If one fails, it comes out again. "The slope
+goes in" below reads "the start stays in".
 
 The slope goes into the package if all of this holds:
 

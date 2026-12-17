@@ -13,7 +13,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.effects import variant_effects
 from all_of_us.pipeline import run_pipeline
 from sv_pgs import artifact, fit_model, stage2_wiring
-from sv_pgs.scale_mixture_ep import log_scale
+from sv_pgs.scale_mixture import log_scale
 from tests.oracles import normal_law
 from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 

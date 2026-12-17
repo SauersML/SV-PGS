@@ -42,7 +42,7 @@ CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
 LINE_PHASES = ("line_integrals",)
-"""The integrals along lines that one value of the evidence takes, inside its eb_iteration (``scale_mixture_ep._line_corrections``)."""
+"""The integrals along lines that one value of the evidence takes, inside its eb_iteration (``prior_evidence._line_corrections``)."""
 ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, *LINE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the uploaded reads are the device
 route's, so a CPU run has none."""
