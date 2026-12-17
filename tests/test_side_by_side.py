@@ -7,11 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit
+from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.full_data_fit import _times, _transposed_times
 from sv_pgs.side_by_side import side_by_side
 from tests.oracles import DenseDualSource
+from tests.test_dual_solve import _coded_problem, _CodeTileSource
 
 
 class _Counted(DenseDualSource):
@@ -86,6 +87,39 @@ def test_a_job_that_raises_stops_those_that_wait() -> None:
 
     with pytest.raises(KeyboardInterrupt):
         side_by_side(_Counted(), [0, 1], 2, run)
+
+
+def _parts(answer) -> list[np.ndarray]:
+    return [answer] if isinstance(answer, np.ndarray) else [part for own in answer for part in _parts(own)]
+
+
+def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
+    _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
+    generator = np.random.default_rng(6)
+    lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3)]
+    rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1)]
+    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates) for own in ([0, 3], [1])]
+    held = generator.normal(size=(source.variant_count, covariates.shape[1]))
+    wanted = {
+        full_data_fit._products: rights,
+        full_data_fit._transposed_products: lefts,
+        full_data_fit._variance_sums: [(variances[:, 0], held, None), (variances[:, 1], None, weights[:, :1] * covariates)],
+        dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances, 1e-6), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances, 0.0)],
+        dual_solve._column_squares: [(own, None) for own in models],
+        dual_solve._images_and_columns: [(rights[0], np.array([3, 40])), (rights[1], np.zeros(0, dtype=np.int64))],
+        dual_solve._effects_and_images: [(lefts[1], variances[:, 0], rights[0]), (lefts[0], variances[:, 1], rights[1])],
+    }
+    for work, requests in wanted.items():
+        for request, answer in zip(requests, work(source, requests), strict=True):
+            alone, = work(source, [request])
+            for own, expected in zip(_parts(answer), _parts(alone), strict=True):
+                np.testing.assert_allclose(own, expected, rtol=1e-10, atol=1e-12, err_msg=work.__name__)
+    together, alone = ([np.empty((source.variant_count, own.model_count, covariates.shape[1])) for own in models] for _way in range(2))
+    dual_solve._column_squares(source, list(zip(models, together, strict=True)))
+    for own, regressions, expected in zip(models, together, alone, strict=True):
+        dual_solve._column_squares(source, [(own, expected)])
+        np.testing.assert_allclose(regressions, expected, rtol=1e-10, atol=1e-12)
 
 
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -39,7 +39,7 @@ from __future__ import annotations
 import contextlib
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol, Sequence
 
 import numpy as np
 
@@ -121,6 +121,17 @@ class DualTileSource(Protocol):
     def together(self, work: Callable[[Any, list[Any]], Sequence[Any]], request: Any) -> Any:
         """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does."""
         return work(self, [request])[0]
+
+
+def joined(array_module: Any, columns: Sequence[Any], axis: int = 1) -> Any:
+    """What several fits ask for side by side as one array; one fit's own as it is."""
+    return columns[0] if len(columns) == 1 else array_module.concatenate(columns, axis=axis)
+
+
+def shares(columns: Any, wanted: Sequence[Any]) -> list[Any]:
+    """Each of ``wanted``'s own of the ``columns`` made for them side by side."""
+    ends = np.cumsum([values.shape[1] for values in wanted]).tolist()
+    return [columns[:, end - values.shape[1] : end] for values, end in zip(wanted, ends, strict=True)]
 
 
 def _checked_bounds(block_bounds: list[tuple[int, int]], variant_count: int) -> list[tuple[int, int]]:
@@ -286,15 +297,21 @@ def _operator_block(relative_error: float) -> Callable[..., None]:
 
 def apply_operator(source: DualTileSource, models: DualModels, values: Any, column_models: Any, relative_error: float, count: PassCount, label: str) -> Any:
     """S V for every column, one read over every device of the source."""
-    left = models.sample_to_design(values, column_models)
-    image = source.map_reduce(
-        _operator_block(relative_error), {"left": left, "column_models": column_models}, {"variances": models.variances}, tuple(values.shape)
-    )
+    image = source.together(_operator_images, (models.sample_to_design(values, column_models), column_models, models.variances, relative_error))
     count.note(int(values.shape[1]), relative_error, label)
-    del left
     image = models.design_to_sample(image, column_models)
     image += values
     return image
+
+
+def _operator_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any, float]]) -> list[Any]:
+    """X D_m X' L for each (L, its columns' models m, the models' D, relative error), to the smallest of the errors."""
+    xp = source.array_module
+    lefts, column_models, variances, relative_errors = zip(*wanted)
+    firsts = np.cumsum([0, *(values.shape[1] for values in variances[:-1])]).tolist()
+    left = joined(xp, lefts)
+    shared = {"left": left, "column_models": joined(xp, [models + first for models, first in zip(column_models, firsts, strict=True)], axis=0)}
+    return shares(source.map_reduce(_operator_block(min(relative_errors)), shared, {"variances": joined(xp, variances)}, tuple(left.shape)), lefts)
 
 
 def _solve_columns(source: DualTileSource, columns: int, charged: int) -> tuple[Any, Any]:
@@ -361,20 +378,57 @@ def _orthonormal_block(array_module: Any, values: Any) -> Any:
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
     """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+; the b_k go into
     the host's ``regressions`` (variants, models, covariates) where it is given."""
-    array_module = source.array_module
-    squares = array_module.zeros((source.variant_count, models.model_count))
-    covariate_count = int(models.covariates.shape[1])
-    weighted_covariates = array_module.concatenate(
-        [models.weights[:, model : model + 1] * models.covariates for model in range(models.model_count)], axis=1
-    )
-    for start, stop, tile in source.blocks():
-        cross = tile.rmatmat(weighted_covariates).reshape(stop - start, models.model_count, covariate_count)
-        whitened = array_module.einsum("vma,mab->vmb", cross, models.covariate_factor)
-        squares[start:stop] = tile.weighted_column_squares(models.weights) - array_module.sum(whitened * whitened, axis=2)
-        if regressions is not None:
-            regressions[start:stop] = to_host(whitened)
-    count.note(models.model_count * (1 + covariate_count), 0.0, "column-squares")
+    squares = source.together(_column_squares, (models, regressions))
+    count.note(models.model_count * (1 + int(models.covariates.shape[1])), 0.0, "column-squares")
     return squares
+
+
+def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> list[Any]:
+    xp = source.array_module
+    own_weights = [models.weights for models, _regressions in wanted]
+    weights, factor = joined(xp, own_weights), joined(xp, [models.covariate_factor for models, _regressions in wanted], axis=0)
+    weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
+    squares = xp.zeros((source.variant_count, int(weights.shape[1])))
+    for start, stop, tile in source.blocks():
+        cross = tile.rmatmat(weighted_covariates).reshape(stop - start, *factor.shape[:2])
+        whitened = xp.einsum("vma,mab->vmb", cross, factor)
+        squares[start:stop] = tile.weighted_column_squares(weights) - xp.sum(whitened * whitened, axis=2)
+        for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
+            if regressions is not None:
+                regressions[start:stop] = to_host(own)
+    return shares(squares, own_weights)
+
+
+def _images_and_columns(source: DualTileSource, wanted: list[tuple[Any, np.ndarray]]) -> list[tuple[Any, list[Any]]]:
+    """For each (V, sites): X V, and the columns X[:, sites] in pieces."""
+    xp = source.array_module
+    values = joined(xp, [own for own, _sites in wanted])
+    image, pieces = xp.zeros((source.sample_count, int(values.shape[1]))), [[] for _own in wanted]
+    for start, stop, tile in source.blocks():
+        for own, (_values, sites) in zip(pieces, wanted, strict=True):
+            if sites.size:
+                own.append(tile.columns(sites[(sites >= start) & (sites < stop)] - start))
+        tile.accumulate_matmat(values[start:stop], image, np.finfo(np.float64).eps / 2)
+    return list(zip(shares(image, [own for own, _sites in wanted]), pieces, strict=True))
+
+
+def _effects_and_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any]]) -> list[tuple[Any, Any]]:
+    """For each (L, d, V), V for L's last columns: B = d (X'L + V), of which those last columns are returned, and X B."""
+    xp = source.array_module
+    lefts = [left for left, _variances, _values in wanted]
+    left, solutions = joined(xp, lefts), [xp.empty(values.shape) for _left, _variances, values in wanted]
+    image, operand = xp.zeros(left.shape), None
+    for start, stop, tile in source.blocks():
+        operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
+        effects = []
+        for products, (_left, variances, values), solution in zip(shares(tile.rmatmat(operand), lefts), wanted, solutions, strict=True):
+            own = variances[start:stop, None] * products
+            last = own[:, own.shape[1] - values.shape[1] :]
+            last += variances[start:stop, None] * values[start:stop]
+            solution[start:stop] = last
+            effects.append(own)
+        tile.accumulate_matmat(joined(xp, effects), image, np.finfo(np.float64).eps / 2)
+    return list(zip(solutions, shares(image, lefts), strict=True))
 
 
 def solve_bytes(source: DualTileSource) -> tuple[int, int]:
@@ -955,12 +1009,8 @@ class DualGaussian:
         bulk_values[resolved] = 0.0
         column_models = array_module.full(columns, model)
         weighted = state["bulk_variances"][:, model, None] * bulk_values
-        image, pieces = array_module.zeros((self.source.sample_count, columns)), []
         unsolved = sites.size > 0 and model not in state["blocks"]
-        for start, stop, tile in self.source.blocks():
-            if unsolved:
-                pieces.append(tile.columns(sites[(sites >= start) & (sites < stop)] - start))
-            image += tile.matmat(weighted[start:stop])
+        image, pieces = self.source.together(_images_and_columns, (weighted, sites if unsolved else sites[:0]))
         self.count.note(columns + (sites.size if unsolved else 0), 0.0, "posterior:start")
         design = models.design_to_sample(array_module.concatenate(pieces, axis=1), array_module.full(sites.size, model)) if unsolved else None
         return values, bulk_values, resolved, column_models, models.design_to_sample(image, column_models), design
@@ -1011,17 +1061,9 @@ class DualGaussian:
                 _add_product(array_module, block.duals, -resolved_values, duals, slice(width, None))
             duals_models = array_module.full(width + columns, model)
             left = models.sample_to_design(duals, duals_models)
-            solution = array_module.empty(values.shape)
-            fitted = array_module.zeros(duals.shape)
-            operand = None
-            for first, last, tile in source.blocks():
-                operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
-                effects = bulk_variances[first:last, None] * tile.rmatmat(operand)
-                effects[:, width:] += bulk_variances[first:last, None] * bulk_values[first:last]
-                solution[first:last] = effects[:, width:]
-                fitted += tile.matmat(effects)
+            solution, fitted = source.together(_effects_and_images, (left, bulk_variances, bulk_values))
             self.count.note(width + columns, 0.0, "posterior:exact")
-            del left, operand
+            del left
             residual = models.design_to_sample(fitted, duals_models)
             del fitted
             residual += duals

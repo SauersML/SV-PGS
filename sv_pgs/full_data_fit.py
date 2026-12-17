@@ -41,7 +41,7 @@ from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
+from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
@@ -508,18 +508,12 @@ def _times(source: Any, values: F64Array) -> Any:
 
 
 def _products(source: Any, wanted: list[F64Array]) -> list[Any]:
-    values = wanted[0] if len(wanted) == 1 else np.concatenate(wanted, axis=1)
+    values = joined(np, wanted)
 
     def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
         tile.accumulate_matmat(source.array_module.asarray(values[start:stop]), image, 0.5 * _EPSILON)
 
-    return _shares(source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1])), wanted)
-
-
-def _shares(columns: Any, wanted: list[Any]) -> list[Any]:
-    """Each of ``wanted``'s own of the ``columns`` made for them side by side."""
-    ends = np.cumsum([values.shape[1] for values in wanted]).tolist()
-    return [columns[:, end - values.shape[1] : end] for values, end in zip(wanted, ends, strict=True)]
+    return shares(source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1])), wanted)
 
 
 def _transposed_times(source: Any, samples: Any) -> F64Array:
@@ -528,7 +522,7 @@ def _transposed_times(source: Any, samples: Any) -> F64Array:
 
 
 def _transposed_products(source: Any, wanted: list[Any]) -> list[F64Array]:
-    samples = wanted[0] if len(wanted) == 1 else source.array_module.concatenate(wanted, axis=1)
+    samples = joined(source.array_module, wanted)
     back = np.empty((source.variant_count, samples.shape[1]))
 
     def write(start: int, stop: int, tile: Any, shared: dict, _rows: dict, _image: Any) -> None:
@@ -537,7 +531,25 @@ def _transposed_products(source: Any, wanted: list[Any]) -> list[F64Array]:
         back[start:stop] = to_host(tile.rmatmat(shared["operand"]))
 
     source.map_reduce(write, {"samples": source.array_module.asarray(samples)}, {}, (1,))  # the products are rows: no sum
-    return _shares(back, wanted)
+    return shares(back, wanted)
+
+
+def _variance_sums(source: Any, wanted: list[tuple[Any, Any, Any]]) -> list[tuple[Any, Any, Any]]:
+    """For each (group variances V, the groups' regressions b on the host, or None and the W U that forms them):
+    sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and I + sum_g V_g b_g b_g' (k x k)."""
+    xp = source.array_module
+    widths = [weighted if held is None else held for _variances, held, weighted in wanted]
+    squares, moments = [xp.zeros(source.sample_count) for _own in wanted], [xp.eye(int(own.shape[1])) for own in widths]
+    image = xp.zeros((source.sample_count, sum(int(own.shape[1]) for own in widths)))
+    for start, stop, tile in source.blocks():
+        scaled = []
+        for number, (variances, held, weighted) in enumerate(wanted):
+            regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
+            scaled.append(variances[start:stop, None] * regressions)
+            squares[number] += tile.weighted_row_squares(variances[start:stop])
+            moments[number] += regressions.T @ scaled[number]
+        tile.accumulate_matmat(joined(xp, scaled), image, 0.5 * _EPSILON)
+    return list(zip(squares, shares(image, widths), moments, strict=True))
 
 
 class _PassBudget(Exception):
@@ -957,13 +969,7 @@ class _FullDataMeanField:
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
         weighted = xp.asarray(self.weights[:, model])[:, None] * basis if held is None else None
         variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
-        squares, image, moment = xp.zeros(self.sample_count), xp.zeros(basis.shape), xp.eye(basis.shape[1])
-        for start, stop, tile in self.gaussian.source.blocks():
-            regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
-            scaled = variances[start:stop, None] * regressions
-            squares += tile.weighted_row_squares(variances[start:stop])
-            image += tile.matmat(scaled)
-            moment += regressions.T @ scaled
+        squares, image, moment = self.gaussian.source.together(_variance_sums, (variances, held, weighted))
         self.gaussian.count.note(1, 0.0, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
