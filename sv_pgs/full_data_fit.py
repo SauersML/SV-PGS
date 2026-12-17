@@ -678,7 +678,7 @@ _CARD_BLOCKS = ("the residuals that a product reads and moves", "the pieces of t
 
 
 def solve_bytes(samples: int, columns: int, products: int, on_card: bool = False) -> int:
-    """The bytes of a curvature's solve for ``columns`` over the people, all of it there where the genotypes are multiplied."""
+    """The bytes of a curvature's solve for ``columns`` over the people, its strong records' among them, all of it there where the genotypes are multiplied."""
     return _FLOAT_BYTES * samples * columns * (len(_SOLVING_BLOCKS) + products + (len(_CARD_BLOCKS) if on_card else 0))
 
 

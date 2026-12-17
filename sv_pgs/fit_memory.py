@@ -30,6 +30,10 @@ PROCESS_BYTES = 1 << 30
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
 
+CURVATURE_STRONG = 242
+"""The most records that one of 1,336 curvatures solved for by themselves, each with a column over the people beside the others. They were solved over the records; how many a long
+fit has where the solve is over the people isn't known yet."""
+
 CURVATURE_PRODUCTS = 12
 """The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
 counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""
@@ -56,7 +60,7 @@ _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, and ``traits`` the most models of one set. ``columns`` and ``products`` are known only once a fit has run."""
+    the models have, and ``traits`` the most models of one set. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -68,6 +72,7 @@ class FitSize(NamedTuple):
     sets: int = 1
     traits: int = 1
     columns: int = CURVATURE_COLUMNS
+    strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
 
     @property
@@ -110,7 +115,7 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
         return turn_bytes(size.records, RANK + size.annotations + 1)
-    return _FLOAT_BYTES * size.columns * size.records + solve_bytes(size.people, size.columns, size.products)
+    return _FLOAT_BYTES * size.columns * size.records + solve_bytes(size.people, size.columns + size.strong, size.products)
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
