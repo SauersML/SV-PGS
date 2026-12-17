@@ -27,8 +27,9 @@ uv sync --extra gpu    # or with an NVIDIA graphics card
 
 A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. There is nothing to choose:
 the same commands use every card they find. A fit's first lines say which part runs on the cards and which on the processors, and
-how much memory both need and have. Part of every fit runs on the processors, also with a card. With several cards, each holds a
-part of the genotypes, and the traits are fitted one after the other.
+how much memory both need and have. Part of every fit runs on the processors, also with a card. For now that is all of it for a
+measured trait: only yes/no traits use the cards. With several cards, each holds a part of the genotypes, and the traits are
+fitted one after the other.
 
 To use only some of the cards, name them, as in `CUDA_VISIBLE_DEVICES=0`; with nothing after the `=`, the work runs on the
 processors. If a card can't be used, the log says why and what the work runs on instead; if you named it, the command ends. Whether
@@ -64,7 +65,7 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 - Imputed genotypes must be posterior mean dosages, with a `quality` column that says how well each record is imputed.
 - Relatives of the test people must be left out of training. The fit does not look for them.
-- Where `converged` is false, the scores are the best state the fit reached, not its solution.
+- Where `converged` is false, the fit did not settle: its scores can be far from the best ones, and the warning says what was left open.
 
 ## Where things are
 

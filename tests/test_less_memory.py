@@ -8,7 +8,7 @@ import pytest
 
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
-from sv_pgs.fit_memory import FitSize, peak_bytes
+from sv_pgs.fit_memory import FitSize
 from sv_pgs.full_data_fit import MODE_ORDERS
 from tests.budgets import cpu_budget
 from tests.stores import trait_store
@@ -38,7 +38,8 @@ def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, tra
     fits, seats, least = [], [], 1 << 31
     for megabytes in amounts:
         fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(least + (megabytes << 20))))
-        least = peak_bytes(sizes[0], stage2_wiring.kept_orders(MODE_ORDERS))
+        learning = stage2_wiring._learning(store) if kind == TraitType.QUANTITATIVE else None
+        least = stage2_wiring.least_bytes(sizes[0], stage2_wiring.kept_orders(MODE_ORDERS), cpu_budget(), learning)
         said = "".join(capfd.readouterr()).splitlines()
         seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in said if " models to fit, " in line]
         assert np.all(fits[-1].noise_variance > 0.0), "\n".join(line for line in said if ": its fit " in line or "GB" in line)
