@@ -1071,6 +1071,8 @@ def _ascend_evidence(
         predicted = float(gradient @ step) - 0.5 * float(step @ hessian @ step)
         trial = _certified_evidence(prior, trial_weights, current.coefficients + current.responses @ step, cavity, correction, working_bytes, tolerance)
         actual = -np.inf if trial is None else trial.value - current.value
+        log(f"PROBE ascent radius {radius:.3g} step {np.linalg.norm(step):.3g} predicted {predicted:.4g} actual {actual:.4g} "
+            f"laplace {np.nan if trial is None else trial.laplace_value - current.laplace_value:.4g} tolerance {tolerance:.3g} weights {np.array2string(weights, precision=3)}")
         ratio = actual / predicted if predicted > 0.0 else -np.inf
         step_norm = float(np.linalg.norm(step))
         if not np.isfinite(ratio) or ratio < 0.25:
