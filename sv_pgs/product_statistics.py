@@ -44,6 +44,9 @@ BLOCK_RECORDS = 8192
 """The records of a block, here and in the fit's own passes. Wider blocks make a product cheaper: with 100,000 people, 40,000 records and 16
 processors this pass took 10.5 s at 512, 5.3 s at 2,048 and 3.4 s at 8,192. A block's codes are read whole, so they set the memory too."""
 
+BLOCKS_READ = 3
+"""The blocks whose codes Stage 0 holds at once: the one at work, the next one and the one being read."""
+
 PROBES = 32
 """The random columns of the second pass. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
 sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Only the start of the empirical Bayes reads it."""
@@ -77,6 +80,11 @@ def _borders(groups: NDArray[np.int64], width: int) -> NDArray[np.int64]:
         last = int(np.searchsorted(allowed, borders[-1] + width, side="right")) - 1
         borders.append(int(allowed[last] if allowed[last] > borders[-1] else allowed[last + 1]))
     return np.array(borders, dtype=np.int64)
+
+
+def block_borders(tiles: DosageStoreTileSource) -> dict[str, NDArray[np.int64]]:
+    """Where each chromosome's candidate records are cut into blocks: the records and ``BLOCK_RECORDS`` decide it, never the machine."""
+    return {name: _borders(np.asarray(tiles.unsplittable_groups(name), dtype=np.int64), BLOCK_RECORDS) for name in tiles.chromosomes()}
 
 
 def _copies(
@@ -117,8 +125,8 @@ class _Rows:
         self._candidates, self._count = candidates, columns.shape[0]
         self._reader = StoreRowReader(store, None if columns.shape[0] == store.n_samples else columns)
         broker = current_broker()
-        if broker is not None:  # the block at work, the next one and the one being read
-            broker.reserve(HOST, 3 * widest * self._count, "Stage 0's blocks of codes").release_with(self)
+        if broker is not None:
+            broker.reserve(HOST, BLOCKS_READ * widest * self._count, "Stage 0's blocks of codes").release_with(self)
         self._kept = keep()
 
     def read(self, first: int, last: int) -> NDArray[np.int8]:
@@ -167,7 +175,7 @@ def compute_product_statistics(
     # times the probe's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |probe| roundings of eps / 2; this is over twice as much.
     rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * float(np.abs(probe).sum())
     tiles = DosageStoreTileSource(store, candidates)
-    borders = {name: _borders(np.asarray(tiles.unsplittable_groups(name), dtype=np.int64), BLOCK_RECORDS) for name in tiles.chromosomes()}
+    borders = block_borders(tiles)
     firsts = dict(zip(borders, np.cumsum([0, *(cuts[-1] for cuts in borders.values())]).tolist()))
     keys = [(name, start) for name, cuts in borders.items() for start in cuts[:-1].tolist()]
     spans = [(firsts[name] + start, firsts[name] + stop) for name, cuts in borders.items() for start, stop in zip(cuts[:-1].tolist(), cuts[1:].tolist())]

@@ -371,6 +371,11 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
     return squares
 
 
+def solver_bytes(sample_count: int, variant_count: int) -> int:
+    """What the solver's own arrays take for one model, beside its solves."""
+    return np.dtype(np.float64).itemsize * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + len(_DUAL_VARIANT_ARRAYS) * variant_count)
+
+
 def solve_bytes(source: DualTileSource) -> tuple[int, int]:
     """What a block CG solve takes beside what its source holds: a pass's bytes whatever its width (two blocks of codes, one read
     while the other computes), and each column's (``_DUAL_LIVE_COLUMN_ARRAYS``, and X_b'V and D_b X_b'V of the widest block)."""
@@ -769,8 +774,7 @@ class DualGaussian:
             # The solver's own host arrays for its lifetime, charged to the shared ledger before they are formed (on a
             # device the ledger's allocator meters them).
             sample_count, model_count = np.shape(training)
-            values = model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + len(_DUAL_VARIANT_ARRAYS) * source.variant_count)
-            lease = broker.reserve(HOST, np.dtype(np.float64).itemsize * values, "the dual solver's arrays")
+            lease = broker.reserve(HOST, model_count * solver_bytes(sample_count, source.variant_count), "the dual solver's arrays")
             lease.release_with(self)
         self.source = source
         self.array_module = array_module

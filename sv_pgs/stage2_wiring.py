@@ -39,19 +39,19 @@ from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.dual_solve import DualGaussian, StreamedDualSource, solver_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
-from sv_pgs.memory_broker import memory_scope
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_bytes, state_digest
+from sv_pgs.memory_broker import HOST, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
-from sv_pgs.product_statistics import compute_product_statistics
+from sv_pgs.product_statistics import BLOCKS_READ, block_borders, compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
@@ -407,6 +407,25 @@ and in no other: the facts hold no source code, so a restarted fit would go on f
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
+def _require_memory(store: DosageStore, candidates: I64Array, people: int, on_host: bool) -> None:
+    """MemoryError, before a record is read, where the host can't hold what one model's fit of all the candidates takes at the
+    least: the codes of the blocks at work, and beside two of them the fit's state and, ``on_host``, the solver's arrays. Smaller
+    blocks would fit, and be another fit."""
+    broker = current_broker()
+    if broker is None:
+        return
+    borders, records = block_borders(DosageStoreTileSource(store, candidates)), candidates.shape[0]
+    widest = int(np.concatenate([np.diff(cuts) for cuts in borders.values()]).max())
+    block = people * widest
+    needed = max(BLOCKS_READ * block, 2 * block + state_bytes(people, records) + (solver_bytes(people, records) if on_host else 0))
+    free = broker.reclaimable(HOST)
+    if needed > free:
+        raise MemoryError(
+            f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free "
+            f"(one block of {widest:,} records takes {block / 1e9:.3f} GB)"
+        )
+
+
 def _stage0(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array, units: Path, store_key: str,
     seed: int, keep: Callable[[], TrainingCodes | None],
@@ -522,6 +541,7 @@ def _fit_group(
     candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
+    _require_memory(store, candidates, training_columns.size, budget.device_kind == "cpu")
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]

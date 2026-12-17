@@ -392,6 +392,19 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
     assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
 
 
+@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
+def test_a_trait_whose_blocks_have_no_room_is_refused_before_anything_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType) -> None:
+    """It gets no smaller blocks, which would be another fit: its reason says how much is needed and how much is free."""
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    if trait_type is TraitType.BINARY:
+        targets = (targets > np.median(targets)).astype(np.float64)
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: pytest.fail("Stage 0 was begun"))
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(trait_type,), budget=cpu_budget(100_000))
+    (reason,) = failures(fitted.certificate.refusals, 1)
+    assert re.search(rf"{training.sum():,} people and {store.n_variants:,} records need 0\.\d+ GB of memory, and 0\.000 GB are free", reason), reason
+    assert fitted.scoring[0].store_rows.size == 0
+
+
 def _three_traits(root: Path):
     """``trait_store``, its covariate, and three traits on its genetic value each on
     two training sets (all samples but the last fifth, all but the first): (store, covariate, model targets [n, 6],
