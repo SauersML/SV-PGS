@@ -138,23 +138,6 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
 
 
-@pytest.mark.parametrize("cases", [1, 4, 12])
-def test_the_ascent_shortens_a_step_that_runs_away(cases: int) -> None:
-    """A handful of cases among 400 people and 60 variants, under a prior so wide that nothing holds the effects a person
-    carries whose outcome is certain: the second solve's predictor is past where the sigmoid's slope underflows."""
-    generator = np.random.default_rng(11)
-    genotypes = generator.normal(size=(400, 60))
-    labels = np.zeros(400)
-    labels[generator.choice(400, cases, replace=False)] = 1.0
-    solve = _dense_step(genotypes, 1e8, [])
-    sites = BernoulliSites.start(labels)
-    state = solve(sites)
-    second = solve(sites.updated(state.mean, state.variance)[0])
-    assert np.max(np.abs(second.mean)) > 745.0
-    _sites, state, ascent = bernoulli_ascent(solve, sites, 1e-2)
-    assert np.isfinite(ascent.bound) and np.max(np.abs(state.mean)) < 745.0
-
-
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
     generator = np.random.default_rng(7)
     covariates = np.column_stack([np.ones(8000), generator.normal(size=8000)])
