@@ -65,9 +65,10 @@ def test_a_rare_trait_learns_from_its_relative(tmp_path: Path, missing: float) -
     models, change = _better(fitted, tmp_path)
     assert change[0] > 0.1
     assert change[1:].min() > -0.01
-    # What the relative explains is no longer uncertain, and nothing else changed for a trait without one.
-    alone = np.sqrt(DRAWS / (DRAWS - 1))
-    assert models[0].draw_spread < 0.95 * alone
+    # What the relative explains is no longer uncertain: of the part of the genetic variance that was open, the gain in r2 in new people. Nothing else changed for a trait without one.
+    alone, before = np.sqrt(DRAWS / (DRAWS - 1)), np.corrcoef(fitted.new @ fitted.scoring[0].coefficients, fitted.truth[:, 0])[0, 1] ** 2
+    gained = change[0] / (1.0 - before)
+    assert 0.5 * gained < 1.0 - (models[0].draw_spread / alone) ** 2 < 1.5 * gained
     assert np.array([model.draw_spread for model in models[2:]]) == pytest.approx(np.full(28, alone), rel=0.05)
     for trait, (model, before, people) in enumerate(zip(models, fitted.scoring, fitted.people)):
         # The covariates' part takes up what the scores moved on average, at the likelihood's weights.
@@ -119,6 +120,7 @@ def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.
     else:
         better, _change = _better(fitted, tmp_path)
         assert all(model is not old for model, old in zip(better, models))
+        del better  # a network disk keeps the deleted file of the new effects under another name for as long as they are mapped
     assert all(model is old for model, old in zip(fitted.scoring, models))
     for array, old in zip(arrays, before):
         np.testing.assert_array_equal(array, old)
@@ -185,7 +187,7 @@ def test_each_trait_keeps_its_own_records_and_covariates(tmp_path: Path, monkeyp
                               covariate_spread=np.vstack([own.covariate_spread, np.zeros((2, 1))])) for own in fitted.scoring]
     covariates, columns = np.column_stack([np.ones(1_000), rng.standard_normal((1_000, 2))]), np.zeros((6, 2), dtype=bool)
     columns[0, 0] = columns[1, 1] = True
-    group = related_traits._Group.of(fitted.scoring, fitted.people, covariates, columns.any(axis=0), fitted.targets)
+    group = related_traits._Group.of(fitted.scoring, fitted.people, covariates, np.insert(columns, 0, True, axis=1), fitted.targets)
     dense = np.zeros((6, 300))
     for row, own in zip(dense, fitted.scoring):
         row[own.store_rows] = own.coefficients
