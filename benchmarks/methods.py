@@ -352,9 +352,8 @@ def rivals() -> dict:
     return RIVALS
 
 
-def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int, rare: bool = False) -> dict[str, np.ndarray]:
-    """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one. ``rare``: it also gets the records
-    below the frequency from which it is usually given them."""
+def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> dict[str, np.ndarray]:
+    """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one."""
     records, people = dict(np.load(cohort / "records.npz")), np.load(cohort / "people.npz")
     outcome, training = np.load(cohort / "traits.npz")[trait], people["training"]
     kind = compare_commits.kind_of(outcome)
@@ -364,7 +363,6 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int, rar
     outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR, False)
     outside["gblup"] = (None, MINOR_ALLELE_FLOOR, False)
     fit, floor, hard_calls = outside.get(method, (None, 0.0, False))
-    floor = 0.0 if rare else floor
     stored, seen = np.load(cohort / "codes.npy", mmap_mode="r"), np.arange(256, dtype=np.uint8)
     if hard_calls:  # what such a method is fitted on is also what its effects are applied to
         seen = np.rint(seen / 127).astype(np.uint8) * np.uint8(127)

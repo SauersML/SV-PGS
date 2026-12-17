@@ -30,9 +30,7 @@ LOGARITHMIC = {"people", "records", "heritability", "causal", "density", "cases"
 SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
-EXPECTED = {"best": "best_expected", "ridge": "ridge_expected", "package": "expected", "without_svs": "expected_without_svs"}
-"""The column of each score's r2 as the exact posterior expects it (``drivers.judged``): the outcomes are read from these."""
-FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "best_sweeps", "ridge", "r2", "slope", "without_svs", *EXPECTED.values(), "converged", "converged_without_svs", "found_nothing", "found_nothing_without_svs", "open_gain", "best_other", "excess_log_loss",
+FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "best_sweeps", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "found_nothing", "found_nothing_without_svs", "open_gain", "best_other", "excess_log_loss",
         "seconds", *LOG, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
@@ -56,14 +54,13 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         yield {
             **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why, "moved": " ".join(study["moved"]),
             "best": best.get("r2"), "best_apart": best.get("apart"), "best_sweeps": best.get("sweeps"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
-            **{column: found.get(name, {}).get("expected_r2") for name, column in EXPECTED.items()},
             **{name: fit.get(name) for name in ("r2", "slope", "converged", "found_nothing", "open_gain", "best_other", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("log", {}),
             "converged_without_svs": hidden.get("converged"), "found_nothing_without_svs": hidden.get("found_nothing"),
         }
 
 
 def share_of_best(row: Row, value: float) -> float | None:
-    return value / float(row["best_expected"]) if float(row["best_expected"]) >= ENOUGH and float(row["best_apart"]) <= APART else None
+    return value / float(row["best"]) if float(row["best"]) >= ENOUGH and float(row["best_apart"]) <= APART else None
 
 
 def sv_share(row: Row, what: str) -> float | None:
@@ -78,9 +75,9 @@ def told_less_true(row: Row) -> float | None:
 
 
 OUTCOMES = {
-    "loses against the best": lambda row: share_of_best(row, float(row["best_expected"]) - float(row["expected"])) if row["best_expected"] and row["expected"] else None,
-    "lead over ridge": lambda row: share_of_best(row, float(row["expected"]) - float(row["ridge_expected"])) if row["best_expected"] and row["expected"] else None,
-    "SVs add": lambda row: float(row["expected"]) - float(row["expected_without_svs"]) if row["expected"] and row["expected_without_svs"] else None,
+    "loses against the best": lambda row: share_of_best(row, float(row["best"]) - float(row["r2"])) if row["best"] and row["r2"] else None,
+    "lead over ridge": lambda row: share_of_best(row, float(row["r2"]) - float(row["ridge"])) if row["best"] and row["r2"] else None,
+    "SVs add": lambda row: float(row["r2"]) - float(row["without_svs"]) if row["r2"] and row["without_svs"] else None,
     "SVs' share, told less true": lambda row: told_less_true(row) if row["svs_posterior"] else None,
     "stops below another solution": lambda row: float(float(row["best_other"]) > 0) if row["best_other"] else None,
     "settles": lambda row: float(row["converged"] == "yes") if row["converged"] else None,
@@ -262,8 +259,8 @@ def causes(folder: Path) -> str:
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``: each outcome's mean in the lowest, middle and highest third of each knob, with no model, and whether the best
-    possible score's r2 is on average what its posterior expects; ``causes.tsv`` where studies were fitted again with a knob moved."""
+    """``summary.tsv``: each outcome's mean in the lowest, middle and highest third of each knob, with no model; and
+    ``causes.tsv`` where studies were fitted again with a knob moved."""
     rows = read_table(folder / "fits.tsv", FITS)
     made, table = {"causes.tsv": causes(folder)} if (folder / "moved.tsv").exists() else {}, []
     for outcome in OUTCOMES if rows else ():
@@ -277,14 +274,6 @@ def tables(folder: Path) -> dict[str, str]:
                     continue
                 low, high = (math.exp(part[at][name]) if name in LOGARITHMIC else part[at][name] for at in (0, -1))
                 table.append({"outcome": outcome, "knob": name, "third": label, "from": low, "to": high, "studies": len(part), "mean": fmean(values), "se": stdev(values) / math.sqrt(len(values))})
-    for label, wanted in (("measured traits", False), ("yes/no traits", True)):
-        gaps = defaultdict(list)
-        for row in rows:
-            if row["best"] and row["best_expected"] and (float(row["cases"]) > 0) == wanted:
-                gaps[row["point"], row["seed"]].append(float(row["best"]) - float(row["best_expected"]))
-        if len(gaps) > 1:
-            values = [fmean(gap) for gap in gaps.values()]
-            table.append({"outcome": "best possible r2, found less expected", "third": label, "studies": len(values), "mean": fmean(values), "se": stdev(values) / math.sqrt(len(values))})
     return made | ({"summary.tsv": table_text(("outcome", "knob", "third", "from", "to", "studies", "mean", "se"), table)} if table else {})
 
 

@@ -191,26 +191,6 @@ def _assert_tilted_moments_match(prior, hyperparameters, cavity, working_bytes=_
     )
 
 
-def _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span) -> None:
-    """The bounds after ``scale_mixture_ep._balance``, in place. It replaces each diagonal entry, and the heaviest node's gradient and scale
-    entries, by minus the sum of the class's other entries: such an entry carries their errors and that sum's rounding, not its own. Where
-    the heaviest node of the density has nearly no weight in the rows, its own error would be far below theirs."""
-    node_count = density.shape[1]
-
-    def of_sum(values, bounds):
-        return np.sum(bounds, axis=0) + _gamma(node_count) * np.sum(np.abs(values) + 2.0 * bounds, axis=0)
-
-    for class_position, heaviest in enumerate(np.argmax(density, axis=1)):
-        nodes = class_position * node_count + np.arange(node_count)
-        for node in nodes:
-            others = nodes[nodes != node]
-            hessian_bound[node, node] = of_sum(host.hessian[others, node], hessian_bound[others, node])
-        own, others = nodes[heaviest], np.delete(nodes, heaviest)
-        gradient_bound[own] = of_sum(host.gradient[others], gradient_bound[others])
-        hessian_bound[own, scale_span] = of_sum(host.hessian[others, scale_span], hessian_bound[others, scale_span])
-        hessian_bound[scale_span, own] = hessian_bound[own, scale_span]
-
-
 def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> None:
     """sum log Z, its gradient and Hessian in z, and sum |log Z| from the device against the host's.
 
@@ -282,7 +262,6 @@ def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> Non
         )
         curvature_size = curvature_error + _gamma(variant_count + 2) * (first_spread + second_size)
         hessian_bound[scale_span, scale_span] += design.T @ (curvature_size[:, None] * design)
-    _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span)
     _assert_within(device.value - host.value, 2.0 * value_bound, "sum log Z")
     _assert_within(device.magnitude - host.magnitude, 2.0 * value_bound, "sum |log Z|")
     _assert_within(device.gradient - host.gradient, 2.0 * gradient_bound, "gradient")
@@ -382,6 +361,7 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
     Grams) to make room before it would refuse. Here a cache fills the device's capacity to within a few kernel
     arrays, and the kernel call still runs, with the cache dropped (bench-sim scenario_004 [sim]: a 0.49 GB kernel
     allocation against 41.7 GB held on an A100-40GB, the resident codes among them, died before the ledger)."""
+    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import device_pool, memory_scope
 
     prior, cavity = _problem(variant_count=400, seed=9)
@@ -391,8 +371,12 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
     pool.free_all_blocks()
     device = int(cupy.cuda.runtime.getDevice())
     capacity = int(pool.total_bytes()) + (64 << 20)
+    budget = ComputeBudget(
+        device_kind="cuda", device_ids=(device,), device_names=("test",), device_bytes=(capacity,), device_compute_capabilities=((8, 0),),
+        host_bytes=1 << 34, cpu_threads=1,
+    )
     cache, dropped = {}, []
-    with memory_scope(cuda_budget(capacity)) as broker:
+    with memory_scope(budget) as broker:
         cache["codes"] = cupy.zeros((64 << 20) - (1 << 12), dtype=cupy.uint8)
         assert broker.admit(device_pool(device), cache["codes"].nbytes, "stand-in resident codes", lambda: (dropped.append(1), cache.clear()), allocated=True)
         moments = tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES, cupy)

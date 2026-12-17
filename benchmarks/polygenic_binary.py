@@ -82,12 +82,12 @@ def ridge(design: np.ndarray, outcome: np.ndarray, precision: np.ndarray) -> np.
 def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
     """One fit's row, with the package that stands beside this file."""
     method, share, seed, limit, logs = task
-    from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients
     from sv_pgs import fit_model
     from sv_pgs.artifact import predict
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
+    from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients
     try:
         from tests.stores import write_store
     except ImportError:  # commits before f0ed1fd7

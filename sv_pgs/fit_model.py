@@ -80,9 +80,8 @@ def certificate_parts(certificate: FitCertificate, model_count: int) -> Certific
 class FitRequest:
     """One fit's whole input, checked and normalized here.
 
-    Cohort row i is the store's sample ``store_columns[i]``, whose name is ``research_ids[i]``. Of a target outside a model's
-    training rows only whether it is finite is read: finite, the row is held out from the model, NaN, it has no target
-    (``stage2_wiring.model_groups``). The others count as measured without error."""
+    Cohort row i is the store's sample ``store_columns[i]``, whose name is ``research_ids[i]``. A target outside a model's
+    training rows is never read; the others count as measured without error."""
 
     store: DosageStore
     store_columns: I64Array
@@ -241,7 +240,7 @@ def fit(request: FitRequest) -> FittedModel:
         store_columns=request.store_columns,
         covariates=np.column_stack([np.ones(row_count), request.covariates]),
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), request.covariate_columns]),
-        targets=request.targets,
+        targets=np.where(request.training, request.targets, 0.0),
         training=request.training,
         trait_types=request.trait_types,
         log_variance_offset=request.log_variance_offset,

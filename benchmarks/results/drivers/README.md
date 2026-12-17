@@ -28,11 +28,6 @@ In each study every trait gets four scores, judged in 3,000 other people against
 - **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from. Two samplers find it. Where
   their r2 differ by more than .01 they run again, four and then sixteen times as long.
 
-**Each r2 is also given as expected.** The r2 in one study is part luck: with the same data the true effects could have been others, and then
-the same score would have had another r2, often .05 to .1 higher or lower. The samplers' 400 draws are such truths, in their right
-proportions. The mean r2 over them is the same on average as the one found, with that luck taken out, and the map is made from it. Whether
-the samplers are right shows in `summary.tsv`: the best possible score's r2 must be on average the expected one.
-
 A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, whether it found
 no genetic variance it can measure, and where its time went ([the columns](../README.md)).
 Traits fitted together share one time. A fit that isn't done after half an hour is stopped: it counts as not settled and as half an hour, and
@@ -45,7 +40,7 @@ over the observed ones. [`variant_effects`](../variant_effects) asks the same of
 ## What is read from it
 
 Seven numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
-best r2 is at least .02 and both samplers agree on it), what the **SVs add** to r2 (these three from the expected r2), how far off it is on the **SVs' share** of the summed squared effects, whether
+best r2 is at least .02 and both samplers agree on it), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether
 its search found a **better solution** than the one it stopped at, whether it **settled**, and its **seconds** (in the logarithm).
 
 Some studies have so few cases or so little heritability that even the best r2 is below .02. They stay in the table, and count for the SVs,
@@ -55,11 +50,8 @@ For each, a smooth model over all knobs is fitted with `gamfit`: a curve for eac
 
 - **A knob matters** if shuffling it makes the model's error in left-out studies larger by at least 1% of the number's variance, and by
   more than two standard errors.
-- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance, and by
-  more than two standard errors. Of 66 pairs about one passes by chance, as it did on made-up studies with known causes. So a pair just above the
-  limit is a hint, not a finding.
-- **Chance** is what still differs between traits of one study, and between 64 studies and their repeats with other people. No model can
-  explain it.
+- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance.
+- **Chance** is what differs between traits of one study, and between 64 studies and their repeats with other people. No model can explain it.
 
 **Are 1,000 enough?** For the knobs, yes: a curve that explains 2% of what the others leave is found four times in five, with room for twelve
 tests. For pairs it takes 3%. Three knobs that matter only together would need many times as many studies, and are not looked for.
@@ -90,12 +82,6 @@ The order in which the knobs matter, the strongest first, and the share of the e
 - **The SVs' share:** where the best r2 is above .1 the posterior is right within a tenth on average; where it's below .02 it says what the
   prior started from, about the SVs' share of the records. Its 90% ranges hold the truth in only 65% of the studies, as they leave out
   what isn't known about the prior. The learned prior itself says too much, 1.2 to 2 times the truth.
-- **What the SVs add comes out too small here.** Small variants stand in for a simulated SV more often than for a real one: in 64 of the settings
-  32% of the SVs have a small variant with an r2 above .8, against 11% among people made of real haplotypes (`--panel`). So the same settings
-  should show a larger gain from the SVs in those people. 128 of the studies are repeated with them.
-- **The lead over ridge comes out too small too.** It isn't only the SVs: about two thirds of what is left of that gap at equal frequencies shows in small
-  variants as well ([`people.tsv`](../variant_effects/people.tsv)). Where variants stand in for each other less, it is clearer which of
-  them carries an effect, and that helps a prior with few causal records more than ridge. The same 128 studies test it.
 - **SVs drawn like the others:** SVs come out right on average, but in one study of ten the 90% range says they matter more than the others.
 - **A better solution** than its own is found by one fit in four, most often in yes/no traits with many people or strong LD.
 - **Settled:** 7 fits in 10; fewest where many records per megabase meet many causal ones.
@@ -110,9 +96,7 @@ standard errors of the map's own difference, the map can be trusted for that kno
 
 ## What it can't show
 
-These are regions of a genome, with at most 6,000 variants and 8,000 people. The LD comes from a simulation, not from people, and it links all
-variants too strongly, small ones as well as SVs. So it may be too kind to every method that lives from those links. One thing pulls the other
-way: with two records per kilobase at most, a variant has fewer neighbours that could stand in for it than in a real data set. What
+These are regions of a genome, with at most 6,000 variants and 8,000 people. The shape of the LD comes from a simulation, not from people. What
 only appears with hundreds of thousands of people, or with a trait spread over a whole genome, isn't here.
 
 ## Run it again

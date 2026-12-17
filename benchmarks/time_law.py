@@ -8,7 +8,7 @@
 ``cohort`` simulates the people and draws the traits. ``fits`` fits every value of one knob, or the ``both`` sizes at once, for
 each seed, one fit after the other: upwards for an even seed and downwards for an odd one, so that a machine that gets slower
 doesn't look like a law. ``row`` reads the parts from the log of any fit. ``tables`` writes the laws, their check and the spread
-of the repeated factors (``factor.tsv``) beside the rows they are made of.
+of the repeated factors (``benchmarks.factor_spread``) beside the rows they are made of.
 
 A smaller size is the cohort's first people and first records, with a store of its own. A trait has the same causal records at
 every number of people. Its heritability is ``HERITABILITY`` for each record, so one causal record explains as much at every size.
@@ -25,7 +25,6 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
 from pathlib import Path
 from statistics import median
 from typing import NamedTuple
@@ -35,6 +34,7 @@ import numpy as np
 from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
 from benchmarks.contest import processor
+from benchmarks.factor_spread import busy_seconds
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, read_table, table_text
 
@@ -66,12 +66,11 @@ PARTS = (
     "seconds_rest",
 )
 COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb", "others_share")
-OWN = ("knob", "width", "share", "traits", "route", *PARTS, *COUNTS, "remaining_gain", "issues")
+OWN = ("knob", "width", "share", "traits", *PARTS, *COUNTS, "remaining_gain", "issues")
 """The seconds of the parts add up to those of the fit. ``seconds_around_means`` is what the rounds' calls for the means took beside
-the solves. ``products`` is how often the genotypes and the preparation were applied for the curvature, ``product_columns`` the same
-times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest preparation. ``others_share`` is the share of
-the fit's processors that other programs took meanwhile: seconds with a large one say little. ``route`` is what the fit's sweeps went over:
-the "band" of the LD or the "samples"."""
+the solves. ``products`` is how often the genotypes and the band's factor were applied for the curvature, ``product_columns`` the same
+times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor. ``others_share`` is the share of
+the fit's processors that other programs took meanwhile: seconds with a large one say little."""
 
 
 def covered(phases: list[profile_log.Phase]) -> float:
@@ -161,6 +160,7 @@ def one(work: Path, folder: Path, seed: int, knobs: Knobs) -> None:
 
     widest = stage2_wiring._block_cap
     stage2_wiring._block_cap = lambda *given: min(knobs.width, widest(*given))
+    stage2_wiring.pass_costs = lambda *given: (float("inf"), 0.0)  # always over the band
     whole, rows, chosen = np.load(work / "whole" / "people.npz"), rows_of(knobs.people), slice(seed * max(VALUES["traits"]), seed * max(VALUES["traits"]) + knobs.traits)
     genetic = np.load(work / "genetic.npy", mmap_mode="r")[VALUES["records"].index(knobs.records), VALUES["share"].index(knobs.share), chosen][:, rows].T.astype(np.float64)
     noise = np.load(work / "noise.npy", mmap_mode="r")[chosen][:, rows].T
@@ -184,14 +184,6 @@ def one(work: Path, folder: Path, seed: int, knobs: Knobs) -> None:
     }))
 
 
-def busy_seconds(processors: Iterable[int]) -> float:
-    """The time these processors have worked, for whatever program."""
-    wanted = {f"cpu{number}" for number in processors}
-    lines = (line.split() for line in Path("/proc/stat").read_text().splitlines())
-    # user, nice, system, idle, waiting for a disk, interrupts, soft interrupts
-    return sum(sum(map(int, (*fields[1:4], *fields[6:8]))) for fields in lines if fields[0] in wanted) / os.sysconf("SC_CLK_TCK")
-
-
 def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> dict[str, object]:
     """One fit's row, also where it failed or its time was over."""
     size = work / f"{knobs.people}x{knobs.records}"
@@ -204,7 +196,7 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
     command = ["taskset", "-c", ",".join(map(str, processors)), *itself, "one", str(work), str(folder), str(seed), json.dumps(knobs)]
     environment = {**os.environ, "NUMBA_NUM_THREADS": str(knobs.cores), "OPENBLAS_NUM_THREADS": "1"}
     row: dict[str, object] = {
-        "scenario": f"{knob} {getattr(knobs, knob)}" if knob in VALUES else knob, "heritability": HERITABILITY * knobs.records, "seed": seed, "trained": "all", "people": knobs.people, "records": knobs.records,
+        "scenario": f"{knob} alone" if knob in VALUES else knob, "heritability": HERITABILITY * knobs.records, "seed": seed, "trained": "all", "people": knobs.people, "records": knobs.records,
         "variants": "all", "method": "SV-PGS", "scored": "all", "cores": knobs.cores, "commit": git("rev-parse", "HEAD"), "python": platform.python_version(), "processor": processor(),
         "knob": knob, "width": knobs.width, "share": knobs.share, "traits": knobs.traits,
     }
@@ -220,7 +212,7 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
     taken = busy_seconds(processors) - busy - (after.ru_utime - own.ru_utime + after.ru_stime - own.ru_stime)
     row["others_share"] = taken / (time.perf_counter() - began) / len(processors)
     shutil.rmtree(folder / "work", ignore_errors=True)
-    row |= parts(text) | {"route": "band" if "band-accelerated full-data route" in text else "samples"}
+    row |= parts(text)
     if "seconds" in row:
         row["seconds_rest"] = float(row["seconds"]) - sum(float(row[name]) for name in PARTS[:-1])
     return row
@@ -267,7 +259,7 @@ def law(rows: list[dict[str, str]], operation: str) -> tuple[np.ndarray, np.ndar
 
 
 def factor_arms(rows: list[dict[str, str]]) -> list[dict[str, object]]:
-    """Each setting of the repeated factor (``factor.tsv``) on each machine: the spread of one factor's seconds, and who had the processors."""
+    """Each setting of ``benchmarks.factor_spread`` on each machine: the spread of one factor's seconds, and who had the processors."""
     groups: dict[tuple[str, ...], list[dict[str, str]]] = {}
     for row in rows:
         groups.setdefault(tuple(row[name] for name in ("processor", "commit", "busy", "arm")), []).append(row)

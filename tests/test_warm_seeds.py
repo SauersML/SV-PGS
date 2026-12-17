@@ -30,7 +30,7 @@ from sv_pgs.scale_mixture_ep import (
     tilted_moments,
 )
 from sv_pgs.warm_seeds import Seed, read_seeds, start_components
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, pin_route
 from tests.stores import trait_request, trait_store
 
 _WORKING_BYTES = 1 << 26
@@ -185,9 +185,12 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     offsets = {"snv_indel": np.where(structural, -np.inf, 0.0), "with_sv": np.zeros(structural.shape[0])}
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     fits = {}
-    for arm, offset in offsets.items():
-        fits[arm] = fit_model.fit(trait_request(store, covariate, targets, training, root / "work" / arm, log_variance_offset=offset))
-        save_model(root / "models" / arm / "trait", fits[arm])
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        # The sample route, the reference: a timing would choose it.
+        pin_route(monkeypatch, "samples")
+        for arm, offset in offsets.items():
+            fits[arm] = fit_model.fit(trait_request(store, covariate, targets, training, root / "work" / arm, log_variance_offset=offset))
+            save_model(root / "models" / arm / "trait", fits[arm])
     return SimpleNamespace(
         root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, training=training, offsets=offsets, fits=fits,
     )
@@ -255,7 +258,7 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
 
 
 def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch, **request) -> tuple:
-    """``arm``'s fit with ``request``'s mode search: the model, the mode mixture's log
+    """``arm``'s fit with ``request``'s mode search, on the sample route: the model, the mode mixture's log
     lines and the seed of each random order it solved."""
     lines: list[str] = []
     monkeypatch.setattr(full_data_fit, "log", lines.append)
@@ -267,6 +270,7 @@ def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch
             if keywords.get("order_seed") is not None:
                 orders.append(keywords["order_seed"])
 
+    pin_route(monkeypatch, "samples")
     monkeypatch.setattr(full_data_fit, "_FullDataMeanField", Ordered)
     model = fit_model.fit(_request(arms, arm, f"{arm}_{len(list((arms.root / 'work').iterdir()))}", **request))
     return model, [line for line in lines if line.startswith("mode mixture:")], orders

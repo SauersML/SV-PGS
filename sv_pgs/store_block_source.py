@@ -1,4 +1,4 @@
-"""Stage 2's genotype blocks streamed from the dosage store.
+"""Stage 2's genotype blocks streamed from the dosage store (the dual solver's `GenotypeBlockSource`).
 
 One read visits every LD block once. The store's reader threads fill one of two host slots with a block's signed codes while
 the block before computes. The host's ``CodeBlockTile`` wraps the slot; a device's slot is uploaded on its own stream, so the

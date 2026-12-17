@@ -76,13 +76,11 @@ a trait are several models.
 | `store_columns` | people | each person's column in the store |
 | `covariates`, `covariate_names` | people × covariates | without an intercept, which every model gets |
 | `covariate_columns` | models × covariates | true where the model adjusts for the covariate |
-| `targets` | people × models | the trait; 0 and 1 for a binary one; NaN where it isn't known |
+| `targets` | people × models | the trait; 0 and 1 for a binary one |
 | `training` | people × models | true where the model trains on the person |
 | `model_names`, `trait_types` | models | `quantitative` or `binary` |
 
-A model reads a person's target only where `training` is true. Someone with a target who isn't trained on is held out: nothing of
-them is read for that model, not even their genotypes. Someone without a target just doesn't count for the model. Binary traits
-that differ only in who doesn't count are fitted side by side, which is much faster than one after the other. Leave relatives of test people out of training too: the fit
+A model reads a person's target only where `training` is true. Leave relatives of test people out of training too: the fit
 does not look for them.
 
 ## The fitted model
@@ -105,9 +103,7 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 `scores.npz` holds `model_names`, `sample_indices` as they were given, and one value per person and model of:
 
 - `genetic_mean`, `genetic_variance`: the score. The variance is an estimate from 64 random draws of the effects, which
-  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. It is usually too small:
-  in simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
-  genetic value of 66 to 85% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
+  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 

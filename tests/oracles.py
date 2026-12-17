@@ -12,17 +12,16 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from all_of_us.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
+from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
+from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
     CurvatureCorrection,
     FixedPoint,
-    CavityCurvature,
-    CavityMoves,
+    GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
     TiltedMoments,
@@ -30,25 +29,12 @@ from sv_pgs.scale_mixture_ep import (
     _lines,
     _log_sum_exp,
     _row_chunks,
-    _data_objective,
-    curvature_correction,
+    _total_curvature_columns,
     class_log_density,
     log_scale,
     scale_mixture_prior,
     tilted_moments,
 )
-from sv_pgs.store_converter import IMPUTATION_ERROR_RATE
-
-
-def without_background(dosage_milli: NDArray, kept_paths: Sequence[int], carrying_paths: Sequence[int]) -> NDArray:
-    """Imputed dosages in thousandths [records, samples] with each record's background set to 0: a haplotype that the imputation leaves
-    at its error rate eps on each of ``kept_paths`` paths carries q = m w / (1 + K w), w = eps / (1 - eps), of a record on m of them,
-    and a sample q or 2 q, rounded half up to a thousandth."""
-    odds, corrected = IMPUTATION_ERROR_RATE / (1.0 - IMPUTATION_ERROR_RATE), np.array(dosage_milli)
-    for row, kept, carrying in zip(corrected, kept_paths, carrying_paths, strict=True):
-        background = float(carrying * odds / (1.0 + kept * odds))
-        row[np.isin(row, [int(1000.0 * background + 0.5), int(2000.0 * background + 0.5)])] = 0
-    return corrected
 
 
 def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
@@ -127,10 +113,10 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     )
 
 
-def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
-    """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
-    curvature."""
-    return np.zeros((count, count)), 0.0
+def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
+    """The posterior of independent effects (orthogonal design, normal means), whatever their ``variance``: the
+    cavities do not move with the prior, so B equals the fixed-cavity curvature."""
+    return GaussianPosterior(cavity_response=lambda mean, second, _relative_tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
 
 
 def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
@@ -138,7 +124,7 @@ def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters
     tilted law itself."""
     moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
     return FixedPoint(
-        cavity=cavity, curvature=independent_curvature, mean=moments.mean,
+        cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
         precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
         effective_effects=float(np.sum(cavity.precision * moments.variance)),
     )
@@ -194,28 +180,22 @@ def dense_mean_field(
     raise AssertionError("the dense mean field did not converge")
 
 
-def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> CavityCurvature:
-    """What the cavities' response adds: a direction that changes the means by m at fixed cavities changes them by
-    (I + diag(v) O)^-1 m in all, and so the shifts by -O of that, of which the gradient takes m'."""
+def dense_mean_field_posterior(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> GaussianPosterior:
+    """Its response: a direction that changes the means by m at fixed cavities changes them by (I + diag(v) O)^-1 m in all."""
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
-
-    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
-        mean = np.empty((apart.shape[0], count))
-        for rows, means, _variances in moves(np.eye(count)):
-            mean[rows] = means
-        return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
-
-    return curvature
+    return GaussianPosterior(
+        cavity_response=lambda mean, second, _tolerance: (-apart @ np.linalg.solve(whole, mean), np.zeros_like(second)), exact=True,
+    )
 
 
 def _total_curvature(
-    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], cavity: Cavity, curvature: CavityCurvature, working_bytes: int
+    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], cavity: Cavity, posterior: GaussianPosterior, working_bytes: int, relative_tolerance: float
 ) -> NDArray[np.float64]:
-    """B in x, on every direction."""
-    mapping = prior.coefficient_map
-    correction = curvature_correction(prior, coefficients, cavity, curvature, working_bytes, 0.0).on(mapping)
-    return correction - mapping.T @ _data_objective(prior, coefficients, cavity, working_bytes).hessian @ mapping
+    """B in x: M' B_z M (``_total_curvature_columns`` on every direction)."""
+    directions = prior.coefficient_map
+    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)[0]
+    return 0.5 * (total + total.T)
 
 
 def _line(
@@ -284,7 +264,7 @@ class DenseDualTile:
         return self.values[:, local]
 
 
-class DenseDualSource(DualTileSource):
+class DenseDualSource:
     """Dense standardized genotypes (n x p) cut into contiguous blocks."""
 
     def __init__(self, genotypes: Any, block_bounds: list[tuple[int, int]], array_module: Any = np) -> None:
@@ -297,6 +277,9 @@ class DenseDualSource(DualTileSource):
         for start, stop in self.block_bounds:
             yield start, stop, DenseDualTile(self.genotypes[:, start:stop], self.array_module)
 
+    def map_reduce(self, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
+        return sequential_map_reduce(self, work, shared, rows, image_shape)
+
 
 def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, duals: Any, count: PassCount) -> Any:
     """mu = m + D Xt' z per model, one read."""
@@ -305,5 +288,5 @@ def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, 
     mean = prior_mean.copy()
     for start, stop, tile in source.blocks():
         mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
-    count.note(int(duals.shape[1]), "mean")
+    count.note(int(duals.shape[1]), 0.0, "mean")
     return mean

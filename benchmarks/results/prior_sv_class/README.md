@@ -71,25 +71,6 @@ A trait counts once both versions have finished it. It takes at least 24 of the 
 scenarios; with fewer nothing is decided. Slow fits finish last and could differ from the others, so among the ten scenarios the seeds that every scenario has finished are
 also counted by themselves, and the second rule has to hold there too. Traits that aren't finished are named.
 
-## Two ways to fit
-
-Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
-quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
-together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must be higher too.
-
-## Is it the length function, or a weight that was never tried?
-
-*Written on the night of 16 December 2026, before any fit of this comparison.* The default prior already has an annotation for length: it can raise or lower the variance of an
-effect with the record's length, but not change the shape of its distribution. Its weight starts at infinity, and a fit can end with a certificate without ever having tried it.
-In one trait outside this comparison the default prior never tried it, and opening that one weight won at least as much as the length function. So a gain of the length function
-over the default prior can be a gain of the annotation.
-
-SV traits 8 to 31 are therefore fitted twice more, over the genotypes, with a search that gives no certificate before it has asked every weight: without and with the length function.
-The length function goes into the package only if, in addition to the rules above, the 95% interval of the paired difference in r2 between these two lies above 0. If it doesn't, the
-search is what needs the repair, not the prior. It is also counted in how many traits the default prior never tried the length annotation while the fit with the length function uses it.
-
-Expected: +.005 in r2 (-.010 to .020), much less than against the default prior.
-
 ## Together with the learned slope
 
 `../prior_slope` changes the same prior and is judged at the same time. If both go in, they go in together only if the fits with both show it: on at least 16

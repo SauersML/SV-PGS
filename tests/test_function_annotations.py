@@ -54,10 +54,7 @@ def made(tmp_path: Path) -> dict:
     with gzip.open(folder / TABLES["genes"].file, "wt") as handle:
         for gene, (shift, strand, _) in GENES.items():
             for tag, moved in (("MANE_Select", shift), ("basic", shift + 1_000)):
-                # As in GENCODE, the last codon read has a line of its own.
-                last = np.array([[CODING[-1, 1] - 3, CODING[-1, 1]]] if strand == "+" else [[CODING[0, 0], CODING[0, 0] + 3]])
-                before = CODING - (np.arange(len(CODING))[:, None] == len(CODING) - 1) * [0, 3] if strand == "+" else CODING + (np.arange(len(CODING))[:, None] == 0) * [3, 0]
-                for kind, parts in (("exon", EXONS), ("CDS", before), ("stop_codon", last)):
+                for kind, parts in (("exon", EXONS), ("CDS", CODING)):
                     for start, stop in parts + moved:
                         handle.write(f'chr22\tmade\t{kind}\t{start + 1}\t{stop}\t.\t{strand}\t.\tgene_id "{gene}"; tag "{tag}";\n')
     with open(folder / TABLES["tolerance"].file, "w") as handle:

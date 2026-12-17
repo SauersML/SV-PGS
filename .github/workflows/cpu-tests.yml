@@ -1,20 +1,12 @@
 name: cpu-tests
-run-name: "${{ github.event_name == 'pull_request' && github.event.pull_request.title || format('{0} at {1}', github.ref_name, github.sha) }}"
 
-# A push to main starts nothing. Main is tested every two hours if it has moved, and at once by hand:
-#   gh workflow run cpu-tests.yml
-# A run's name has the commit it tested. What broke a red one came between it and the last green one.
 on:
-  schedule:
-    - cron: "23 */2 * * *"
-  workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
 
-permissions:
-  contents: read
-  actions: read
-
-# A pull request's newer push cancels its older run. A run on main always finishes.
+# A pull request's newer push cancels its older run. A run on main always finishes: the pushes behind it wait, and only
+# the newest of them runs next.
 concurrency:
   group: cpu-tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -23,28 +15,7 @@ env:
   UV_PYTHON: "3.12"
 
 jobs:
-  tested-before:
-    # Main hasn't moved if a finished run has tested its commit. This one then ends as that one did, without testing again.
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ended: ${{ steps.ask.outputs.ended }}
-    steps:
-      - name: Ask how the last test of this commit ended
-        id: ask
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNS: repos/${{ github.repository }}/actions/workflows/cpu-tests.yml/runs?branch=main&head_sha=${{ github.sha }}&per_page=100
-        run: |
-          ended=$(gh api "$RUNS" --jq '[.workflow_runs[] | select(.event != "pull_request") | .conclusion | select(. == "success" or . == "failure")][0] // ""')
-          echo "$GITHUB_SHA: ${ended:-not tested yet}"
-          echo "ended=$ended" >> "$GITHUB_OUTPUT"
-          [[ "$ended" != failure ]]
-
   runtime-install:
-    needs: tested-before
-    if: ${{ !failure() && !cancelled() && !needs.tested-before.outputs.ended }}
     # Catch runtime imports accidentally supplied only by the development environment.
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -72,8 +43,6 @@ jobs:
           IMPORT_EVERY_MODULE
 
   cpu-fast-tests:
-    needs: tested-before
-    if: ${{ !failure() && !cancelled() && !needs.tested-before.outputs.ended }}
     # Every test but the slow ones, one process per core, each test file whole in one process.
     runs-on: ubuntu-latest
     timeout-minutes: 30

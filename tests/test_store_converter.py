@@ -27,7 +27,6 @@ from sv_pgs.store_converter import (
     NO_LOCUS,
     ExpectedSites,
     assemble_half,
-    background_milli,
     core_spans,
     decode_batch,
     decode_called_batch,
@@ -38,10 +37,10 @@ from sv_pgs.store_converter import (
     refalt_digest,
     tr_loci,
     unbreakable_group_first,
+    value_matched_background,
     write_store_manifest,
 )
-from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks, _remove_background
-from tests.oracles import without_background
+from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks
 
 
 def test_core_spans_cover_the_changed_reference_bases() -> None:
@@ -57,7 +56,7 @@ def test_core_spans_cover_the_changed_reference_bases() -> None:
     assert ends.tolist() == [100, 204, 301, 403]
 
 
-def test_only_the_backgrounds_a_site_predicts_are_removed() -> None:
+def test_value_matched_background_zeroes_only_predicted_backgrounds() -> None:
     dosage_milli = np.array(
         [
             [0, 1, 2, 3, 1000],  # single path (K = 1, m = 1): backgrounds 1 and 2
@@ -66,19 +65,24 @@ def test_only_the_backgrounds_a_site_predicts_are_removed() -> None:
         ],
         dtype=np.uint16,
     )
-    kept, carrying = np.array([1, 10, 10]), np.array([1, 2, 0])
-    expected = without_background(dosage_milli, kept, carrying)
 
-    counts = [_remove_background(row, *background) for row, background in zip(dosage_milli, background_milli(kept, carrying))]
+    corrected = value_matched_background(dosage_milli, np.array([1, 10, 10]), np.array([1, 2, 0]))
 
-    assert dosage_milli.tolist() == expected.tolist() == [[0, 0, 0, 3, 1000], [1, 0, 0, 5, 10], [1, 2, 3, 4, 5]]
-    assert counts == [(2, 1), (2, 2), (0, 5)]  # removed, and left below one stored code step
+    np.testing.assert_array_equal(
+        corrected.dosage_milli,
+        [[0, 0, 0, 3, 1000], [1, 0, 0, 5, 10], [1, 2, 3, 4, 5]],
+    )
+    assert corrected.dosage_milli.dtype == np.uint16
+    assert corrected.zeroed.tolist() == [2, 2, 0]
+    assert corrected.unmatched_low.tolist() == [1, 2, 5]
 
 
-@pytest.mark.parametrize("kept, carrying", [(2, 3), (11, 1), (2, -1)])
-def test_impossible_path_counts_are_refused(kept: int, carrying: int) -> None:
+def test_value_matched_background_rejects_impossible_path_counts() -> None:
+    dosage = np.zeros((1, 3), dtype=np.int32)
     with pytest.raises(ValueError, match="carrying paths"):
-        background_milli(np.array([kept]), np.array([carrying]))
+        value_matched_background(dosage, np.array([2]), np.array([3]))
+    with pytest.raises(ValueError, match="integer dosage thousandths"):
+        value_matched_background(dosage.astype(np.float64), np.array([1]), np.array([1]))
 
 
 def test_tr_loci_hold_the_records_their_interval_contains_and_no_bridge() -> None:
@@ -279,7 +283,7 @@ def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
     sums, squares = assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.zeros(5, dtype=np.int64), _fill_of(batches), codec="raw", threads=1)
 
     dosage_milli = np.rint(np.hstack([np.asarray(dosages) for dosages in _BATCH_DOSAGES]) * 1000).astype(np.uint16)
-    corrected = without_background(dosage_milli, expected.kept_paths, expected.carrying_paths)
+    corrected = value_matched_background(dosage_milli, expected.kept_paths, expected.carrying_paths).dosage_milli
     expected_codes = encode_dosage_milli(corrected)
     # Single-path snv1 loses its 1 and 2 milli backgrounds; ins1 (K = 10, m = 2) its 2 and 4;
     # snv2's paths were never kept (m = 0), so its 1 and 3 milli stay.
@@ -379,7 +383,7 @@ def test_the_store_manifest_refuses_a_sample_listed_twice_in_a_half(tmp_path) ->
         write_store_manifest(tmp_path / "short", half_samples=[HalfSamples("dragen_sample", ("s1",))], **manifest)
 
 
-def test_a_long_read_no_call_takes_its_groups_mean_drawn_towards_the_common_one(tmp_path) -> None:
+def test_a_long_read_no_call_takes_its_groups_measured_mean(tmp_path) -> None:
     expected = _expected_sites()
     first, second = tmp_path / "first.vcf", tmp_path / "second.vcf"
     _write_called_batch(first, [["0|1", "./."], ["0|0", "1|1"], ["1|1", "0|0"]])
@@ -395,11 +399,10 @@ def test_a_long_read_no_call_takes_its_groups_mean_drawn_towards_the_common_one(
     assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.array([0, 1, 0, 1]), _fill_of(batches), codec="raw", threads=1)
 
     # Record 0: group 1 has no measurement, so both take the pooled mean (1000 + 2000) / 2.
-    # Record 1: group 0 measured one 0|0 and group 1 three of four alleles. A person's variance is 1/2 at the pooled frequency
-    # 1/2, the groups' 3/4, the common mean 5/6, and the one person's 0 keeps 3/5 of the weight: 1/3 of a copy.
+    # Record 1: sample 2's group 0 measured 0|0 in the other batch, so 0.
     codes = np.empty((3, 4), dtype=np.uint8)
     CodeArray(dosage_array_directory(root, 0, "chr22")).read_rows_into(0, 3, codes)
-    np.testing.assert_array_equal(codes, [[127, 191, 254, 191], [0, 254, 42, 127], [254, 0, 254, 127]])
+    np.testing.assert_array_equal(codes, [[127, 191, 254, 191], [0, 254, 0, 127], [254, 0, 254, 127]])
     assert open_column(statistic_column_directory(root, 0, "chr22", "no_calls"))[0].tolist() == [2, 1, 0]
 
 

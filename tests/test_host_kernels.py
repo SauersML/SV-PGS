@@ -1,7 +1,4 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
-import os
-import subprocess
-import sys
 import threading
 from fractions import Fraction
 
@@ -306,24 +303,23 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
 
 
+@pytest.mark.parametrize("size, columns", [(1, 1), (63, 3), (64, 1), (200, 13)])
+def test_a_solve_with_a_stored_factor_is_the_substitution_s(monkeypatch, size, columns):
+    """In both directions, over corners of 64, with a factor as LAPACK leaves it: what lies above its diagonal isn't read."""
+    monkeypatch.setattr(host_kernels, "_block_side", lambda: 64)
+    rng = np.random.default_rng([size, columns])
+    stored = np.asfortranarray(rng.standard_normal((size, size)), dtype=np.float32)
+    stored[np.arange(size), np.arange(size)] = 2.0 * np.sqrt(size)
+    exact, right = np.tril(stored).astype(np.float64), rng.standard_normal((size, columns))
+    for transposed in (False, True):
+        found, matrix = right.copy(), exact.T if transposed else exact
+        host_kernels.solve_lower(stored, found, transposed)
+        # the backward error of a substitution: size eps |L| |x|
+        assert np.all(np.abs(matrix @ found - right) <= 4 * size * np.finfo(float).eps * (np.abs(matrix) @ np.abs(found) + np.abs(right)))
+
+
 def test_dense_products_without_columns_are_zero_or_empty():
     some, none = np.ones((5, 2)), np.empty((5, 0))
     assert host_kernels.cross(some, none).shape == (2, 0) and host_kernels.cross(none, some).shape == (0, 2)
     assert host_kernels.product(some, np.empty((2, 0))).shape == (5, 0)
     np.testing.assert_array_equal(host_kernels.product(none, np.empty((0, 3))), np.zeros((5, 3)))
-
-
-@pytest.mark.parametrize("asked, used", [(None, "PASSIVE"), ("active", "ACTIVE")])
-def test_threads_that_wait_for_each_other_sleep_unless_the_user_says_otherwise(asked: str | None, used: str) -> None:
-    """In a session that has worked with NumPy before it imports the package, as a notebook has."""
-    environment = {name: value for name, value in os.environ.items() if name != "OMP_WAIT_POLICY"} | {"OMP_DISPLAY_ENV": "true"}
-    if asked is not None:
-        environment["OMP_WAIT_POLICY"] = asked
-    source = (
-        "import numpy; import scipy.linalg; numpy.ones((300, 300)) @ numpy.ones((300, 300)); import numba; from sv_pgs import host_kernels; "
-        "numba.get_num_threads(); print(numba.threading_layer())"
-    )
-    ran = subprocess.run([sys.executable, "-c", source], env=environment, capture_output=True, text=True, check=True)
-    if ran.stdout.strip() != "omp":
-        pytest.skip("Numba's threads are not OpenMP's here")
-    assert f"OMP_WAIT_POLICY = '{used}'" in ran.stderr

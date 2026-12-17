@@ -277,8 +277,5 @@ def test_a_pair_launched_on_a_base_run_reads_the_base_run_s_cohort(tmp_path, mon
             '[ -z "aou-q8p-l" ] || base=(--base "gs://svpgs-ops-bucket/svpgs/aou-q8p-l/run")\n', encoding="utf-8")
     (tmp_path / "aou-x3-l2" / "launcher" / "train-1").mkdir(parents=True)
     (tmp_path / "aou-x3-l2" / "launcher" / "train-1" / "run_step.sh").write_text('[ -z "" ] || base=(--base "")\n', encoding="utf-8")
-    (tmp_path / "aou-r7-l" / "launcher" / "train-1").mkdir(parents=True)
-    (tmp_path / "aou-r7-l" / "launcher" / "train-1" / "run_step.sh").write_text(
-        "RUN_ID=aou-r7-l\nBASE_RUN=aou-wl5\n" + '[ -z "$BASE_RUN" ] || run+=(--base "gs://${OPS_BUCKET}/svpgs/${BASE_RUN}/run")\n', encoding="utf-8")
-    assert sv_gain_meta.base_run_of("aou-q8a-l2") == "aou-q8p-l" and sv_gain_meta.base_run_of("aou-r7-l") == "aou-wl5"
+    assert sv_gain_meta.base_run_of("aou-q8a-l2") == "aou-q8p-l"
     assert sv_gain_meta.base_run_of("aou-x3-l2") is None and sv_gain_meta.base_run_of("aou-wl15") is None

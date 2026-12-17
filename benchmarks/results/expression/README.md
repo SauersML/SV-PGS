@@ -1,7 +1,6 @@
 # Do structural variants help to predict gene expression?
 
-*The question, the rules and the first expectations were written before anyone had looked at a score, and the section on the first 192 genes before anyone had looked at the other 177.
-The answer and "What came out" came last.*
+*The fits are running. Everything on this page but the table of `svs.tsv` and the section on the first 192 genes was written before anyone had looked at a score.*
 
 **Question.** In real people and with a real outcome: does SV-PGS predict better when it also gets the structural variants (SVs, 50 bp or more)?
 For which genes, and is it where the other records predict the SV badly?
@@ -18,8 +17,7 @@ said that only the first 192 would be fitted, because an older version of SV-PGS
 **In two steps.** The first 192 genes of that order are read first. What they lead to expect of the other 177 is then added to `predicted.tsv`, before anyone
 looks at those. The answer is the one on all 369, by the rules below. This too was written before anyone had looked at a score.
 
-**Answer.** Not on average, as far as 730 people can show: over 319 genes the mean gain from SVs is -0.0001 of the expression's variance (95% interval -0.008 to 0.003), where the
-fits explain 10.6% with SVs and without. No gene surely gains or loses. The mean hangs on one gene whose score fails for a single family; without it, a choice made afterwards, it is 0.0011.
+**Answer.** Not known yet.
 
 ## How it will be judged
 
@@ -35,37 +33,6 @@ over that of the covariates alone. The contest's r2 is given beside it.
 4. Kinds of SV are described, not tested.
 5. A fit that fails or takes more than 40 minutes is named, and its gene is left out of the means. A fit that ends without having converged counts
    with the scores it gave, and the table says so.
-
-## What came out
-
-`summary.tsv` has every number, `gains.tsv` every gene. Both fits of 319 genes ended. Fifty genes are left out by rule 5, all because a fit took more than 40 minutes with this version of
-SV-PGS; they needn't be like the others. Of the 638 fits, 101 ended without having converged. Over the genes whose fits both converged the mean gain is -0.0008 (-0.009 to 0.003).
-
-1. **On average nothing is shown.** The median gain is 0, and in the contest's r2 the mean gain is 0.0003.
-2. **No gene is sure.** Eleven genes gain more than 0.01 and eight lose more. If the SVs did nothing, it would be 5 to 15 on each side.
-3. **The slopes show nothing.** The SVs' own part, which the other records don't predict, passes 0.01 in five genes only, and one of them decides the slope.
-
-**Those five genes** are where SVs could help. Four of them gain: 0.16 (ENSG00000189306.11), 0.07 (ENSG00000179750.16), 0.03 (ENSG00000211679.2) and 0.02 (ENSG00000183741.12). The largest
-fitted SVs there are a duplication of 56 kb and deletions of 30 and 535 kb. None of the four is sure, and picking them out was not planned.
-
-**The fifth, ENSG00000093010.15, loses 0.37.** Its score is bad without the SVs too: its squared error is 1.32 times that of the covariates alone, and 1.69 times with the SVs. All of the loss
-comes from one of 134 families in the test. Without this family the gene would gain 0.11. A second gene, ENSG00000099949.21, has 1.54 times the error of the covariates alone in both
-fits. A good method shouldn't give scores so much worse than none; why SV-PGS does so here isn't known yet.
-
-**What was expected and what happened.** Before the first fit: a mean gain of 0.001 (0 to 0.002), wrong, it is just below 0; 5% of the genes gain more than 0.01 (3 to 7%), right with 3.4%.
-For the other 177 genes, of which 151 could be compared:
-
-| | Expected | Came out |
-|---|---|---|
-| Variance explained without SVs | 0.11 (0.09 to 0.13) | 0.099, right |
-| Mean gain | 0.0015 (0 to 0.004) | -0.0023, wrong because of the one gene |
-| Median gain | 0 | 0, right |
-| Sure gains and losses | none (up to 2 and 1) | 0 and 1, right |
-| Genes that gain or lose more than 0.01 | 4% and 2% | 2.6% and 3.3%, right |
-| Genes whose SVs' own part passes 0.01 | 2 (0 to 5) | 3, right |
-| Slope on that part | 0.8 (0.4 to 1.1) | -3.6, wrong because of the one gene |
-
-The one sure loss is sure only among these 151 genes and not among all 319.
 
 ## What was expected
 

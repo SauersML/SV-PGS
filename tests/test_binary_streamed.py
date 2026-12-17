@@ -8,21 +8,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy import optimize, stats
 from scipy.special import expit
 
-from all_of_us.held_out_comparison import auc_components
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
+from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store, write_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -61,6 +59,34 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None):
     return store, covariate, labels, sites, statistics, prior, gaussian, standardized, store_covariates
 
 
+def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
+    _store_, _covariate, _labels_, sites, _statistics, _prior, gaussian, standardized, covariates = _problem(tmp_path, 3)
+    generator = np.random.default_rng(4)
+    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
+    weights = moved.weights
+    rows = moved.training
+    # The column squares in the new metric, by dense algebra: ||(I - H_W) W^1/2 x_j||^2.
+    root = np.sqrt(weights[rows])
+    whitened_covariates = root[:, None] * covariates[rows]
+    complement = np.eye(rows.sum()) - whitened_covariates @ np.linalg.pinv(whitened_covariates)
+    design = complement @ (root[:, None] * standardized[rows])
+    gaussian.reweight(
+        sample_weights=weights[:, None], targets=moved.response[:, None], unit_squares=np.sum(design * design, axis=0)[:, None], key=(moved.key,),
+    )
+    member_count = standardized.shape[1]
+    precision = generator.random(member_count) + 0.5
+    right = generator.normal(size=(member_count, 1))
+    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
+    solved, certificate, _duals = gaussian.posterior_solve(right, 0, 1e-9)
+    assert float(certificate[0]) <= 1e-9
+    # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau].
+    features = np.hstack([covariates[rows], standardized[rows]])
+    joint = features.T @ (weights[rows][:, None] * features)
+    joint[covariates.shape[1]:, covariates.shape[1]:] += np.diag(precision)
+    expected = np.linalg.solve(joint, np.concatenate([np.zeros((covariates.shape[1], 1)), right]))[covariates.shape[1]:]
+    assert np.allclose(np.asarray(solved), expected, rtol=1e-6, atol=1e-7)
+
+
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     moments = moment_starts(statistics, prior)
@@ -85,32 +111,10 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
+    # Without the regressions the column squares' read held, the moments' own read forms them.
+    oracle._square_cache.clear()
+    np.testing.assert_allclose(oracle._predictor_moments(0)[1], variance, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
-
-
-def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
-    """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
-    algebra's, and no pass over the genotypes is made for it."""
-    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    size = moment_starts(statistics, prior)[0].mean_variance
-
-    def solved(mean_variance: float) -> _FullDataMeanField:
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-        assert oracle([initial_hyperparameters(prior, mean_variance)])[0] is not None
-        return oracle
-
-    main, other = solved(size), solved(0.1 * size)
-    rows, move = sites.training, main.mean[:, 0] - other.mean[:, 0]
-    weights = main.sites[0].weights[rows]
-    assert np.max(np.abs(other.sites[0].weights[rows] / weights - 1.0)) > 0.01
-    root = np.sqrt(weights)[:, None]
-    basis = np.linalg.qr(root * covariates[rows])[0]
-    image = root[:, 0] * (standardized[rows] @ move)
-    dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
-    before = gaussian.count.passes
-    apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
-    assert gaussian.count.passes == before
-    np.testing.assert_allclose(apart, dense, rtol=1e-8)
 
 
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])
@@ -141,7 +145,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
 
 
 def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: Path) -> None:
-    """``_group_columns`` holds a binary model's column squares for as long as anything holds its sites: moving the
+    """``_group_squares`` holds a binary model's column squares for as long as anything holds its sites: moving the
     metric back to sites still held reads nothing and returns the squares a read at those sites gives, bit for bit;
     sites nobody holds drop their entry and its cache lease at the next read; an evicted lease drops its entry, which
     the next move reads again; and the held squares do not keep the oracle alive or its leases on the ledger."""
@@ -158,7 +162,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
 
     def reads() -> int:
-        return sum(label == "column-squares" for label, _columns in gaussian.count.records)
+        return sum(label == "column-squares" for label, _columns, _error in gaussian.count.records)
 
     def held(broker) -> list:
         return [lease for lease in broker.leases if lease.purpose == purpose]
@@ -168,23 +172,22 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         entries = len(held(broker))
         first, second = moved(), moved()
         before = reads()
-        columns = oracle._group_columns(0, first)
+        squares = oracle._group_squares(0, first)
         assert reads() == before + 1
         single = DualModels(first.weights[:, None], np.zeros((gaussian.source.variant_count, 1)), gaussian.covariates, np)
-        np.testing.assert_array_equal(columns[0], column_squares(gaussian.source, single, gaussian.count)[:, 0])
+        np.testing.assert_array_equal(squares, column_squares(gaussian.source, single, gaussian.count)[:, 0])
         before = reads()
-        oracle._group_columns(0, second)
-        assert oracle._group_columns(0, first) is columns
+        oracle._group_squares(0, second)
+        assert oracle._group_squares(0, first) is squares
         assert reads() == before + 1 and len(held(broker)) == entries + 2
         released = oracle._square_cache[second.key][2]
         del second
-        oracle._group_columns(0, moved())
+        oracle._group_squares(0, moved())
         assert not released.live and len(held(broker)) == entries + 2
         broker.evict_idle(HOST)
         assert first.key not in oracle._square_cache and not held(broker)
         before = reads()
-        for again, held_before in zip(oracle._group_columns(0, first), columns, strict=True):
-            np.testing.assert_array_equal(again, held_before)
+        np.testing.assert_array_equal(oracle._group_squares(0, first), squares)
         assert reads() == before + 1 and len(held(broker)) == 1
         reference = weakref.ref(oracle)
         del oracle
@@ -209,45 +212,3 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=0.02)
     held_out = ~training
     assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
-
-
-def _rare_disease(people: int, variants: int, share: float, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """(allele counts [people, variants], covariates, genetic value, outcome) of a disease that a share ``share`` of people have: variants in
-    linkage disequilibrium in runs of 20, frequencies from 0.002 to 0.5, and a genetic variance of pi^2 / 3 on the log odds."""
-    generator = np.random.default_rng(seed)
-    cut = stats.norm.isf(np.exp(generator.uniform(np.log(0.002), np.log(0.5), variants)))
-    counts = np.zeros((people, variants), dtype=np.int8)
-    for _copy in range(2):
-        value = generator.normal(size=people)
-        for column in range(variants):
-            fresh = generator.normal(size=people)
-            value = fresh if column % 20 == 0 else 0.9 * value + np.sqrt(1.0 - 0.81) * fresh
-            counts[:, column] += value > cut[column]
-    causal = generator.choice(variants, max(20, variants // 100), replace=False)
-    spread = counts.std(axis=0)
-    spread[spread == 0.0] = 1.0
-    genetic = ((counts[:, causal] - counts[:, causal].mean(axis=0)) / spread[causal]) @ generator.normal(size=causal.size)
-    genetic *= np.sqrt(np.pi**2 / 3.0) / genetic.std()
-    covariates = generator.normal(size=(people, 3))
-    odds = genetic + 0.3 * covariates[:, 0]
-    level = optimize.brentq(lambda c: expit(c + odds).mean() - share, -40.0, 20.0)
-    return counts, covariates, genetic, (generator.random(people) < expit(level + odds)).astype(float)
-
-
-def test_a_disease_with_one_case_in_a_hundred_ends_with_a_fit(tmp_path: Path) -> None:
-    """Eight cases among 1,000 people and 1,000 variants. From the likelihood's own curvature at the prevalence, the start until December
-    2026, a solve put someone at log odds of 1e10, and the trait had no fit."""
-    counts, covariates, _genetic, outcome = _rare_disease(1500, 1000, 0.01, 2)
-    training = np.arange(1500) < 1000
-    assert outcome[training].sum() == 8
-    write_store(tmp_path / "store", [{"chr22": 1000 * counts.T.astype(np.int64)}])
-    store = DosageStore.open(tmp_path / "store")
-    model = fit_model.fit(trait_request(
-        store, covariates[:, 0], outcome, training, tmp_path / "work", trait_types=(TraitType.BINARY,), covariates=covariates,
-        covariate_names=("a", "b", "c"), covariate_columns=np.ones((1, 3), dtype=bool),
-    ))
-    assert not model.failed
-    prediction = predict(model, store, np.arange(1500), covariates, cpu_budget())
-    chance = prediction.predictive_mean[:, 0]
-    assert np.all((chance > 0.0) & (chance < 1.0)) and np.ptp(prediction.genetic.means[:, 0]) > 0.0
-    assert float(chance[training].mean()) == pytest.approx(float(outcome[training].mean()), abs=0.005)
