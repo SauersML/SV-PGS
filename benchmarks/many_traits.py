@@ -153,8 +153,8 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
                 residual -= basis @ (basis.T @ residual)
             density = rng.normal(size=(models, CLASSES, NODES))
             kept = PanelSweeps(
-                np, CpuPanelKernels(), layout, grams=PanelGrams(), keys=[(model, b"") for model in range(models)], masks=roots, residuals=residuals,
-                log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)), grid=np.linspace(-16.0, -2.0, NODES), log_scale=np.zeros((records, models)),
+                np, CpuPanelKernels(), layout, grams=[PanelGrams()] * models, keys=[(model, b"") for model in range(models)], masks=roots, residuals=residuals,
+                log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)), grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=np.zeros((records, models)),
                 squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=np.zeros((records, models)), covariate_factors=factors,
                 gram_columns=lambda: BLOCK,
             )

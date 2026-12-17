@@ -504,15 +504,31 @@ def _member_solve(
 
 def _times(source: Any, values: F64Array) -> Any:
     """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices (``map_reduce``)."""
+    return source.together(_products, values)
+
+
+def _products(source: Any, wanted: list[F64Array]) -> list[Any]:
+    values = wanted[0] if len(wanted) == 1 else np.concatenate(wanted, axis=1)
 
     def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
         tile.accumulate_matmat(source.array_module.asarray(values[start:stop]), image, 0.5 * _EPSILON)
 
-    return source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1]))
+    return _shares(source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1])), wanted)
+
+
+def _shares(columns: Any, wanted: list[Any]) -> list[Any]:
+    """Each of ``wanted``'s own of the ``columns`` made for them side by side."""
+    ends = np.cumsum([values.shape[1] for values in wanted]).tolist()
+    return [columns[:, end - values.shape[1] : end] for values, end in zip(wanted, ends, strict=True)]
 
 
 def _transposed_times(source: Any, samples: Any) -> F64Array:
     """X' u (groups x r) for u (n x r): one read of the store, u prepared once on each device, to float64's rounding."""
+    return source.together(_transposed_products, samples)
+
+
+def _transposed_products(source: Any, wanted: list[Any]) -> list[F64Array]:
+    samples = wanted[0] if len(wanted) == 1 else source.array_module.concatenate(wanted, axis=1)
     back = np.empty((source.variant_count, samples.shape[1]))
 
     def write(start: int, stop: int, tile: Any, shared: dict, _rows: dict, _image: Any) -> None:
@@ -521,7 +537,7 @@ def _transposed_times(source: Any, samples: Any) -> F64Array:
         back[start:stop] = to_host(tile.rmatmat(shared["operand"]))
 
     source.map_reduce(write, {"samples": source.array_module.asarray(samples)}, {}, (1,))  # the products are rows: no sum
-    return back
+    return _shares(back, wanted)
 
 
 class _PassBudget(Exception):
@@ -560,6 +576,85 @@ _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual
 # weights, root weights and targets, the training targets, the projected target and the cold start's residual.
 _ORACLE_MEMBER_ARRAYS = ("site_precision", "member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
+_KEPT_STATES = ("the best", "the best with a factor", "the first", "the accepted fixed point's", "the trial's")
+_COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
+
+
+def binary_fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
+    """The host's bytes that a binary model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
+    each with its column squares and regressions; the main one's kept states and panel Grams; and ``components`` modes."""
+    state = len(_MODEL_STATE_ARRAYS) - 1
+    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
+    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + components
+    return _FLOAT_BYTES * (per_member * members + per_sample * samples)
+
+
+@dataclass(frozen=True)
+class _Swept:
+    """An oracle's models in sweeps other oracles' may share: what it asked for (model -> hyperparameters) and its rows there."""
+
+    requests: dict[int, MixtureHyperparameters]
+    sweeps: PanelSweeps
+    rows: slice
+
+    def goes_on(self, requests: dict[int, MixtureHyperparameters]) -> bool:
+        return self.requests.keys() == requests.keys() and all(self.requests[model] is requests[model] for model in requests)
+
+
+def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
+    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order go
+    through the codes together."""
+    orders: dict[bytes, list[int]] = {}
+    for position, (oracle, _requests) in enumerate(asked):
+        orders.setdefault(oracle.visits, []).append(position)
+    answers: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for positions in orders.values():
+        answers |= zip(positions, _sweep_together(source, [asked[position] for position in positions]), strict=True)
+    return [answers[position] for position in range(len(asked))]
+
+
+def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
+    oracles, xp = [oracle for oracle, _requests in asked], source.array_module
+    held = [oracle._swept for oracle in oracles]
+    rows = [(oracle, model, requests[model]) for oracle, requests in asked for model in sorted(requests)]
+    ends = np.cumsum([len(requests) for _oracle, requests in asked]).tolist()
+    goes_on = all(swept is not None and swept.sweeps is held[0].sweeps and swept.goes_on(requests) for swept, (_oracle, requests) in zip(held, asked))
+    if not goes_on or held[0].sweeps.model_count != len(rows):
+        for oracle in oracles:
+            oracle._fetch_moments()
+        kernels, nodes = oracles[0]._kernels, max(oracle.prior.grid_size for oracle in oracles)
+
+        def on_nodes(values: F64Array, past: float) -> F64Array:
+            """(classes x nodes), a shorter lattice's with ``past`` at the nodes it lacks."""
+            return np.pad(values, ((0, 0), (0, nodes - values.shape[1])), constant_values=past)
+
+        densities = [class_log_density(oracle.prior, hyperparameters.coefficients) for oracle, _model, hyperparameters in rows]
+        sweeps = PanelSweeps(
+            xp, kernels, oracles[0]._sweep_layout(source), grams=[oracle._panel_grams for oracle, _model, _hyperparameters in rows],
+            keys=[(model, b"" if oracle.sites[model] is None else oracle.sites[model].key) for oracle, model, _hyperparameters in rows],
+            masks=np.stack([oracle.root[:, model] for oracle, model, _hyperparameters in rows]),
+            residuals=np.stack([oracle.residual[model] for oracle, model, _hyperparameters in rows]),
+            log_density=np.stack([on_nodes(density, -np.inf) for density in densities]),
+            grid=np.stack([
+                on_nodes(np.broadcast_to(oracle.prior.log_variance_grid, density.shape), float(oracle.prior.log_variance_grid[-1]))
+                for (oracle, _model, _hyperparameters), density in zip(rows, densities)
+            ]),
+            log_scale=np.column_stack([log_scale(oracle.prior, hyperparameters.coefficients) for oracle, _model, hyperparameters in rows]),
+            squares=np.column_stack([oracle.member_squares[:, model] for oracle, model, _hyperparameters in rows]),
+            mean=np.column_stack([oracle.mean[:, model] for oracle, model, _hyperparameters in rows]),
+            covariate_factors=[oracle.models.covariate_factor[model] for oracle, model, _hyperparameters in rows],
+            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL),
+            every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows),
+        )
+        held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
+    # A sweep that fails leaves the oracles' moments and residuals where they were, never the devices' half-swept ones.
+    for oracle in oracles:
+        oracle._swept = None
+    with contextlib.closing(native_blocks(source, xp)) as tiles:
+        residuals, totals = held[0].sweeps.sweep(tiles, np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
+    for oracle, swept in zip(oracles, held):
+        oracle._swept = swept
+    return [(residuals[swept.rows], totals[swept.rows]) for swept in held]
 
 
 class _FullDataMeanField:
@@ -623,6 +718,8 @@ class _FullDataMeanField:
             # ascent can end in another mode between near-duplicate columns.
             order = np.random.default_rng([seed, order_seed])
             self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
+        # The order's name: only oracles that visit the members alike can sweep together (``_sweep_each``).
+        self.visits = hashlib.blake2b(b"".join(members.tobytes() for members in self.member_blocks)).digest()
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
         model_count = gaussian.model_count
         self.model_count = model_count
@@ -687,7 +784,7 @@ class _FullDataMeanField:
         # Where the sweeps' members live, built at the first one, and the models being swept with their hyperparameters:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
-        self._swept: tuple[dict[int, MixtureHyperparameters], PanelSweeps] | None = None
+        self._swept: _Swept | None = None
         self.version = 0
         # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
         self._solve_starts = _SolveStarts()
@@ -1018,8 +1115,11 @@ class _FullDataMeanField:
 
     def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
         """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
-        (n x width) float64 arrays in the working set."""
+        (n x width) float64 arrays in the working set. On the host no more than a kernel's block has samples: many models' node terms
+        would else take gigabytes in a wide block."""
         width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize))
+        if self.gaussian.array_module is np:
+            width = min(width, max(PANEL, self._kernels.threads(self.sample_count) // PANEL * PANEL))
         for start in range(0, count, width):
             yield start, min(start + width, count)
 
@@ -1159,34 +1259,11 @@ class _FullDataMeanField:
         moments there from one request to the next of the same models: ``_fetch_moments``); each model's divergence sum_j
         KL(q_j || p_j), weighted variance sum_j ||x_j||^2 v_j, residual square and the sizes of the divergence's pieces.
 
-        A model's sweep reads and moves only its own columns, residual, mask, sites and noise, and its arithmetic is the
-        same whichever models share its launches. The batched pass is one read of the store (``passes``) and one pass
+        A model's sweep reads and moves only its own columns, residual, mask, sites and noise, whichever models share its launches,
+        those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
-        xp, source, prior = self.gaussian.array_module, self.gaussian.source, self.prior
         models = sorted(requests)
-        if self._swept is None or sorted(self._swept[0]) != models or any(self._swept[0][model] is not requests[model] for model in models):
-            self._fetch_moments()
-            if self._layout is None:
-                self._layout = SweepLayout(
-                    xp, block_devices(source, xp), self.member_blocks, source.block_bounds, self.ties.group, self.sign, self.class_index, self._pieces,
-                    self.gaussian.covariates,
-                )
-            self._swept = dict(requests), PanelSweeps(
-                xp, self._kernels, self._layout, grams=self._panel_grams,
-                keys=[(model, b"" if self.sites[model] is None else self.sites[model].key) for model in models], masks=self.root[:, models].T,
-                residuals=np.stack([self.residual[model] for model in models]),
-                log_density=np.stack([class_log_density(prior, requests[model].coefficients) for model in models]),
-                grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-                log_scale=np.column_stack([log_scale(prior, requests[model].coefficients) for model in models]),
-                squares=self.member_squares[:, models], mean=self.mean[:, models],
-                covariate_factors=[self.models.covariate_factor[model] for model in models], gram_columns=lambda: max(PANEL, self._dense_columns() // PANEL * PANEL),
-                every_panel=self._kernels.checking > 0 and not self.gaussian.panels_checked[models].all(),
-            )
-        # A sweep that fails leaves the oracle's moments and residuals where they were, never the devices' half-swept ones.
-        swept, self._swept = self._swept, None
-        with contextlib.closing(native_blocks(source, xp)) as tiles:
-            residuals, totals = swept[1].sweep(tiles, self.noise[models])
-        self._swept = swept
+        residuals, totals = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
         if self._kernels.checking:
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
@@ -1198,15 +1275,24 @@ class _FullDataMeanField:
             for model, residual, (divergence, weighted_variance, sizes) in zip(models, residuals, totals)
         }
 
+    def _sweep_layout(self, source: Any) -> SweepLayout:
+        if self._layout is None:
+            xp = self.gaussian.array_module
+            self._layout = SweepLayout(
+                xp, block_devices(source, xp), self.member_blocks, source.block_bounds, self.ties.group, self.sign, self.class_index, self._pieces,
+                self.gaussian.covariates,
+            )
+        return self._layout
+
     def _fetch_moments(self) -> None:
         """The moments and residuals of the models swept on the devices, on the host: before anything there reads or moves
         them (a solve's end, a binary model's site update)."""
         if self._swept is not None:
-            requests, sweeps = self._swept
-            self._swept = None
-            for name, values in sweeps.moments().items():
-                getattr(self, name)[:, sorted(requests)] = values
-            for model, values in zip(sorted(requests), sweeps.residuals()):
+            swept, self._swept = self._swept, None
+            models = sorted(swept.requests)
+            for name, values in swept.sweeps.moments(swept.rows).items():
+                getattr(self, name)[:, models] = values
+            for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
                 self.residual[model] = values
 
     def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:

@@ -264,7 +264,7 @@ class DenseDualTile:
         return self.values[:, local]
 
 
-class DenseDualSource:
+class DenseDualSource(DualTileSource):
     """Dense standardized genotypes (n x p) cut into contiguous blocks."""
 
     def __init__(self, genotypes: Any, block_bounds: list[tuple[int, int]], array_module: Any = np) -> None:

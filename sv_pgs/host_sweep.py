@@ -221,12 +221,12 @@ class CpuPanelKernels:
 
     def node_terms(self, *, log_scale, squares, classes, log_density, grid, noise, first, width, conditional, base) -> None:
         """As ``CudaPanelKernels.node_terms``: each (member, model) is a row of ``mean_field.node_terms``, each (model, class) one of its densities."""
-        members, nodes = slice(first, first + width), grid.shape[0]
+        members, nodes = slice(first, first + width), grid.shape[-1]
         densities = classes[members, None] + log_density.shape[1] * np.arange(noise.shape[0])
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             omega = squares[members] / noise
         launch(
-            node_terms, log_scale[members].ravel(), grid, omega.ravel(), densities.ravel(), log_density.reshape(-1, nodes),
+            node_terms, log_scale[members].ravel(), grid.reshape(-1, nodes), omega.ravel(), densities.ravel(), log_density.reshape(-1, nodes),
             base[:width].reshape(-1, nodes), conditional[:width].reshape(-1, nodes),
         )
 

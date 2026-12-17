@@ -374,7 +374,7 @@ class GramBand:
             field = self._block_field(block, grouped, np, within)
             base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
             row_kernel(
-                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
+                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(np.broadcast_to(grid, log_density.shape)), self.squares[group[members]] / noise,
                 np.ascontiguousarray(class_index[members]), log_density, base, conditional,
             )
             state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]

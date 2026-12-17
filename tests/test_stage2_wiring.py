@@ -330,16 +330,23 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point,
 ) -> None:
     """Five diseases of the same people. One has no case and one no certified start: both are failed, by name, and cost no other.
-    The job stops in the last one's fit, and the next goes on there, on the same Stage 0."""
+    Fitted one at a time, the job stops in the last one's fit, and the next goes on there, on the same Stage 0. Side by side, each is
+    the model it is alone."""
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     noise = np.random.default_rng(3).standard_normal((store.n_samples, 2))
     liabilities = np.column_stack([trait, trait, genetic + noise[:, 0], trait, genetic + noise[:, 1]])
     labels = (liabilities > np.quantile(liabilities, [0.5, 0.5, 0.8, 0.7, 0.9], axis=0).diagonal()).astype(np.float64)
     labels[:, 1] = 0.0
     engine, stage0 = stage2_wiring.fit_empirical_bayes, stage2_wiring.compute_genotype_statistics
+    beside = stage2_wiring.side_by_side
     fitted: list[int] = []
     passes: list[int] = []
-    stopping = [True]
+    seated: list[int] = []
+    stopping, most = [True], [1]
+
+    def seats_of(source, jobs, seats, run):
+        seated.append(min(seats, most[0]))
+        beside(source, jobs, seated[-1], run)
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]
@@ -361,18 +368,24 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
     monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", counted)
+    monkeypatch.setattr(stage2_wiring, "side_by_side", seats_of)
     with pytest.raises(KeyboardInterrupt):
         fit([0, 1, 2, 3, 4], "together")
     assert fitted == [0, 2, 3, 4] and len(passes) == 1
     stopping[0] = False
-    together = fit([0, 1, 2, 3, 4], "together")
+    in_turn = fit([0, 1, 2, 3, 4], "together")
     assert fitted == [0, 2, 3, 4, 4] and len(passes) == 1
-    assert failed_models(together.certificate.refusals) == [1, 3]
-    assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
-    for disease in (0, 2, 4):
-        alone, own = fit([disease], f"alone{disease}").scoring[0], together.scoring[disease]
-        for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
-            np.testing.assert_allclose(getattr(own, name), getattr(alone, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
+    most[0] = 4
+    side_by_side = fit([0, 1, 2, 3, 4], "side by side")
+    assert sorted(fitted[5:]) == [0, 2, 3, 4] and len(passes) == 2 and seated == [1, 1, 4]
+    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
+    for together in (in_turn, side_by_side):
+        assert failed_models(together.certificate.refusals) == [1, 3]
+        assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
+        for disease, expected in alone.items():
+            for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+                own = getattr(together.scoring[disease], name)
+                np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 
 
 def _three_traits(root: Path):

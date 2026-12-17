@@ -98,6 +98,8 @@ class DualTile(Protocol):
 
 
 class DualTileSource(Protocol):
+    """The genotypes in blocks. An implementation derives from this class for ``together``."""
+
     array_module: Any
     sample_count: int
     variant_count: int
@@ -115,6 +117,10 @@ class DualTileSource(Protocol):
         runs its blocks on all of them at once and sums the devices' images in a fixed order.
         """
         ...
+
+    def together(self, work: Callable[[Any, list[Any]], Sequence[Any]], request: Any) -> Any:
+        """``work``'s answer to ``request``, which other fits' requests may share (``side_by_side``): here none does."""
+        return work(self, [request])[0]
 
 
 def _checked_bounds(block_bounds: list[tuple[int, int]], variant_count: int) -> list[tuple[int, int]]:
@@ -135,7 +141,7 @@ def sequential_map_reduce(source: DualTileSource, work: Callable[..., None], sha
     return image
 
 
-class StreamedDualSource:
+class StreamedDualSource(DualTileSource):
     """A streamed block source (store_block_source.StoreGenotypeBlockSource) as a DualTileSource.
 
     Its tiles are code_products.CodeBlockTile, which already has the DualTile interface; the blocks

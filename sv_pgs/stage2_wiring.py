@@ -6,9 +6,9 @@ them; each model keeps its own hyperparameters, noise, lattice check and certifi
 pass over the genotypes and the start lattice, which covers them all.
 
 Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
-held. A group's binary models are fitted one after the other, each on its quadratic sites (``binary_likelihood``), and one that
-fails costs no other; a binary model's reported noise variance is that problem's known unit noise, which its predictive never
-reads.
+held. A group's binary models are fitted side by side (``side_by_side``), each on its quadratic sites (``binary_likelihood``),
+and one that fails costs no other; a binary model's reported noise variance is that problem's known unit noise, which its
+predictive never reads.
 
 A timed pass chooses between the band and the samples (``pass_costs``); a fit begun on the band ends on the samples.
 """
@@ -31,6 +31,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
+from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
@@ -38,11 +39,11 @@ from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FAILED, acceptance
@@ -565,10 +566,11 @@ def _fit_group(
     fit has none, or would be quarantined (``model_acceptance``), again alone from the prior on the samples. A model with
     no fit on any route is quarantined alone. Its refusals say why.
 
-    A binary model's metric moves with its own sites, so binary models share Stage 0 and the codes, and each is then fitted as it
-    is alone, one after the other. Each is saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one
-    that is there already is not fitted again. One whose labels the covariates separate has no fit. Stage 0 runs on the sites at
-    the training prevalence p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
+    A binary model's metric moves with its own sites, so each has a fit of its own, as it has alone; they share Stage 0, the codes
+    and, as many as the memory holds (``binary_fit_bytes``), the passes over them. Each is saved in its unit of ``kept`` (one per
+    model, or none) as soon as it is done, and one that is there already is not fitted again. One whose labels the covariates
+    separate has no fit. Stage 0 runs on the sites at the training prevalence p (every weight p (1 - p)), where the lattice and the
+    start of the empirical Bayes are exact.
 
     - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
@@ -746,13 +748,23 @@ def _fit_group(
             discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
+    everyone = list(range(count))
+    missing = [column for column in everyone if not kept or kept[genetic[column]].record() is None]
+    # The binary models fitted side by side, and the bytes each fit works in: half of its part of the memory. On a device one
+    # at a time: its memory isn't in ``binary_fit_bytes``.
+    seats, room = 1, share
+    if binary and source.array_module is np:
+        components = 2 + (draw_count if mode_orders is None else mode_orders)
+        held = binary_fit_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1], components)
+        seats = max(1, min(len(missing), share // (2 * held)))
+        room = share if seats == 1 else share // (2 * seats)
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
     noted: dict[int, tuple[str, ...]] = {}
 
-    def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
-        """The models ``columns`` (positions in ``genetic``) fitted together on one dual Gaussian with a column each, on
+    def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...], source: DualTileSource = source) -> None:
+        """The models ``columns`` (positions in ``genetic``) fitted together on one dual Gaussian of ``source`` with a column each, on
         the band route where ``on_band``, each with ``notes`` (why it is fitted apart from its group, or on the samples)
         among its refusals; raises ``FloatingPointError`` where the fit has no certified start."""
         view = statistics if len(columns) == count else _target_view(statistics, columns)
@@ -818,7 +830,7 @@ def _fit_group(
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
-                gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
+                gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
                 sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
             )
             if on_band:
@@ -848,7 +860,7 @@ def _fit_group(
                 # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
                 gc.collect()
                 checks = {model: lattice_check(
-                    fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), share, draw_count,
+                    fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count,
                 ) for model in pending}
                 for model, check in checks.items():
                     log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_prior.grid_size} nodes: {check.record()}")
@@ -896,13 +908,13 @@ def _fit_group(
             banded.update(columns)
         noted.update({column: notes for column in columns})
 
-    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...]) -> None:
+    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...], source: DualTileSource = source) -> None:
         """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
         certified start. With none its fit failed, and the group's other models keep theirs."""
         model = genetic[column]
         for on_band in routes:
             try:
-                return fitted([column], on_band, notes)
+                return fitted([column], on_band, notes, source)
             except (ArithmeticError, np.linalg.LinAlgError) as error:
                 log(f"stage2 wiring: model {int(models[model])}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
                 notes = (*notes, (
@@ -911,17 +923,18 @@ def _fit_group(
                 ))
         results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join(notes))
 
-    everyone = list(range(count))
     routes = [False] if band is None else [True, False]
     if binary:
-        for column in everyone:
-            unit = kept[genetic[column]] if kept else None
-            if unit is not None and unit.record() is not None:
-                results[genetic[column]] = load_fit(unit.place)
-                continue
-            alone(column, routes, ())
-            if unit is not None:
-                _keep(unit, results[genetic[column]])
+        for column in set(everyone) - set(missing):
+            results[genetic[column]] = load_fit(kept[genetic[column]].place)
+
+        def fit_one(column: int, seat: DualTileSource) -> None:
+            alone(column, routes, (), seat)
+            if kept:
+                _keep(kept[genetic[column]], results[genetic[column]])
+
+        log(f"stage2 wiring: {len(missing)} binary models to fit, {seats} side by side")
+        side_by_side(source, missing, seats, fit_one)
     else:
         try:
             fitted(everyone, routes[0], ())
