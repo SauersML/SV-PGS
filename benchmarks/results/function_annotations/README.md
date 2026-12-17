@@ -40,6 +40,10 @@ tables agree.
 2. **The engine:** fitted with no annotations but length and frequency; with the true expected variance as an annotation; with the three annotations that we
    expect most from, which are the change of the gene, the conservation and the promoters; with these three taken from another variant of the same sort, which
    makes them useless; and with both. All annotations of `sv-pgs annotate` come after the three.
+3. **All SVs in one class of their own,** without annotations and with the three. In the package a long deletion is in one class with the short ones, although
+   in these traits an SV has an effect more often than a small variant (.068 against .010 on these records), and an SV with an effect has about 11 times the
+   variance, because a few SVs change many elements. An annotation moves only how large effects are. So a part of what a fit loses may come from the classes and
+   not from missing annotations.
 
 Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
 squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
@@ -50,7 +54,7 @@ was never tried say nothing about that annotation, and fits that end without a c
 
 ## What was expected
 
-`predicted.tsv`. The gain should be modest here, because one variant in seven of the region is in the set and each signal has few candidates. Published gains of
+`predicted.tsv`; the guesses for the three annotations and for the SVs' class were added before any fit, but after the numbers in point 3 were known. The gain should be modest here, because one variant in seven of the region is in the set and each signal has few candidates. Published gains of
 annotations are 3 to 4% with one million SNPs and 11% with seven million (SBayesRC). It should be largest where the data say little: few cases, and other
 ancestries, for whom the right variant matters more than a good tag.
 
