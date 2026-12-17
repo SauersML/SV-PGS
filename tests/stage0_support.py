@@ -8,7 +8,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.genotype_buffers import SampleLayout
-from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
 from sv_pgs.ld_partition import fixed_point_pair_weights
 
 
@@ -121,11 +120,3 @@ def reference_cuts(costs: NDArray[np.int64], allowed: NDArray[np.bool_], block_c
         cuts.append(position)
         position = predecessor[position]
     return [0] + cuts[::-1]
-
-
-def stored_lag_profile(gram: np.ndarray, sample_count: int) -> tuple[np.ndarray, np.ndarray]:
-    """One block's lag profile and pairs from its Gram as stored, in the row chunks Stage 0 sums it in."""
-    stored = np.asarray(gram, dtype=np.float32)
-    width, diagonal = stored.shape[0], np.diagonal(stored).astype(np.float64)
-    parts = (lag_excess_rows(stored, diagonal, first, min(first + LAG_PROFILE_ROWS, width), sample_count) for first in range(0, width, LAG_PROFILE_ROWS))
-    return lag_profile(parts, width), lag_pairs(width, width)
