@@ -5,7 +5,11 @@
 **Answer.** In strong LD it can: r2 rises by .008 (95% interval .003 to .014) where effects depend on allele frequency as they do on average in 25 real traits (a slope of -.38), by .027
 (.014 to .041) at -.7, which fits stronger selection, and by .074 (.058 to .090) only at -1, which takes more selection than is estimated for real traits. Outside strong LD it isn't settled. On 58
 simulated measured traits r2 changed by +.000 (-.003 to +.003), and on ten yes/no traits by -.023 (-.064 to +.018). The rule written before wasn't met, but with so few traits it would mostly
-have failed with a small true gain too. So far the slope is not in the package. It will be decided on new traits.
+have failed with a small true gain too.
+
+**What the package does now is not what was measured here.** Since 17 December 2026 it learns such a slope, with a narrower prior: N(-.5, .15^2), from published slopes of real traits, where every number on this
+page was made with N(-.38, .5^2). Right after it, it learns the structural variants' own variance. Neither has a result on this page. A narrower prior should gain less where the true slope is -1 and lose less where few
+people have the disease. The comparison on new traits below decides whether this start stays.
 
 ## The question
 
@@ -150,6 +154,10 @@ So the slope is compared again, by the rule below.
 
 Every trait is fitted by itself. Its two fits run one after the other on the same single core, for every other trait the one with the slope first. A fit gets six hours.
 
+*Changed later that day, still before any of its fits:* the learned start went into the package first, for the slope's gain in strong LD and because no loss outside it has been shown. It is the start described at the top
+of this page, so the two versions compared are the package as it is and the same commit without that start. The conditions are unchanged, but they now decide whether it stays. If one fails, it comes out again. "The slope
+goes in" below reads "the start stays in".
+
 The slope goes into the package if all of this holds:
 
 1. **Measured traits gain:** the 95% interval of the mean change in r2 lies above 0.
@@ -176,7 +184,10 @@ honest then, but too small where few records act: at a heritability of .2 the sq
 is said how large the change is, what share of the records acts, and which slope was learned. Expected: more losses above .05 where .5 to 1% of the records act than in the three `infinitesimal_binary` kinds and
 `infinitesimal`, where all do. This count decides nothing here; a correction for it would be another version, with a rule of its own.
 
-A third version, which learns more numbers in the same step (what an SV's own variance is, and what annotations add), may be fitted on the same traits. Its rule will be written here before its first fit, and it doesn't change this one.
+**A third version was stopped before this comparison.** It learned more numbers in the same step: an SV's own variance and what each annotation adds. On 25 development traits (seeds 0 to 7, no strong LD) its r2 was .021 lower
+than without any of it (standard error .008; 5 traits up and 19 down by more than .002; worst -.153, a trait with 5% cases), and .019 (.008) lower than with the slope alone. Annotations that are pure noise got
+factors of up to 10. None of these fits met the search's own criterion. The likely reason is the one named above: with one variance for every effect, few large effects look like properties of the records they
+happen to sit on. It isn't in the package.
 
 `fits.tsv` has these fits too (10,000 people, 10,000 records, one core each). In a checkout of each of the two commits named there, with the cohort `wide` for `sv_10_often` and `small` for all others:
 

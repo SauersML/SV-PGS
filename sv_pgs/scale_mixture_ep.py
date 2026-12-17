@@ -48,6 +48,10 @@ with no point mass at zero.
   conditional mean of its genotype (``imputation_reliability``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
+  To it a fit adds two numbers, each learned before anything else of the
+  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  per allele and -1 one per standardized genotype, and the structural
+  variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -119,7 +123,7 @@ from scipy.linalg import qr, solve_triangular
 from scipy.optimize import brentq
 from scipy.special import log_ndtr
 
-from sv_pgs import engine_kernels
+from sv_pgs import engine_kernels, memory_broker
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
@@ -1423,6 +1427,42 @@ def _add_products(left, right, out, symmetric):
             into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
 
 
+@compiled(error_model="numpy", fastmath={"contract"})
+def _add_band(weight, rows, band, out):
+    """The ``band``-th ``_ROWS_TOGETHER`` rows of ``_weighted_squares``."""
+    first = _ROWS_TOGETHER * band
+    last = min(rows.shape[1], first + _ROWS_TOGETHER)
+    whole = rows.shape[0] - rows.shape[0] % _ROWS_TOGETHER
+    for start in range(0, whole, _ROWS_TOGETHER):
+        a, b, c, d, e, f, g, h = rows[start : start + _ROWS_TOGETHER]
+        for i in range(first, last):
+            q, r, s, t = weight[start] * a[i], weight[start + 1] * b[i], weight[start + 2] * c[i], weight[start + 3] * d[i]
+            u, v, w, x = weight[start + 4] * e[i], weight[start + 5] * f[i], weight[start + 6] * g[i], weight[start + 7] * h[i]
+            into = out[i]
+            for j in range(i + 1):
+                into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
+    for row in range(whole, rows.shape[0]):
+        one = rows[row]
+        for i in range(first, last):
+            into, factor = out[i], weight[row] * one[i]
+            for j in range(i + 1):
+                into[j] += factor * one[j]
+
+
+@compiled(parallel=True, error_model="numpy")
+def _weighted_squares(weight, rows):
+    """rows' diag(weight) rows, its lower triangle. A task has bands of the result and no sum of its own: one from the top and one from the
+    bottom, so all have the same work."""
+    nodes = rows.shape[1]
+    out = np.zeros((nodes, nodes))
+    bands = (nodes + _ROWS_TOGETHER - 1) // _ROWS_TOGETHER
+    for task in numba.prange((bands + 1) // 2):
+        _add_band(weight, rows, task, out)
+        if bands - 1 - task > task:
+            _add_band(weight, rows, bands - 1 - task, out)
+    return out
+
+
 @compiled(parallel=True, error_model="numpy")
 def _objective_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, hessian_too):
     """Over the records ``rows`` of class ``position``, with D = r - pi and G = r (d1 - mean d1) a record's rows over the nodes, S its design
@@ -1589,20 +1629,19 @@ def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavit
     for class_position, class_rows in enumerate(prior.class_rows):
         mass, span = density[class_position], slice(class_position * grid_size, (class_position + 1) * grid_size)
         gradient[span] = -class_rows.shape[0] * mass
-        hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
+        if hessian_too:
+            hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
     records, few_cavity, weights = _condensed(prior, coefficients, cavity)
     for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
         weight, span = weights[rows], slice(class_position * grid_size, (class_position + 1) * grid_size)
         value += float(weight @ terms.log_normalizer)
         magnitude += float(np.abs(weight) @ np.abs(terms.log_normalizer))
         rounding += float(np.abs(weight) @ terms.rounding)
-        weighted = weight[:, None] * terms.responsibility
-        summed = weighted.sum(axis=0)
+        summed = np.einsum("i,ij->j", weight, terms.responsibility)
         gradient[span] += summed
         if hessian_too:
-            hessian[span, span] += np.diag(summed) - weighted.T @ terms.responsibility
-    if not hessian_too:
-        hessian[:] = 0.0
+            lower = row_kernel(_weighted_squares, terms.responsibility.size, weight, terms.responsibility)
+            hessian[span, span] += np.diag(summed) - lower - np.tril(lower, -1).T
     return _Objective(
         value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
     )
@@ -2892,11 +2931,16 @@ def _lines(
     held: dict[bytes, list] = {}
 
     def fixed_chunks(key: bytes, fixed: list[I64Array], class_position: int):
-        # Held where two row sets (the held one and a pass's own) fit the device's room when the lines were made; otherwise each pass
-        # forms them chunk by chunk.
+        # Held where two row sets (the held one and a pass's own) fit the device's room when the lines were made and the ledger, which also counts
+        # kernels loaded since and freed blocks in part use, still has a piece's room at the end; otherwise each pass forms the same chunks one by one.
         if key not in held:
             held_bytes = 2 * prior.grid_size * np.dtype(np.float64).itemsize * sum(int(rows.shape[0]) for rows in fixed)
-            held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, grantable(xp, working_bytes))] for still in fixed] if 2 * held_bytes <= budget else None
+            try:
+                held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, grantable(xp, working_bytes))] for still in fixed] if 2 * held_bytes <= budget else None
+            except MemoryError:
+                held[key] = None
+            if held[key] is not None and xp is not np and grantable(xp, working_bytes) < min(memory_broker.DEVICE_PIECE_BYTES, working_bytes):
+                held[key] = None
         if held[key] is not None:
             yield from held[key][class_position]
             return
@@ -4993,6 +5037,62 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
         halve = not halve and high[0] - low[0] > 0.5 * width
 
 
+@dataclass(frozen=True)
+class _Highest:
+    """Where one model's search of one number found the most: the number, the value there, its hyperparameters and fixed point."""
+
+    place: float
+    value: float
+    hyperparameters: MixtureHyperparameters
+    point: FixedPoint
+
+
+def _highest(
+    prior: ScaleMixturePrior, searches: Sequence[Generator[float, tuple[float, float], None]], trial: Callable[[int, float], MixtureHyperparameters],
+    gain: Callable[[int, float, F64Array], tuple[float, float]], fixed_points: FixedPoints, working_bytes: int, label: str,
+) -> list[_Highest]:
+    """Each model's evidence at its fixed point, searched along one number by its ``_uphill`` of ``searches``: ``trial`` gives a model's
+    hyperparameters at a number, and ``gain`` what is added to the evidence there and the sum's slope, from the evidence's fixed-cavity gradient
+    (the envelope theorem, as in ``fit_hyperparameters``). The highest value asked for is returned and the oracle left at its fixed point."""
+    asked = [next(search) for search in searches]
+    highest: list[_Highest | None] = [None] * len(searches)
+    solves = [0] * len(searches)
+    running = list(range(len(searches)))
+    while running:
+        trials = [kept.hyperparameters if kept is not None and model not in running else trial(model, asked[model]) for model, kept in enumerate(highest)]
+        points = fixed_points(trials)
+        for model in list(running):
+            point = points[model]
+            solves[model] += 1
+            if point is not None:
+                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
+                added, slope = gain(model, asked[model], objective.gradient)
+                value = objective.value + float(point.evidence_offset) + added
+                kept = highest[model]
+                if kept is None or value > kept.value:
+                    highest[model] = _Highest(asked[model], value, trials[model], point)
+                try:
+                    asked[model] = searches[model].send((value, slope))
+                    continue
+                except StopIteration:
+                    pass
+            kept = highest[model]
+            if kept is None:
+                raise FloatingPointError("a starting point has no certified fixed point")
+            running.remove(model)
+            if kept.point.restore is not None:
+                kept.point.restore()
+            log(f"eb {label}: model {model}: {kept.place:.4g}, evidence {kept.value:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else ""))
+    return [kept for kept in highest if kept is not None]
+
+
+def _place_moves(prior: ScaleMixturePrior) -> F64Array:
+    """d z / d place of a log-normal one spacing of the lattice wide: d eta / d place = t / spacing^2."""
+    lattice = prior.log_variance_grid
+    pooled = prior.coefficient_map[:, : prior.pooled_size]
+    return pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (lattice[1] - lattice[0]) ** 2
+
+
 def fit_place(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
 ) -> list[MixtureHyperparameters]:
@@ -5001,53 +5101,70 @@ def fit_place(
 
     That is one Gaussian prior for every effect as nearly as the lattice holds it: at this width a sum over the nodes doesn't
     depend on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Every penalty
-    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope in the place is the
-    fixed-cavity gradient along d eta / d place = t / spacing^2 (the envelope theorem, as in ``fit_hyperparameters``). A place at the
+    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. A place at the
     lattice's lower end is no effect. The highest place asked for is returned; it lies within ``tolerance`` of the maximum next to
     the start (``_uphill``), and another maximum is not looked for."""
-    lattice = prior.log_variance_grid
+    return [found.hyperparameters for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
+
+
+def _places(
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+) -> list[_Highest]:
+    """``fit_place``'s search."""
+    lattice, move = prior.log_variance_grid, _place_moves(prior)
     spacing = float(lattice[1] - lattice[0])
-    pooled = prior.coefficient_map[:, : prior.pooled_size]
-    move = pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (spacing * spacing)
     # A log-normal's mean is exp(centre + width^2 / 2).
     centres = np.clip(np.log(mean_variances) - 0.5 * spacing * spacing, lattice[0], lattice[-1])
-    searches = [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres]
-    asked = [next(search) for search in searches]
-    # Per model, the highest place so far: its evidence, the place, its hyperparameters and its fixed point.
-    highest: list[tuple[float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
-    solves = [0] * len(searches)
-    running = list(range(len(searches)))
-    while running:
-        trials = [log_normal_hyperparameters(prior, place, spacing) for place in asked]
-        for model, kept in enumerate(highest):
-            if kept is not None and model not in running:
-                trials[model] = kept[2]
-        points = fixed_points(trials)
-        for model in list(running):
-            point = points[model]
-            solves[model] += 1
-            if point is not None:
-                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
-                value = objective.value + float(point.evidence_offset)
-                kept = highest[model]
-                if kept is None or value > kept[0]:
-                    highest[model] = value, asked[model], trials[model], point
-                try:
-                    asked[model] = searches[model].send((value, float(objective.gradient @ move)))
-                    continue
-                except StopIteration:
-                    pass
-            kept = highest[model]
-            if kept is None:
-                raise FloatingPointError("a starting point has no certified fixed point")
-            running.remove(model)
-            if kept[3].restore is not None:
-                kept[3].restore()
-            log(
-                f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
-                f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
-            )
-    return [kept[2] for kept in highest if kept is not None]
+    return _highest(
+        prior, [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres],
+        lambda _model, place: log_normal_hyperparameters(prior, place, spacing), lambda _model, _place, gradient: (0.0, float(gradient @ move)),
+        fixed_points, working_bytes, "place",
+    )
+
+
+FREQUENCY_SLOPE = (-0.5, 0.15)
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). Published
+means are -0.38 over 25 traits (Schoech et al. 2019, Nat Commun 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08
+between traits, and none of these traits lies near 0: the width holds the methods' difference and the traits'."""
+STRUCTURAL_SPREAD = 1.5
+"""The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
+record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
+2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
+
+
+def fit_shift(
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float, spread: float
+) -> list[float]:
+    """Each model's coefficient of the log prior variance on the one annotation of the one-class ``prior``: the maximum of the evidence of one
+    variance for every effect and the coefficient's own prior, N(0, ``spread``^2).
+
+    The place is found first, at 0 (``fit_place``). The coefficient is then searched along the line on which the effects' summed variance
+    e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
+    for each coefficient. With d_j the annotation, d place / d coefficient = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the
+    maximum next to the start, and another one is not looked for."""
+    places = [found.place for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
+    lattice, move, annotation = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0]
+    total = float(_log_sum_exp(prior.log_variance_offset, axis=0))
+
+    def shared_out(model: int, shift: float) -> tuple[float, float]:
+        """The place at ``shift`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
+        log_variances = prior.log_variance_offset + shift * annotation
+        summed = float(_log_sum_exp(log_variances, axis=0))
+        place = places[model] + (total - summed)
+        held = float(np.clip(place, lattice[0], lattice[-1]))
+        return held, -float(np.exp(log_variances - summed) @ annotation) if held == place else 0.0
+
+    def trial(model: int, shift: float) -> MixtureHyperparameters:
+        started = log_normal_hyperparameters(prior, shared_out(model, shift)[0], float(lattice[1] - lattice[0]))
+        started.coefficients[-1] = shift
+        return started
+
+    def gain(model: int, shift: float, gradient: F64Array) -> tuple[float, float]:
+        along = float(gradient[-1]) + shared_out(model, shift)[1] * float(gradient @ move)
+        return -0.5 * (shift / spread) ** 2, along - shift / spread**2
+
+    searches = [_uphill(0.0, -np.inf, np.inf, spread, tolerance) for _place in places]
+    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "shift")]
 
 
 @_step_scoped
@@ -5808,23 +5925,23 @@ def fit_hyperparameters(
                                 )
                                 pending[model] = None
                                 continue
-                        # The remaining gain to any certifiable point along the step: the most any fraction up to this
-                        # one reaches (``segment_reach``: the quadratic through the state's slope and this fraction's
-                        # gain peaks before it where the gain fell, and a measured fall never certifies by itself), its
-                        # resolution, the polish's tail, and the step's own stationarity gain and evidence error (the
-                        # whole-trial certificate's terms).
+                        # The remaining gain along the step: the most any fraction up to this one reaches
+                        # (``segment_reach``: the quadratic through the state's slope and this fraction's gain peaks before it
+                        # where the gain fell, and a measured fall never certifies by itself) or what the plan promises beyond,
+                        # which nothing has measured, with the fraction's resolution, the polish's tail, and the step's own
+                        # stationarity gain and evidence error (the whole-trial certificate's terms).
                         fraction_remaining = (
-                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), 0.0)
+                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), entry.predicted, 0.0)
                             + unjudged[model] + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
                         )
                         # (Not from a blended halving: its trial is off the segment at rho-hat that this bound reads.)
                         if state.polished and whole_uncertifiable[model] and not entry.blended and fraction_remaining <= tolerance:
                             # The whole step's end has no certified value (on gene 1 [real] it lies along the width
-                            # -> 0 ray where the curvature has saturated), so the model's prediction beyond this
-                            # fraction is void and its remainder cannot be measured; the fraction's own certified
-                            # gain bound is the remaining gain to any certifiable point along the step, and the fit
-                            # certifies where it is within the tolerance and the fraction's trial moves q's mean within
-                            # the certificate's budget.
+                            # -> 0 ray where the curvature has saturated), so the plan's remainder cannot be measured. The
+                            # fit certifies where the plan promises nothing there either, this fraction reaches nothing, and
+                            # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
+                            # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
+                            # and a fit certified there missed a record that explains a fifth of the trait.
                             current = points[model]
                             moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)

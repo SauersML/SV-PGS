@@ -32,6 +32,10 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
 - ``cases_50``, ``cases_10``, ``cases_2``: ``annotated`` on the liability scale, with that many percent cases. A seed has the
   same liability in all three, and only the threshold differs.
 - ``sv_10_often_binary_50``, ``_10``, ``_2``: ``sv_10_often`` as a liability, likewise.
+- ``real_measured``, ``real_most_polygenic``, ``real_disease_binary_10``, ``real_few_cases_binary_1`` (REALISTIC): as many acting
+  records, and as much signal, for each independent piece of the genome as published for people's traits. Every record acts with the
+  same chance, with one variance but for POWER. Only for the cohort ``chromosome`` and 100,000 people, whose pieces were counted; the
+  heritability in the folder's name is a multiple of the scenario's own.
 
     python -m benchmarks.prior_study.traits --cohort <cohort> --seeds 5
     python -m benchmarks.prior_study.traits --cohort <cohort> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
@@ -64,7 +68,15 @@ FEW_CASES = {f"{scenario}_binary_{share}": (scenario, float(share) / 100) for sc
 """The quantitative scenario behind each, and the share of cases."""
 SV_CASES = {f"sv_10_often_binary_{share}": ("sv_10_often", share / 100) for share in (50, 10, 2)}
 BEHIND = {**FEW_CASES, **SV_CASES}
-SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS, *CASE_SCENARIOS, *BEHIND)
+REALISTIC = {"real_measured": (0.12, 0.18, None), "real_most_polygenic": (0.5, 0.49, None), "real_disease_binary_10": (0.05, 0.061, 0.1), "real_few_cases_binary_1": (0.013, 0.034, 0.01)}
+"""For each independent piece of the genome, among the records with a minor allele frequency from COUNTED on: how many act, and people x heritability that they
+explain, on the scale of zeros and ones for a yes/no trait; and the share of cases. The numbers behind them are published ones for people's traits, as 100,000 people see
+them. The disease with few cases is one of 500,000 people (``results/contest_realistic``)."""
+COUNTED, PIECES, REALISTIC_PEOPLE = 0.01, 3017.3, 100_000
+"""PIECES: the independent ones among those records of the cohort ``chromosome``, records^2 / (sum of r^2 over all pairs), as in ``results/independent_pieces``."""
+POWER = -0.5
+"""ALPHA of the realistic scenarios: between the -0.38 below and the -0.58 to -0.65 of Zeng et al. (2021) and Prive et al. (2023)."""
+SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS, *CASE_SCENARIOS, *BEHIND, *REALISTIC)
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
 5% is the stronger setting."""
@@ -79,7 +91,8 @@ ZERO_NODE = -40.0
 """The log variance, relative to a causal record's, that stands for no effect."""
 TAIL_FREEDOM = 2.5
 ANCESTRY_VARIANCE = 0.05
-PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2, **CASE_SCENARIOS, **{name: share for name, (_, share) in BEHIND.items()}}
+PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2, **CASE_SCENARIOS, **{name: share for name, (_, share) in BEHIND.items()},
+              **{name: share for name, (_, _, share) in REALISTIC.items() if share}}
 COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
 BLOCK = 2048
 RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
@@ -98,6 +111,19 @@ def information(cases: float) -> float:
     """How many people with a measured liability tell as much about small effects on it as one person of whom only the yes or
     no is known, where a share ``cases`` says yes."""
     return float(norm.pdf(norm.ppf(cases)) ** 2 / (cases * (1.0 - cases)))
+
+
+def own_heritability(scenario: str, table: dict) -> float:
+    """What a heritability of 1 in a folder's name stands for: in REALISTIC the share of the variance, or of the liability's, that gives the scenario's signal."""
+    if scenario not in REALISTIC:
+        return 1.0
+    _, signal, cases = REALISTIC[scenario]
+    explains = np.power(2.0 * table["frequency"] * (1.0 - table["frequency"]), 1.0 + POWER)
+    return signal * PIECES / (REALISTIC_PEOPLE * (information(cases) if cases else 1.0)) * float(explains.sum() / explains[counted(table)].sum())
+
+
+def counted(table: dict) -> np.ndarray:
+    return np.minimum(table["frequency"], 1.0 - table["frequency"]) >= COUNTED
 
 
 def tail_nodes(freedom: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
@@ -123,6 +149,9 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
         share[:] = 1.0
     elif name in ("sparse", "null"):
         share[:] = 0.005
+    elif name in REALISTIC:
+        share[:] = REALISTIC[name][0] * PIECES / counted(table).sum()
+        scale += POWER * log_variance
     else:
         scale += ALPHA * log_variance
     if name == "classes":
@@ -137,7 +166,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
         scale += np.log(20.0) * (table["sv_length"] >= 50)
     elif name == "sv_per_base":
         scale += 0.5 * length
-    elif name in ("annotated", "structured", *PREVALENCE):
+    elif name in ("annotated", "structured", *PREVALENCE) and name not in REALISTIC:
         scale += 2.5 * np.exp(-0.5 * np.square((length - np.log(1000.0)) / 2.0)) - 0.3 * (table["log_tss_distance"] - np.log(10_000.0)) + 1.5 * table["in_exon"]
     elif name == "wrong":
         scale += 1.5 * np.sin(2.0 * length) + 2.0 * (table["log_tss_distance"] < np.log(5_000.0))
@@ -194,6 +223,7 @@ def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.nd
     """One trait's effects per ALT allele with the prior they were drawn from, its nodes at the level that gives the
     expected genetic variance ``heritability``. A seed's effects at two heritabilities differ by one factor only."""
     lattice, weights, scale, classes = architecture(scenario, table)
+    heritability *= own_heritability(scenario, table)
     expected = float(np.sum(genotype_variance * np.exp(scale) * (weights @ np.exp(lattice))[classes]))
     level = np.log(heritability / expected)
     rng = np.random.default_rng([STUDY_SEED, stream(scenario), seed])
@@ -289,7 +319,8 @@ def main() -> None:
     fixed = covariate_part(samples)
     for column, ((scenario, heritability, seed), truth) in enumerate(zip(keys, truths)):
         rng = np.random.default_rng([STUDY_SEED, stream(scenario), seed, 1])
-        liability = genetic[:, column] + np.sqrt(1.0 - heritability) * rng.standard_normal(people)
+        explained = heritability * own_heritability(scenario, table)
+        liability = genetic[:, column] + np.sqrt(1.0 - explained) * rng.standard_normal(people)
         if scenario == "structured":
             levels = ancestry @ rng.standard_normal(ancestry.shape[1])
             liability += np.sqrt(ANCESTRY_VARIANCE) * (levels - levels.mean()) / levels.std()
@@ -297,7 +328,7 @@ def main() -> None:
         risk = {}
         if scenario in PREVALENCE:
             threshold = np.quantile(phenotype, 1.0 - PREVALENCE[scenario])
-            risk = {"risk": norm.cdf((fixed + genetic[:, column] - threshold) / np.sqrt(1.0 - heritability))}  # what the genetic value and the covariates say
+            risk = {"risk": norm.cdf((fixed + genetic[:, column] - threshold) / np.sqrt(1.0 - explained))}  # what the genetic value and the covariates say
             phenotype = (phenotype > threshold).astype(np.float64)
         out = args.cohort / "study" / f"{scenario}_h{heritability}_s{seed}"
         out.mkdir(parents=True, exist_ok=True)

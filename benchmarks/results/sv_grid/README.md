@@ -1,8 +1,10 @@
 # When do structural variants help a score, by their share, size, frequency and neighbours?
 
-*Everything on this page was written before the first fit.*
+**Answer.** If a structural variant (SV) explains as much as a small variant, the most realistic setting here, and SVs hold 5 or 10% of the genetic variance, adding them raises SV-PGS' r2 by .008 (.002) and .021 (.004) (standard errors in brackets), nearly all of it where no small variant nearby carries the SV already.
+That is about half of what the exact posterior gains; with stronger SVs and larger shares both gain much more, up to .366 (.009).
+SVs that do nothing cost nothing measurable (.002 (.001)).
 
-**Answer.** Not known yet.
+*The results and the last section were written after the fits, everything from "What is simulated" to "What this can't show" before the first one.*
 
 **Question.** A score can leave out structural variants (SVs, 50 bp or more) and still catch part of what they do, because neighbouring small variants go along with them. When is it worth
 having the SVs themselves? [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) has a rule from one kind of trait. Here four things are varied together, among real SVs with their real neighbours:
@@ -13,6 +15,89 @@ having the SVs themselves? [`docs/when_svs_help.md`](../../../docs/when_svs_help
 | Frequency of the acting SVs | 0.5 to 1%, 1 to 5%, over 5% |
 | Largest r2 of an SV with one other record within 100 kb | under .3, .3 to .8, over .8 |
 | What one acting SV explains, against one acting small variant | 1, 3, 10, 30 times as much |
+
+## What came out
+
+r2 is with the true genetic value of 10,000 people who weren't in training. Every table compares SV-PGS with the exact posterior on the same studies, those in which SV-PGS ended both with and without the SVs: 48 of 63. The other 9 of the 72 studies and the files with every fit follow.
+"Possible" is what the exact posterior gains, which is given the prior that the effects came from. Errors are standard errors over studies.
+
+### The realistic setting: an SV is as strong as a small variant
+
+| SVs' share | Largest r2 with a neighbour | r2 without SVs | r2 with SVs | Gain | Possible | Studies |
+|---|---|---|---|---|---|---|
+| 5% | under .3 | .351 (.020) | .368 (.019) | **.017 (.005)** | .035 (.003) | 12 |
+| 5% | .3 to .8 | .408 (.015) | .415 (.015) | **.007 (.002)** | .014 (.003) | 19 |
+| 5% | over .8 | .446 (.017) | .448 (.018) | **.002 (.001)** | .004 (.001) | 17 |
+| 10% | under .3 | .334 (.018) | .396 (.017) | **.061 (.007)** | .074 (.003) | 12 |
+| 10% | .3 to .8 | .401 (.014) | .415 (.015) | **.014 (.004)** | .036 (.004) | 19 |
+| 10% | over .8 | .453 (.018) | .455 (.018) | **.001 (.001)** | .012 (.002) | 17 |
+
+### What decides, over all settings
+
+**Neighbours decide most.** An SV that a small variant nearby tells with an r2 over .8 adds next to nothing.
+
+| Largest r2 with a neighbour | Gain | Possible | Gain at a share of 10% | Studies |
+|---|---|---|---|---|
+| under .3 | .168 (.004) | .173 (.005) | .082 (.005) | 12 |
+| .3 to .8 | .077 (.006) | .086 (.006) | .034 (.004) | 19 |
+| over .8 | .009 (.002) | .019 (.002) | .004 (.002) | 17 |
+
+**Weak SVs are where SV-PGS loses.** From 10 times the strength of a small variant on it gains all that is possible.
+
+| An SV explains, against a small variant | Gain | Possible |
+|---|---|---|
+| the same | .022 (.004) | .041 (.004) |
+| 3 times | .061 (.008) | .072 (.008) |
+| 10 times | .102 (.012) | .104 (.012) |
+| 30 times | .134 (.016) | .132 (.015) |
+
+**The gain grows with the SVs' share of the genetic variance.**
+
+| SVs' share | Gain | Possible |
+|---|---|---|
+| 0% | .002 (.001) | .000 (.000) |
+| 5% | .011 (.002) | .017 (.002) |
+| 10% | .035 (.005) | .041 (.005) |
+| 20% | .079 (.010) | .090 (.009) |
+| 40% | .167 (.020) | .175 (.019) |
+
+**SV-PGS loses more elsewhere than SVs bring at small shares.** Its r2 is .095 (.004) behind the exact posterior with the SVs and .087 (.004) without them. The exact posterior is told the true prior, so not all of that can be won back.
+
+### How realistic the settings are
+
+| | Real traits, from published numbers | Here |
+|---|---|---|
+| Acting records for each independent piece of the genome | .013 to .55 | .23 to .51 on average in the nine cells, .70 at most |
+| People x explained variance / noise, for each piece | .007 to .49 | 1.0 to 4.8 |
+| The same for each acting record | about 1 to 2.6 | 4 for a small variant; 4, 12, 40 or 120 for an SV |
+
+So the number of acting records is as in the traits with the most of them, and the signal is stronger than in 100,000 people. An SV as strong as a small variant comes closest. 40 and 120 are single strong hits, not the usual SV.
+Pieces are counted as in [`independent_pieces`](../independent_pieces), over the records from a frequency of 1% on (`truth`, columns `pieces` and `acting_a_piece`). The published numbers are those of
+[`published_prior.py`](../../prior_study/published_prior.py); the last row divides the second by the first. What share SVs hold in real traits isn't known from this. It was put in.
+
+### Which predictions failed
+
+- **Wrong: frequency makes no difference to the exact posterior.** Rare SVs gain more than common ones with the same largest r2 wherever neighbours tell something. The calculation from the panel had said so. Between .3 and .8 it holds
+  without the cell with few SVs too. Gain per share:
+
+  | Largest r2 with a neighbour | Exact: 0.5 to 1% | 1 to 5% | over 5% | SV-PGS: 0.5 to 1% | 1 to 5% | over 5% |
+  |---|---|---|---|---|---|---|
+  | under .3 | .81 (.01) | .88 (.03) | .87 (.05) | .72 (.03) | .83 (.04) | .82 (.07) |
+  | .3 to .8 | .55 (.03) | .48 (.08) | .27 (.02) | .47 (.03) | .41 (.06) | .24 (.03) |
+  | over .8 | .13 (.01) | .08 (.01) | .04 (.01) | .06 (.02) | .03 (.01) | .01 (.02) |
+
+- **Wrong: with SV-PGS rare SVs gain less than common ones.** Where neighbours tell something they gain more. Under .3 the errors are too large to tell.
+- **Half wrong: SV-PGS gains at least 80% of what is possible from 10 times on, and about half at 3 times.** The first part is right. At 3 times it is far more than half; half is what it gains when an SV is as strong as a small variant.
+- **Right: with the true prior the gain per share rises with the share at 3 times,** from 5 to 20%: .35 (.05), .40 (.05), .45 (.05).
+- **Right: SVs without a share cost nothing** beyond .002.
+- **No rule for readers.** With SV-PGS the simple rule is right in 49 of 70 decided cells and the neighbour's rule in 48 of 70. The bar was 80%. For the exact posterior they are right in 36 of 93 and 44 of 93,
+  the calculation in 44 of 93. Both rules expect too little from weak SVs, and the calculation too much where neighbours tell nearly everything. So use the tables, not a formula.
+
+### The fits
+
+- SV-PGS at `c22111b7`, before a repair of the evidence by which it chooses its prior. That evidence could be far too high there, and the learned prior is known to be too wide where many variants act. The fits have to be repeated once both are repaired.
+- **15 studies lack an arm of SV-PGS,** which was stopped after 57 minutes on 8 processors: 9 with neighbours under .3, 4 from .3 to .8, 2 over .8. The first row of the second table rests on the fewest studies for that reason.
+- Hardly any fit counts as converged by the strict rule of that version, so convergence isn't used to choose fits here.
 
 ## What is simulated
 
@@ -82,7 +167,7 @@ Common SVs probably have more near copies among their neighbours, which the larg
 3. **Between the two rules** the smaller squared error over all traits wins, if the difference is more than two standard errors over the sets. Otherwise the simple rule stays, because it is simpler.
 4. **A rule for readers** is given only if it is right in at least 80% of the decided cells with SV-PGS.
 5. **Without a part of the SVs,** the gain should be 0 within .002. If SVs that do nothing cost more, the page says so first.
-6. A fit that fails, runs over an hour or doesn't converge is named and counted. One without a score leaves its trait out of both sides.
+6. A fit that fails, is stopped after 57 minutes or doesn't converge is named and counted. One without a score leaves its trait out of both sides.
 
 ## What is expected
 
@@ -93,7 +178,25 @@ Common SVs probably have more near copies among their neighbours, which the larg
 
 ## What this can't show
 
+- **Two cells have few SVs:** 19 above 5% with neighbours under .3, and 21 between .5 and 1% with neighbours from .3 to .8. All eight sets then have the same SVs, so more sets or more people would not help.
+  Decided before any score was read:
+  - They can test the predictions, which are made for these very SVs, so they stay in for that.
+  - They can't speak for other SVs of their frequency. What the page says about frequency is also given without them.
+  - Their two traits that want 25 and 22 acting SVs aren't judged. They get all 19 or 21, and the true prior given to the exact posterior then has a variance per SV that is 5 to 24% too small. Their scores are in
+    `fits.tsv`.
 - How large the SVs' share is in real traits. That is put in here.
 - The haplotypes of a few hundred Europeans stand behind all people. A rare SV with three copies among them has neighbours that tell it better than they would in a large population.
 - All genotypes are right, and all people are Europeans. `sv_pays` has errors and other ancestries.
 - 6,000 records aren't a genome. There are fewer other records from which a chance signal could come.
+
+## How to make it again
+
+    alias run='uv run --locked --with msprime python -m'
+    run benchmarks.panel_people FOLDER
+    run benchmarks.sv_grid places FOLDER/panel --out PLACES
+    run benchmarks.sv_grid truth FOLDER/panel --places PLACES --studies 0 72 --out TRUTH
+    run benchmarks.sv_grid fit FOLDER/panel --places PLACES --studies 0 72 --threads 8 --limit 3420 --out fits.jsonl
+    run benchmarks.sv_grid read fits.jsonl --out benchmarks/results/sv_grid
+    run benchmarks.summarize
+
+`truth` takes 12 minutes on 4 processors. A study takes up to two hours on 8 processors and 4.4 GB, so give each one its own machine and join the lines.
