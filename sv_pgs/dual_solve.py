@@ -131,8 +131,16 @@ class DualTileSource(Protocol):
         own.share = True
         return own
 
+    def apart(self) -> contextlib.AbstractContextManager[None]:
+        """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
+        return contextlib.nullcontext()
+
+    def in_step(self) -> contextlib.AbstractContextManager[None]:
+        """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
+        return contextlib.nullcontext()
+
     def turn(self) -> contextlib.AbstractContextManager[None]:
-        """Within it a fit does what takes more memory than several can have at once: of fits side by side one at a time. Here nobody waits."""
+        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time."""
         return contextlib.nullcontext()
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:

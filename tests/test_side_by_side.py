@@ -52,6 +52,45 @@ def test_what_the_fits_ask_for_runs_together_and_each_has_its_own_answer() -> No
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
 
 
+def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
+    """Fit 0 leaves the work on its prior only when the others are done. In step it is waited for: every read is then for all three."""
+    source, answers, others = _Counted(), {}, threading.Semaphore(0)
+
+    def run(job: int, source) -> None:
+        values = np.ones((30, 1))
+        if job == 0:
+            with source.apart():
+                assert others.acquire(timeout=60) and others.acquire(timeout=60)
+                with source.in_step():
+                    answers[job] = _times(source, values)
+            return
+        for _step in range(5):
+            values = _transposed_times(source, _times(source, values)) / 40.0
+        answers[job] = values
+        others.release()
+
+    side_by_side(source, range(3), 3, run)
+    assert sum(source.reads) == 21 and max(source.reads) == 2
+    np.testing.assert_allclose(answers[1], answers[2], rtol=1e-12, atol=1e-12)
+
+
+def test_a_fit_apart_shares_a_read_when_it_asks_in_time() -> None:
+    source, asked = _Counted(), threading.Event()
+
+    def run(job: int, seat) -> None:
+        with seat.apart() if job == 0 else contextlib.nullcontext():
+            if job == 0:
+                asked.wait(60)
+                _times(seat, np.ones((30, 1)))
+            else:
+                seat.meeting._read_seconds = 60.0
+                asked.set()
+                _times(seat, np.ones((30, 1)))
+
+    side_by_side(source, range(2), 2, run)
+    assert source.reads == [2]
+
+
 def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
     source, alone, together, within = _Counted(), {}, {}, []
 
@@ -76,9 +115,7 @@ def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
         for job, enters in within:
             (inside.add if enters and job < 3 else inside.discard)(job)
             most = max(most, len(inside))
-        assert most == 1
-        # Job 3 reads in every round, and each of the others waits only for the turns before its own.
-        assert source.reads == [4, 4, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 2, 2, 2, 1, 1, 1]
+        assert most == 1 and sum(source.reads) == 42
         for job in range(4):
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
 
