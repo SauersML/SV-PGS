@@ -1,4 +1,4 @@
-"""The growth of about 885 wild yeast strains as cohorts of the contest, with and without their structural variants.
+"""The growth of 888 wild yeast strains as cohorts of the contest, with and without their structural variants.
 
     python -m benchmarks.yeast_strains build DATA COHORTS
     python -m benchmarks.yeast_strains ridge COHORTS FITS
