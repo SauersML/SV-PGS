@@ -6,8 +6,7 @@ A data set is a function of its seed: 20 to 500 people in training and 500 more 
 disequilibrium, one to three traits, and up to two of the oddities in ``ODDITIES``. Each is fitted by the package in a process
 of its own that can be killed, so a crash, a hang and a dead process are results like any other. One row per trait:
 
-- ``outcome``: ``score``; ``ridge``, the package gave ridge regression because the trait's fit found nothing to return
-  (``full_data_fit.ridge_fit``); ``failed``, not even that; ``refused``, one sentence before the work starts; ``crash``, an exception that ended the call and with it every trait; ``limit``, over the
+- ``outcome``: ``score``; ``failed``, no score for this trait, and its reason; ``refused``, one sentence before the work starts; ``crash``, an exception that ended the call and with it every trait; ``limit``, over the
   seconds allowed; ``died``, the process ended by itself.
 - ``r2``: of the score with the true genetic value in the 500, and ``ridge_r2`` that of ridge regression with its variance by
   restricted likelihood, worked out here from the same data. ``collapse`` is ``yes`` where the first is lower by more than
@@ -19,8 +18,6 @@ of its own that can be killed, so a crash, a hang and a dead process are results
 - ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
   ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
   took. They say where a loop needs a bound.
-- ``fallback``, ``fallback_r2``: outcome and r2 of a second fit whose search finds nothing, on purpose. It should always be
-  ``ridge``, as good as ``ridge_r2`` where the trait is quantitative.
 - ``again``: every ``STOPPED``th data set that was fitted is fitted once more, killed at a random moment, and started again with
   what that run left behind. ``same`` where outcome and r2 are then those of the undisturbed fit, else the outcome it had.
 """
@@ -40,7 +37,6 @@ from collections import Counter
 from dataclasses import dataclass, field
 from multiprocessing.connection import wait
 from pathlib import Path
-from unittest import mock
 
 for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"):
     os.environ.setdefault(name, "1")
@@ -55,7 +51,7 @@ CLEARLY = 0.02
 STOPPED = 10
 COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
-           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "fallback", "fallback_r2", "again", "commit", "note")
+           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
 
 
 @dataclass
@@ -296,9 +292,7 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
         row: dict[str, object] = {"ridge_r2": squared_correlation(reference, data.genetic[scored, index]),
                                   "converged": "yes" if own.converged[0] else "no"}
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
-        # Ridge's prior has no coefficients.
-        without_search = own.scoring[0].store_rows.size > 0 and own.hyperparameters[0].coefficients.size == 0
-        row |= {"outcome": "failed" if failed else "ridge" if without_search else "score", "note": " | ".join(own.refusals)[:300]}
+        row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
         training, scoring = np.flatnonzero(data.training[:, index]), own.scoring[0]
         people = np.concatenate([training, scored])
         genetic, linear = _scores([own], store, people, data.covariates[people], budget, None)
@@ -342,7 +336,6 @@ def counted() -> list[dict[str, int]]:
 def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list[dict[str, object]]:
     """The rows of one data set, whose store is in ``folder`` from its first fit on. ``kind`` is its ``Task``'s and ``plans``
     ``counted``'s list."""
-    from sv_pgs import stage2_wiring
     from sv_pgs.dosage_store import DosageStore
     from tests.budgets import cpu_budget
     from tests.stores import write_store
@@ -354,10 +347,6 @@ def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list
     plans.clear()
     rows = attempt(data, store, budget, folder / ("plain" if kind == "plain" else "stopped"))
     counts = {"plans": len(plans), **{column: max((plan[column] for plan in plans), default=0) for column in COUNTED}}
-    if kind == "plain":
-        with mock.patch.object(stage2_wiring, "fit_empirical_bayes", side_effect=FloatingPointError("this search finds nothing, on purpose")):
-            for row, other in zip(rows, attempt(data, store, budget, folder / "ridge")):
-                row |= {"fallback": other["outcome"], "fallback_r2": other.get("r2", "")}
     return [described(data, seed, index) | row | counts for index, row in enumerate(rows)]
 
 
@@ -473,7 +462,7 @@ def run(seeds: list[int], workers: int, limit: float, logs: Path, scratch: Path)
             if task.kind == "again":
                 for row, repeated in zip(task.rows, rows):
                     row["again"] = "same" if all(row.get(column) == repeated.get(column) for column in ("outcome", "r2")) else repeated["outcome"]
-            elif task.seed % STOPPED == 0 and all(row["outcome"] in ("score", "ridge") for row in rows):
+            elif task.seed % STOPPED == 0 and all(row["outcome"] == "score" for row in rows):
                 share = np.random.default_rng([task.seed, STOPPED]).uniform()
                 waiting.append(Task(task.seed, task.folder, share * float(rows[0]["seconds"]), "stop", rows))
                 continue
@@ -516,9 +505,7 @@ def main() -> None:
                     counts["not converged"] += row.get("converged") == "no"
                     changed = row.get("again", "same") != "same"
                     counts["another fit after a stop"] += changed
-                    unsaved = row["outcome"] in ("score", "ridge") and row.get("fallback") != "ridge"
-                    counts["no ridge to fall back on"] += unsaved
-                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes" or changed or unsaved:
+                    if row["outcome"] not in ("score", "refused") or row.get("collapse") == "yes" or changed:
                         print(line, flush=True)
                 table.flush()
     print(dict(counts), flush=True)

@@ -47,10 +47,8 @@ from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
-from sv_pgs.model_acceptance import found_nothing
 from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
-from sv_pgs.restricted_likelihood import ridge_evidence
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
     solve_key,
@@ -288,10 +286,7 @@ class EmpiricalBayesFit:
     the noise variances, the members' means and cavities (precision and shift; members x models), and whether its last
     stage's outer criterion is met. ``courses`` say what each model has been through, in the fits this one continues too: a
     later stage starts where an earlier one gave up, and its own certificate cannot tell. ``search`` makes the fit: the mode
-    mixture of the models it is given, every other model at this fixed point alone.
-
-    ``nothing``: the models whose search ended without any genetic variance, its criterion met or not (``model_acceptance.found_nothing``). Between
-    no effect and a weak signal the evidence has a valley, so there can be a signal all the same."""
+    mixture of the models it is given, every other model at this fixed point alone."""
 
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise: F64Array
@@ -301,7 +296,6 @@ class EmpiricalBayesFit:
     certified: BoolArray
     courses: tuple[Course, ...]
     search: Callable[[Sequence[int]], FullDataFit]
-    nothing: BoolArray
 
     def continuation(self) -> dict[str, Any]:
         """``fit_empirical_bayes``'s keywords for a fit that goes on from this fixed point."""
@@ -2222,7 +2216,6 @@ def fit_empirical_bayes(
         hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
         cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
         certified=certified, courses=tuple(courses), search=search,
-        nothing=found_nothing({"effective_effects": fixed_points.effective, "draw_tolerance": 1.0 / draw_count}),
     )
 
 
@@ -2299,18 +2292,21 @@ def _searched_fit(
 
 
 def _ridge_mean(
-    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, variances: F64Array, noise: F64Array, draw_count: int,
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], draw_count: int,
+    noise: F64Array | None = None,
 ) -> F64Array:
-    """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with each model's v in ``variances``: one column of conjugate
+    """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
     gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
-    group's mean by their prior variances."""
+    group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
     offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
+    variances = np.array([float(moment.mean_variance) for moment in moments])
     precision = 1.0 / (offsets[:, None] * variances[None, :])
     shift = np.zeros_like(precision)
-    xp, columns = gaussian.array_module, len(variances)
+    xp, columns = gaussian.array_module, len(moments)
     group_variance = xp.asarray(1.0 / group_sites(ties, precision, shift)[0])
-    models = DualModels(gaussian.sample_weights / xp.asarray(noise, dtype=xp.float64)[None, :], group_variance, gaussian.covariates, xp)
+    noises = xp.asarray([float(moment.noise) for moment in moments] if noise is None else noise, dtype=xp.float64)
+    models = DualModels(gaussian.sample_weights / noises[None, :], group_variance, gaussian.covariates, xp)
     right = mean_right_hand_side(models, gaussian.targets, 0.0)
     dual = certified_block_cg(
         gaussian.source, models, right, xp.zeros_like(right), xp.arange(columns), xp.full(columns, np.sqrt(1.0 / draw_count)), gaussian.count, label="ridge",
@@ -2322,54 +2318,6 @@ def _ridge_mean(
     gaussian.count.note(columns, 0.0, "ridge-mean")
     mean, _variance = member_moments(ties, precision, shift, group_mean, np.zeros_like(group_mean))
     return mean
-
-
-def ridge_fit(
-    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
-    sites: Sequence[BernoulliSites | None] | None = None,
-) -> tuple[FullDataFit, ScaleMixturePrior]:
-    """Ridge for the one model of ``gaussian`` whose empirical Bayes has no state to return or found nothing, uncertified, and its prior:
-    beta_j ~ N(0, v u_j), one variance v for every effect, ``prior`` on a lattice of that one node.
-
-    The posterior mean under a Gaussian prior is the one solution of a linear system, certified by its residual
-    (``_ridge_mean``), and coordinate ascent's fixed point has the same mean. So there is no search here, and no start that
-    could have no fixed point. v is the average over the restricted likelihood (``ridge_evidence``); a binary model keeps
-    the sites it starts from."""
-    binary = sites is not None and sites[0] is not None
-    alone = np.exp(-np.asarray(prior.log_variance_offset, dtype=np.float64))[:, None]
-    relative = 1.0 / group_sites(TieGroups.from_tie_map(statistics.tie_map), alone, np.zeros_like(alone))[0][:, 0]
-    evidence = ridge_evidence(gaussian, relative, draw_count, seed, known_noise=binary)
-    log(f"ridge: one variance {evidence.variance:.4g} for every effect, noise {evidence.noise:.4g}, {evidence.gain:.4g} nats over no effect on average")
-    node = np.log([evidence.variance])
-    one_node = replace(
-        prior, scale_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), log_variance_grid=node, kernel_floor=float(node[0]),
-        kernel_top=float(node[0]), coefficient_map=np.zeros((prior.class_count, 0)), smoothing_blocks=(), pooled_size=0, null_basis=np.zeros((0, 0)),
-        offset_groups=None,
-    )
-    hyperparameters = MixtureHyperparameters(coefficients=np.zeros(0), log_smoothing=np.zeros(0))
-    noise = np.array([evidence.noise])
-    oracle = _FullDataMeanField(
-        gaussian, statistics, one_node, draw_count, working_bytes, seed, noise,
-        start_mean=_ridge_mean(gaussian, statistics, one_node, np.array([evidence.variance]), noise, draw_count), sites=sites,
-    )
-    omega = oracle.member_squares / noise
-    oracle.variance = 1.0 / (omega + np.exp(-(prior.log_variance_offset + node))[:, None])
-    oracle.shift = oracle.mean / oracle.variance
-    oracle.fourth = 3.0 * np.square(oracle.variance)
-    oracle.effective = np.sum(omega * oracle.variance, axis=0)
-    oracle.best[0] = oracle._state(0), hyperparameters
-    mixture = _Mixture(
-        mean=oracle.mean, components=((oracle.shift, omega),), weights=np.ones((1, 1)), binaries=((oracle.binary_component(0) if binary else None,),),
-        counts=np.ones(1, dtype=np.int64),
-        # Twice the ELBO's distance to its maximum is the mean's squared error in the posterior precision's norm, which the
-        # solve bounds. Nothing measures what another noise would gain.
-        mean_move=np.full(1, 1.0 / draw_count), noise_gain=np.full(1, np.inf),
-        unresolved=np.zeros(1, dtype=np.int64), refusals=(), component_noises=(oracle.noise,), settled=np.zeros(1, dtype=bool),
-    )
-    return _searched_fit(
-        gaussian, oracle, _ended_fits(oracle, 0.5 / draw_count), (hyperparameters,), np.zeros(1, dtype=bool), [Course()], np.zeros(1, dtype=np.int64), (),
-        mixture, draw_count, working_bytes, False,
-    ), one_node
 
 
 @dataclass(frozen=True)
@@ -2519,8 +2467,8 @@ def _mode_mixture(
         ridge = type(main)(
             gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), **main._siblings,
             start_mean=_ridge_mean(
-                gaussian, statistics, prior, np.array([float(moment.mean_variance) for moment in moments]),
-                np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]), draw_count,
+                gaussian, statistics, prior, moments, draw_count,
+                np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]),
             ),
             sites=list(main.sites),
         )
