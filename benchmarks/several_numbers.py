@@ -20,10 +20,7 @@ for a prior variance u and a record's precision p. So with few strong effects an
 rows show it: at h2 .2 the squared error of the structural variants' factor was .95 times what the stated error allows where all records act, and
 2.35 times where one in twenty does.
 
-``weighed`` takes the evidence to a power that corrects this, from one solve and without a model of how many records act. With no annotation in use,
-let s_j be the evidence's derivative by record j's log variance. For an annotation that has nothing to do with the effects, given to the records at
-random, the derivative by its number is sum_j z_jk s_j, whose variance is sum_j z_jk^2 s_j^2 whatever the effects' distribution and the LD. The model
-expects z_k'Iz_k with its own information I. The power is the sum of the second over that of the first, over all annotations, and at most 1.
+``weighed`` takes the evidence to a power that corrects this, from one solve and without a model of how many records act (``normal_effects``).
 
 The rule, fixed before the first run (seeds 1300 to 1427): a way of setting the width passes if with no annotation that matters the mean r2 of the
 six settings falls by at most .001 in all five kinds of trait, and that of the two settings with 1 % acting too. Of those that pass, the one with the
@@ -45,94 +42,16 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve
 from scipy.special import expit, logsumexp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks import correctness  # noqa: E402
-from benchmarks.one_number import ENOUGH, MOST_STEPS, TRAITS  # noqa: E402
+from benchmarks.normal_effects import MOST_STEPS, Measured, YesNo, power_of  # noqa: E402
+from benchmarks.one_number import TRAITS  # noqa: E402
 
 ANNOTATIONS, MATTER = 20, (0, 1, 3)
 WIDTHS = 2.0 ** np.arange(-4, 2)
 FIELDS = ("trait", "ld", "causal", "matter", "seed", "method", "r2", "slope", "useful", "useless", "width", "power", "seconds")
-
-
-class Measured:
-    """The evidence of the effects' variances for a measured trait, the noise integrated out."""
-
-    def __init__(self, training: np.ndarray, trait: np.ndarray, freedom: int) -> None:
-        self.gram, self.seen, self.square, self.freedom = training @ training.T, training @ trait, float(trait @ trait), freedom
-
-    def at(self, root: np.ndarray, slopes: bool = False) -> tuple:
-        """(log evidence, posterior mean effects), and with ``slopes`` the evidence's derivative by each log variance and I - A^-1."""
-        system = root[:, None] * self.gram * root
-        system[np.diag_indices_from(system)] += 1.0
-        factor = cho_factor(system, lower=True, overwrite_a=True)
-        standard = cho_solve(factor, root * self.seen)
-        left = self.square - float(root * self.seen @ standard)
-        evidence = -np.log(np.diag(factor[0])).sum() - 0.5 * self.freedom * np.log(left)
-        if not slopes:
-            return evidence, root * standard
-        shrunk = -cho_solve(factor, np.eye(root.size))
-        shrunk[np.diag_indices_from(shrunk)] += 1.0
-        return evidence, root * standard, 0.5 * (self.freedom * np.square(standard) / left - np.diag(shrunk)), shrunk
-
-
-class YesNo:
-    """The same for a yes/no trait, by Laplace's method, the covariates with a flat prior. ``root`` is in units of the noise on the log odds."""
-
-    def __init__(self, training: np.ndarray, covariates: np.ndarray, trait: np.ndarray) -> None:
-        self.training, self.covariates, self.trait = training, covariates.T, trait
-        share = trait.mean()
-        self.noise, self.start = 1.0 / np.sqrt(share * (1.0 - share)), np.zeros(covariates.shape[1] + training.shape[0])
-        self.start[0] = np.log(share / (1.0 - share))
-
-    def at(self, root: np.ndarray, slopes: bool = False) -> tuple:
-        root = root * self.noise
-        design, fixed = np.vstack([self.covariates, root[:, None] * self.training]), self.covariates.shape[0]
-        precision = np.concatenate([np.zeros(fixed), np.ones(root.size)])
-
-        def height(place: np.ndarray) -> float:
-            value = place @ design
-            return float(self.trait @ value - np.logaddexp(0.0, value).sum() - 0.5 * precision @ np.square(place))
-
-        at = self.start.copy()
-        now = height(at)
-        for _step in range(MOST_STEPS):
-            chance = expit(at @ design)
-            gradient = design @ (self.trait - chance) - precision * at
-            weighted = design * np.sqrt(chance * (1.0 - chance))
-            curvature = weighted @ weighted.T
-            curvature[np.diag_indices_from(curvature)] += precision
-            factor = cho_factor(curvature, lower=True, overwrite_a=True)
-            step = cho_solve(factor, gradient)
-            if gradient @ step < ENOUGH + 1e-10 * abs(now):
-                break
-            length = 1.0
-            while (new := height(at + length * step)) < now:
-                length *= 0.5
-                if length < 1e-10:
-                    raise FloatingPointError("no step raises the height")
-            at, now = at + length * step, new
-        else:
-            raise FloatingPointError(f"no maximum within {MOST_STEPS} steps")
-        evidence, effects = now - np.log(np.diag(factor[0])).sum(), at[fixed:] * root
-        if not slopes:
-            return evidence, effects
-        # Nearby places start here; the curvature's own change with the place is left out of the derivative, which only guides the search.
-        self.start = at
-        shrunk = -cho_solve(factor, np.eye(at.size))[fixed:, fixed:]
-        shrunk[np.diag_indices_from(shrunk)] += 1.0
-        return evidence, effects, 0.5 * (np.square(at[fixed:]) - np.diag(shrunk)), shrunk
-
-
-def power_of(model, columns: np.ndarray, root: np.ndarray) -> float:
-    """The power of the evidence at which a useless annotation's number varies as much as is stated (``weighed``)."""
-    _evidence, _effects, by_record, shrunk = model.at(root, slopes=True)
-    information = 0.5 * np.square(shrunk)
-    of_level = information.sum(axis=0)
-    beyond_level = columns[:, 1:] - of_level @ columns[:, 1:] / of_level.sum()
-    return min(1.0, float(np.sum(beyond_level * (information @ beyond_level)) / (np.square(by_record) @ np.square(beyond_level).sum(axis=1))))
 
 
 def posterior(model, columns: np.ndarray, log_variance: np.ndarray, squares: np.ndarray, width: float, begin: np.ndarray, power: float) -> tuple[np.ndarray, float]:
@@ -224,7 +143,7 @@ def fit(task: tuple) -> list[dict]:
     say("the truth", *level_alone(true))
     begin = np.zeros(ANNOTATIONS + 1)
     begin[0] = numbers[0] - logsumexp(np.log(squares) + log_variance)
-    for note, power in (("", 1.0), (", weighed", power_of(model, columns, np.exp(0.5 * (log_variance + begin[0]))))):
+    for note, power in (("", 1.0), (", weighed", power_of(model, np.exp(0.5 * (log_variance + begin[0])), columns[:, 1:]))):
         peaks, logs, place = [], [], begin
         for width in WIDTHS:
             place, evidence = posterior(model, columns, log_variance, squares, float(width), place, power)

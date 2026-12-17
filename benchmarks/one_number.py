@@ -13,6 +13,10 @@ Every g on a grid counts by its evidence and its prior N(centre, width^2), each 
 noise integrated out; a yes/no trait has its logistic likelihood, by Laplace's method. The people, records and effects are those of
 ``correctness.py``. ``at its mean`` and ``at its peak`` use the posterior's mean or most probable g alone, in place of averaging the scores.
 
+``weighed`` takes the evidence to a power that keeps a useless number's stated error honest where few records act (``normal_effects``), from the
+column z itself; ``weighed by all`` from every possible column at once, which is less noisy but knows nothing of z. The table's last number is the
+squared error of the learned g over what its stated error allows, 1 where that is honest.
+
 Published values. The slope: mean -.38, .08 between traits (Schoech et al. 2019, Nature Communications 10:790), or median -.58, .10 between traits
 (Zeng et al. 2021, Nature Communications 12:1164). Structural variants: the heritability per variant over that per small variant has median 9 among
 105 traits and lies between 6.6 and 61.5 in the 31 where it is clearly over 1 (Nguyen et al. 2026, preprint, Research Square rs-9226299).
@@ -22,6 +26,11 @@ settings falls by at most .001 in all five kinds of trait. Of those centred on 0
 is used instead if it passes too and gains more at a true -.38. If none passes, no slope is learned.
 Expected: N(0, .5^2) misses at h2 .02 and with 50 cases (-.002), N(0, .25^2) passes; both priors centred on -.38 lose .002 to .006 at 0 and miss.
 N(0, .25^2) keeps four fifths of the gain at -1 for h2 .2, a quarter at h2 .02 and with 50 cases, and brings less than .003 at -.38.
+
+``weighed``, fixed before its first run (seeds 1620 to 1779, slope, all records, one in 20 and one in 100 acting): it is worth having if for the
+prior a fit uses, at its peak, it is nowhere worse by more than .001 on average over the traits' kinds at any true slope and share acting, and
+better by more than two standard errors at one in 100. Expected: no change where all act; at one in 100 and h2 .2 the squared error falls from
+three to ten times the stated one to below two, and r2 rises by .002 to .01 at a true slope of 0.
 """
 
 from __future__ import annotations
@@ -40,6 +49,7 @@ from scipy.special import expit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks import correctness  # noqa: E402
+from benchmarks.normal_effects import ENOUGH, MOST_STEPS, Measured, YesNo, power_of  # noqa: E402
 
 TRAITS = {"measured, h2 .2": (0.2, None), "measured, h2 .05": (0.05, None), "measured, h2 .02": (0.02, None), "300 cases": (0.2, 0.3), "50 cases": (0.2, 0.05)}
 LEVELS = np.arange(np.log(1e-4), np.log(2.0), 0.4)  # log of the effects' variance over the noise variance; its share g / (1 + g) is uniform
@@ -48,8 +58,8 @@ PRIORS = {
     "sv": ((0.0, 1.5), (0.0, 1.0), (0.0, 0.8), (1.1, 1.5)),
     "slope": ((0.0, 1.0), (0.0, 0.5), (0.0, 0.35), (0.0, 0.25), (0.0, 0.15), (-0.38, 0.5), (-0.38, 0.2), (-0.48, 0.3)),
 }
-FIELDS = ("number", "sv_every", "trait", "ld", "causal", "truth", "seed", "method", "r2", "slope", "mean", "sd", "seconds")
-ENOUGH, MOST_STEPS = 1e-6, 100
+FIELDS = ("number", "sv_every", "trait", "ld", "causal", "truth", "seed", "method", "r2", "slope", "mean", "sd", "honest", "power", "seconds")
+WEIGHED = {"sv": ((0.0, 1.5), (0.0, 1.0)), "slope": ((0.0, 0.5), (0.0, 0.25), (-0.38, 0.5), (-0.38, 0.2))}
 
 
 def linear(training: np.ndarray, trait: np.ndarray, root: np.ndarray, scored: np.ndarray, freedom: int) -> tuple[np.ndarray, np.ndarray]:
@@ -109,6 +119,8 @@ def fit(task: tuple) -> list[dict]:
     draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed)
     genotypes, scale = correctness.standardized(draw)
     kept, count = scale > 0.0, correctness.TRAINED
+    if not np.any(draw.effects[kept]):
+        return []  # with 1 % acting, one trait in 400 has no effect at all, and so nothing to predict
     raw, scored = genotypes[kept, :count], genotypes[kept, count:]
     training, trait = correctness.beyond_covariates(draw, raw), correctness.beyond_covariates(draw, draw.trait[:count])
     true_score, log_variance = draw.effects[kept] * scale[kept] @ scored, 2.0 * np.log(scale[kept])
@@ -122,16 +134,22 @@ def fit(task: tuple) -> list[dict]:
 
     of_level, rows = LEVELS - 2.0 * np.log1p(np.exp(LEVELS)), []
 
-    def say(method: str, values: np.ndarray, evidence: np.ndarray, scores: np.ndarray, beforehand: np.ndarray) -> np.ndarray:
-        total = evidence + beforehand[:, None] + of_level
+    right = float(np.log(truth)) if number == "sv" else truth
+
+    def say(method: str, values: np.ndarray, evidence: np.ndarray, scores: np.ndarray, beforehand: np.ndarray, power: float = 1.0, prior: tuple[float, float] | None = None) -> np.ndarray:
+        total = power * evidence + beforehand[:, None] + of_level
         weights = np.exp(total - total.max())
         weights /= weights.sum()
         score, share = np.einsum("ml,mpl->p", weights, scores), weights.sum(axis=1)
         product, mean = np.cov(true_score, score), float(share @ values)
+        variance, honest = float(share @ np.square(values - mean)), None
+        if prior is not None:  # a normal posterior with this variance lies so far from the truth on average
+            pull = min(variance / prior[1] ** 2, 1.0)
+            honest = (mean - right) ** 2 / (variance * (1.0 - pull) + (pull * (right - prior[0])) ** 2 + 1e-9)
         rows.append({
             "number": number, "sv_every": sv_every, "trait": name, "ld": ld, "causal": causal, "truth": truth, "seed": seed, "method": method,
             "r2": product[0, 1] ** 2 / (product[0, 0] * product[1, 1]), "slope": product[0, 1] / product[1, 1],
-            "mean": mean, "sd": float(np.sqrt(share @ np.square(values - mean))), "seconds": time.time() - began,
+            "mean": mean, "sd": float(np.sqrt(variance)), "honest": honest, "power": power, "seconds": time.time() - began,
         })
         return share
 
@@ -141,13 +159,23 @@ def fit(task: tuple) -> list[dict]:
 
     evidence, scores = map(np.array, zip(*(solved(value) for value in grid), strict=True))
     alone("none learned", 0.0)
-    alone("the truth", float(np.log(truth)) if number == "sv" else truth)
-    alone("highest evidence", float(grid[np.argmax(np.logaddexp.reduce(evidence + of_level, axis=1))]))
-    for centre, width in PRIORS[number]:
-        prior = f"N({centre:g}, {width:g})"
-        share = say(prior, grid, evidence, scores, -0.5 * np.square((grid - centre) / width))
-        alone(f"{prior} at its mean", float(share @ grid))
-        alone(f"{prior} at its peak", float(grid[np.argmax(share)]))
+    alone("the truth", right)
+
+    def at_place(method: str, place: int) -> None:
+        say(method, grid[place : place + 1], evidence[place : place + 1], scores[place : place + 1], np.zeros(1))
+
+    at_place("highest evidence", int(np.argmax(np.logaddexp.reduce(evidence + of_level, axis=1))))
+    plain = np.exp(log_variance)
+    best = LEVELS[np.argmax(np.logaddexp.reduce(evidence[[np.argmin(np.abs(grid))]] + of_level, axis=0))]
+    root = np.sqrt(plain * freedom / float(plain @ squares) * np.exp(best))
+    model = Measured(training, trait, freedom) if cases is None else YesNo(raw, draw.covariates[:count], draw.trait[:count])
+    powers = {"": (1.0, PRIORS[number]), ", weighed": (power_of(model, root, column[:, None]), WEIGHED[number]), ", weighed by all": (power_of(model, root, np.eye(root.size)), WEIGHED[number])}
+    for note, (power, priors) in powers.items():
+        for centre, width in priors:
+            name_of = f"N({centre:g}, {width:g}){note}"
+            share = say(name_of, grid, evidence, scores, -0.5 * np.square((grid - centre) / width), power, (centre, width))
+            alone(f"{name_of} at its mean", float(share @ grid))
+            at_place(f"{name_of} at its peak", int(np.argmax(share)))
     return rows
 
 
@@ -158,7 +186,7 @@ def table(paths: list[str]) -> None:
             for row in csv.DictReader(handle, delimiter="\t"):
                 key = row["number"], int(row["sv_every"]), float(row["truth"]), row["trait"]
                 cells.setdefault(key, {}).setdefault(row["method"], {}).setdefault((row["ld"], row["causal"]), {})[int(row["seed"])] = row
-    print("r2 less that with none learned: mean of the settings (standard error) | each setting | learned number (sd within a trait), median calibration slope")
+    print("r2 less that with none learned: mean of the settings (standard error) | each setting | learned number (sd within a trait), median calibration slope, power, squared error over the stated one")
     for (number, sv_every, truth, trait), methods in sorted(cells.items(), key=lambda item: (*item[0][:3], list(TRAITS).index(item[0][3]))):
         base = methods["none learned"]
         print(f"\n{number}, an SV in every {sv_every * correctness.BLOCK} records, truth {truth:g}, {trait}, {min(map(len, base.values()))} traits a setting; r2 with none learned:",
@@ -169,8 +197,10 @@ def table(paths: list[str]) -> None:
             changes = [np.array([float(row["r2"]) - float(base[setting][seed]["r2"]) for seed, row in rows.items()]) for setting, rows in settings.items()]
             means, errors = [change.mean() for change in changes], [change.std(ddof=1) / np.sqrt(change.size) for change in changes]
             every = [row for rows in settings.values() for row in rows.values()]
-            print(f"  {method:26s} {np.mean(means):+.4f} ({np.sqrt(np.sum(np.square(errors))) / len(errors):.4f}) | " + "  ".join(f"{m:+.4f} ({e:.4f})" for m, e in zip(means, errors, strict=True))
-                  + f" | {np.mean([float(row['mean']) for row in every]):+.2f} ({np.mean([float(row['sd']) for row in every]):.2f}), {np.median([float(row['slope']) for row in every]):.2f}")
+            of_all = {name: [float(row[name]) for row in every if row.get(name) not in ("", None)] for name in ("power", "honest")}
+            last = ", ".join(f"{np.mean(values):.2f}" if values else "-" for values in of_all.values())
+            print(f"  {method:40s} {np.mean(means):+.4f} ({np.sqrt(np.sum(np.square(errors))) / len(errors):.4f}) | " + "  ".join(f"{m:+.4f} ({e:.4f})" for m, e in zip(means, errors, strict=True))
+                  + f" | {np.mean([float(row['mean']) for row in every]):+.2f} ({np.mean([float(row['sd']) for row in every]):.2f}), {np.median([float(row['slope']) for row in every]):.2f}, {last}")
 
 
 if __name__ == "__main__":
@@ -185,8 +215,9 @@ if __name__ == "__main__":
         parser.add_argument("number", choices=GRIDS)
         parser.add_argument("truths", type=float, nargs="+")
         parser.add_argument("--sv-every", type=int, default=1)
+        parser.add_argument("--acting", type=float, nargs="+", default=[1.0, 0.05], help="the shares of records that act")
         asked = parser.parse_args()
-        settings = list(itertools.product(("none", "strong"), (1.0, 0.05)))
+        settings = list(itertools.product(("none", "strong"), asked.acting))
         tasks = [
             (asked.number, asked.sv_every, name, ld, causal, truth, seed)
             for seed in range(asked.first, asked.last) for name in TRAITS for ld, causal in settings for truth in asked.truths
