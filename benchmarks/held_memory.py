@@ -1,0 +1,240 @@
+"""Which arrays hold the memory of a fit of many yes/no traits, and how much is that for each trait?
+
+    uv run python -m benchmarks.held_memory COHORT OUT [--people 100000] [--records 100000] [--traits 1 5 10] [--orders 16]
+        [--told 400] [--sweeps 60] [--plans 400] [--minutes 60] [--plain]
+
+COHORT is a folder of ``benchmarks.panel_cohort``: ``cohort`` with the people and traits, ``store`` with the genotypes. Each number of
+traits is a fit in a process of its own, on the first ``--records`` of the store, told that the machine has ``--told`` GB. ``--sweeps`` and
+``--plans`` end the search of each prior early (0: the package's own limits), so that a run reaches every part of the fit in minutes. What a
+fit holds doesn't depend on how long it searches, but its scores do, so these fits are good for nothing else. A fit that is still running after
+``--minutes`` is ended, and what was seen until then counts.
+
+A thread beside the fit reads twice a second what NumPy has allocated (``tracemalloc``) and what the process holds. Where that is
+the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
+search for the prior), ``modes`` (the mode search) and ``law`` (the law that is scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
+each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
+also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment.
+
+``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, twenty times a second,
+and they are those of an ordinary fit.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import linecache
+import os
+import subprocess
+import sys
+import threading
+import time
+import tracemalloc
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+SMALLEST = 1 << 16
+"""Bytes: an array below this is counted with the rest."""
+FRAMES = 12
+GB = 1e9
+
+
+def resident() -> int:
+    """The process's own memory in bytes, without the pages of files."""
+    with open("/proc/self/status", encoding="ascii") as status:
+        sizes = dict(line.split(":", 1) for line in status)
+    return 1024 * sum(int(sizes[name].split()[0]) for name in ("RssAnon", "RssShmem"))
+
+
+@dataclass
+class Highest:
+    """A stage's highest moment: the arrays by the package's lines that made them and the ledger's leases then, and the most seen between two looks."""
+
+    live: int = 0
+    missed: int = 0
+    resident: int = 0
+    arrays: dict[str, int] = field(default_factory=dict)
+    leases: dict[str, int] = field(default_factory=dict)
+
+
+class Watch(threading.Thread):
+    """Beside a fit: each stage's ``Highest``, written to ``place`` as it goes."""
+
+    def __init__(self, package: Path, place: Path) -> None:
+        super().__init__(name="held-memory", daemon=True)
+        self.package, self.place, self.brokers = str(package), place, []
+        self.stages: dict[str, Highest] = defaultdict(Highest)
+        self.active: Counter[str] = Counter()
+        self.failed: list[str] | None = None
+        self.begins, self.began, self.last, self.ended = resident(), time.monotonic(), 0.0, threading.Event()
+
+    def within(self, stage: str, work: Callable[..., Any]) -> Callable[..., Any]:
+        """``work``, known as ``stage`` while it runs."""
+
+        def run(*arguments: Any, **named: Any) -> Any:
+            self.active[stage] += 1
+            try:
+                return work(*arguments, **named)
+            finally:
+                self.active[stage] -= 1
+
+        return run
+
+    def run(self) -> None:
+        while not self.ended.wait(0.5 if tracemalloc.is_tracing() else 0.05):
+            self.look()
+        self.write()
+
+    def look(self) -> None:
+        if not tracemalloc.is_tracing():
+            highest, now = self.stage(), resident()
+            if now > highest.resident:
+                highest.resident, highest.leases = now, self.ledger()
+            if time.monotonic() - self.last > 10.0:
+                self.last = time.monotonic()
+                self.write()
+            return
+        now, peak = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        highest = self.stage()
+        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, resident())
+        # A note takes seconds: only where it says something new.
+        if now > 1.03 * highest.live and time.monotonic() - self.last > 10.0:
+            highest.live, highest.arrays, highest.leases = now, self.owners(), self.ledger()
+            self.last = time.monotonic()
+            self.write()
+
+    def stage(self) -> Highest:
+        return self.stages["+".join(sorted(stage for stage, count in dict(self.active).items() if count)) or "before"]
+
+    def write(self) -> None:
+        aside = self.place.with_suffix(".part")
+        aside.write_text(json.dumps({
+            "seconds": time.monotonic() - self.began, "failed": self.failed, "before": self.begins, "stages": {stage: vars(highest) for stage, highest in self.stages.items()},
+        }))
+        os.replace(aside, self.place)
+
+    def owners(self) -> dict[str, int]:
+        found: dict[str, int] = defaultdict(int)
+        for _domain, size, frames, *_rest in tracemalloc.take_snapshot().traces._traces:
+            own = [(file, line) for file, line in frames if file.startswith(self.package)] if size >= SMALLEST else []
+            found[" < ".join(f"{Path(file).name}:{line}" for file, line in own[:4]) or "smaller or elsewhere"] += size
+        return dict(found)
+
+    def ledger(self) -> dict[str, int]:
+        found: dict[str, int] = defaultdict(int)
+        for broker in self.brokers:
+            for lease in list(broker.leases):
+                found[lease.purpose] += lease.nbytes
+        return dict(found)
+
+
+def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int) -> None:
+    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
+    if not plain:
+        tracemalloc.start(FRAMES)
+    from sv_pgs import full_data_fit, memory_broker, scale_mixture_ep, stage2_wiring
+    from sv_pgs.compute_budget import detect_compute_budget
+    from sv_pgs.config import TraitType
+    from sv_pgs.dosage_store import DosageStore
+    from sv_pgs.fit_model import FitRequest, fit
+
+    if sweeps:
+        full_data_fit.EB_PASSES = sweeps
+    if plans:
+        scale_mixture_ep.PLAN_PASSES = plans
+    watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
+    stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
+    stage2_wiring.fitted_directions = watch.within("directions", stage2_wiring.fitted_directions)
+    stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
+    full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
+    stage2_wiring.scoring_models = watch.within("law", stage2_wiring.scoring_models)
+    made = memory_broker.MemoryBroker.from_budget
+
+    def noted(budget):
+        watch.brokers.append(made(budget))
+        return watch.brokers[-1]
+
+    memory_broker.MemoryBroker.from_budget = staticmethod(noted)
+    table, traits, store = np.load(cohort / "cohort" / "people.npz"), np.load(cohort / "cohort" / "traits.npz"), DosageStore.open(cohort / "store")
+    rows = np.flatnonzero(table["training"])[:people]
+    names = [name for name in traits.files if not name.startswith("genetic")][1 : 1 + count]
+    with np.errstate(divide="ignore"):
+        reliability = np.log(np.asarray(store.variant_table.annotations["quality"], dtype=np.float64))
+    reliability[records:] = -np.inf
+    request = FitRequest(
+        store=store, store_columns=rows, covariates=table["covariates"][rows], covariate_names=tuple(map(str, table["covariate_names"])),
+        covariate_columns=np.ones((count, table["covariates"].shape[1]), dtype=bool), targets=np.column_stack([traits[name][rows].astype(np.float64) for name in names]),
+        training=np.ones((rows.size, count), dtype=bool), model_names=tuple(names), trait_types=(TraitType.BINARY,) * count, research_ids=tuple(f"person{row}" for row in rows),
+        log_variance_offset=reliability, budget=detect_compute_budget(), work_dir=out / "work", seed=1, mode_orders=orders,
+    )
+    watch.start()
+    try:
+        watch.failed = list(fit(request).failed)
+    finally:
+        watch.ended.set()
+        watch.join()
+
+
+def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    held, fits = [], []
+    for count in given.traits:
+        folder = out / f"traits_{count}"
+        folder.mkdir(parents=True)
+        sizes = [given.people, given.records, count, given.orders, given.sweeps, given.plans, int(given.plain)]
+        environment = dict(os.environ) | {"RUNQ_MEM_BYTES": str(int(given.told * GB))}
+        with (folder / "fit.log").open("w") as text:
+            running = subprocess.Popen([sys.executable, "-m", "benchmarks.held_memory", "--one", *map(str, (cohort, folder, *sizes))], env=environment, stderr=text)
+            try:
+                end = f"exit {running.wait(60.0 * given.minutes)}"
+            except subprocess.TimeoutExpired:
+                running.kill()
+                running.wait()
+                end = f"ended after {given.minutes:g} minutes"
+        size = [given.people, given.records, count]
+        found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None}
+        if found["failed"] is not None:
+            end = "; ".join(found["failed"]) or "fitted"
+        each = given.records * count * np.dtype(np.float64).itemsize
+        for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
+            sums = highest["live"], highest["missed"], highest["resident"], sum(highest["leases"].values()), found["before"]
+            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), f"{found['seconds']:.0f}", end])
+            for kind in ("arrays", "leases"):
+                for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
+                    file, _, line = name.split(" < ")[0].partition(":")
+                    source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
+                    held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
+        # After every fit: a job that ends early keeps the fits before.
+        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb counted_gb before_gb seconds end".split()
+        (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
+        header = "people records traits stage kind gb numbers_a_record_and_trait made_at source".split()
+        (out / "held.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *held]) + "\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("cohort", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--people", type=int, default=100_000)
+    parser.add_argument("--records", type=int, default=100_000)
+    parser.add_argument("--traits", type=int, nargs="+", default=[1, 5, 10])
+    parser.add_argument("--orders", type=int, default=16)
+    parser.add_argument("--told", type=float, default=400.0)
+    parser.add_argument("--sweeps", type=int, default=60)
+    parser.add_argument("--plans", type=int, default=400)
+    parser.add_argument("--minutes", type=float, default=60.0)
+    parser.add_argument("--plain", action="store_true")
+    if sys.argv[1:2] == ["--one"]:
+        one(Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:]))
+        return
+    given = parser.parse_args()
+    rows(given.cohort, given.out, given)
+
+
+if __name__ == "__main__":
+    main()

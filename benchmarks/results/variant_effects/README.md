@@ -12,7 +12,7 @@ intervals right? Until they are, whatever the package reports about this is expe
 
 $b_j$ is the effect of one more allele of variant $j$, in standard deviations of the trait, or of the liability of a yes/no trait. $x_j$ is the genotype, and
 $g=\sum_jx_jb_j$ a person's genetic value. The types are SNVs, short insertions and deletions, those in repeats, and each class of SVs. "All SVs" is
-given beside them. $g_c$ is the part of $g$ that comes from type $c$. Variances are over the people in training.
+given beside them, and so are SNVs and short indels together: the data often can't say which of two linked small variants acts. $g_c$ is the part of $g$ that comes from type $c$. Variances are over the people in training.
 
 | Quantity | Definition | It is about |
 |---|---|---|
