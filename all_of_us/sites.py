@@ -373,7 +373,10 @@ def read_tandem_repeats(path: Path) -> dict[str, tuple[I64Array, I64Array]]:
     intervals = {}
     for chromosome, rows in table.groupby("chromosome", sort=False):
         ordered = rows.sort_values("start", kind="stable")
-        intervals[str(chromosome)] = (ordered["start"].to_numpy(dtype=np.int64), ordered["end"].to_numpy(dtype=np.int64))
+        starts, ends = ordered["start"].to_numpy(dtype=np.int64), ordered["end"].to_numpy(dtype=np.int64)
+        if np.any(ends <= starts) or np.any(starts[1:] < ends[:-1]):  # said here, before hours of converting the chromosomes ahead of it
+            raise ValueError(f"{path}: intervals on {chromosome} are empty or overlap. Merge them first (`bedtools merge`): each interval is one locus.")
+        intervals[str(chromosome)] = (starts, ends)
     return intervals
 
 
