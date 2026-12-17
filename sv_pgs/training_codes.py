@@ -45,9 +45,12 @@ def _take_rows(codes, positions, out):
 
 
 class TrainingCodes:
-    """The training samples' int8 codes of Stage 0's candidate records [candidates, samples], kept from its own tiles
-    (``CodeTee``) as a cache of the host ledger: ``MemoryError`` where it cannot admit them, evicted when a lease needs the room,
-    and off after any failure, which never reaches Stage 0. ``columns`` are the samples' store columns, ascending."""
+    """The training samples' signed codes of Stage 0's candidate records [candidates, training samples], int8 on the
+    host, kept from Stage 0's own tiles (``CodeTee``), with which candidates a tile has filled: a cache of the host
+    ledger (the module docstring), admitted only from what the host has left and evicted whenever a lease of the fit
+    needs the room. Where the ledger cannot admit them the constructor raises ``MemoryError``; a tile they cannot take
+    (or any failure of theirs) turns them off, and never reaches Stage 0. ``columns`` are the training samples' store
+    columns, ascending: a block source over the same samples reads from them (``serves``)."""
 
     def __init__(self, candidates: I64Array, columns: I64Array) -> None:
         self.candidates = np.asarray(candidates, dtype=np.int64)

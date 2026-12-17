@@ -53,7 +53,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     parts += [fit.component_weights[:, 0], fit.covariate_coefficients[:, 0]]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
-    scoring = scoring_models(fit, [problem.prior], problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
+    scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
     # The draws are a law, drawn by tiles when scored; nothing members x draws is held by the scoring model.
     from sv_pgs.draw_laws import ProductMixtureDraws
 
@@ -165,8 +165,8 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
     search = full_data_fit.fit_hyperparameters
     refused = []
 
-    def with_a_refused_trial(priors, starts, oracle, working_bytes, tolerance, courses):
-        fits = search(priors, starts, oracle, working_bytes, tolerance, courses)
+    def with_a_refused_trial(prior, starts, oracle, working_bytes, tolerance, courses):
+        fits = search(prior, starts, oracle, working_bytes, tolerance, courses)
         engine = oracle._oracle  # the loop holds it inside its timer
 
         def unresolved(model, *_sweep):
@@ -202,7 +202,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
     refused: list[list] = []
 
-    def walking(priors, starts, oracle, working_bytes, tolerance, courses):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, one trial further (refused: the allowance is spent), then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         refused.append(list(oracle([dataclasses.replace(start, coefficients=np.asarray(start.coefficients) + 0.1) for start in starts])))
@@ -231,7 +231,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 
     fit = trait_problem(tmp_path, 7).fit
 
-    def walking(priors, starts, oracle, working_bytes, tolerance, courses):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
@@ -241,7 +241,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     certificate = ended.certificate
     assert not certificate.outer_criterion_met[0]
     assert any(
-        "the outer loop made no certified progress, and the model returns its best-ELBO state, uncertified: the Newton-B step makes no "
+        "the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: the Newton-B step makes no "
         "certified progress at the fixed point (the test's)" in refusal for refusal in certificate.refusals
     )
     assert not any("allowance" in refusal for refusal in certificate.refusals)
@@ -295,7 +295,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / DRAWS
     assert fit.member_mean.shape == (member_count, 1)
-    scoring = scoring_models(fit, [problem.prior], problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
+    scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
     scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
     np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
@@ -332,7 +332,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         gaussian = DualGaussian(
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, [prior] * len(columns), DRAWS, 1 << 22, 13, noise[columns])
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
 
     return oracle, starts, statistics, prior
 
@@ -353,7 +353,7 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
     for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
         oracle = oracle_of([0, 1])
-        found = fit_place([prior] * 2, start, oracle, 1 << 22, tolerance)
+        found = fit_place(prior, start, oracle, 1 << 22, tolerance)
         reached, means = oracle.elbo.copy(), oracle.mean.copy()
         assert np.all(reached >= np.max(evidence, axis=0) - 2.0 * tolerance)
         assert np.all(reached > evidence[0] + 1.0), "the traits have signal"
@@ -364,15 +364,14 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
 
 
 def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fit_place`` searches by a value and a slope at each place, then at each width. Over one lattice spacing the values differ by the slopes'
-    integral, to a hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it, and so do those over half a
-    doubling of the width in the middle of its range: a slope of anything but that value climbs another function."""
+    """``fit_place`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral, to a
+    hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it: a slope of anything but that value climbs another function."""
     from sv_pgs import scale_mixture_ep as engine
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
-    tolerance, places, widths = 0.5 / DRAWS, [], []
+    tolerance, searches = 0.5 / DRAWS, []
 
-    def three(searches, place, lowest, highest, step):
+    def three_places(place, lowest, highest, step, _tolerance):
         # Both traits' searches run side by side.
         asked = []
         searches.append(asked)
@@ -380,16 +379,15 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             assert lowest <= at <= highest
             asked.append((at, *(yield at)))
 
-    monkeypatch.setattr(engine, "_uphill", lambda place, lowest, highest, step, _tolerance: three(places, place, lowest, highest, step))
-    monkeypatch.setattr(engine, "_over_range", lambda lowest, highest, step, _tolerance: three(widths, 0.5 * (lowest + highest), lowest, highest, 0.5 * step))
+    monkeypatch.setattr(engine, "_uphill", three_places)
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
-        engine.fit_place([prior] * 2, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
+        engine.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
-    for (low, before, left), (_place, _value, middle), (high, after, right) in places + widths:
+    for (low, before, left), (_place, _value, middle), (high, after, right) in searches:
         rises.append(after - before)
         assert rises[-1] == pytest.approx((high - low) / 6.0 * (left + 4.0 * middle + right), rel=0.01, abs=2.0 * tolerance)
-    assert len(places) == len(widths) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[4:6]) < -20.0 * tolerance
+    assert len(rises) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[-2:]) < -20.0 * tolerance
 
 
 def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_path: Path) -> None:
@@ -456,11 +454,11 @@ def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeyp
     fit = trait_problem(tmp_path, 7).fit
     given = []
 
-    def falling(priors, starts, oracle, working_bytes, tolerance, courses):
+    def falling(prior, starts, oracle, working_bytes, tolerance, courses):
         given.append(list(starts))
         assert None not in oracle(list(starts))
-        lattices = [prior.log_variance_grid for prior in priors]
-        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for prior, lattice in zip(priors, lattices)]
+        lattice = prior.log_variance_grid
+        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for _start in starts]
         assert None not in oracle(nothing)
         ended = full_data_fit._ended_fits(oracle._oracle, tolerance, "the test's loop ends at no effect")
         return [replace(one, hyperparameters=lost) for one, lost in zip(ended, nothing)]
@@ -503,7 +501,7 @@ def test_a_prior_past_double_precision_is_refused_without_a_sweep(tmp_path: Path
     oracle = oracle_of([0])
     assert None not in oracle(starts[:1])
     held, passes = oracle.mean.copy(), oracle.model_passes.copy()
-    oracle.priors = (replace(prior, log_variance_offset=prior.log_variance_offset + 1e3),)
+    oracle.prior = replace(prior, log_variance_offset=prior.log_variance_offset + 1e3)
     assert oracle([replace(starts[0], coefficients=0.5 * starts[0].coefficients)]) == [None]
     assert any("no prior in double precision" in refusal for refusal in oracle.refusals)
     np.testing.assert_array_equal(oracle.model_passes, passes)
@@ -633,7 +631,7 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
 
         monkeypatch.setattr(oracle, "_iterate", iterated)
         monkeypatch.setattr(oracle.gaussian, "posterior_solve", solved)
-        return fit_hyperparameters([prior] * len(columns), [starts[column] for column in columns], oracle, 1 << 22, 0.5 / DRAWS), oracle.refusals
+        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / DRAWS), oracle.refusals
 
     whole, none = fitted(0)
     fits, refusals = fitted(2)
@@ -802,7 +800,7 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
-    mixture = _mode_mixture(main, main.gaussian, statistics, [prior] * 2, DRAWS, 1 << 22, 13, tuple(starts))
+    mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
     assert orders == list(range(1, DRAWS + 1)) and solving == [[0, 1]] * DRAWS
     for model in range(2):
         count = int(mixture.counts[model])
@@ -948,7 +946,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     def mixture(columns: list[int]):
         oracle = oracle_of(columns)
         assert all(point is not None for point in oracle([starts[column] for column in columns]))
-        return _mode_mixture(oracle, oracle.gaussian, statistics, [prior] * len(columns), DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
+        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
 
     together = mixture([0, 1])
     for column in range(2):
@@ -981,7 +979,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         mains.append(main)
         assert all(point is not None for point in main(list(starts)))
         factored.clear()
-        return main, _mode_mixture(main, main.gaussian, statistics, [prior] * 2, DRAWS, 1 << 22, 13, tuple(starts))
+        return main, _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
 
     monkeypatch.setattr(_FullDataMeanField, "_iterate", counted)
     _main, plain = mixture()
@@ -1159,7 +1157,7 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
 
     fit = trait_problem(tmp_path, 7).fit
 
-    def failing(priors, starts, oracle, working_bytes, tolerance, courses):
+    def failing(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         raise np.linalg.LinAlgError("the test's quadratic failed")
 

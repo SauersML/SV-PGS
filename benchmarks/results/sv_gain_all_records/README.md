@@ -37,10 +37,6 @@ one in `sv_gain`, and the fit with one density gets about half of the gain that 
 SVs that SNPs predict well have little left to add, and here SNPs predict them better than in real people, because all people come
 from a few thousand haplotypes. So this set gives a lower end of the gain, as `sv_gain` gives an upper one.
 
-*A third prediction* was made trait by trait, by somebody who hadn't seen this table, and is in [`theory`](../theory/README.md) with its verdict. For the true prior, trained on Europeans at 0.05, it gave a gain per share of
-0.34 in Europeans and 0.20 in admixed Africans. That is twice what the fits gain, so it is wrong there. It treats the other records as many small effects, where the prior knows that few have one. Trained on all groups at
-0.008 it was right.
-
 **Two predictions disagree.** For the true prior, trained on all groups, the judgement had been a gain of 0.035 (0.015 to 0.06) at 0.05 and
 of 0.004 (0 to 0.01) at 0.008. The calculation came later, with the judgement known to its author, and gives the same 0.035 at 0.05 but 0.026
 at 0.008. When it was written down, fits trained on all groups were already running, and nobody had read a result of them. The one trained

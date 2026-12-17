@@ -54,9 +54,6 @@ gains .091 (-.076 to +.257) and in `sv_per_record` .018 (-.014 to +.049): neithe
   of them ended. In the two SV scenarios, fitted with a later version (`commit`), 13 of its 38 finished fits did not converge.
 - SV-PGS is slow: in the first ten scenarios it takes 9 minutes in the median on 8 cores and up to 100; LDpred2, MegaPRS and the elastic net take 5 to
   45 seconds. It needs about 5 GB, the others 0.6 to 5. The fits ran on at least three types of processor (empty where it was not stored), and times on different ones don't compare.
-- The seconds of ridge regression and GBLUP are those of one thread, though `cores` says 8: these fits were started with `OPENBLAS_NUM_THREADS=1`,
-  which their files don't store. `contest fit` now gives both all their cores. On a simulated cohort of this size ridge regression took 150 and 145 s
-  on one thread and 64 and 66 s on eight, and no score changed by more than 6e-7 of the scores' standard deviation.
 - Two of SV-PGS's fits, `annotated` and `infinitesimal` with seed 0, were repeated from a fresh clone and came out .001 lower in r2. They had 24 GB; the
   fits in the table ran eight side by side in 80 GB. Whether the memory is the cause is not known yet. Ridge regression repeated exactly.
 - Seeds 20 to 29 of `binary_5` and `binary_20` exist too. Nobody has read a score of them. They stay closed until the repair of SV-PGS's yes/no fits is

@@ -56,12 +56,17 @@ class TieGroups:
 
 
 class MemberSplit:
-    """How every tie group's members share their signed sum at one model's sites t: the signed shares ``weight`` = s o w, the
-    groups' precisions ``group_precision`` = 1 / D_g, and products with C (module docstring).
+    """How every tie group's members share their signed sum at one model's sites t (p_members,): the signed shares
+    ``weight`` = s o w, the groups' precisions ``group_precision`` = 1 / D_g, and products with C (module docstring).
 
-    All is formed from the ratios a_j = t_r / t_j to the member r of the least |t_j|, so nothing overflows, and C_rr = D_r (1 - w_r)
-    as w_r sum_(k != r) D_k, which cancels nothing where the reference is nearly flat. The sites may be negative: a linear
-    response's are, wherever a posterior is wider than its likelihood. Two flat members in one group raise LinAlgError."""
+    Everything is formed from the ratios a_j = t_r / t_j to the group's reference member r, the least |t_j|, so
+    |a_j| <= 1 and nothing overflows. The reference holds nearly all of D_g where its site is nearly flat, and
+    C_rr = D_r (1 - w_r) then cancels every digit; it is w_r sum_(k != r) D_k, which also holds for a flat site (t_r = 0,
+    w_r = 1): one flat member takes whatever the others leave of the sum.
+
+    The sites may have any signs, as the block elimination of diag(t) + B'KB takes them: the mean-field route's
+    t_j = 1/v_j - omega_j are a linear response's, not a Gaussian's, and are negative wherever a scale-mixture posterior is
+    wider than its likelihood. Two flat members in one group, or variances D_j that sum to zero, raise LinAlgError."""
 
     def __init__(self, ties: TieGroups, precision: F64Array) -> None:
         precision = np.asarray(precision, dtype=np.float64)

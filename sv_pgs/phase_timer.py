@@ -1,13 +1,16 @@
-"""Phase timing in the progress log, which benchmarks/profile_log.py reads into a run's timeline.
+"""Parseable phase timing in the progress log, which benchmarks/profile_log.py reads into a run's phase timeline.
 
 Each major phase ends with one line in a fixed form,
 
     timing: <phase> <seconds> s [<name>=<value> ...]
 
-the phase one word, and each extra a duration, a size, a rate, a share or a count of the run's own work (sweeps, rounds,
-blocks, models), never a count of people and never a value of the data. The phase began ``seconds`` before its line.
+the phase one word, the seconds its wall time, and each extra a duration, a size, a rate, a share or a count of the
+run's own work (sweeps, rounds, blocks, models), never a count of people and never a value of the data. The line is
+written when the phase ends, so the phase began ``seconds`` before it and the timeline needs no start lines.
 
-Nothing here changes what a fit computes."""
+Nothing here changes what a fit computes: the lines are written beside its work, and the oracle wrapper hands every
+answer through unchanged.
+"""
 
 from __future__ import annotations
 

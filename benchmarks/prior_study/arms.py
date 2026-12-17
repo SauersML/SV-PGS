@@ -15,8 +15,7 @@ and scoring):
   converged gives the same answer from both.
 
 ``--measurement without_svs`` hides the SVs from any arm: every record of at least 50 bp has one value in everybody. The
-people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring. ``altered`` has more names, which
-misread the SVs or give each a tag. ``--train-group EUR+AFR_admixed:300`` trains on Europeans, 300 of them replaced by others.
+people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring.
 
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 
@@ -44,7 +43,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks.prior_study import altered, genes, traits
+from benchmarks.prior_study import genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
@@ -66,7 +65,6 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     OuterFit,
     ScaleMixturePrior,
-    on_lattice,
     scale_mixture_prior,
 )
 from sv_pgs.store_converter import overlap_group_first
@@ -137,21 +135,21 @@ def fixed_points(oracle, hyperparameters: list[MixtureHyperparameters]) -> np.nd
     return np.array(oracle.elbo, dtype=np.float64)
 
 
-def given_prior(priors, starts, oracle, _working_bytes, tolerance, _courses) -> list[OuterFit]:
+def given_prior(prior, starts, oracle, _working_bytes, tolerance, _courses) -> list[OuterFit]:
     fixed_points(oracle, list(starts))
     return [settled(start, tolerance) for start in starts]
 
 
-def best_gaussian(priors, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
-    """Each model's one Gaussian variance at the ELBO's maximum over its lattice, by golden sections, all models at once.
+def best_gaussian(prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
+    """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     A start that is a density already (the band fit's, continued on the samples) is kept."""
     if any(np.any(start.coefficients) for start in starts):
-        return given_prior(priors, starts, oracle, working_bytes, tolerance, _courses)
+        return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
+    nodes = np.asarray(prior.log_variance_grid)
 
     def at(level: np.ndarray) -> list[MixtureHyperparameters]:
         result = []
-        for prior, value in zip(priors, level):
-            nodes = prior.log_variance_grid
+        for value in level:
             lower = int(np.clip(np.searchsorted(nodes, value) - 1, 0, nodes.size - 2))
             upper_share = (np.exp(value) - np.exp(nodes[lower])) / (np.exp(nodes[lower + 1]) - np.exp(nodes[lower]))
             weights = np.zeros((1, nodes.size))
@@ -159,7 +157,7 @@ def best_gaussian(priors, starts, oracle, working_bytes, tolerance, _courses) ->
             result.append(density_hyperparameters(prior, weights))
         return result
 
-    low, high = (np.array([prior.log_variance_grid[end] for prior in priors]) for end in (0, -1))
+    low, high = np.full(len(starts), nodes[0]), np.full(len(starts), nodes[-1])
     inner, outer = high - GOLDEN * (high - low), low + GOLDEN * (high - low)
     inner_value, outer_value = fixed_points(oracle, at(inner)), fixed_points(oracle, at(outer))
     while np.max(high - low) > GAUSSIAN_SPACING:
@@ -192,7 +190,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
     to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
     coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
-    built, on_nodes, parts, lines = scale_mixture_prior, scale_mixture_ep._on_nodes, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
+    built, parts, lines = scale_mixture_prior, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
     line_start: list[np.ndarray | None] = [None]
 
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
@@ -201,13 +199,10 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     def prior_with_svs(*, class_index, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
         svs, nodes = class_index == 1, np.asarray(nodes)
         node = nodes[effect_node(nodes, log_variance_offset, svs)]
-        return built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
-
-    def out_of_reach(nodes: np.ndarray, *schema) -> dict[str, object]:
-        """The parts of a prior that its lattice sets, whichever call moves it there, without the held class's rows of the map."""
-        made = on_nodes(nodes, *schema)
-        made["coefficient_map"][len(nodes) : 2 * len(nodes)] = 0.0
-        return made
+        prior = built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
+        reach = prior.coefficient_map.copy()
+        reach[prior.grid_size : 2 * prior.grid_size] = 0.0
+        return replace(prior, coefficient_map=reach)
 
     def density_and_scale(prior: ScaleMixturePrior, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         density, scale = parts(prior, coefficients)
@@ -226,7 +221,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
             line_start[0] = None
 
     with (
-        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale, _on_nodes=out_of_reach),
+        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale),
         replaced(scale_mixture_ep, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
     ):
         yield
@@ -240,8 +235,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         return
     if arm == "full_sparse_start":
         # A yes/no trait starts at its densities. A quantitative one would first learn one variance: this start replaces that whole stage.
-        def densities(priors, mean_variances, *_engine):
-            return [full_data_fit.initial_hyperparameters(prior, value) for prior, value in zip(priors, mean_variances, strict=True)]
+        def densities(prior, mean_variances, *_engine):
+            return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
 
         with replaced(full_data_fit, initial_hyperparameters=sparse_start), replaced(full_data_fit, required=False, fit_place=densities):
             yield
@@ -270,7 +265,9 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         return
 
     def simple_prior(*, class_index, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
-        if arm == "oracle":
+        if arm == "one_gaussian":
+            nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
+        else:
             # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
             # up (``imputation_reliability.standardized_terms``); the true densities have their own.
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
@@ -282,22 +279,17 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
             annotation_groups=(), nodes=nodes, floor=floor, top=top,
         )
 
-    def lattice_of(prior: ScaleMixturePrior, nodes: np.ndarray, floor: float, top: float) -> ScaleMixturePrior:
-        return on_lattice(prior, np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING), floor, top) if arm == "one_gaussian" else prior
-
     def fit_given(**arguments):
+        prior = arguments["prior"]
         if arm == "oracle":
-            starts = [density_hyperparameters(prior, members["weights"]) for prior in arguments["priors"]]
+            start = density_hyperparameters(prior, members["weights"])
         else:
-            starts = [
-                MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-                for prior in arguments["priors"]
-            ]
-        return production_fit(**{"starts": starts, **arguments})
+            start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+        return production_fit(**{"starts": [start] * models, **arguments})
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, on_lattice=lattice_of, fit_empirical_bayes=fit_given),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, _timed_hyperparameters=given_prior if arm == "oracle" else best_gaussian),
     ):
@@ -329,25 +321,17 @@ class Cohort:
 
     @classmethod
     def open(cls, root: Path, measurement: str, train_count: int, train_group: str = ALL) -> Cohort:
-        """``train_count`` of the people not held out train, all of one ancestry group where one is named, or but for the
-        number after a second group's name (``EUR+AFR_admixed:300``)."""
+        """``train_count`` of the people not held out train, all of one ancestry group where one is named."""
         samples, table = dict(np.load(root / "samples.npz")), dict(np.load(root / "study_table.npz"))
         variants, measured = dict(np.load(root / "variants.npz")), measurement == "measured"
-        names, (home, _, others) = samples["group_names"][samples["group"]], train_group.partition("+")
-        at_home = (home == ALL) | (names == home)
-        training = np.random.default_rng(0).choice(np.flatnonzero(~samples["is_test"] & at_home), size=train_count, replace=False)
-        if others:
-            group, number = others.split(":")
-            joining = np.random.default_rng(1).permutation(np.flatnonzero(~samples["is_test"] & (names == group)))[:int(number)]
-            training = np.concatenate([training[:train_count - joining.size], joining])
+        eligible = ~samples["is_test"] & ((train_group == ALL) | (samples["group_names"][samples["group"]] == train_group))
+        training = np.random.default_rng(0).choice(np.flatnonzero(eligible), size=train_count, replace=False)
         # Pages that are written to stay in this process: the file is never changed.
         codes = np.load(root / f"observed_{'measured' if measured else 'truth'}.npy", mmap_mode="c")
         if measurement == "without_svs":
             codes[variants["cls"] == 3] = 0
         elif measurement in HIDDEN_PART:
             codes[table["part"] == HIDDEN_PART[measurement]] = 0
-        elif measurement not in ("truth", "measured"):
-            altered.alter(codes, measurement, table["is_sv"], variants["pos"], samples["group"], at_home)
         age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
         return cls(
             root=root, measurement=measurement, codes=codes, table=table, variants=variants,
@@ -434,10 +418,10 @@ def learning_watched() -> Iterator[list[Stage]]:
         tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
         return step
 
-    def watched(priors, starts, oracle, *arguments) -> list[OuterFit]:
+    def watched(prior, starts, oracle, *arguments) -> list[OuterFit]:
         started = time.time()
-        fits = learn(priors, starts, oracle, *arguments)
-        untried = [[block.name for block in priors[0].smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
+        fits = learn(prior, starts, oracle, *arguments)
+        untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
         stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo]))
         return fits
@@ -477,9 +461,9 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     captured: list[tuple] = []
     production_scoring = stage2_wiring.scoring_models
 
-    def capture(fit, priors, statistics, *arguments, **options):
-        captured.extend(zip(fit.hyperparameters, priors))
-        return production_scoring(fit, priors, statistics, *arguments, **options)
+    def capture(fit, prior, statistics, *arguments, **options):
+        captured.append((fit.hyperparameters, prior))
+        return production_scoring(fit, prior, statistics, *arguments, **options)
 
     covariates = cohort.covariates[cohort.training]
     with tempfile.TemporaryDirectory(prefix="prior_study_", ignore_cleanup_errors=True) as directory:
@@ -501,7 +485,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     for index, folder in enumerate(folders):
         scoring = fitted.scoring[index]
         # The prior each model was finished on; a fit that failed has none and is scored as no genetic effect.
-        prior = next((prior for learned, prior in reversed(captured) if learned is fitted.hyperparameters[index]), None)
+        prior = next((prior for learned, prior in reversed(captured) if any(item is fitted.hyperparameters[index] for item in learned)), None)
         law = scoring.posterior_draws
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
@@ -733,7 +717,7 @@ def main() -> None:
     fit = commands.add_parser("fit")
     fit.add_argument("--cohort", type=Path, required=True)
     fit.add_argument("--arm", choices=ARMS, required=True)
-    fit.add_argument("--measurement", default="truth", help=f"truth, measured, without_svs, {', '.join(HIDDEN_PART)}, or a change of altered such as misread_0.8")
+    fit.add_argument("--measurement", choices=("truth", "measured", "without_svs", *HIDDEN_PART), default="truth")
     fit.add_argument("--train", type=int, required=True)
     fit.add_argument("--train-group", default=ALL, help="one ancestry group of the cohort (samples.npz, group_names) to train on")
     fit.add_argument("--scenarios", nargs="+", choices=(*traits.SCENARIOS, *genes.SCENARIOS), required=True)
