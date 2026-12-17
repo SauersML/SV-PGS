@@ -1005,6 +1005,35 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
     assert _tree(mirror / "report") == _tree(run / "report")
 
 
+@pytest.mark.parametrize("finishing", [True, False])
+def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path, finishing: bool) -> None:
+    """A finishing run restores only a store's record, and any run on the mount only a link to one that a later step's replaces."""
+    run, mirror, other = _run(tmp_path / "run"), tmp_path / "mirror", tmp_path / "other"
+    _write(run / "direct_sv" / "store" / "chunk" / "0", b"merged")
+    _complete(run / "direct_sv", "c")
+    remote = DirectoryRemote(mirror)
+    push(run, remote)
+    pushed = _tree(mirror)
+    restore(other, remote, mirror, finishing=finishing)
+    assert [path.name for path in (other / "store").iterdir()] == [COMPLETE_FILE] if finishing else (other / "store" / "store").is_symlink()
+    push(other, remote)
+    assert _tree(mirror) == pushed
+
+
+def test_a_finished_step_s_key_on_the_mirror_is_its_record_s(tmp_path: Path) -> None:
+    """A store that was given today's key has it in its record alone: neither its own push nor a step begun under that key removes it."""
+    run, mirror, begun = _run(tmp_path / "run"), tmp_path / "mirror", tmp_path / "begun"
+    remote = DirectoryRemote(mirror)
+    push(run, remote)
+    for root in (run, mirror):
+        _write(root / "store" / COMPLETE_FILE, '{"key": "today"}')
+    pushed = _tree(mirror)
+    push(run, remote)
+    _write(begun / "store" / KEY_FILE, "today")
+    push(begun, remote)
+    assert _tree(mirror) == pushed
+
+
 def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
