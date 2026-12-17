@@ -34,7 +34,7 @@ import tempfile
 import time
 import traceback
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from multiprocessing.connection import wait
 from pathlib import Path
 from unittest import mock
@@ -67,7 +67,8 @@ class Data:
     training: np.ndarray
     heritability: float
     causal: int
-    memory: int = 1 << 31
+    memory: int | None = 1 << 31
+    """The bytes of its budget; None: what the fit says it needs, and no more."""
     oddities: list[str] = field(default_factory=list)
 
 
@@ -154,7 +155,8 @@ def _more_traits(data: Data) -> None:
 
 
 def _little_memory(data: Data) -> None:
-    data.memory = 1 << 27
+    """What the fit asks for before it begins, so one that is refused, or runs out later, is a failure."""
+    data.memory = None
 
 
 # What is done to the records comes before the traits are drawn, everything else after.
@@ -350,11 +352,18 @@ def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list
     data = data_set(seed)
     if not (folder / "store").exists():
         write_store(folder / "store", [{"chr22": data.dosage.T}])
-    store, budget = DosageStore.open(folder / "store"), cpu_budget(data.memory, 1)
+    store, budget = DosageStore.open(folder / "store"), cpu_budget(1 << 31 if data.memory is None else data.memory, 1)
     plans.clear()
     rows = attempt(data, store, budget, folder / ("plain" if kind == "plain" else "stopped"))
     counts = {"plans": len(plans), **{column: max((plan[column] for plan in plans), default=0) for column in COUNTED}}
     return [described(data, seed, index) | row | counts for index, row in enumerate(rows)]
+
+
+def told(error: BaseException) -> str:
+    """An error in a line, behind the last place in the package that it passed."""
+    frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "sv_pgs" in frame.filename]
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
+    return f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
 
 
 def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]]:
@@ -367,18 +376,20 @@ def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]
     everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
     started, seconds = time.perf_counter(), None
     try:
-        model = fit_model.fit(fit_model.FitRequest(
+        request = fit_model.FitRequest(
             store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
             covariate_columns=np.ones((traits, width), dtype=bool), targets=np.where(data.training, data.targets, np.nan), training=data.training,
             model_names=tuple(f"trait{index}" for index in range(traits)), trait_types=tuple(TraitType(kind) for kind in data.kinds),
             research_ids=tuple(f"p{person}" for person in everyone), log_variance_offset=None, budget=budget, work_dir=work_dir, seed=3,
-        ))
+        )
+        if data.memory is None and (needed := fit_model.needed_memory(request)) is not None:
+            request = replace(request, budget=replace(budget, host_bytes=needed))
+        model = fit_model.fit(request)
         seconds = time.perf_counter() - started
         rows = fitted_rows(data, model, store, budget)
     except Exception as error:  # a crash is what this script looks for
-        frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "sv_pgs" in frame.filename]
-        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
-        note = f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
+        traceback.print_exc()
+        note = told(error)
         rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
     return [row | {"seconds": time.perf_counter() - started if seconds is None else seconds} for row in rows]
 

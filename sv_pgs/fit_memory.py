@@ -20,7 +20,8 @@ from sv_pgs.dosage_store import VariantTable
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
-from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
+from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
@@ -109,9 +110,10 @@ def design_bytes(size: FitSize) -> int:
     return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
 
 
-def once_bytes(size: FitSize, on_card: bool = False) -> int:
-    """What all fits of the group share."""
-    return unasked_bytes(size) + size.genotypes + (0 if on_card else table_bytes(size.records))
+def once_bytes(size: FitSize) -> int:
+    """What all fits of the group share: the sums of a product and the look at the end of a solve are one fit's at a time."""
+    shared = sums_bytes(size.people, 1) + look_bytes(min(PIECE, size.records))
+    return unasked_bytes(size) + size.genotypes + shared + table_bytes(size.records)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -128,7 +130,8 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
         return turn_bytes(size.records, RANK + size.annotations + 1)
-    return _FLOAT_BYTES * size.columns * size.records + solve_bytes(size.people, size.columns + size.strong, size.products)
+    columns, strong = min(size.columns, size.records), min(size.strong, size.records)
+    return _FLOAT_BYTES * columns * size.records + solve_bytes(size.people, columns + strong, size.products) + sums_bytes(size.people, columns + strong)
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
@@ -146,7 +149,7 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     processes = seats if seats > 1 and not on_card else 0
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size, on_card) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:

@@ -20,7 +20,7 @@ def _fit(seed):
     rng = np.random.default_rng(seed)
     scoring = ScoringModel(
         np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
-        np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
+        np.zeros(1), TraitType.BINARY, 0.3, 0.7, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return ModelFit(
         scoring, 1.0, MixtureHyperparameters(np.zeros(2), np.zeros(1)), _certificate(1, rng), "prior",

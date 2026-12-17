@@ -5,6 +5,7 @@
     python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit, and its law
     python -m benchmarks.law_test test COHORT TABLE.tsv TRAIT=LAW.npz...           a row for each law
     python -m benchmarks.law_test table TABLE.tsv...
+    python -m benchmarks.law_test compare NEW OLD TABLE.tsv...                     may the law labelled NEW replace OLD? Kind by kind, on the same draws
 
 ``test`` takes the law as given and nothing else from whoever learned it: the effects' posterior means under it come from a sampler that is exact but for
 its chance error (``gibbs``), with the trait's true noise. So two laws differ in the law alone, not in the fit around it. What the learner's own
@@ -38,7 +39,9 @@ A prior made of published numbers fits these by construction, so each has three 
 own enrichments, from 1 to 20 in exons and 1 to 30 in conserved places, even on the log scale (38 would be all of the heritability); ``none_``, where
 nothing but frequency matters, structural variants neither; and ``against_``, where the published factor of one annotation is turned over, conserved
 places in the even draws and exons in the odd ones.
-``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort``
+``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Its genetic value comes from the true alleles, not from the
+dosages that every law here is about, so its row ``true`` is the law of the effects on the alleles, rescaled by one slope, and no ceiling: another law
+can be better. It shows what imputation errors do and doesn't count when a version is judged. Draws from ``FINAL`` on are for the last comparison: ``cohort``
 doesn't make them unless asked.
 """
 from __future__ import annotations
@@ -47,6 +50,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import resource
 import subprocess
 import tempfile
@@ -81,15 +85,17 @@ DENSE, PUBLISHED, DISEASE = (1 / 100, 0.5, -0.38, USEFUL), (140 / 100_000, 1.0, 
 """The mean chance to act, the share of a factor's logarithm that raises the chance (the rest is in the effect's variance), the frequency power, and
 the annotations' factors."""
 TRAITS = {
-    "measured": (0.05, None, 4, DENSE), "weak": (0.01, None, 2, DENSE), "cases5": (0.05, 0.05, 2, DENSE), "cases1": (0.05, 0.01, 2, DENSE), "nothing": (0.0, None, 1, DENSE),
-    "nothing5": (0.0, 0.05, 1, DENSE), "published": (0.05, None, 2, PUBLISHED), "faint": (0.006, None, 2, PUBLISHED), "disease": (0.05, 0.05, 2, DISEASE),
+    "measured": (0.05, None, DENSE), "weak": (0.01, None, DENSE), "cases5": (0.05, 0.05, DENSE), "cases1": (0.05, 0.01, DENSE), "nothing": (0.0, None, DENSE),
+    "nothing5": (0.0, 0.05, DENSE), "published": (0.05, None, PUBLISHED), "faint": (0.006, None, PUBLISHED), "disease": (0.05, 0.05, DISEASE),
 } | {
-    annotations + kind: (0.006, cases, 2, (acting / 100_000, 1.0, -0.5, annotations or ENRICHED))
+    annotations + kind: (0.006, cases, (acting / 100_000, 1.0, -0.5, annotations or ENRICHED))
     for annotations in ("", "wide_", "none_", "against_") for kind, cases, acting in (("sparse", None, 140), ("sparse5", 0.05, 65), ("dense", None, 620), ("dense5", 0.05, 370), ("few", 0.01, 16))
 }
-"""Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, how many draws, and the law's form. New ones
-go to the end: a trait's draws depend on its place."""
-FINAL = 100
+"""Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, and the law's form. New ones go to the end: a
+trait's draws depend on its place."""
+DRAWS, FINAL = 8, 100
+NOT_BELOW, NOT_BELOW_RARE = 0.005, 0.002
+"""How far below the old r2 a new law's may be, and with 1 % cases."""
 NAMES = ("frequency", "SV", *USEFUL, *USELESS)
 ROUNDING = 1e-5
 """The share of a record's own sum of squares that single precision can't tell from zero."""
@@ -217,8 +223,8 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
             value += effects[acting[piece]] @ (codes[acting[piece]].astype(np.float32) / CODES_PER_ALLELE)
         return value - value.mean()
 
-    for index, (kind, (heritability, cases, draws, form)) in enumerate(TRAITS.items()):
-        for seed in range(FINAL, FINAL + draws) if final else range(draws):
+    for index, (kind, (heritability, cases, form)) in enumerate(TRAITS.items()):
+        for seed in range(FINAL, FINAL + DRAWS) if final else range(DRAWS):
             rng, name = np.random.default_rng([SEED, 1, index, seed]), f"{kind}_{seed}"
             if name in traits:
                 continue
@@ -370,7 +376,8 @@ class Trait:
         return r2, float(np.mean(np.square(self.truth - score)) - np.mean(np.square(self.truth))) / self.variance
 
 
-def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, workers: int) -> None:
+def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, workers: int, kept: Path | None = None) -> None:
+    """``kept``: an existing folder for each chain's posterior means per allele, [chains, records], one file for each trait and law."""
     pairs, done = [tuple(pair.split("=", 1)) for pair in asked], set()
     if out.exists():
         with open(out) as handle:
@@ -400,6 +407,8 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
             trait, notes = traits[name], law.notes
             alone = [trait.judged(mean.astype(np.float32) @ held)[0] for mean in means]
             r2, lost = trait.judged(np.mean(means, axis=0).astype(np.float32) @ held)
+            if kept is not None:
+                np.savez_compressed(kept / f"{name}.{re.sub(r'[^A-Za-z0-9]+', '_', str(notes.get('label', 'unnamed')))}.npz", means=np.array(means, dtype=np.float32), r2=r2, commit=str(notes.get("commit", "")))
             numbers = described(law, records, given["spread"], given["left"], trait.slope)
             shown = {key: f"{value:.4g}" for key, value in numbers.items()}
             for factor, low, high in zip(notes.get("names", ()), notes.get("low", ()), notes.get("high", ()), strict=True):
@@ -409,7 +418,7 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
                    "seconds": notes.get("seconds", ""), "seconds_test": f"{max(seconds):.0f}", "tested_at": at}
             fresh = not out.exists()
             with open(out, "a", newline="") as handle:
-                writer = csv.DictWriter(handle, COLUMNS, delimiter="\t", lineterminator="\n")
+                writer = csv.DictWriter(handle, COLUMNS, delimiter="\t", lineterminator="\n", extrasaction="ignore")  # a cohort's own annotations stand in the printed row and in the law
                 if fresh:
                     writer.writeheader()
                 writer.writerow(row)
@@ -488,6 +497,39 @@ def table(paths: list[Path]) -> None:
             print("      " + ", ".join(f"{name} {row[name] or '-'}" for name in NAMES))
 
 
+def verdict(differences: np.ndarray, cases: float | None) -> str:
+    """May the new law replace the old one on a kind of trait, from its r2 less the old one's on the same draws?
+
+    With few cases, or where one draw's difference scatters by more than ``NOT_BELOW``, the mean decides: over at least ``DRAWS`` draws, with an error of
+    at most ``NOT_BELOW`` or a third of the mean, it may not be below the limit, nor below zero by more than two errors. Elsewhere every draw decides."""
+    limit = NOT_BELOW_RARE if cases is not None and cases <= 0.01 else NOT_BELOW
+    mean, scatter = float(differences.mean()), float(differences.std(ddof=1)) if differences.size > 1 else np.inf
+    error = scatter / np.sqrt(differences.size)
+    if cases is None and scatter <= NOT_BELOW:
+        return "passed" if differences.min() >= -limit else "NOT PASSED"
+    if differences.size < DRAWS or error > max(NOT_BELOW, abs(mean) / 3.0):
+        return "UNDECIDED, more draws"
+    return "passed" if mean >= -min(limit, 2.0 * error) else "NOT PASSED"
+
+
+def compare(paths: list[Path], new: str, old: str) -> None:
+    rows = {(row["law"], row["trait"]): row for path in paths for row in csv.DictReader(open(path), delimiter="\t")}
+    traits = {law: {trait for label, trait in rows if label == law} for law in (new, old)}
+    print("missing from one of the two, so not compared:", ", ".join(sorted(traits[new] ^ traits[old])) or "none")
+    for column, meaning in (("r2_fit", "the fits' own r2"), ("r2", "r2 of the laws' exact posterior means")):
+        print(f"\n{meaning}, {new} less {old}")
+        for kind, (heritability, cases, _form) in TRAITS.items():
+            own = [trait for trait in sorted(traits[new] & traits[old]) if trait.rsplit("_", 1)[0] == kind and rows[new, trait][column] and rows[old, trait][column]]
+            if not own:
+                continue
+            if not heritability:
+                print(f"  {kind:16s} nothing to find: r2 has no meaning, see ``lost`` in the table")
+                continue
+            differences = np.array([float(rows[new, trait][column]) - float(rows[old, trait][column]) for trait in own])
+            error = f"{differences.std(ddof=1) / np.sqrt(differences.size):.4f}" if differences.size > 1 else "-"
+            print(f"  {kind:16s} {differences.mean():+.4f} ({error}), {differences.size} draws from {differences.min():+.4f} to {differences.max():+.4f}: {verdict(differences, cases)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     steps = parser.add_subparsers(dest="step", required=True)
@@ -511,7 +553,12 @@ def main() -> None:
     judge.add_argument("--sweeps", type=int, default=SWEEPS)
     judge.add_argument("--chains", type=int, default=CHAINS)
     judge.add_argument("--workers", type=int, default=len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1)
+    judge.add_argument("--means", type=Path, help="an existing folder for the posterior means themselves")
     steps.add_parser("table").add_argument("tables", type=Path, nargs="+")
+    replace = steps.add_parser("compare")
+    replace.add_argument("new", help="the label of the law that may replace the other")
+    replace.add_argument("old")
+    replace.add_argument("tables", type=Path, nargs="+")
     asked = parser.parse_args()
     if asked.step == "cohort":
         cohort(asked.source, asked.cohort, asked.people, asked.records, asked.final)
@@ -520,7 +567,9 @@ def main() -> None:
     elif asked.step == "learn":
         learn(asked.cohort, asked.store, asked.trait, asked.law, asked.label)
     elif asked.step == "test":
-        test(asked.cohort, asked.table, asked.laws, asked.sweeps, asked.chains, asked.workers)
+        test(asked.cohort, asked.table, asked.laws, asked.sweeps, asked.chains, asked.workers, asked.means)
+    elif asked.step == "compare":
+        compare(asked.tables, asked.new, asked.old)
     else:
         table(asked.tables)
 

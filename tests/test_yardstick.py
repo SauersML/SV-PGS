@@ -111,3 +111,12 @@ def test_stored_scores_stand_only_beside_their_own_study(haplotypes, monkeypatch
     assert row["ldpred2"] == others["ldpred2"] and np.allclose(row["genetic_variance"], others["genetic_variance"])
     with pytest.raises(SystemExit, match="not the one whose scores are stored"):
         hunt.one(small, 4, {}, 1, 60, False, others)
+
+
+def test_a_yes_no_traits_slope_is_the_one_against_the_log_odds(tmp_path):
+    """Its score is in log odds: against the true value on the liability, 1 isn't the right slope."""
+    studies = [study("real_few_cases", SEED, (0.1, 0.1), (0.2, 0.2), new=[fit(0.3, slope=0.4, expected_slope=1.1, log_loss_saved=1e-4), fit(0.3, slope=0.4, expected_slope=1.1, log_loss_saved=-1e-4)])]
+    yardstick.keep_rivals(studies, tmp_path)
+    yardstick.add(yardstick.fit_rows(studies, {"new": "c" * 10}, ""), tmp_path)
+    assert [row["log_loss_saved"] for row in table((tmp_path / "fits.tsv").read_text())] == ["0.0001", "-0.0001"]
+    assert {float(row["slope"]) for row in table(yardstick.tables(tmp_path)["summary.tsv"]) if row["setting"] == "real_few_cases"} == {1.1}

@@ -85,7 +85,7 @@ def of_correctness(setting: correctness.Setting, seed: int) -> tuple[Problem, di
         raise ValueError(f"no score: {row}")
     problem, rest = problem_of(held, (draw.dosage * CODES_PER_DOSAGE).astype(np.uint8), draw.covariates[: correctness.TRAINED])
     centred = draw.dosage[:, correctness.TRAINED:] - draw.dosage[:, : correctness.TRAINED].mean(axis=1)[:, None]
-    return problem, {**rest, "genetic": draw.effects @ centred, "svs": draw.is_sv[rest["rows"]], "genetic_svs": draw.effects[draw.is_sv] @ centred[draw.is_sv], "converged": bool(row["converged"]), "package_r2": row.get("r2")}
+    return problem, {**rest, "genetic": draw.effects @ centred, "svs": draw.is_sv[rest["rows"]], "genetic_svs": draw.effects[draw.is_sv] @ centred[draw.is_sv], "converged": bool(row["converged"]), "package_r2": row.get("r2"), "people inside": row.get("people_interval")}
 
 
 def of_cohort(root: Path, name: str, people: int, arm: str = "full") -> tuple[Problem, dict]:
@@ -102,7 +102,7 @@ def of_cohort(root: Path, name: str, people: int, arm: str = "full") -> tuple[Pr
     problem, rest = problem_of(held, codes, cohort.covariates[cohort.training], np.float32)
     truth = np.load(root / "study" / name / "truth.npz")
     return problem, {**rest, "genetic": np.asarray(truth["genetic_value"])[cohort.test], "svs": cohort.table["is_sv"][rest["rows"]],
-                     "genetic_svs": genetic_svs(cohort, truth), "converged": bool(result["meta"]["converged"]), "package_r2": None, "seconds": result["meta"]["fit_seconds"]}
+                     "genetic_svs": genetic_svs(cohort, truth), "converged": bool(result["meta"]["converged"]), "package_r2": None, "people inside": None, "seconds": result["meta"]["fit_seconds"]}
 
 
 def genetic_svs(cohort, truth) -> np.ndarray:

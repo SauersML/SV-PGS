@@ -40,6 +40,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.stats import norm
 
 from benchmarks import simulate
 from benchmarks.compare_commits import beyond, score_beyond
@@ -88,8 +89,15 @@ TRAITS = {
     "measured": Trait(), "many": Trait(causal=10_000), "structural": Trait(structural=2.0), "weak": Trait(heritability=0.01),
     "strong": Trait(heritability=0.2),
     "cases15": Trait(cases=0.15), "cases5": Trait(cases=0.05), "cases1": Trait(cases=0.01),
+    "weak_again": Trait(heritability=0.01),
 }
 """Beside the cohort's own, ``quantitative``."""
+
+
+def log_odds_per_liability(cases: float) -> float:
+    """By how much a unit of ``simulate.liability`` moves a person's log odds, on average over the people, with that share of cases."""
+    spread = np.sqrt(1.0 + 0.2**2 * (1.0 + 0.25))  # the genetic value and the noise explain 1 in all; age and sex come on top
+    return float(norm.pdf(norm.isf(cases)) / spread / (cases * (1.0 - cases)))
 
 
 def codes_of(store: DosageStore, rows: np.ndarray, people: np.ndarray, size: int = 2_048) -> Iterator[tuple[slice, np.ndarray]]:
@@ -154,9 +162,10 @@ class Problem:
             )
 
     def effect_scale(self) -> float:
-        """``scale``, for the cohort's own trait from the people outside the fit: dosages are calibrated, so its genetic value has slope ``scale`` on them."""
+        """What the drawn effects have to be multiplied by for the fit's unit, the log odds for a yes/no trait: ``scale``, for the cohort's own trait from
+        the people outside the fit, since dosages are calibrated, so its genetic value has slope ``scale`` on them."""
         if self.scale is not None:
-            return self.scale
+            return self.scale if self.trait.cases is None else self.scale * log_odds_per_liability(self.trait.cases)
         chosen, unscaled = np.flatnonzero(self.records["effect"]), np.zeros(self.test.size)
         for part, codes in codes_of(self.store, chosen, self.test):
             unscaled += self.records["effect"][chosen[part]] @ codes.astype(np.float64)
@@ -390,7 +399,8 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
 def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparameters, orders: int, seed: int, solution: Path) -> dict:
     """All records with the prior held, and how well the people outside the fit are predicted. ``solution`` gets the prior and the effects:
     a record of class c has the variance exp(log_scale + nodes) with the chances exp(log_density[c]), for its effect per standard deviation in
-    the training people; ``mean`` (first solution) and ``mean_averaged`` are the effects in the same unit."""
+    the training people. ``mean_averaged`` are the effects in the same unit; ``mean``, ``variance``, ``omega`` (x'Wx over the noise, beyond the covariates),
+    ``weights`` (W, one per training person, 1 for a measured trait), ``noise`` and ``bound`` are the first solution's, all from one state."""
     begin, search, lattice_of, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, stage2_wiring.stage0_lattice, {}
 
     def built(_records, *, nodes, **_arguments) -> ScaleMixturePrior:
@@ -405,7 +415,9 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
         return whole.prior
 
     def searched(main, *arguments, **options):
-        single.update(mean=main.mean[:, 0].copy(), bound=float(np.ravel(main.elbo)[0]))
+        noise = float(main.noise[0])
+        single.update(mean=main.mean[:, 0].copy(), variance=main.variance[:, 0].copy(), omega=main.member_squares[:, 0] / noise, weights=main.weights[:, 0].copy(), noise=noise,
+            bound=float(np.ravel(main.elbo)[0]))
         return search(main, *arguments, **options)
 
     begun = time.perf_counter()
@@ -416,7 +428,8 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
             fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})), learned_shift=lambda **_arguments: 0.0,
             stage0_lattice=lambda statistics, column, noise, _offsets, *rest: lattice_of(statistics, column, noise, whole.prior.log_variance_offset, *rest),
         ),
-        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched),
+        # The package averages a yes/no trait's score over the prior and one variance for every effect; here the prior is held.
+        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
     ):
         fit = problem.fitted(seed, orders)
     seconds = time.perf_counter() - begun
@@ -428,7 +441,7 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
         scores += (effects[:, part] / scoring.signed_scales[part]) @ (codes - ZERO_CODE)
     prior = whole.prior
     np.savez(
-        solution, store_rows=np.asarray(scoring.store_rows), mean=single["mean"], mean_averaged=scoring.coefficients, signed_scales=scoring.signed_scales, noise=fit.noise_variance[0], bound=single["bound"],
+        solution, store_rows=np.asarray(scoring.store_rows), mean_averaged=scoring.coefficients, signed_scales=scoring.signed_scales, **single,
         nodes=prior.log_variance_grid, log_density=class_log_density(prior, hyperparameters.coefficients), class_index=prior.class_index, log_scale=log_scale(prior, hyperparameters.coefficients),
     )
     covariates = problem.covariates[problem.test]

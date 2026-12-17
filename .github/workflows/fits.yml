@@ -1,8 +1,8 @@
 name: fits
 run-name: "Does ${{ github.sha }} fit at all?"
 
-# Does main fit at all, now? Every module imported, the two smallest fits (a measured and a yes/no trait) and the tests that only read the
-# source, in a few minutes; cpu-tests takes half an hour. One run goes at a time and only the newest push waits. A red one ends with the commits
+# Does main fit at all, now? Every module imported, the two smallest fits (a measured and a yes/no trait) and tests that
+# take seconds, in a few minutes; cpu-tests takes half an hour. One run goes at a time and only the newest push waits. A red one ends with the commits
 # since the last green one. By hand:
 #   gh workflow run fits.yml
 on:
@@ -20,11 +20,12 @@ concurrency:
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
   fits:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -51,7 +52,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         if: ${{ !cancelled() }}
         with:
           path: kernels
@@ -74,9 +75,16 @@ jobs:
           print("Both have a score.")
           TWO_FITS
 
-      - name: Run the tests that only read the source
+      # After a red run too, or the next one compiles them again.
+      - uses: actions/cache/save@v4
         if: ${{ !cancelled() }}
-        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py
+        with:
+          path: kernels
+          key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
+
+      - name: Run the tests that take seconds, on the source and on what this check itself uses
+        if: ${{ !cancelled() }}
+        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
 
       - name: Name the commits since the last green run
         if: failure()

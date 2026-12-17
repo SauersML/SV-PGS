@@ -299,6 +299,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
+        "genetic_variances": [scoring.genetic_variance for scoring in model.scoring],
         "draw_spreads": [scoring.draw_spread for scoring in model.scoring],
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
@@ -360,9 +361,12 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             }),
             trait_type=TraitType(trait_type),
             predictive_intercept_shift=float(shift),
+            genetic_variance=float(genetic),
             draw_spread=None if spread is None else float(spread),
         )
-        for index, (trait_type, shift, spread) in enumerate(zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_spreads"], strict=True))
+        for index, (trait_type, shift, genetic, spread) in enumerate(zip(
+            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"], strict=True,
+        ))
     )
     return FittedModel(
         model_names=tuple(metadata["model_names"]),
@@ -396,8 +400,8 @@ class MeanScores:
 class Prediction:
     """Predictions [samples, models]. ``genetic`` holds the posterior-mean scores and their variances over K draws of the
     fitted law (``fast_scoring``); ``linear_predictor`` adds the intercept and the covariates. ``predictive_mean`` is that for a
-    quantitative trait and P(y = 1) for a binary one, ``predictive_variance`` the predictor's variance plus the noise's, or
-    p (1 - p)."""
+    quantitative trait and P(y = 1) for a binary one, over the covariates' own variance and one genetic variance for everyone
+    (``ScoringModel.genetic_variance``); ``predictive_variance`` is the predictor's variance over the draws plus the noise's, or p (1 - p)."""
 
     genetic: GeneticScores
     linear_predictor: F64Array
@@ -507,7 +511,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     predictive_mean, predictive_variance = linear_predictor.copy(), variances + model.noise_variance
     for index, scoring in enumerate(model.scoring):
         if scoring.trait_type == TraitType.BINARY:
-            probability = posterior_predictive_probability(linear_predictor[:, index], variances[:, index], scoring.predictive_intercept_shift)
+            of_covariates = np.square(design @ scoring.covariate_spread).sum(axis=1)
+            probability = posterior_predictive_probability(linear_predictor[:, index], of_covariates + scoring.genetic_variance, scoring.predictive_intercept_shift)
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")

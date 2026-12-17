@@ -93,7 +93,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     again = fit(tmp_path / "second", "third-work")
     np.testing.assert_array_equal(again.scoring[0].coefficients, resumed.scoring[0].coefficients)
 
-    def covariates_alone(trait_store, _columns, covariates, model_targets, _measurement, _budget, _work_dir, _seed, draw_count, models, *_rest):
+    def covariates_alone(trait_store, _columns, covariates, _chosen, model_targets, _measurement, _budget, _work_dir, _seed, draw_count, models, *_rest):
         return [
             null_fit.null_genetic_model(null_fit.covariate_least_squares(covariates, model_targets[:, model]), draw_count, "stand-in")
             for model in range(model_targets.shape[1])

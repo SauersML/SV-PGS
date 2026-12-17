@@ -8,6 +8,7 @@ from benchmarks.prior_regions import (
     STRUCTURAL,
     Trait,
     Whole,
+    log_odds_per_liability,
     sampled,
     true_law,
 )
@@ -66,7 +67,8 @@ def test_the_true_law_has_the_variance_of_the_effects_that_are_drawn():
     _prior, whole_law = true_law(whole, kind, in_exon, frequency, trait, 0.1, "")
     for acting in (0.003, 0.03):
         prior, law = true_law(whole, kind, in_exon, frequency, trait, 0.1, "flat", acting)
-        assert np.isclose(prior_second_moment(prior.prior, law).sum(), prior_second_moment(_prior.prior, whole_law).sum(), rtol=1e-6)
+        # A record without an effect keeps exp(NO_EFFECT) of the variance of one with an effect: 4e-5 of the total where 3 in 1,000 act.
+        assert np.isclose(prior_second_moment(prior.prior, law).sum(), prior_second_moment(_prior.prior, whole_law).sum(), rtol=1e-4)
         weights = np.exp(class_log_density(prior.prior, law.coefficients))
         assert np.allclose(weights[:, -1], acting) and np.allclose(weights.sum(axis=1), 1.0)
 
@@ -88,3 +90,12 @@ def test_numbers_learned_on_a_sample_give_its_records_the_variances_they_had_the
     moved = held.part(chosen)
     assert np.allclose(moved.log_variance_offset[:, None] + moved.log_variance_grid, (alone - alone.max())[:, None] + nodes)
     assert held.prior.log_variance_offset.max() == 0.0
+
+
+def test_a_unit_of_liability_moves_the_log_odds_of_a_yes_no_trait_by_as_much_as_the_law_says():
+    rng, people = np.random.default_rng(5), 2_000_000
+    genetic = np.sqrt(0.05) * rng.normal(size=people)
+    values = simulate.liability(genetic, rng.normal(size=people), rng.integers(0, 2, people).astype(float), 0.05, rng)
+    for cases in (0.05, 0.15):
+        slope = np.polyfit(genetic, simulate.with_cases(values, cases), 1)[0] / (cases * (1.0 - cases))
+        assert np.isclose(slope, log_odds_per_liability(cases), rtol=0.05)

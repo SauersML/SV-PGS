@@ -3,7 +3,8 @@
     uv run python -m benchmarks.averages.compare OUT --seeds 0 10 [--settings NAME ...] [--ways small] [--workers 4]
 
 A row: the way, r2 and slope with the true genetic value in new people, ``off`` = root mean square distance of its score from the exact posterior's in
-standard deviations of that posterior's score (between the exact run's chains' draws of the mean it is ``exact, half``), seconds.
+standard deviations of that posterior's score (between the exact run's chains' draws of the mean it is ``exact, half``), seconds. ``people inside``: the share of new people
+whose genetic value lies in the package's 90% interval.
 """
 from __future__ import annotations
 
@@ -104,7 +105,7 @@ def one(task: tuple) -> list[dict]:
 
         true_share = float(np.cov(genetic_svs, genetic)[0, 1] / np.var(genetic, ddof=1))
         if label:  # another version of the package, by its own fit: its rows go beside the others'
-            rows.append({**shared, "way": label, **accuracy(rest["package"]), "off": None, "seconds": round(fitted, 3), "search": rest["search"], "solutions": rest["solutions"]})
+            rows.append({**shared, "way": label, **accuracy(rest["package"]), "off": None, "seconds": round(fitted, 3), "search": rest["search"], "solutions": rest["solutions"], "people inside": rest["people inside"]})
             return _kept(out / f"rows {label}" / f"{name}.{seed}.jsonl", rows)
         began = time.time()
         narrow, wide = (solvers.cuts(problem, width) for width in widths)
@@ -122,7 +123,7 @@ def one(task: tuple) -> list[dict]:
             rows.append({**shared, "way": way, **accuracy(mean), "off": off, "seconds": round(seconds, 3), "true_sv_share": true_share, **more})
 
         judged("exact", exact, time.time() - began, {"halves": float(np.sqrt(np.mean((half[0] - half[1]) ** 2)) / 2.0) / unit})
-        judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"], "search": rest["search"]})
+        judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"], "search": rest["search"], "people inside": rest["people inside"]})
         if cohort is None:
             began = time.time()
             variance = np.exp(problem.log_scale[:, None] + problem.nodes[None, :])
@@ -213,8 +214,8 @@ def printed(rows: list[dict], against: str = "package") -> None:
                 if len(keys) > 1:
                     gain = np.array([by[key]["sv_r2"] - reference[key]["sv_r2"] for key in keys])
                     print(f"      {way:53}{np.mean([by[key]['sv_r2'] for key in keys]):8.4f}{gain.mean():+14.4f}{gain.std(ddof=1) / np.sqrt(gain.size):8.4f}   share {np.mean([by[key]['sv_share'] or 0.0 for key in keys]):.3f}")
-        for part in ("search", "correction", "sweeps", "rounds", "solutions", "moved"):
-            shown = {way: round(float(np.mean([row[part] for row in by.values()])), 2) for way, by in table.items() if all(row.get(part) is not None for row in by.values())}
+        for part in ("search", "sweeps", "rounds", "solutions", "moved", "people inside"):
+            shown = {way: round(float(np.mean([row[part] for row in by.values()])), 3) for way, by in table.items() if all(row.get(part) is not None for row in by.values())}
             print(f"   {part}: {shown}")
         found = [row["repaired"] for row in table["exact"].values()]
         halves = np.mean([row["halves"] for row in table["exact"].values()])

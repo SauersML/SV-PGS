@@ -3,9 +3,9 @@
     uv run --with msprime==1.3.4 --with numpy==1.26.4 python -m benchmarks.compare STORE BASE NEW --level seconds --workers 16
 
 BASE and NEW are commits. ``LEVELS``: ``seconds`` are small studies, among them the 48 of ``one_strong_record`` whose whole signal a fit can lose, and yes/no traits
-with 1 % cases; ``minutes`` are the 144 of the yardstick. Every trait is fitted by itself, in the checkout of its commit, NEW and BASE one after the
+with 1 % cases; ``minutes`` are the 204 of the yardstick. Every trait is fitted by itself, in the checkout of its commit, NEW and BASE one after the
 other on the same processors. Each study's line goes to a file of this run in STORE, and what STORE has of a commit already isn't fitted again, so a
-commit of main is fitted once for everybody. ``--time`` fits both anyway: seconds are compared only between fits of one run.
+commit of main is fitted once for everybody. ``--time`` fits both anyway, until the seconds have their answer: they are compared only between fits of one run.
 
 ``--between`` takes the versions between BASE and NEW, the oldest first. Where NEW is worse or slower, they get the studies that show it most, and the last lines
 name the step between two of them that did it, with its commits. At most ``STEPS`` of them are fitted at once, evenly
@@ -15,7 +15,8 @@ spread, and then those within the step found, until it is one between neighbours
 The studies come in ``LOOKS`` parts, and after each the answer is one of
 
 - ``no worse``: surely less than the level's margin below, in r2 and in log loss, and no more lost than BASE once all studies with one strong record are in;
-- ``worse``: surely lower r2 or higher log loss, and maybe by more than the margin, or surely more fits that lost a signal or gave no score;
+- ``worse``: surely lower r2 or higher log loss, and maybe by more than the margin, or surely more fits that lost a signal or gave no score. The
+  studies with one strong record and the others are judged apart: together, chance among the others hid that a version had lost 11 signals and its base 2;
 - ``open``: neither, and the next part begins.
 
 "Surely" is a one-sided error of ``ALPHA`` over all looks together, from the spread between seeds: studies of one seed share their people. The margins
@@ -81,20 +82,21 @@ def parts(seeds: Mapping[str, Sequence[int]], looks: int = LOOKS) -> list[tuple[
 
 LEVELS = {
     "seconds": Level(tuple(strong + small for strong, small in zip((*parts({STRONG: range(48)}, 2), (), ()), parts(SEEDS))), 0.02, 1, 300),
-    "minutes": Level(tuple(parts(dict.fromkeys(yardstick.SETTINGS, yardstick.SEEDS))), 0.005, 2, 900),
+    "minutes": Level(tuple(parts(dict.fromkeys(yardstick.EVERY, yardstick.SEEDS))), 0.005, 2, 900),
 }
 
 
 # The fits.
 
 
-def strong(seed: int) -> list[dict[str, object]]:
+def strong(seed: int, limit: int) -> list[dict[str, object]]:
     """The fit of a study with one strong record, as ``hunt.engine`` gives those of the others."""
     import sv_pgs
 
     if Path(sv_pgs.__file__).resolve().parents[1] != Path.cwd().resolve():
         raise SystemExit("this isn't the package of the working directory")
-    row = one_strong_record.fit(seed)
+    with drivers.at_most(limit):
+        row = one_strong_record.fit(seed)
     return [{"r2": 0.0} | row | ({"why": row["note"]} if row["outcome"] == "crash" else {})]
 
 
@@ -103,17 +105,19 @@ def one(study: Study, trees: Mapping[str, str], limit: int) -> dict[str, object]
     (setting, seed), traits = study, 1
     line: dict[str, object] = {"setting": setting, "seed": seed, "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        command, most = ["-m", "benchmarks.compare", "strong", str(seed)], limit
+        command, most = ["-m", "benchmarks.compare", "strong", str(seed), str(limit)], 10 * limit  # each fit stops by itself and says where it was
         if setting != STRONG:
             made = hunt.simulate(hunt.MIDDLE | (SMALL | hunt.SETTINGS)[setting], seed)
             traits = made.traits.shape[1]
             line["genetic_variance"], path = made.genetic.var(axis=0).tolist(), Path(folder) / "study"
             path.write_bytes(pickle.dumps(made))
-            command, most = ["-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit)], 10 * limit  # it stops each trait by itself
+            command = ["-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit)]
         for commit, tree in trees.items():
             try:
                 ended = subprocess.run([sys.executable, *command], cwd=tree, capture_output=True, text=True, timeout=most)
                 line["engines"][commit] = json.loads(ended.stdout.splitlines()[-1]) if ended.returncode == 0 else [{"r2": 0.0, "why": " ".join(ended.stderr.split())[-300:]}] * traits
+                if not all(map(hunt.scored, line["engines"][commit])):
+                    print(ended.stderr, file=sys.stderr)
             except subprocess.TimeoutExpired:
                 line["engines"][commit] = [{"r2": 0.0, "why": f"at the limit of {most} s"}] * traits
     return line
@@ -123,6 +127,9 @@ def warm(trees: Mapping[str, str], limit: int) -> None:
     """Each version compiles its loops once, for a measured and a yes/no trait, before many processes need them. One that can't do these two fits is no version to compare."""
     with ThreadPoolExecutor() as pool:
         for commit, line in zip(trees, pool.map(lambda commit: [one(study, {commit: trees[commit]}, 4 * limit) for study in ((STRONG, 1_000), ("few_half_cases", 1))], trees)):
+            for study in line:
+                for fit in study["engines"][commit]:
+                    print(f'{commit} {study["setting"]}: {json.dumps({name: fit[name] for name in ("r2", "converged", "seconds", "why", "log") if name in fit})}', flush=True)
             if broken := [fit["why"] for study in line for fit in study["engines"][commit] if not hunt.scored(fit)]:
                 raise SystemExit(f"{commit} doesn't fit anything: {broken[0]}")
 
@@ -228,11 +235,11 @@ def slowdown(pair: Pair) -> float:
 
 def answer(found: Sequence[Pair], margin: float, strong_left: bool) -> tuple[str, dict[str, str]]:
     """The answer, and that of each measure, with the one of the seconds where they can be compared."""
-    more, fewer = (sum(max(0, sign * (pair.lost[1] - pair.lost[0])) for pair in found) for sign in (1, -1))
-    said = {
-        "r2": judged([(pair.seed, pair.r2[1] - pair.r2[0]) for pair in found if pair.setting != STRONG], margin),
-        "lost": "worse" if binom.sf(more - 1, more + fewer, 0.5) <= ALPHA / LOOKS else "no worse" if more <= fewer and not strong_left else "open",
-    }
+    strong, others = ([pair for pair in found if (pair.setting == STRONG) == of] for of in (True, False))
+    said = {"r2": judged([(pair.seed, pair.r2[1] - pair.r2[0]) for pair in others], margin)}
+    for name, of, left in (("lost", strong, strong_left), ("lost elsewhere", others, False)):
+        more, fewer = (sum(max(0, sign * (pair.lost[1] - pair.lost[0])) for pair in of) for sign in (1, -1))
+        said[name] = "worse" if binom.sf(more - 1, more + fewer, 0.5) <= ALPHA / LOOKS else "no worse" if more <= fewer and not left else "open"
     if losses := [(pair.seed, -pair.log_loss) for pair in found if pair.log_loss is not None]:
         said["log loss"] = judged(losses, margin)
     result = "worse" if "worse" in said.values() else "no worse" if set(said.values()) == {"no worse"} else "open"
@@ -278,7 +285,7 @@ def blamed(held: Fits, trees: Iterable[str], telling: Sequence[Study], slower: b
 
 def compare(store: Path, base: str, new: str, name: str, workers: int, run: str, again: bool, between: Sequence[str] = ()) -> bool:
     """Fits, looks, and ends as soon as the answer is clear. Returns whether NEW is worse or slower."""
-    level, seen, said = LEVELS[name], [], "open"
+    level, seen, each = LEVELS[name], [], {}
     store.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         def unpacked(commits: Sequence[str]) -> dict[str, str]:
@@ -297,7 +304,7 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
         every = {study for studies in level.studies for study in studies}
         warm({commit: tree for commit, tree in trees.items() if again or every - held[commit].keys()}, level.limit)
         for look, studies in enumerate(level.studies):
-            fit(studies, held, trees, level, workers, store / f"{run}.jsonl", again)
+            fit(studies, held, trees, level, workers, store / f"{run}.jsonl", again and each.get("seconds", "open") == "open")
             seen += studies
             left = [study for later in level.studies[look + 1 :] for study in later]
             found = pairs(held, *trees, seen)
@@ -334,7 +341,7 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
 
 def main() -> None:
     if sys.argv[1:2] == ["strong"]:
-        print(json.dumps(strong(int(sys.argv[2]))))
+        print(json.dumps(strong(*map(int, sys.argv[2:]))))
         return
     if sys.argv[1:2] == ["one"]:
         study, trees, limit = json.loads(sys.argv[2])

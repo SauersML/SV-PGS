@@ -10,6 +10,7 @@ skipped. ``results/silent/README.md`` says how the traits were chosen, how the c
 import argparse
 import csv
 import io
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -46,6 +47,18 @@ def worse_than_none(row: dict[str, str]) -> bool:
 
 def place(row: dict[str, str]) -> tuple[str, str, str]:
     return row["scenario"], row["heritability"], row["seed"]
+
+
+def short(stored: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Of the silent traits those on which ridge regression has a score, and of the ones beside them as many of each kind, the lowest seeds first."""
+    ridge = [row for row in stored if row["method"] == "ridge"]
+    counted = [row for row in ridge if row["group"] == SILENT and not nothing(row)]
+    needed, kept = Counter(row["scenario"] for row in counted), set(map(place, counted))
+    for row in sorted((row for row in ridge if row["group"] == BESIDE), key=lambda row: int(row["seed"])):
+        if needed[row["scenario"]] > 0:
+            needed[row["scenario"]] -= 1
+            kept.add(place(row))
+    return [row for row in stored if place(row) in kept]
 
 
 def table(stored: Iterable[dict[str, str]], fits: Iterable[dict[str, str]]) -> tuple[str, bool]:
@@ -85,8 +98,10 @@ def main() -> None:
     parser.add_argument("--commit", default="HEAD")
     parser.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     parser.add_argument("--limit", type=float, default=1200.0, help="seconds after which a fit is stopped and counts as no fit")
+    parser.add_argument("--short", action="store_true", help="only the 8 silent traits that count, and 8 beside them")
     args = parser.parse_args()
     stored = read((FOLDER / "stored.tsv").read_text())
+    stored = short(stored) if args.short else stored
     names = [f"{scenario}_h{heritability}_s{seed}" for scenario, heritability, seed in dict.fromkeys(map(place, stored))]
     contest.fit([args.cohort], ["svpgs"], names, args.workers, args.limit, args.commit, args.out)
     text, passed = table(stored, read(contest.rows([args.cohort], args.out, ["svpgs"], names)))

@@ -250,13 +250,19 @@ def _memory(request: FitRequest) -> tuple[FitSize | None, int, int]:
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     size = request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
     orders = MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
-    return size, orders, stage2_wiring.kept_orders(orders, TraitType.BINARY in request.trait_types)
+    return size, orders, stage2_wiring.kept_orders(orders)
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
     size, _orders, kept = _memory(request)
     stage2_wiring.require_memory(size, kept, request.budget)
+
+
+def needed_memory(request: FitRequest) -> int | None:
+    """The host's bytes that ``request``'s fits take one after the other, the least that ``fit`` begins with; None where no record can be fitted."""
+    size, _orders, kept = _memory(request)
+    return None if size is None else peak_bytes(size, kept, on_card=request.budget.device_kind == "cuda")
 
 
 def memory_report(request: FitRequest, free: int) -> str:

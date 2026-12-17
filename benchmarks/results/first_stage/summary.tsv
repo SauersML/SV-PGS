@@ -159,20 +159,33 @@ annotated	0.007	all	5000	all	converged	r2	stage_second_start - stage	0						1	1 
 annotated	0.007	all	5000	all	converged	r2	stage_goes_on - stage_second_start	0						1	1 stage_goes_on: not converged and stage_second_start: not converged	
 annotated	0.007	all	5000	all	converged	r2	ridge - stage_second_start	0						1	1 stage_second_start: not converged	
 annotated	0.007	all	5000	all	converged	r2	ridge - no_stage	0						1	1 no_stage: not converged	
-annotated	0.05	all	10000	all	all	r2	no_stage	2	0.64363	0.030866		75.988	1	0		f614e62c
-annotated	0.05	all	10000	all	all	slope	no_stage	2	0.95814	0.074447		75.988	1	0		f614e62c
-annotated	0.05	all	10000	all	all	seconds	no_stage	2	75.988	0.8913		75.988	1	0		f614e62c
-annotated	0.05	all	10000	all	all	peak_gb	no_stage	2	3.3545	0.00116		75.988	1	0		f614e62c
+annotated	0.05	all	10000	all	all	r2	no_stage	5	0.64178	0.037307		76.879	1	0		f614e62c 706add37
+annotated	0.05	all	10000	all	all	slope	no_stage	5	0.96613	0.029023		76.879	1	0		f614e62c 706add37
+annotated	0.05	all	10000	all	all	seconds	no_stage	5	86.395	8.3165		76.879	1	0		f614e62c 706add37
+annotated	0.05	all	10000	all	all	peak_gb	no_stage	5	4.4297	0.43898		76.879	1	0		f614e62c 706add37
 annotated	0.05	all	10000	all	all	r2	stage	2	0.64637	0.028212		74.729	0.5	0		506a8515
 annotated	0.05	all	10000	all	all	slope	stage	2	0.94765	0.085027		74.729	0.5	0		506a8515
 annotated	0.05	all	10000	all	all	seconds	stage	2	74.729	3.7009		74.729	0.5	0		506a8515
 annotated	0.05	all	10000	all	all	peak_gb	stage	2	3.3514	0.00216		74.729	0.5	0		506a8515
-annotated	0.05	all	10000	all	all	r2	stage - no_stage	2	0.0027365	0.0026545				0		506a8515 f614e62c
+annotated	0.05	all	10000	all	all	r2	stage_second_start	3	0.64054	0.065722		81	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	slope	stage_second_start	3	0.97097	0.029963		81	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	seconds	stage_second_start	3	81.333	4.3333		81	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	peak_gb	stage_second_start	3	5.1672	0.0059875		81	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	r2	ridge	3	0.31179	0.081209		16	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	slope	ridge	3	0.96719	0.05734		16	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	seconds	ridge	3	14	2.5166		16	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	peak_gb	ridge	3	2.2139	0.023091		16	1	0		7ebc3d52
+annotated	0.05	all	10000	all	all	r2	stage_second_start - no_stage	3	-3e-06	1.0786e-05				2	2 stage_second_start: not run	7ebc3d52 706add37
+annotated	0.05	all	10000	all	all	r2	stage - no_stage	2	0.0027365	0.0026545				3	3 stage: not run	506a8515 f614e62c
+annotated	0.05	all	10000	all	all	r2	stage_second_start - stage	0						5	3 stage: not run; 2 stage_second_start: not run	
+annotated	0.05	all	10000	all	all	r2	ridge - stage_second_start	3	-0.32875	0.052167				0		7ebc3d52
+annotated	0.05	all	10000	all	all	r2	ridge - no_stage	3	-0.32875	0.052178				2	2 ridge: not run	7ebc3d52 706add37
 annotated	0.05	all	10000	all	converged	r2	stage	1	0.67458			71.028	1	1	1 not converged	506a8515
 annotated	0.05	all	10000	all	converged	slope	stage	1	1.0327			71.028	1	1	1 not converged	506a8515
 annotated	0.05	all	10000	all	converged	seconds	stage	1	71.028			71.028	1	1	1 not converged	506a8515
 annotated	0.05	all	10000	all	converged	peak_gb	stage	1	3.3493			71.028	1	1	1 not converged	506a8515
-annotated	0.05	all	10000	all	converged	r2	stage - no_stage	1	8.2e-05					1	1 stage: not converged	506a8515 f614e62c
+annotated	0.05	all	10000	all	converged	r2	stage - no_stage	1	8.2e-05					4	1 stage: not converged; 3 stage: not run	506a8515 f614e62c
+annotated	0.05	all	10000	all	converged	r2	stage_second_start - stage	0						5	3 stage: not run; 1 stage_second_start: not run; 1 stage_second_start: not run and stage: not converged	
 binary_20	0.05	all	10000	all	all	r2	no_stage	2	0.19678	0.073714		76.959	1	0		f614e62c
 binary_20	0.05	all	10000	all	all	slope	no_stage	2	0.9065	0.14194		76.959	1	0		f614e62c
 binary_20	0.05	all	10000	all	all	seconds	no_stage	2	76.959	8.5475		76.959	1	0		f614e62c
@@ -311,24 +324,44 @@ infinitesimal	0.007	all	5000	all	converged	r2	stage_second_start - stage	2	0	0		
 infinitesimal	0.007	all	5000	all	converged	r2	stage_goes_on - stage_second_start	2	0	0				1	1 stage_goes_on: not converged and stage_second_start: not converged	41e4f98c fcd0115f
 infinitesimal	0.007	all	5000	all	converged	r2	ridge - stage_second_start	2	-0.00066285	0.00085085				1	1 stage_second_start: not converged	623263d5 fcd0115f
 infinitesimal	0.007	all	5000	all	converged	r2	ridge - no_stage	0						3	3 no_stage: not converged	
-infinitesimal	0.05	all	10000	all	all	r2	no_stage	2	0.41555	0.028878		338.26	0.5	0		f614e62c
-infinitesimal	0.05	all	10000	all	all	slope	no_stage	2	1.3097	0.21616		338.26	0.5	0		f614e62c
-infinitesimal	0.05	all	10000	all	all	seconds	no_stage	2	338.26	183.49		338.26	0.5	0		f614e62c
-infinitesimal	0.05	all	10000	all	all	peak_gb	no_stage	2	3.3417	0.00384		338.26	0.5	0		f614e62c
+infinitesimal	0.05	all	10000	all	all	r2	no_stage	5	0.43255	0.015121		440	0.4	0		f614e62c 706add37
+infinitesimal	0.05	all	10000	all	all	slope	no_stage	5	1.4148	0.083335		440	0.4	0		f614e62c 706add37
+infinitesimal	0.05	all	10000	all	all	seconds	no_stage	5	712.9	426.39		440	0.4	0		f614e62c 706add37
+infinitesimal	0.05	all	10000	all	all	peak_gb	no_stage	5	4.4312	0.44489		440	0.4	0		f614e62c 706add37
 infinitesimal	0.05	all	10000	all	all	r2	stage	2	0.44725	0.002637		697.33	0.5	0		506a8515
 infinitesimal	0.05	all	10000	all	all	slope	stage	2	1.4436	0.081095		697.33	0.5	0		506a8515
 infinitesimal	0.05	all	10000	all	all	seconds	stage	2	697.33	591.02		697.33	0.5	0		506a8515
 infinitesimal	0.05	all	10000	all	all	peak_gb	stage	2	3.3499	0.00757		697.33	0.5	0		506a8515
-infinitesimal	0.05	all	10000	all	all	r2	stage - no_stage	2	0.031698	0.031516				0		506a8515 f614e62c
-infinitesimal	0.05	all	10000	all	converged	r2	no_stage	1	0.44443			154.77	1	1	1 not converged	f614e62c
-infinitesimal	0.05	all	10000	all	converged	slope	no_stage	1	1.5258			154.77	1	1	1 not converged	f614e62c
-infinitesimal	0.05	all	10000	all	converged	seconds	no_stage	1	154.77			154.77	1	1	1 not converged	f614e62c
-infinitesimal	0.05	all	10000	all	converged	peak_gb	no_stage	1	3.3379			154.77	1	1	1 not converged	f614e62c
+infinitesimal	0.05	all	10000	all	all	r2	stage_second_start	3	0.44391	0.018107		195	0.66667	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	slope	stage_second_start	3	1.4857	0.037687		195	0.66667	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	seconds	stage_second_start	3	785.67	654.16		195	0.66667	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	peak_gb	stage_second_start	3	5.1765	0.0083763		195	0.66667	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	r2	ridge	3	0.45171	0.012785		15	1	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	slope	ridge	3	0.98681	0.030551		15	1	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	seconds	ridge	3	15	0.57735		15	1	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	peak_gb	ridge	3	2.2786	0.00031225		15	1	0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	r2	stage_second_start - no_stage	3	2.7667e-05	0.00012326				2	2 stage_second_start: not run	7ebc3d52 706add37
+infinitesimal	0.05	all	10000	all	all	r2	stage - no_stage	2	0.031698	0.031516				3	3 stage: not run	506a8515 f614e62c
+infinitesimal	0.05	all	10000	all	all	r2	stage_second_start - stage	0						5	3 stage: not run; 2 stage_second_start: not run	
+infinitesimal	0.05	all	10000	all	all	r2	ridge - stage_second_start	3	0.0078043	0.0058058				0		7ebc3d52
+infinitesimal	0.05	all	10000	all	all	r2	ridge - no_stage	3	0.007832	0.0057066				2	2 ridge: not run	7ebc3d52 706add37
+infinitesimal	0.05	all	10000	all	converged	r2	no_stage	2	0.45982	0.015392		109.38	1	3	3 not converged	f614e62c 706add37
+infinitesimal	0.05	all	10000	all	converged	slope	no_stage	2	1.5199	0.005955		109.38	1	3	3 not converged	f614e62c 706add37
+infinitesimal	0.05	all	10000	all	converged	seconds	no_stage	2	109.38	45.383		109.38	1	3	3 not converged	f614e62c 706add37
+infinitesimal	0.05	all	10000	all	converged	peak_gb	no_stage	2	4.2455	0.90763		109.38	1	3	3 not converged	f614e62c 706add37
 infinitesimal	0.05	all	10000	all	converged	r2	stage	1	0.44461			106.31	1	1	1 not converged	506a8515
 infinitesimal	0.05	all	10000	all	converged	slope	stage	1	1.5247			106.31	1	1	1 not converged	506a8515
 infinitesimal	0.05	all	10000	all	converged	seconds	stage	1	106.31			106.31	1	1	1 not converged	506a8515
 infinitesimal	0.05	all	10000	all	converged	peak_gb	stage	1	3.3423			106.31	1	1	1 not converged	506a8515
-infinitesimal	0.05	all	10000	all	converged	r2	stage - no_stage	1	0.000182					1	1 stage: not converged and no_stage: not converged	506a8515 f614e62c
+infinitesimal	0.05	all	10000	all	converged	r2	stage_second_start	2	0.44412	0.03136		132.5	1	1	1 not converged	7ebc3d52
+infinitesimal	0.05	all	10000	all	converged	slope	stage_second_start	2	1.523	0.00879		132.5	1	1	1 not converged	7ebc3d52
+infinitesimal	0.05	all	10000	all	converged	seconds	stage_second_start	2	132.5	62.5		132.5	1	1	1 not converged	7ebc3d52
+infinitesimal	0.05	all	10000	all	converged	peak_gb	stage_second_start	2	5.171	0.010965		132.5	1	1	1 not converged	7ebc3d52
+infinitesimal	0.05	all	10000	all	converged	r2	stage_second_start - no_stage	1	0.000268					4	1 stage_second_start: not converged and no_stage: not converged; 1 no_stage: not converged; 1 stage_second_start: not run and no_stage: not converged; 1 stage_second_start: not run	7ebc3d52 706add37
+infinitesimal	0.05	all	10000	all	converged	r2	stage - no_stage	1	0.000182					4	1 stage: not converged and no_stage: not converged; 2 stage: not run and no_stage: not converged; 1 stage: not run	506a8515 f614e62c
+infinitesimal	0.05	all	10000	all	converged	r2	stage_second_start - stage	0						5	1 stage_second_start: not converged and stage: not run; 2 stage: not run; 1 stage_second_start: not run and stage: not converged; 1 stage_second_start: not run	
+infinitesimal	0.05	all	10000	all	converged	r2	ridge - stage_second_start	2	0.0096855	0.0095135				1	1 stage_second_start: not converged	7ebc3d52
+infinitesimal	0.05	all	10000	all	converged	r2	ridge - no_stage	1	0.00044					4	2 no_stage: not converged; 1 ridge: not run and no_stage: not converged; 1 ridge: not run	7ebc3d52 706add37
 sparse	0.007	all	5000	all	all	r2	ridge	1	0.050234			5.7	1	0		623263d5
 sparse	0.007	all	5000	all	all	slope	ridge	1	0.4282			5.7	1	0		623263d5
 sparse	0.007	all	5000	all	all	seconds	ridge	1	5.7			5.7	1	0		623263d5
@@ -375,24 +408,39 @@ sparse	0.007	all	5000	all	all	r2	stage_second_start - stage	1	0					0		fcd0115f 
 sparse	0.007	all	5000	all	all	r2	stage_goes_on - stage_second_start	1	0					0		41e4f98c fcd0115f
 sparse	0.007	all	5000	all	all	r2	ridge - stage_second_start	1	-0.0005548					0		623263d5 fcd0115f
 sparse	0.007	all	5000	all	all	r2	ridge - no_stage	1	-0.0004154					0		623263d5 5b690bb7
-sparse	0.05	all	10000	all	all	r2	no_stage	2	0.75009	0.061267		84.247	0.5	0		f614e62c
-sparse	0.05	all	10000	all	all	slope	no_stage	2	0.95654	0.064008		84.247	0.5	0		f614e62c
-sparse	0.05	all	10000	all	all	seconds	no_stage	2	84.247	9.7354		84.247	0.5	0		f614e62c
-sparse	0.05	all	10000	all	all	peak_gb	no_stage	2	3.3519	0.009635		84.247	0.5	0		f614e62c
+sparse	0.05	all	10000	all	all	r2	no_stage	5	0.72112	0.068233		74.511	0.8	0		f614e62c 706add37
+sparse	0.05	all	10000	all	all	slope	no_stage	5	0.98323	0.05118		74.511	0.8	0		f614e62c 706add37
+sparse	0.05	all	10000	all	all	seconds	no_stage	5	80.899	8.9877		74.511	0.8	0		f614e62c 706add37
+sparse	0.05	all	10000	all	all	peak_gb	no_stage	5	4.4431	0.4455		74.511	0.8	0		f614e62c 706add37
 sparse	0.05	all	10000	all	all	r2	stage	1	0.29895			1701.8	0	1	1 stopped at the time limit	506a8515
 sparse	0.05	all	10000	all	all	slope	stage	1	0.87141			1701.8	0	1	1 stopped at the time limit	506a8515
 sparse	0.05	all	10000	all	all	seconds	stage	1	1701.8			1701.8	0	1	1 stopped at the time limit	506a8515
 sparse	0.05	all	10000	all	all	peak_gb	stage	1	3.3581			1701.8	0	1	1 stopped at the time limit	506a8515
-sparse	0.05	all	10000	all	all	r2	stage - no_stage	1	-0.38987					1	1 stage: stopped at the time limit	506a8515 f614e62c
-sparse	0.05	all	10000	all	converged	r2	no_stage	1	0.68882			74.511	1	1	1 not converged	f614e62c
-sparse	0.05	all	10000	all	converged	slope	no_stage	1	0.89253			74.511	1	1	1 not converged	f614e62c
-sparse	0.05	all	10000	all	converged	seconds	no_stage	1	74.511			74.511	1	1	1 not converged	f614e62c
-sparse	0.05	all	10000	all	converged	peak_gb	no_stage	1	3.3422			74.511	1	1	1 not converged	f614e62c
+sparse	0.05	all	10000	all	all	r2	stage_second_start	3	0.70192	0.11753		93	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	slope	stage_second_start	3	1.001	0.083542		93	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	seconds	stage_second_start	3	96.667	18.853		93	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	peak_gb	stage_second_start	3	5.1531	0.026112		93	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	r2	ridge	3	0.37554	0.11769		14	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	slope	ridge	3	2.1497	1.091		14	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	seconds	ridge	3	13	2.0817		14	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	peak_gb	ridge	3	2.2443	0.017029		14	1	0		7ebc3d52
+sparse	0.05	all	10000	all	all	r2	stage_second_start - no_stage	3	0.00011767	0.00014656				2	2 stage_second_start: not run	7ebc3d52 706add37
+sparse	0.05	all	10000	all	all	r2	stage - no_stage	1	-0.38987					4	1 stage: stopped at the time limit; 3 stage: not run	506a8515 f614e62c
+sparse	0.05	all	10000	all	all	r2	stage_second_start - stage	0						5	3 stage: not run; 1 stage_second_start: not run; 1 stage_second_start: not run and stage: stopped at the time limit	
+sparse	0.05	all	10000	all	all	r2	ridge - stage_second_start	3	-0.32639	0.017953				0		7ebc3d52
+sparse	0.05	all	10000	all	all	r2	ridge - no_stage	3	-0.32627	0.017812				2	2 ridge: not run	7ebc3d52 706add37
+sparse	0.05	all	10000	all	converged	r2	no_stage	4	0.69856	0.083135		72.756	1	1	1 not converged	f614e62c 706add37
+sparse	0.05	all	10000	all	converged	slope	no_stage	4	0.97391	0.064966		72.756	1	1	1 not converged	f614e62c 706add37
+sparse	0.05	all	10000	all	converged	seconds	no_stage	4	77.628	10.807		72.756	1	1	1 not converged	f614e62c 706add37
+sparse	0.05	all	10000	all	converged	peak_gb	no_stage	4	4.7135	0.45709		72.756	1	1	1 not converged	f614e62c 706add37
 sparse	0.05	all	10000	all	converged	r2	stage	0						2	1 not converged; 1 stopped at the time limit	
 sparse	0.05	all	10000	all	converged	slope	stage	0						2	1 not converged; 1 stopped at the time limit	
 sparse	0.05	all	10000	all	converged	seconds	stage	0						2	1 not converged; 1 stopped at the time limit	
 sparse	0.05	all	10000	all	converged	peak_gb	stage	0						2	1 not converged; 1 stopped at the time limit	
-sparse	0.05	all	10000	all	converged	r2	stage - no_stage	0						2	1 stage: not converged; 1 stage: stopped at the time limit and no_stage: not converged	
+sparse	0.05	all	10000	all	converged	r2	stage_second_start - no_stage	3	0.00011767	0.00014656				2	1 stage_second_start: not run; 1 stage_second_start: not run and no_stage: not converged	7ebc3d52 706add37
+sparse	0.05	all	10000	all	converged	r2	stage - no_stage	0						5	1 stage: not converged; 1 stage: stopped at the time limit and no_stage: not converged; 3 stage: not run	
+sparse	0.05	all	10000	all	converged	r2	stage_second_start - stage	0						5	3 stage: not run; 1 stage_second_start: not run and stage: not converged; 1 stage_second_start: not run and stage: stopped at the time limit	
+sparse	0.05	all	10000	all	converged	r2	ridge - no_stage	3	-0.32627	0.017812				2	1 ridge: not run; 1 ridge: not run and no_stage: not converged	7ebc3d52 706add37
 structured	0.007	all	5000	all	all	r2	ridge	1	0.031333			5.3	1	0		623263d5
 structured	0.007	all	5000	all	all	slope	ridge	1	0.84467			5.3	1	0		623263d5
 structured	0.007	all	5000	all	all	seconds	ridge	1	5.3			5.3	1	0		623263d5
@@ -601,20 +649,44 @@ wrong	0.007	all	5000	all	all	r2	stage_second_start - stage	1	0					0		fcd0115f 6
 wrong	0.007	all	5000	all	all	r2	stage_goes_on - stage_second_start	1	0					0		41e4f98c fcd0115f
 wrong	0.007	all	5000	all	all	r2	ridge - stage_second_start	1	0.00035512					0		623263d5 fcd0115f
 wrong	0.007	all	5000	all	all	r2	ridge - no_stage	1	0.00040907					0		623263d5 5b690bb7
-wrong	0.05	all	10000	all	all	r2	no_stage	2	0.65559	0.23146		63.431	1	0		f614e62c
-wrong	0.05	all	10000	all	all	slope	no_stage	2	1.0795	0.006375		63.431	1	0		f614e62c
-wrong	0.05	all	10000	all	all	seconds	no_stage	2	63.431	2.8674		63.431	1	0		f614e62c
-wrong	0.05	all	10000	all	all	peak_gb	no_stage	2	3.3402	0.000465		63.431	1	0		f614e62c
+wrong	0.05	all	10000	all	all	r2	no_stage	5	0.5736	0.1527		66.298	0.8	0		f614e62c 706add37
+wrong	0.05	all	10000	all	all	slope	no_stage	5	1.0746	0.031108		66.298	0.8	0		f614e62c 706add37
+wrong	0.05	all	10000	all	all	seconds	no_stage	5	232.17	172.76		66.298	0.8	0		f614e62c 706add37
+wrong	0.05	all	10000	all	all	peak_gb	no_stage	5	4.4412	0.44951		66.298	0.8	0		f614e62c 706add37
 wrong	0.05	all	10000	all	all	r2	stage	2	0.63985	0.2472		60.064	0.5	0		506a8515
 wrong	0.05	all	10000	all	all	slope	stage	2	1.0457	0.040145		60.064	0.5	0		506a8515
 wrong	0.05	all	10000	all	all	seconds	stage	2	60.064	2.4215		60.064	0.5	0		506a8515
 wrong	0.05	all	10000	all	all	peak_gb	stage	2	3.3408	0.0007		60.064	0.5	0		506a8515
-wrong	0.05	all	10000	all	all	r2	stage - no_stage	2	-0.015737	0.015739				0		506a8515 f614e62c
+wrong	0.05	all	10000	all	all	r2	stage_second_start	3	0.51904	0.23698		117	0.66667	0		7ebc3d52
+wrong	0.05	all	10000	all	all	slope	stage_second_start	3	1.0733	0.054632		117	0.66667	0		7ebc3d52
+wrong	0.05	all	10000	all	all	seconds	stage_second_start	3	521.33	425		117	0.66667	0		7ebc3d52
+wrong	0.05	all	10000	all	all	peak_gb	stage_second_start	3	5.1673	0.011717		117	0.66667	0		7ebc3d52
+wrong	0.05	all	10000	all	all	r2	ridge	3	0.18513	0.071333		8	1	0		7ebc3d52
+wrong	0.05	all	10000	all	all	slope	ridge	3	0.90616	0.16231		8	1	0		7ebc3d52
+wrong	0.05	all	10000	all	all	seconds	ridge	3	8	0.57735		8	1	0		7ebc3d52
+wrong	0.05	all	10000	all	all	peak_gb	ridge	3	2.2254	7.3106e-05		8	1	0		7ebc3d52
+wrong	0.05	all	10000	all	all	r2	stage_second_start - no_stage	3	0.00010767	0.00010767				2	2 stage_second_start: not run	7ebc3d52 706add37
+wrong	0.05	all	10000	all	all	r2	stage - no_stage	2	-0.015737	0.015739				3	3 stage: not run	506a8515 f614e62c
+wrong	0.05	all	10000	all	all	r2	stage_second_start - stage	0						5	3 stage: not run; 2 stage_second_start: not run	
+wrong	0.05	all	10000	all	all	r2	ridge - stage_second_start	3	-0.33391	0.16944				0		7ebc3d52
+wrong	0.05	all	10000	all	all	r2	ridge - no_stage	3	-0.3338	0.16936				2	2 ridge: not run	7ebc3d52 706add37
+wrong	0.05	all	10000	all	converged	r2	no_stage	4	0.51759	0.1834		63.431	1	1	1 not converged	f614e62c 706add37
+wrong	0.05	all	10000	all	converged	slope	no_stage	4	1.1037	0.014437		63.431	1	1	1 not converged	f614e62c 706add37
+wrong	0.05	all	10000	all	converged	seconds	no_stage	4	59.465	5.3529		63.431	1	1	1 not converged	f614e62c 706add37
+wrong	0.05	all	10000	all	converged	peak_gb	no_stage	4	4.2559	0.52868		63.431	1	1	1 not converged	f614e62c 706add37
 wrong	0.05	all	10000	all	converged	r2	stage	1	0.88706			62.486	1	1	1 not converged	506a8515
 wrong	0.05	all	10000	all	converged	slope	stage	1	1.0858			62.486	1	1	1 not converged	506a8515
 wrong	0.05	all	10000	all	converged	seconds	stage	1	62.486			62.486	1	1	1 not converged	506a8515
 wrong	0.05	all	10000	all	converged	peak_gb	stage	1	3.3415			62.486	1	1	1 not converged	506a8515
-wrong	0.05	all	10000	all	converged	r2	stage - no_stage	1	2e-06					1	1 stage: not converged	506a8515 f614e62c
+wrong	0.05	all	10000	all	converged	r2	stage_second_start	2	0.37959	0.33188		96.5	1	1	1 not converged	7ebc3d52
+wrong	0.05	all	10000	all	converged	slope	stage_second_start	2	1.1279	0.00624		96.5	1	1	1 not converged	7ebc3d52
+wrong	0.05	all	10000	all	converged	seconds	stage_second_start	2	96.5	20.5		96.5	1	1	1 not converged	7ebc3d52
+wrong	0.05	all	10000	all	converged	peak_gb	stage_second_start	2	5.1789	0.00256		96.5	1	1	1 not converged	7ebc3d52
+wrong	0.05	all	10000	all	converged	r2	stage_second_start - no_stage	2	0	0				3	1 stage_second_start: not converged and no_stage: not converged; 2 stage_second_start: not run	7ebc3d52 706add37
+wrong	0.05	all	10000	all	converged	r2	stage - no_stage	1	2e-06					4	1 stage: not converged; 2 stage: not run; 1 stage: not run and no_stage: not converged	506a8515 f614e62c
+wrong	0.05	all	10000	all	converged	r2	stage_second_start - stage	0						5	2 stage: not run; 1 stage_second_start: not converged and stage: not run; 1 stage_second_start: not run; 1 stage_second_start: not run and stage: not converged	
+wrong	0.05	all	10000	all	converged	r2	ridge - stage_second_start	2	-0.21921	0.21601				1	1 stage_second_start: not converged	7ebc3d52
+wrong	0.05	all	10000	all	converged	r2	ridge - no_stage	2	-0.21921	0.21601				3	1 no_stage: not converged; 2 ridge: not run	7ebc3d52 706add37
 wrong	0.05	all	5000	all	all	r2	ridge	1	0.11865			5.1	1	0		623263d5
 wrong	0.05	all	5000	all	all	slope	ridge	1	1.0783			5.1	1	0		623263d5
 wrong	0.05	all	5000	all	all	seconds	ridge	1	5.1			5.1	1	0		623263d5
@@ -684,3 +756,106 @@ wrong	0.05	all	5000	all	converged	peak_gb	stage_keeps_weights	0						1	1 not con
 wrong	0.05	all	5000	all	converged	r2	stage - no_stage	0						1	1 stage: not converged	
 wrong	0.05	all	5000	all	converged	r2	stage_second_start - stage	0						1	1 stage: not converged	
 wrong	0.05	all	5000	all	converged	r2	stage_goes_on - stage_second_start	0						1	1 stage_goes_on: not converged	
+infinitesimal	0.007	all	10000	all	all	r2	stage_second_start	3	0.12211	0.010231		51	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	slope	stage_second_start	3	1.5334	0.23712		51	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	seconds	stage_second_start	3	58	17.388		51	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	peak_gb	stage_second_start	3	5.1891	0.014444		51	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	r2	no_stage	3	0.1221	0.010223		73	1	0		706add37
+infinitesimal	0.007	all	10000	all	all	slope	no_stage	3	1.5288	0.24038		73	1	0		706add37
+infinitesimal	0.007	all	10000	all	all	seconds	no_stage	3	99	29.569		73	1	0		706add37
+infinitesimal	0.007	all	10000	all	all	peak_gb	no_stage	3	5.1804	0.0090603		73	1	0		706add37
+infinitesimal	0.007	all	10000	all	all	r2	ridge	3	0.13399	0.021302		8	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	slope	ridge	3	0.87294	0.12874		8	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	seconds	ridge	3	7.6667	0.33333		8	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	peak_gb	ridge	3	2.2255	0.00096758		8	1	0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	r2	stage_second_start - no_stage	3	5e-06	3.0989e-05				0		7ebc3d52 706add37
+infinitesimal	0.007	all	10000	all	all	r2	ridge - stage_second_start	3	0.01188	0.011737				0		7ebc3d52
+infinitesimal	0.007	all	10000	all	all	r2	ridge - no_stage	3	0.011885	0.01173				0		7ebc3d52 706add37
+sparse	0.007	all	10000	all	all	r2	stage_second_start	3	0.32818	0.18933		56	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	slope	stage_second_start	3	0.93221	0.4016		56	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	seconds	stage_second_start	3	67	12.53		56	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	peak_gb	stage_second_start	3	5.1805	0.0061195		56	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	r2	no_stage	3	0.32818	0.18933		52	1	0		706add37
+sparse	0.007	all	10000	all	all	slope	no_stage	3	0.93221	0.4016		52	1	0		706add37
+sparse	0.007	all	10000	all	all	seconds	no_stage	3	64	13.013		52	1	0		706add37
+sparse	0.007	all	10000	all	all	peak_gb	no_stage	3	5.1464	0.025975		52	1	0		706add37
+sparse	0.007	all	10000	all	all	r2	ridge	3	0.10884	0.056044		8	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	slope	ridge	3	311.35	310.11		8	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	seconds	ridge	3	8	0.57735		8	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	peak_gb	ridge	3	2.2292	0.00058772		8	1	0		7ebc3d52
+sparse	0.007	all	10000	all	all	r2	stage_second_start - no_stage	3	0	0				0		7ebc3d52 706add37
+sparse	0.007	all	10000	all	all	r2	ridge - stage_second_start	3	-0.21934	0.13506				0		7ebc3d52
+sparse	0.007	all	10000	all	all	r2	ridge - no_stage	3	-0.21934	0.13506				0		7ebc3d52 706add37
+annotated	0.007	all	10000	all	all	r2	stage_second_start	3	0.22521	0.058596		60	0.66667	0		7ebc3d52
+annotated	0.007	all	10000	all	all	slope	stage_second_start	3	113.16	112.3		60	0.66667	0		7ebc3d52
+annotated	0.007	all	10000	all	all	seconds	stage_second_start	3	152	94.007		60	0.66667	0		7ebc3d52
+annotated	0.007	all	10000	all	all	peak_gb	stage_second_start	3	5.1489	0.021954		60	0.66667	0		7ebc3d52
+annotated	0.007	all	10000	all	all	r2	no_stage	3	0.22521	0.058596		61	0.66667	0		706add37
+annotated	0.007	all	10000	all	all	slope	no_stage	3	113.16	112.3		61	0.66667	0		706add37
+annotated	0.007	all	10000	all	all	seconds	no_stage	3	149	94.064		61	0.66667	0		706add37
+annotated	0.007	all	10000	all	all	peak_gb	no_stage	3	5.1446	0.00036679		61	0.66667	0		706add37
+annotated	0.007	all	10000	all	all	r2	ridge	3	0.1194	0.064937		7	1	0		7ebc3d52
+annotated	0.007	all	10000	all	all	slope	ridge	3	2.1862	1.4397		7	1	0		7ebc3d52
+annotated	0.007	all	10000	all	all	seconds	ridge	3	7	0		7	1	0		7ebc3d52
+annotated	0.007	all	10000	all	all	peak_gb	ridge	3	2.2269	0.0019881		7	1	0		7ebc3d52
+annotated	0.007	all	10000	all	all	r2	stage_second_start - no_stage	3	0	0				0		7ebc3d52 706add37
+annotated	0.007	all	10000	all	all	r2	ridge - stage_second_start	3	-0.10582	0.016222				0		7ebc3d52
+annotated	0.007	all	10000	all	all	r2	ridge - no_stage	3	-0.10582	0.016222				0		7ebc3d52 706add37
+annotated	0.007	all	10000	all	converged	r2	stage_second_start	2	0.2529	0.089444		58	1	1	1 not converged	7ebc3d52
+annotated	0.007	all	10000	all	converged	slope	stage_second_start	2	0.85969	0.065501		58	1	1	1 not converged	7ebc3d52
+annotated	0.007	all	10000	all	converged	seconds	stage_second_start	2	58	2		58	1	1	1 not converged	7ebc3d52
+annotated	0.007	all	10000	all	converged	peak_gb	stage_second_start	2	5.1269	0.00153		58	1	1	1 not converged	7ebc3d52
+annotated	0.007	all	10000	all	converged	r2	no_stage	2	0.2529	0.089444		55	1	1	1 not converged	706add37
+annotated	0.007	all	10000	all	converged	slope	no_stage	2	0.85969	0.065501		55	1	1	1 not converged	706add37
+annotated	0.007	all	10000	all	converged	seconds	no_stage	2	55	6		55	1	1	1 not converged	706add37
+annotated	0.007	all	10000	all	converged	peak_gb	no_stage	2	5.1449	0.00019		55	1	1	1 not converged	706add37
+annotated	0.007	all	10000	all	converged	r2	stage_second_start - no_stage	2	0	0				1	1 stage_second_start: not converged and no_stage: not converged	7ebc3d52 706add37
+annotated	0.007	all	10000	all	converged	r2	ridge - stage_second_start	2	-0.08997	0.0059941				1	1 stage_second_start: not converged	7ebc3d52
+annotated	0.007	all	10000	all	converged	r2	ridge - no_stage	2	-0.08997	0.0059941				1	1 no_stage: not converged	7ebc3d52 706add37
+wrong	0.007	all	10000	all	all	r2	stage_second_start	3	0.022702	0.015093		48	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	slope	stage_second_start	3	1.9229e+06	1.9228e+06		48	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	seconds	stage_second_start	3	102.67	62.317		48	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	peak_gb	stage_second_start	3	5.1541	0.013873		48	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	r2	no_stage	3	0.021494	0.015653		197	0.66667	0		706add37
+wrong	0.007	all	10000	all	all	slope	no_stage	3	1.9362e+06	1.9334e+06		197	0.66667	0		706add37
+wrong	0.007	all	10000	all	all	seconds	no_stage	3	197.33	86.314		197	0.66667	0		706add37
+wrong	0.007	all	10000	all	all	peak_gb	no_stage	3	5.162	0.0053329		197	0.66667	0		706add37
+wrong	0.007	all	10000	all	all	r2	ridge	3	0.026088	0.0086342		8	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	slope	ridge	3	861.41	861.08		8	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	seconds	ridge	3	7.6667	0.33333		8	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	peak_gb	ridge	3	2.2051	0.017048		8	1	0		7ebc3d52
+wrong	0.007	all	10000	all	all	r2	stage_second_start - no_stage	3	0.0012075	0.0012072				0		7ebc3d52 706add37
+wrong	0.007	all	10000	all	all	r2	ridge - stage_second_start	3	0.0033865	0.011911				0		7ebc3d52
+wrong	0.007	all	10000	all	all	r2	ridge - no_stage	3	0.004594	0.011777				0		7ebc3d52 706add37
+wrong	0.007	all	10000	all	converged	r2	no_stage	2	0.029219	0.023579		197.5	1	1	1 not converged	706add37
+wrong	0.007	all	10000	all	converged	slope	no_stage	2	2.9015e+06	2.9015e+06		197.5	1	1	1 not converged	706add37
+wrong	0.007	all	10000	all	converged	seconds	no_stage	2	197.5	149.5		197.5	1	1	1 not converged	706add37
+wrong	0.007	all	10000	all	converged	peak_gb	no_stage	2	5.1581	0.0063		197.5	1	1	1 not converged	706add37
+wrong	0.007	all	10000	all	converged	r2	stage_second_start - no_stage	2	3.25e-07	3.25e-07				1	1 no_stage: not converged	7ebc3d52 706add37
+wrong	0.007	all	10000	all	converged	r2	ridge - no_stage	2	0.0053009	0.020362				1	1 no_stage: not converged	7ebc3d52 706add37
+null	0.007	all	10000	all	all	r2	stage_second_start	3	0	0		259	0.33333	0		7ebc3d52
+null	0.007	all	10000	all	all	slope	stage_second_start	0						3	1 its empirical Bayes ended; its empirical Bayes made no certified rise of V in 8 trials; its empirical Bayes made no certified rise of V in 8 trials; 1 its empirical Bayes ended; its empirical Bayes made no certified rise of V in 8 trials; its empirical Bayes ended; 1 its empirical Bayes ended; certified; certified	
+null	0.007	all	10000	all	all	seconds	stage_second_start	3	288	155.12		259	0.33333	0		7ebc3d52
+null	0.007	all	10000	all	all	peak_gb	stage_second_start	3	5.1704	0.007618		259	0.33333	0		7ebc3d52
+null	0.007	all	10000	all	all	r2	no_stage	3	0	0		113	0.33333	0		706add37
+null	0.007	all	10000	all	all	slope	no_stage	0						3	2 its empirical Bayes made no certified rise of V in 8 trials; its empirical Bayes made no certified rise of V in 8 trials; 1 not measured	
+null	0.007	all	10000	all	all	seconds	no_stage	3	109	42.194		113	0.33333	0		706add37
+null	0.007	all	10000	all	all	peak_gb	no_stage	3	5.1456	0.0093976		113	0.33333	0		706add37
+null	0.007	all	10000	all	all	r2	ridge	3	0	0		8	1	0		7ebc3d52
+null	0.007	all	10000	all	all	slope	ridge	0						3	3 not measured	
+null	0.007	all	10000	all	all	seconds	ridge	3	7.6667	0.33333		8	1	0		7ebc3d52
+null	0.007	all	10000	all	all	peak_gb	ridge	3	2.2283	0.00039253		8	1	0		7ebc3d52
+null	0.007	all	10000	all	all	r2	stage_second_start - no_stage	3	0	0				0		7ebc3d52 706add37
+null	0.007	all	10000	all	all	r2	ridge - stage_second_start	3	0	0				0		7ebc3d52
+null	0.007	all	10000	all	all	r2	ridge - no_stage	3	0	0				0		7ebc3d52 706add37
+null	0.007	all	10000	all	converged	r2	stage_second_start	1	0			35	1	2	2 not converged	7ebc3d52
+null	0.007	all	10000	all	converged	slope	stage_second_start	0						3	1 its empirical Bayes ended; its empirical Bayes made no certified rise of V in 8 trials; its empirical Bayes made no certified rise of V in 8 trials; 1 its empirical Bayes ended; its empirical Bayes made no certified rise of V in 8 trials; its empirical Bayes ended; 1 its empirical Bayes ended; certified; certified	
+null	0.007	all	10000	all	converged	seconds	stage_second_start	1	35			35	1	2	2 not converged	7ebc3d52
+null	0.007	all	10000	all	converged	peak_gb	stage_second_start	1	5.1604			35	1	2	2 not converged	7ebc3d52
+null	0.007	all	10000	all	converged	r2	no_stage	1	0			34	1	2	2 not converged	706add37
+null	0.007	all	10000	all	converged	slope	no_stage	0						3	2 its empirical Bayes made no certified rise of V in 8 trials; its empirical Bayes made no certified rise of V in 8 trials; 1 not measured	
+null	0.007	all	10000	all	converged	seconds	no_stage	1	34			34	1	2	2 not converged	706add37
+null	0.007	all	10000	all	converged	peak_gb	no_stage	1	5.1334			34	1	2	2 not converged	706add37
+null	0.007	all	10000	all	converged	r2	stage_second_start - no_stage	1	0					2	2 stage_second_start: not converged and no_stage: not converged	7ebc3d52 706add37
+null	0.007	all	10000	all	converged	r2	ridge - stage_second_start	1	0					2	2 stage_second_start: not converged	7ebc3d52
+null	0.007	all	10000	all	converged	r2	ridge - no_stage	1	0					2	2 no_stage: not converged	7ebc3d52 706add37
