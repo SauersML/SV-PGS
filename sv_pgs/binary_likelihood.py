@@ -380,7 +380,7 @@ class SiteAscent:
 
         No L is above ``ceiling``, so D is at most ceiling - ``bound`` and c at least 2 / t less that over P. Once P is twice as much the next
         length is at most 1 / (2 / t - 1 / 2) < t, however the solve would end; and where the sites promise millions of nats, it would hardly end.
-        A solve's first step has no ``bound`` to be compared with."""
+        A solve's first step has no ``bound`` to be compared with: past the ceiling it begins again from ``BernoulliSites.start``."""
         if self._taken is None or not value - self.bound > 2.0 * (ceiling - self.bound):
             return None
         self._curvature = 2.0 / self._length - (ceiling - self.bound) / (value - self.bound)
