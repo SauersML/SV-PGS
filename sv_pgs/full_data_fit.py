@@ -2379,14 +2379,14 @@ def fit_empirical_bayes(
             allowance[:], allowance_spent[:] = EB_PASSES, False
             peaks = [_Peak("fitted", hyperparameters, [average.priors[0].held for average in mixture.averages], fixed_points.sites)]
             try:
-                place, places = one_variance(prior)
+                place, laws = one_variance(prior)
             except FloatingPointError as error:
                 without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
             else:
                 def alone(model: int) -> _Held:
                     return _Held(once("component", lambda: _Component.of(place, fixed_points, model), whole=True), 1, folder)
 
-                peaks.append(_Peak("one variance", places, [alone(model) for model in range(gaussian.model_count)], place.sites))
+                peaks.append(_Peak("one variance", laws, [alone(model) for model in range(gaussian.model_count)], place.sites))
                 del place
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks, places)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
