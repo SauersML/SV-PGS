@@ -11,10 +11,9 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from all_of_us import measurement_model
-from all_of_us.cohort import LONG_READ_SOURCE
-from all_of_us.phenotypes import disease_named, trait_named, workspace_client
-from sv_pgs import artifact, fit_model
+from sv_pgs import artifact, fit_model, measurement_model
+from sv_pgs.all_of_us import disease_named, trait_named, workspace_client
+from sv_pgs.cohort import LONG_READ_SOURCE
 from sv_pgs.dosage_store import Codec, chromosome_number
 
 ARMS = ("snv_indel", "with_sv")

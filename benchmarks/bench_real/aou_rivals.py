@@ -52,17 +52,17 @@ from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model, final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
 from all_of_us.held_out import partial_r2, write_baseline_scores
-from all_of_us.held_out_comparison import residualized
 from all_of_us.mirror import mirrors
-from all_of_us.output_tables import cases_text, values_shown
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS
 from all_of_us.report import fold_weighted
 from all_of_us.run import Run, STEP_NAMES
 from benchmarks import methods
+from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.held_out_comparison import residualized
+from sv_pgs.output_tables import cases_text, values_shown
 
 BASELINES = {"ldpred2": "ldpred2_auto", "lassosum2": "lassosum2", "ct": "ct"}
 """The methods, and each one's name in the report."""

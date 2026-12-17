@@ -195,10 +195,7 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
             seconds = []
             for _sweep in range(6):
                 started = time.perf_counter()
-                kept.begin(np.ones(models))
-                for (first, _last), tile in zip(bounds, tiles):
-                    kept.step(first, tile)
-                kept.end()
+                kept.sweep(((first, last, tile, 0) for (first, last), tile in zip(bounds, tiles)), np.ones(models))
                 seconds.append(time.perf_counter() - started)
             median = float(np.median(seconds[1:]))
             print(f"{people}\t{records}\t{models}\t{len(os.sched_getaffinity(0))}\t{median:.3f}\t{median / models:.4f}\t{seconds[0] - median:.2f}", flush=True)

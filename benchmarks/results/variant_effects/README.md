@@ -52,9 +52,7 @@ Every quantity is a function of the effects. It's worked out in many draws of al
 and the 90% interval goes from their 5% to their 95% point. For a source quantity, each variant also gets a random weight in each draw (exponential, a Bayesian bootstrap).
 This needs no second fit.
 
-The learned prior itself isn't used, because its variance can be far off in both directions. `docs/model.md` has it up to 3.4 times too large. In [`correctness`](../correctness), with
-1,000 people, 600 records and an effect on each of them, the median fit learned .10 to .25 of the true variance for SVs and .44 to .99 for common small variants. The draws also hold
-what the data say, so how much of this reaches the shares is for the studies to show.
+The learned prior itself isn't used: its variance is up to three times the true one (`docs/model.md`).
 
 **"The data can't tell"** stands instead of a verdict where the interval holds both half and twice the neutral value: a share equal to the type's share of the
 variants, a ratio of 1. For a slope it's both -.5 and .5, and for a count an upper end more than four times the lower one. An interval "before the data" to compare
@@ -80,18 +78,6 @@ rest. The truth of a genome quantity comes from the effects that were drawn, tha
 **Real links between variants.** In the coalescent's people an SV is any site that was given that name. Real SVs are rarer, and small variants tell them less well. So the first 128
 settings are fitted once more with people made of the real haplotypes of chromosome 22 (`panel_people`), whose SVs are the real ones among their real neighbours. **Rule 2 has to hold
 there.** If it holds only where the links are weak, the command says so for the variants where it doesn't.
-
-**Are the links really weaker, or are real SVs only rarer?** Mostly weaker, but so are those of small variants. `people.tsv` splits both by allele frequency, over 64 settings and
-without a fit; each share has a standard error of about 2 points. 61% of the real SVs have no small variant with an $r^2$ of .2 or more, against 28% in the coalescent's people. Of these
-34 points,
-
-- 7 are frequency: as frequent as the coalescent's SVs, the real ones would be at 54%;
-- 17 belong to the haplotypes: small variants, drawn at random and asked the same at the same frequencies, are at 44% in real haplotypes and at 27% in the coalescent's people;
-- 9 are the SVs' own.
-
-Written down before the split was seen: at least half of the gap stays at the same frequencies (right, 26 of 34 points), and small variants differ by less than 10 points (wrong, 18).
-Why the real haplotypes link their variants less isn't shown. Chromosome 22 recombines more than most, and the genotypes, those of SVs above all, are read from short reads with errors.
-The studies have up to two records per kilobase. With all variants of a real genome, all these shares would be smaller.
 
 Until 1 to 3 hold, every row of the report says "experimental, interval not calibrated", it draws no conclusions, and this page names the coverage reached so far.
 The command that writes the report comes into the package with estimates alone once rule 2 holds, and its intervals follow with draws that hold what they say.
@@ -169,8 +155,3 @@ uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl re
 
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and
 writes `summary.tsv`, `traits.tsv`, `knobs.tsv`, `links.tsv` and `counts.tsv`. The other three do the same with the 128 studies on real haplotypes beside them.
-
-`people.tsv` comes from commit 6e511b4a, which holds its script. It takes 4 minutes on 4 cores, after `panel_people`:
-
-    git checkout 6e511b4a
-    uv run --with msprime python -m benchmarks.sv_links FOLDER/panel --points 0 64 --workers 3 --out people.tsv

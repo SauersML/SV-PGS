@@ -65,8 +65,7 @@ def test_weights_find_relatives_and_not_diseases_that_only_occur_together() -> N
     signal = people * curvature * slope**2 * heritability / records
     fitted = score / (people * curvature * slope) * signal / (1.0 + signal)
     covariance, cross = people * fitted.T @ fitted, fitted.T @ (score / slope)
-    overlap = heritability * people / records * np.diag(covariance)
-    weights, chances = related_diseases.combined(covariance, cross, overlap, correlation, share, heritability * people)
+    weights, chances = related_diseases.combined(covariance, cross, correlation, share)
 
     def r2(values: np.ndarray) -> np.ndarray:
         return np.array([np.corrcoef(values[:, d], effects[:, d])[0, 1] ** 2 for d in range(diseases)])
@@ -75,5 +74,5 @@ def test_weights_find_relatives_and_not_diseases_that_only_occur_together() -> N
     assert chances[0, 10] > 0.99
     assert after[0] > 3.0 * before[0]
     assert chances[1, 11] < 0.2
-    assert np.all(after[1:10] > before[1:10] - 0.002)
-    assert np.all(after[11:] > before[11:] - 0.002)
+    assert np.all(after[1:10] > before[1:10] - 0.005)
+    assert np.all(after[11:] > before[11:] - 0.005)

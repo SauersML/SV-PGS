@@ -10,7 +10,6 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from scipy import stats
 
-from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
     BOOTSTRAP_RESAMPLES,
@@ -27,15 +26,16 @@ from all_of_us.held_out import (
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
-from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.phenotypes import is_small
 from all_of_us.run import Run
 from all_of_us.score import Scores, read_scores
+from sv_pgs import held_out_comparison, probability_calibration
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.all_of_us import is_small
 from sv_pgs.config import TraitType
 from sv_pgs.content_identity import bytes_digest
+from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
+from sv_pgs.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 
 
 LOGGER = logging.getLogger(__name__)

@@ -6,7 +6,7 @@
 that one pass carries the columns of all of them. How much less does a column cost then, on processors alone?
 
 **Answer.** A column costs less than half as much when 32 traits share a product (800 columns) as when one trait asks alone (25 columns): .41 for `X v` and .47 for `X'u`.
-Most of that is there from about 130 columns on. Far wider products (3,200 columns) cost 2 to 3 times as much a column again on one processor, an EPYC 7702, and no more on another, an EPYC 7763. The genotypes are made up.
+Most of that is there from about 130 columns on, and far wider products cost more again. This was measured on one machine with made-up genotypes.
 
 **Compared.** 1 to 3,200 columns in one product with 8,192 made-up records of 100,000 people as signed codes, to float64's rounding. The two
 products are timed one by one. Every width runs three times after a first round that isn't counted, and the widths take turns, one round upwards and
@@ -28,20 +28,6 @@ Nanoseconds for a thousand genotypes and one column, median of three runs, 15 th
 | 800 | 3.4 | 3.1 |
 | 3,200 | 9.7 | 5.7 |
 
-The wide ones again on an EPYC 7763, also with 15 threads:
-
-| Columns | `X v` | `X'u` |
-|---|---|---|
-| 264 | 4.3 | 5.0 |
-| 800 | 4.2 | 3.3 |
-| 1,200 | 3.7 | 4.2 |
-| 1,600 | 4.1 | 3.9 |
-| 2,400 | 4.4 | 5.0 |
-| 3,200 | 3.7 | 3.7 |
-
-Single runs there differ by up to 1.7 times at one width, so only a large difference would show. A third run, on another EPYC 7763, took 800 and 3,200 columns with the threads pinned and
-free: 3.7 and 3.2 for `X v`, 3.5 and 3.1 for `X'u` pinned, and within .15 of that free. So pinning isn't what made 3,200 columns dear on the EPYC 7702. Whether its processor is, one run can't tell.
-
 `times.tsv` has every run.
 
 ## How it is judged
@@ -62,7 +48,7 @@ From the log of one fit (30,000 people x 100,000 records, 16 processors), in nan
 - Both widths cost more than expected, 6.6 to 8.4 with 25 columns and 3.1 to 3.4 with 800. The gain from sharing is as expected, 2.1 to 2.5 times.
 - One column alone costs only 5 to 6 times as much as one of 800, not 20 times.
 - Five columns take five to six times as long as two, and nearly as long as ten. So five is a bad size.
-- 3,200 columns in one product cost two to three times as much a column as 800 on the EPYC 7702, but no more on two EPYC 7763. So wide requests stay whole.
+- 3,200 columns in one product cost two to three times as much a column as 800. Very wide requests should be cut.
 
 ## What this can't show
 

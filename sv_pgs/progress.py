@@ -8,12 +8,12 @@ import time
 import traceback
 from pathlib import Path
 
-_QUIET_SECONDS = 60.0
-"""A step that runs longer than this without a progress line is named in one (``_name_long_steps``)."""
+QUIET_STACK_SECONDS = "SVPGS_QUIET_STACK_SECONDS"
+"""The environment variable that, set, has the driver report where it is after that many seconds without a progress
+line (``sample_quiet_stacks``)."""
 _PACKAGE = Path(__file__).resolve().parent
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
-_watch: threading.Thread | None = None
 
 
 def mem() -> str:
@@ -41,30 +41,30 @@ def elapsed() -> str:
 
 
 def log(message: str) -> None:
-    """Print a timestamped progress line to stderr. The first one starts the watch over long steps (``_name_long_steps``)."""
-    global _last_line, _watch
+    """Print a timestamped progress line to stderr."""
+    global _last_line
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{timestamp} | {elapsed()} | {mem()}] {message}", file=sys.stderr, flush=True)
     _last_line = time.monotonic()
-    if _watch is None or not _watch.is_alive():
-        _watch = threading.Thread(target=_name_long_steps, name="long-steps", daemon=True)
-        _watch.start()
 
 
-def _name_long_steps() -> None:
-    """After every ``_QUIET_SECONDS`` without a progress line, log where each thread at work in this package is: its frames
-    here, innermost first, and the innermost frame wherever it is. A process that is not in the package writes nothing."""
-    global _last_line
-    while True:
-        time.sleep(max(_last_line + _QUIET_SECONDS - time.monotonic(), 0.0))
-        if time.monotonic() - _last_line < _QUIET_SECONDS:
-            continue
-        _last_line = time.monotonic()
-        for thread, frame in sys._current_frames().items():
+def sample_quiet_stacks(seconds: float) -> threading.Event:
+    """Whenever ``seconds`` pass with no progress line, log where the main thread is (its frames in this package,
+    innermost first, and the innermost frame wherever it is), so a silent stretch shows what ran. Setting the returned
+    event stops the sampling."""
+    main, stop = threading.main_thread().ident, threading.Event()
+
+    def watch() -> None:
+        while not stop.wait(seconds):
+            quiet = time.monotonic() - _last_line
+            frame = sys._current_frames().get(main)
+            if quiet < seconds or frame is None:
+                continue
             stack = traceback.extract_stack(frame)
             shown = [entry for entry in stack if Path(entry.filename).resolve().is_relative_to(_PACKAGE)]
-            if thread == threading.get_ident() or not shown:
-                continue
-            if shown[-1] is not stack[-1]:
+            if not shown or shown[-1] is not stack[-1]:
                 shown.append(stack[-1])
-            log("still at " + " < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
+            log(f"quiet {quiet:.0f} s; main thread at " + " < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
+
+    threading.Thread(target=watch, name="quiet-stacks", daemon=True).start()
+    return stop

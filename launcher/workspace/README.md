@@ -52,9 +52,6 @@ checks its copy against them before it runs anything.
 **Base runs.** A job takes the steps before the fit from the base run's mirror, where they were made by the commit's versions
 and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it. A finished step that a run
 makes again, from other inputs or in a new version, stays in its mirror as `<step>.superseded-<key>` until a person deletes it.
-A store whose runs log that its missing calls were filled by the older rule stays in use; only with about 1,000 called people and
-nobody else is it worth converting again, because a fifth to a third of its missing calls would then get another value, the
-furthest by a whole copy.
 
 **What a newer commit does with a run that has begun.** `submit.py` shows it step by step before it starts a job, and `round.py` in its
 plan.

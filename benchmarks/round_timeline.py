@@ -34,14 +34,14 @@ the finishing driver's."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
-GROUP_PHASES = ("stage0", "far_field", "summary_band")
-"""The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
+GROUP_PHASES = ("stage0", "directions")
+"""The phases each fitted group runs once: its Stage 0 and its people's directions (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
-"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the band route's form, the
+"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "directions", "mode_search", "variance_average", "closing")
+ENGINE_PHASES = (*GROUP_PHASES, "far_field", "summary_band", "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
@@ -60,10 +60,6 @@ GROUP_LINE = re.compile(r"^stage2 wiring: group \d+ of \d+: ")
 RESUMED_LINE = re.compile(r"^stage2 wiring: resumed completed models ")
 COUNTED_EXTRAS = {"mean_field_solve": "sweeps", "eb": "rounds", "score_batch": "models"}
 """The extra each phase's lines sum into its count of work: a solve's sweeps, a loop's rounds, a batch's models."""
-FIXTURE_ROUTE = (0.0, float("inf"))
-"""The fixture's pass costs (``gram_space.pass_costs``: seconds over the samples, over the summary band), so its fit
-takes the full-data route over the samples on every machine: the engine picks the cheaper pass by timing one, which a
-fast or a loaded machine could flip, and the fixture's counts must repeat."""
 
 
 @dataclass
@@ -241,14 +237,13 @@ def report(timeline: Timeline, baseline: dict | None = None) -> str:
 def run_fixture(directory: Path) -> str:
     """The pipeline from samples to export, run twice in ``directory``, the second time reusing every step; its progress log. The
     measurement model, engine and scorer are the real ones and the inputs tests/test_workspace_pipeline.py's, with one model per trait
-    and arm. It repeats exactly: one thread, fixed seeds and a pinned route (``FIXTURE_ROUTE``)."""
+    and arm. It repeats exactly: one thread and fixed seeds."""
     import dataclasses
     import os
 
-    from all_of_us import phenotypes
+    from sv_pgs import all_of_us
     from all_of_us.config import WorkspaceConfig, workspace_bindings
     from all_of_us.pipeline import run_pipeline
-    from sv_pgs import gram_space, stage2_wiring
     from tests.oracles import fit_at_exponent
     from tests.test_workspace_pipeline import (
         BUDGET,
@@ -258,7 +253,6 @@ def run_fixture(directory: Path) -> str:
         _write_inputs,
     )
 
-    assert stage2_wiring.pass_costs is gram_space.pass_costs
     synthetic = _write_inputs(Path(directory) / "inputs")
     client = _FakeBigQuery(*_omop_rows(_persons()))
     raw = dict(
@@ -269,18 +263,17 @@ def run_fixture(directory: Path) -> str:
     bindings = dataclasses.replace(workspace_bindings(), bigquery_client=lambda: client)
     patched = {"GOOGLE_PROJECT": "billing-project", "WORKSPACE_CDR": "aou_workspace.cdr_dataset"}
     saved_environment = {name: os.environ.get(name) for name in patched}
-    saved = (phenotypes.fit_occasion_model, stage2_wiring.pass_costs)
+    saved = all_of_us.fit_occasion_model
     log = io.StringIO()
     os.environ.update(patched)
-    # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run), and the pinned route.
-    phenotypes.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
-    stage2_wiring.pass_costs = lambda band, source, array_module: FIXTURE_ROUTE
+    # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
+    all_of_us.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
     try:
         with contextlib.redirect_stderr(log):
             run_pipeline(config, bindings, BUDGET)
             run_pipeline(config, bindings, BUDGET)
     finally:
-        phenotypes.fit_occasion_model, stage2_wiring.pass_costs = saved
+        all_of_us.fit_occasion_model = saved
         for name, value in saved_environment.items():
             if value is None:
                 os.environ.pop(name, None)

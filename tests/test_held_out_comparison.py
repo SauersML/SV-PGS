@@ -1,4 +1,4 @@
-"""Held-out comparison tests (all_of_us.held_out_comparison), with the size gate that checks their null calibration.
+"""Held-out comparison tests (sv_pgs.held_out_comparison), with the size gate that checks their null calibration.
 
 The null-calibration checks simulate frozen scores on a held-out set, the situation the primary SV-PGS claim meets.
 """
@@ -10,10 +10,12 @@ import numpy as np
 import pytest
 from scipy import special, stats
 
-from all_of_us import output_tables
 from all_of_us import report
 from all_of_us.config import ARMS
-from all_of_us.held_out_comparison import (
+from sv_pgs import output_tables
+from sv_pgs._typing import NDArray
+from sv_pgs.config import TraitType
+from sv_pgs.held_out_comparison import (
     PairedComparison,
     RecalibrationSeparationError,
     auc_components,
@@ -25,10 +27,8 @@ from all_of_us.held_out_comparison import (
     paired_delta_r2,
     weighted_partial_r2,
 )
-from all_of_us.output_tables import read_table
-from all_of_us.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
-from sv_pgs._typing import NDArray
-from sv_pgs.config import TraitType
+from sv_pgs.output_tables import read_table
+from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
 
 
 def size_gate(null_z: NDArray, alpha: float = 0.05) -> bool:

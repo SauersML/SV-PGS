@@ -90,12 +90,9 @@ The order in which the knobs matter, the strongest first, and the share of the e
 - **The SVs' share:** where the best r2 is above .1 the posterior is right within a tenth on average; where it's below .02 it says what the
   prior started from, about the SVs' share of the records. Its 90% ranges hold the truth in only 65% of the studies, as they leave out
   what isn't known about the prior. The learned prior itself says too much, 1.2 to 2 times the truth.
-- **What the SVs add comes out too small here.** Small variants stand in for a simulated SV more often than for a real one: in 64 of the settings
-  32% of the SVs have a small variant with an r2 above .8, against 11% among people made of real haplotypes (`--panel`). So the same settings
+- **What the SVs add comes out too small here.** Small variants stand in for a simulated SV more often than for a real one: in 16 of the settings
+  26% of the SVs have a small variant with an r2 above .8, against 9% among people made of real haplotypes (`--panel`). So the same settings
   should show a larger gain from the SVs in those people. 128 of the studies are repeated with them.
-- **The lead over ridge comes out too small too.** It isn't only the SVs: about two thirds of what is left of that gap at equal frequencies shows in small
-  variants as well ([`people.tsv`](../variant_effects/people.tsv)). Where variants stand in for each other less, it is clearer which of
-  them carries an effect, and that helps a prior with few causal records more than ridge. The same 128 studies test it.
 - **SVs drawn like the others:** SVs come out right on average, but in one study of ten the 90% range says they matter more than the others.
 - **A better solution** than its own is found by one fit in four, most often in yes/no traits with many people or strong LD.
 - **Settled:** 7 fits in 10; fewest where many records per megabase meet many causal ones.
@@ -110,9 +107,8 @@ standard errors of the map's own difference, the map can be trusted for that kno
 
 ## What it can't show
 
-These are regions of a genome, with at most 6,000 variants and 8,000 people. The LD comes from a simulation, not from people, and it links all
-variants too strongly, small ones as well as SVs. So it may be too kind to every method that lives from those links. One thing pulls the other
-way: with two records per kilobase at most, a variant has fewer neighbours that could stand in for it than in a real data set. What
+These are regions of a genome, with at most 6,000 variants and 8,000 people. The shape of the LD comes from a simulation, not from people. With
+two records per kilobase at most, an SV also has fewer neighbours that could stand in for it than in a real data set. What
 only appears with hundreds of thousands of people, or with a trait spread over a whole genome, isn't here.
 
 ## Run it again

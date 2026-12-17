@@ -12,13 +12,12 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import final_store
 from all_of_us.fit import checked_trait_model, saved_model, structural_records
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.probability_calibration import FrozenCalibration
 from all_of_us.run import BATCHES, Run, write_json
+from sv_pgs import held_out_comparison
 from sv_pgs._typing import F64Array
 from sv_pgs.artifact import NonFinitePredictions, model_part
 from sv_pgs.compute_budget import ComputeBudget
@@ -26,6 +25,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.model_acceptance import require_scorable, unscorable_codes
 from sv_pgs.phase_timer import timing
+from sv_pgs.probability_calibration import FrozenCalibration
 from sv_pgs.units import Unit, facts
 
 LOGGER = logging.getLogger(__name__)

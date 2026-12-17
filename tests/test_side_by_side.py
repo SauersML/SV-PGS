@@ -9,8 +9,7 @@ import pytest
 
 from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.dual_solve import BlockWork
-from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.full_data_fit import _times, _transposed_times
 from sv_pgs.side_by_side import side_by_side
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
@@ -23,9 +22,9 @@ class _Counted(DenseDualSource):
         super().__init__(np.random.default_rng(1).normal(size=(40, 30)), [(0, 12), (12, 30)])
         self.reads: list[int] = []
 
-    def read(self, works):
-        self.reads.append(sum(sum(work.images) + sum(values.shape[1] for values in work.shared.values()) for work in works))
-        return super().read(works)
+    def map_reduce(self, work, shared, rows, image_shape):
+        self.reads.append(image_shape[1] if len(image_shape) > 1 else shared["samples"].shape[1])
+        return super().map_reduce(work, shared, rows, image_shape)
 
 
 def _fit(steps: int, answers: dict):
@@ -62,17 +61,13 @@ def test_work_that_fails_is_done_again_in_halves(reason: str, runs: list[int]) -
     """So a request that fails costs no other fit its answer, and what the memory doesn't hold at once is done in parts."""
     sizes, failed, answers = [], [], {}
 
-    def halves(_source, numbers: list[int]) -> BlockWork:
-        def block(start: int, *_arguments) -> None:
-            if start:
-                return
-            sizes.append(len(numbers))
-            if reason == "a request" and 3 in numbers:
-                raise FloatingPointError("no half of 3")
-            if reason == "the memory" and len(numbers) > 3:
-                raise MemoryError
-
-        return BlockWork(block=block, answers=lambda: [number / 2 for number in numbers])
+    def halves(_source, numbers: list[int]) -> list[float]:
+        sizes.append(len(numbers))
+        if reason == "a request" and 3 in numbers:
+            raise FloatingPointError("no half of 3")
+        if reason == "the memory" and len(numbers) > 3:
+            raise MemoryError
+        return [number / 2 for number in numbers]
 
     def run(job: int, source) -> None:
         try:
@@ -83,32 +78,6 @@ def test_work_that_fails_is_done_again_in_halves(reason: str, runs: list[int]) -
     side_by_side(_Counted(), range(8), 8, run)
     assert sizes == runs and failed == ([3] if reason == "a request" else [])
     assert answers == {job: job / 2 for job in range(8) if job not in failed}
-
-
-def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leaves_the_others_theirs() -> None:
-    """Two fits multiply forth, two back and one asks for what no block can do: one read answers four, and one more tells of the
-    fifth that it fails alone too."""
-    source, answers = _Counted(), {}
-    generator = np.random.default_rng(3)
-    asked = [(_products, generator.normal(size=(30, 2))), (_transposed_products, generator.normal(size=(40, 1)))] * 2
-
-    def breaks(_source, _requests) -> BlockWork:
-        def block(start: int, *_arguments) -> None:
-            if start:
-                raise FloatingPointError("the second block")
-
-        return BlockWork(block=block, images=(1,), answers=list)
-
-    def run(job: int, seat) -> None:
-        try:
-            answers[job] = seat.together(*([*asked, (breaks, None)][job]))
-        except FloatingPointError as error:
-            answers[job] = str(error)
-
-    side_by_side(source, range(5), 5, run)
-    assert source.reads == [2 + 2 + 1 + 1 + 1, 1] and answers.pop(4) == "the second block"
-    for job, answer in answers.items():
-        np.testing.assert_allclose(answer, source.together(*asked[job]), rtol=1e-12, atol=1e-12)
 
 
 def test_a_job_that_raises_stops_those_that_wait() -> None:
@@ -146,15 +115,14 @@ def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
         dual_solve._column_squares: [(own, None) for own in models],
     }
     for work, requests in wanted.items():
-        together, = dual_solve.one_read(source, [(work, requests)])
-        for request, answer in zip(requests, together, strict=True):
-            alone = source.together(work, request)
+        for request, answer in zip(requests, work(source, requests), strict=True):
+            alone, = work(source, [request])
             for own, expected in zip(_parts(answer), _parts(alone), strict=True):
                 np.testing.assert_allclose(own, expected, rtol=1e-10, atol=1e-12, err_msg=work.__name__)
     together, alone = ([np.empty((source.variant_count, own.model_count, covariates.shape[1])) for own in models] for _way in range(2))
-    dual_solve.one_read(source, [(dual_solve._column_squares, list(zip(models, together, strict=True)))])
+    dual_solve._column_squares(source, list(zip(models, together, strict=True)))
     for own, regressions, expected in zip(models, together, alone, strict=True):
-        source.together(dual_solve._column_squares, (own, expected))
+        dual_solve._column_squares(source, [(own, expected)])
         np.testing.assert_allclose(regressions, expected, rtol=1e-10, atol=1e-12)
 
 

@@ -1,8 +1,8 @@
-"""Fits side by side on one genotype source, which reads the genotypes once for what all of them need next.
+"""Fits side by side on one genotype source, whose wide work runs together.
 
 A fit asks its source for a product or a sweep with ``together(work, request)``. Alone, it has its answer at once. Beside others
-it waits until every fit still running has asked for something; the last one to ask then answers them all in one read, each kind
-of work once over all its requests. So what runs together follows from the fits, never from their timing, and a run repeats.
+it waits until every fit still running has asked for something; the last one to ask then runs what they asked for, each kind of
+work once over all its requests. So what runs together follows from the fits, never from their timing, and a run repeats.
 """
 from __future__ import annotations
 
@@ -10,13 +10,16 @@ import contextvars
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import Any
 
-from sv_pgs.dual_solve import BlockWork, DualTileSource, Work, one_read
+from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.phase_timer import timing
+
+Work = Callable[[Any, list[Any]], Sequence[Any]]
+"""work(source, requests): the requests' answers in their order, each what it is alone but for rounding."""
 
 
 class _Stopped(BaseException):
@@ -38,6 +41,7 @@ class _Meeting:
 
     def __init__(self, source: Any, seats: int) -> None:
         self.source = source
+        self.reading = threading.RLock()
         self._seated = set(range(seats))
         self._asked: dict[int, _Asked] = {}
         self._change = threading.Condition()
@@ -72,38 +76,34 @@ class _Meeting:
             return
         waiting = [self._asked[seat] for seat in sorted(self._asked)]
         self._asked = {}
-        self._read([[asked for asked in waiting if asked.work is work] for work in dict.fromkeys(asked.work for asked in waiting)])
+        for work in dict.fromkeys(asked.work for asked in waiting):
+            of_work = [asked for asked in waiting if asked.work is work]
+            started = time.perf_counter()
+            self._run(work, of_work)
+            timing("together", time.perf_counter() - started, work=work.__name__.strip("_"), fits=len(of_work), of=len(self._seated))
         for asked in waiting:
             asked.answered = True
         self._change.notify_all()
 
-    def _read(self, kinds: list[list[_Asked]]) -> None:
-        """The answers to ``kinds``, each the requests for one kind of work, from one read. Work that fails is done again without the
-        others and in halves: a fit without an answer costs no other its own, and what is too large for the memory is done in parts
-        that fit."""
-        started = time.perf_counter()
+    def _run(self, work: Work, asked: list[_Asked]) -> None:
+        """Work that fails is done again in halves: a fit without an answer costs no other its own, and what is too large for the memory
+        is done in parts that fit."""
         try:
-            outcomes = one_read(self.source, [(asked[0].work, [own.request for own in asked]) for asked in kinds])
+            for own, answer in zip(asked, work(self.source, [own.request for own in asked]), strict=True):
+                own.answer = answer
+            return
         except Exception as error:
-            outcomes = [error] * len(kinds)
-        timing("together", time.perf_counter() - started, of=len(self._seated), **{asked[0].work.__name__.strip("_"): len(asked) for asked in kinds})
-        again = []
-        for asked, outcome in zip(kinds, outcomes, strict=True):
-            if not isinstance(outcome, Exception):
-                for own, answer in zip(asked, outcome, strict=True):
-                    own.answer = answer
-            elif len(asked) == len(kinds) == 1:
-                asked[0].error = outcome
-            else:
-                half = len(asked) // 2
-                again += [part for part in (asked[:half], asked[half:]) if part]
-        del outcomes
-        for part in again:
-            self._read([part])
+            if len(asked) == 1:
+                asked[0].error = error
+                return
+        # Here the failed work's arrays are free: its error, which held them, is gone.
+        half = len(asked) // 2
+        self._run(work, asked[:half])
+        self._run(work, asked[half:])
 
 
 class _Seat(DualTileSource):
-    """The source as one fit of a meeting sees it."""
+    """The source as one fit of a meeting sees it. Reads that nobody shares take turns."""
 
     def __init__(self, meeting: _Meeting, seat: int) -> None:
         source = meeting.source
@@ -116,6 +116,14 @@ class _Seat(DualTileSource):
     def holds_codes(self) -> bool:
         return self._meeting.source.holds_codes()
 
+    def blocks(self) -> Iterator[tuple[int, int, Any]]:
+        with self._meeting.reading:
+            yield from self._meeting.source.blocks()
+
+    def map_reduce(self, work: Callable[..., None], shared: dict, rows: dict, image_shape: tuple[int, ...]) -> Any:
+        with self._meeting.reading:
+            return self._meeting.source.map_reduce(work, shared, rows, image_shape)
+
 
 def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:
     """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all."""
@@ -127,8 +135,8 @@ def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[An
         return
     meeting = _Meeting(source, seats)
 
-    def next_job(_source: Any, requests: list[None]) -> BlockWork:
-        return BlockWork(answers=lambda: [left.popleft() if left else None for _request in requests])
+    def next_job(_source: Any, requests: list[None]) -> list[Any]:
+        return [left.popleft() if left else None for _request in requests]
 
     def sit(seat: int) -> None:
         place = _Seat(meeting, seat)

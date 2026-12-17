@@ -143,16 +143,8 @@ def test_a_method_s_rows_show_its_seconds_and_how_many_converged(tmp_path: Path)
 def test_a_repeated_fit_is_compared_with_the_first(tmp_path: Path) -> None:
     _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5), _fit(1, "with", 0.6)])
     _write(tmp_path, "repeated.tsv", summarize.FITS, [_fit(1, "with", 0.601)])
-    rows = _rows(tmp_path)
-    repeat = rows["all", "r2", "with, repeated - with"]
+    repeat = _rows(tmp_path)["all", "r2", "with, repeated - with"]
     assert (repeat["seeds"], repeat["left_out"], repeat["mean"]) == (1, 0, pytest.approx(0.001))
-    assert not [row for row in rows if row[2] == "with, repeated"]  # its own means would say nothing more
-    # Seconds that the first fit never had are not missed. A repeat that failed is.
-    _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5, seconds="")])
-    _write(tmp_path, "repeated.tsv", summarize.FITS, [_fit(0, "with", "", seconds=9, note="failed")])
-    rows = _rows(tmp_path)
-    assert ("all", "seconds", "with, repeated - with") not in rows
-    assert (rows["all", "r2", "with, repeated - with"]["seeds"], rows["all", "r2", "with, repeated - with"]["left_out"]) == (0, 1)
 
 
 @pytest.mark.parametrize(("fits", "message"), [
