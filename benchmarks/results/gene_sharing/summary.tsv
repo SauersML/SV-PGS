@@ -409,23 +409,3 @@ gene_70, second genes	0.001	all	99999	all	all	part_r2	oracle, genes only	0			0.4
 gene_70, second genes	0.001	all	99999	all	all	part_r2	oracle	0			0.5119				not measured	
 gene_70, second genes	0.001	all	99999	all	all	part_r2	oracle - oracle, own effects only	0			0.2262				not measured	
 gene_70, second genes	0.001	all	99999	all	all	part_r2	oracle - oracle, genes only	0			0.0395				not measured	
-gene_0, new traits	0.001	all	10000	all	all	part_r2	oracle, own effects only	0			0.113				not measured	
-gene_0, new traits	0.001	all	10000	all	all	part_r2	oracle, genes only	0			0.0595				not measured	
-gene_0, new traits	0.001	all	10000	all	all	part_r2	oracle	0			0.113				not measured	
-gene_0, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, own effects only	0			0				not measured	
-gene_0, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, genes only	0			0.0534				not measured	
-gene_70, new traits	0.001	all	10000	all	all	part_r2	oracle, own effects only	0			0.0847				not measured	
-gene_70, new traits	0.001	all	10000	all	all	part_r2	oracle, genes only	0			0.1603				not measured	
-gene_70, new traits	0.001	all	10000	all	all	part_r2	oracle	0			0.1636				not measured	
-gene_70, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, own effects only	0			0.0789				not measured	
-gene_70, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, genes only	0			0.0033				not measured	
-gene_0, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle, own effects only	0			0.1009				not measured	
-gene_0, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle, genes only	0			0.0525				not measured	
-gene_0, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle	0			0.1009				not measured	
-gene_0, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, own effects only	0			0				not measured	
-gene_0, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, genes only	0			0.0484				not measured	
-gene_70, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle, own effects only	0			0.0758				not measured	
-gene_70, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle, genes only	0			0.1641				not measured	
-gene_70, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle	0			0.1675				not measured	
-gene_70, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, own effects only	0			0.0917				not measured	
-gene_70, second genes, new traits	0.001	all	10000	all	all	part_r2	oracle - oracle, genes only	0			0.0033				not measured	

@@ -19,7 +19,7 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.budgets import cpu_budget, cuda_budget, pin_route
+from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
@@ -232,16 +232,14 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
     assert plain[2] > 0
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A fit with the codes kept is bit for bit the fit on a machine without room for them, every number of its saved
-    model. And with them kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the
-    far field's columns), where without them both read it."""
+    model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them
+    the block source reads it."""
     from sv_pgs import dosage_store, fit_model, stage2_wiring
     from sv_pgs.artifact import save_model
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     # The phase of the group's fit each store read was made in.
@@ -330,7 +328,7 @@ def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest
     store.close()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
@@ -352,7 +350,7 @@ def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Pa
     store.close()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path: Path) -> None:
     """On a device too, codes evicted between two blocks of the fill leave the blocks left to the store: the resident
     set is still filled whole, and the image of a later read is the store-filled set's."""
@@ -380,7 +378,7 @@ def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path
     store.close()
 
 
-@pytest.mark.skipif(cupy is None or cupy.cuda.runtime.getDeviceCount() < 2, reason="needs two CUDA devices")
+@pytest.mark.cuda(2)
 def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On two devices, ``stage2_source`` from the kept codes and its ``fill`` leave every shard's resident codes whole
     without a read of the store, and every block's products are the store-read source's."""
@@ -408,7 +406,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
         assert np.array_equal(_bits(left), _bits(read))
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_restart_fills_from_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

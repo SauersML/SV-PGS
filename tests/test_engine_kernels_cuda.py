@@ -37,7 +37,7 @@ from tests.test_scale_mixture_ep import (
 )
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 _UNIT = np.finfo(np.float64).eps / 2.0
 # exp, log and log1p: within 4 ulp on the host (numpy's AVX-512 float64 loops, from SVML) and 1 ulp on the device
@@ -191,6 +191,26 @@ def _assert_tilted_moments_match(prior, hyperparameters, cavity, working_bytes=_
     )
 
 
+def _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span) -> None:
+    """The bounds after ``scale_mixture_ep._balance``, in place. It replaces each diagonal entry, and the heaviest node's gradient and scale
+    entries, by minus the sum of the class's other entries: such an entry carries their errors and that sum's rounding, not its own. Where
+    the heaviest node of the density has nearly no weight in the rows, its own error would be far below theirs."""
+    node_count = density.shape[1]
+
+    def of_sum(values, bounds):
+        return np.sum(bounds, axis=0) + _gamma(node_count) * np.sum(np.abs(values) + 2.0 * bounds, axis=0)
+
+    for class_position, heaviest in enumerate(np.argmax(density, axis=1)):
+        nodes = class_position * node_count + np.arange(node_count)
+        for node in nodes:
+            others = nodes[nodes != node]
+            hessian_bound[node, node] = of_sum(host.hessian[others, node], hessian_bound[others, node])
+        own, others = nodes[heaviest], np.delete(nodes, heaviest)
+        gradient_bound[own] = of_sum(host.gradient[others], gradient_bound[others])
+        hessian_bound[own, scale_span] = of_sum(host.hessian[others, scale_span], hessian_bound[others, scale_span])
+        hessian_bound[scale_span, own] = hessian_bound[own, scale_span]
+
+
 def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> None:
     """sum log Z, its gradient and Hessian in z, and sum |log Z| from the device against the host's.
 
@@ -262,6 +282,7 @@ def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> Non
         )
         curvature_size = curvature_error + _gamma(variant_count + 2) * (first_spread + second_size)
         hessian_bound[scale_span, scale_span] += design.T @ (curvature_size[:, None] * design)
+    _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span)
     _assert_within(device.value - host.value, 2.0 * value_bound, "sum log Z")
     _assert_within(device.magnitude - host.magnitude, 2.0 * value_bound, "sum |log Z|")
     _assert_within(device.gradient - host.gradient, 2.0 * gradient_bound, "gradient")
