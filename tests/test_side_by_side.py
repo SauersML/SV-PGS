@@ -56,13 +56,18 @@ def test_a_free_seat_takes_the_next_job() -> None:
     assert sorted(answers) == list(range(5)) and max(source.reads) == 3
 
 
-def test_a_request_that_fails_costs_no_other_fit_its_answer() -> None:
-    failed, answers = [], {}
+@pytest.mark.parametrize("reason, runs", [("a request", [8, 4, 2, 2, 1, 1, 4]), ("the memory", [8, 4, 2, 2, 4, 2, 2])])
+def test_work_that_fails_is_done_again_in_halves(reason: str, runs: list[int]) -> None:
+    """So a request that fails costs no other fit its answer, and what the memory doesn't hold at once is done in parts."""
+    sizes, failed, answers = [], [], {}
 
-    def halves(_source, numbers: list[int]) -> list[int]:
-        if any(number % 2 for number in numbers):
-            raise FloatingPointError("an odd number")
-        return [number // 2 for number in numbers]
+    def halves(_source, numbers: list[int]) -> list[float]:
+        sizes.append(len(numbers))
+        if reason == "a request" and 3 in numbers:
+            raise FloatingPointError("no half of 3")
+        if reason == "the memory" and len(numbers) > 3:
+            raise MemoryError
+        return [number / 2 for number in numbers]
 
     def run(job: int, source) -> None:
         try:
@@ -70,8 +75,9 @@ def test_a_request_that_fails_costs_no_other_fit_its_answer() -> None:
         except FloatingPointError:
             failed.append(job)
 
-    side_by_side(_Counted(), [2, 3, 4], 3, run)
-    assert answers == {2: 1, 4: 2} and failed == [3]
+    side_by_side(_Counted(), range(8), 8, run)
+    assert sizes == runs and failed == ([3] if reason == "a request" else [])
+    assert answers == {job: job / 2 for job in range(8) if job not in failed}
 
 
 def test_a_job_that_raises_stops_those_that_wait() -> None:

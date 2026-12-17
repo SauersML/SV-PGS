@@ -71,8 +71,7 @@ class _Meeting:
             self._change.notify_all()
 
     def _answer(self) -> None:
-        """Runs what was asked for, if every fit has asked. Work that fails for all is done again for each alone, so that a fit
-        without an answer costs no other its own."""
+        """Runs what was asked for, if every fit has asked."""
         if not self._asked or len(self._asked) < len(self._seated):
             return
         waiting = [self._asked[seat] for seat in sorted(self._asked)]
@@ -80,20 +79,27 @@ class _Meeting:
         for work in dict.fromkeys(asked.work for asked in waiting):
             of_work = [asked for asked in waiting if asked.work is work]
             started = time.perf_counter()
-            try:
-                answers = work(self.source, [asked.request for asked in of_work])
-                for asked, answer in zip(of_work, answers, strict=True):
-                    asked.answer = answer
-            except Exception:
-                for asked in of_work:
-                    try:
-                        asked.answer = work(self.source, [asked.request])[0]
-                    except Exception as error:
-                        asked.error = error
+            self._run(work, of_work)
             timing("together", time.perf_counter() - started, work=work.__name__.strip("_"), fits=len(of_work), of=len(self._seated))
         for asked in waiting:
             asked.answered = True
         self._change.notify_all()
+
+    def _run(self, work: Work, asked: list[_Asked]) -> None:
+        """Work that fails is done again in halves: a fit without an answer costs no other its own, and what is too large for the memory
+        is done in parts that fit."""
+        try:
+            for own, answer in zip(asked, work(self.source, [own.request for own in asked]), strict=True):
+                own.answer = answer
+            return
+        except Exception as error:
+            if len(asked) == 1:
+                asked[0].error = error
+                return
+        # Here the failed work's arrays are free: its error, which held them, is gone.
+        half = len(asked) // 2
+        self._run(work, asked[:half])
+        self._run(work, asked[half:])
 
 
 class _Seat(DualTileSource):
