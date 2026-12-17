@@ -25,10 +25,9 @@ from typing import Any
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
-from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.shared_rows import SharedRows
 from sv_pgs.memory_broker import grantable, to_host
+from sv_pgs.shared_codes import SIGNED_CODE_OFFSET, SharedCodes
+from sv_pgs.shared_rows import SharedRows
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -46,6 +45,29 @@ INT32_EXACT_DIGIT_ROWS = (2**31 - 1) // (SIGNED_CODE_OFFSET * _DIGIT_HALF)
 
 _FLOAT64_BYTES = 8
 _INT32_BYTES = 4
+
+
+_CUDA_R_8I = 3
+_CUDA_R_32I = 10
+_CUBLAS_COMPUTE_32I = 72
+_CUBLAS_GEMM_DEFAULT = -1
+
+
+def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
+    """``output[c, r] = sum_k left[r, k] right[c, k]`` in int32, exact while the sum fits, on the current stream.
+
+    The one form cuBLAS multiplies int8 in (``CUBLAS_OP_T``, ``CUBLAS_OP_N``): both factors hold the summed dimension
+    contiguously. Each array may be a view with longer rows; every size and offset is a multiple of 4."""
+    cublas, (rows, depth), columns = cupy.cuda.cublas, left.shape, right.shape[0]
+    handle = cupy.cuda.device.get_cublas_handle()
+    cublas.setStream(handle, cupy.cuda.get_current_stream().ptr)
+    one, zero = np.ones(1, dtype=np.int32), np.zeros(1, dtype=np.int32)
+    # An array of one row may have any stride, so none is taken below its row.
+    cublas.gemmEx(
+        handle, cublas.CUBLAS_OP_T, cublas.CUBLAS_OP_N, rows, columns, depth,
+        one.ctypes.data, left.data.ptr, _CUDA_R_8I, max(left.strides[0], depth), right.data.ptr, _CUDA_R_8I, max(right.strides[0], depth),
+        zero.ctypes.data, output.data.ptr, _CUDA_R_32I, max(output.strides[0] // output.itemsize, rows), _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
+    )
 
 
 def _digit_working_bytes(digit_count: int) -> int:
