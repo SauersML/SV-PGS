@@ -261,6 +261,8 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         untried_weights=np.array([""]),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
+        closed_places=((),),
+        closed_gains=((),),
     )
     return _ModelFit(
         scoring=scoring,
@@ -652,7 +654,7 @@ def _fit_group(
             try:
                 # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                 # penalty weight is another weight: nothing has tried it yet.
-                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                courses = [dataclasses.replace(course, tried={}, refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": [start], "courses": courses}))
             except (ArithmeticError, np.linalg.LinAlgError) as error:
                 # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check
