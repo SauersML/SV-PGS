@@ -27,7 +27,7 @@ from sv_pgs.effect_law import ACTING, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS
 
 SHAPE, OWN = [0, 2], [1, 3]
 """The numbers of ``TRAIT`` that traits share, and those that stay each trait's own."""
-REFERENCE = ("names", "means", "spreads", "level", "middle_length")
+REFERENCE = ("names", "means", "spreads", "level")
 """What a law's numbers go with (``LawColumns``)."""
 SWEEPS, BURN = 1500, 300
 
