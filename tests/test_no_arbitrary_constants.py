@@ -193,6 +193,8 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('looked_up_records.py', '_TOGETHER'): ('definitional', frozenset({64}), 'records of one cell multiplied together, eight vectors of eight; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_NEAR'): ('definitional', frozenset({2048}), 'records sorted by their cell together, whose rows of 20 design columns are 320 KiB, in a second-level cache; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_PLACES'): ('definitional', frozenset({64}), 'the most places looked up in one pass over the records; it changes no result'),
+    ('looked_up_records.py', '_HELD'): ('definitional', frozenset({25}), 'the numbers held for the points at least, 256 MiB; what is not held is made again, so it changes no result'),
+    ('looked_up_records.py', '_KEY_BITS'): ('definitional', frozenset({40}), 'bits of one whole number for a cell, which leaves 23 for its stretch and width'),
     ('looked_up_records.py', '_derive'): ('definitional', frozenset({3}), 'three rows to work in'),
     ('looked_up_records.py', '_polynomials'): ('definitional', frozenset({7, 8}), 'float64 values in a 64-byte cache line, to whose multiple a batch is filled with zeros'),
     ('looked_up_records.py', '_PARTS'): ('definitional', frozenset({64}), 'parts of the records summed apart, as many whatever the threads; it orders the terms of a sum and changes nothing else'),

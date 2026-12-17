@@ -7,7 +7,12 @@ the points' Lagrange polynomials:
 
     log Z_j = sum_il L_i(s_j) A_l(a_j) F_il(pi),    F(pi) = log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))),  q_k = e^(s + g_k).
 
-The nodes are visited at the points alone. Read from the other side a record adds the weight L_i(s_j) A_l(a_j) to the points of its cell,
+The nodes are visited at the points alone, and a cell's points lie where they lie whatever theta is. So F and r at equal masses, F0 and r0,
+are held for every cell once it is in use, and a density costs one product a node:
+
+    F(pi) = F0 + log sum_k r0_k pi_k,    r_k = r0_k pi_k / sum_l r0_l pi_l.
+
+Read from the other side a record adds the weight L_i(s_j) A_l(a_j) to the points of its cell,
 and the sum over the records is the weights' sum over the points, in every derivative: with W the weights, V = sum_j L_i'(s_j) A_l(a_j) d_j
 and r, tau a point's responsibilities and their form with a covariance,
 
@@ -39,12 +44,16 @@ from sv_pgs.host_kernels import launch
 
 # These set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
 # their cell together, whose design rows a core's second-level cache holds; the most parts summed apart, as many whatever the threads; the rows
-# whose products are one sum of so many terms; and the places looked up in one pass over the records.
+# whose products are one sum of so many terms; the places looked up in one pass over the records; and the numbers held for the points, where
+# the design has fewer (a quarter of a gigabyte).
 _TOGETHER = 64
 _NEAR = 2048
 _PARTS = 64
 _ROWS = 8
 _PLACES = 64
+_HELD = 2**25
+# A cell's number, from -2^39 on, beside its stretch and width in one whole number.
+_KEY_BITS = 40
 # exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below
 # 1e-17. The high part of log 2 has 24 bits, so n times it is exact. fp64 holds 52 bits below its leading one and, above them, the exponent
 # plus 1023: n plus ``_TO_LOWEST_BITS`` has n + 1023 in its lowest bits.
@@ -91,8 +100,8 @@ def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: fl
     """These records as one stretch, with every width of cells that may take the fewest operations for one value and one curvature.
 
     A record multiplies each kept polynomial by each design column, twice by itself, and its design row by itself; without a design it is
-    visited once a plan. A point takes an exponential a node in each of the two, and multiplies half its responsibilities' products and them
-    by the columns. The widths are powers of 2 from twice the strip free of zeros (beyond it the points per width are constant) down to
+    visited once a plan. A point takes a product a node in each of the two, and multiplies half its responsibilities' products and them by
+    the columns; what it holds is made once. The widths are powers of 2 from twice the strip free of zeros (beyond it the points per width are constant) down to
     where the third derivative in s keeps half of float64's digits: against its own size, 3! M / height^3, the rounding of n points' values
     grows by (n - 1)^6 / (5!! half_width^3) (Markov's inequality)."""
     s, a = place[records], signal[records]
@@ -106,7 +115,7 @@ def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: fl
         if widths and amplified * math.sqrt(np.finfo(np.float64).eps) > 1.0:
             break
         a_record = 2.0 * float(_kept(in_scale, in_signal).sum()) * (columns + 2) + columns * (columns + 1) if columns else 0.0
-        a_point = nodes * (nodes + 2.0 * columns + 2.0 * 2.0 * _EXP_TAYLOR.shape[0])
+        a_point = nodes * (nodes + 2.0 * columns + 2.0 * 2.0)
         widths.append(width)
         orders.append((in_scale, in_signal))
         # a cell without records costs its sums' zeros
@@ -359,36 +368,90 @@ def _in_cell(number, width, middle, half_range, n, m, logs, exp_grid, values, sh
 
 
 @compiled(parallel=True, error_model="numpy")
-def _at_points(slot_stretch, slot_cell, begin, width, middle, half_range, in_scale, in_signal, class_of, log_density, exp_grid, values, shares):
+def _hold(cell, begin, width, middle, half_range, in_scale, in_signal, exp_grid, even, rows):
+    """F0 (``even``) and r0 (``rows``) at the points of these cells, each cell's filled with zeros to a multiple of ``_ROWS`` points."""
+    logs = np.zeros(exp_grid.shape[0])
+    for index in numba.prange(cell.shape[0]):
+        n, m = in_scale[index], in_signal[index]
+        here = slice(begin[index], begin[index] + n * m)
+        _in_cell(cell[index], width[index], middle[index], half_range[index], n, m, logs, exp_grid, even[here], rows[here])
+        rows[begin[index] + n * m : begin[index] + -(-n * m // _ROWS) * _ROWS] = 0.0
+
+
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
+def _with_masses(rows, start, count, masses, place, position, sums):
+    """sums[i] = sum_k rows[start + i, k] masses[place, position, k], ``_ROWS`` rows at a time."""
+    for first in range(0, count, _ROWS):
+        at = start + first
+        q = r = s = t = u = v = w = x = 0.0
+        for k in range(rows.shape[1]):
+            mass = masses[place, position, k]
+            q += rows[at, k] * mass
+            r += rows[at + 1, k] * mass
+            s += rows[at + 2, k] * mass
+            t += rows[at + 3, k] * mass
+            u += rows[at + 4, k] * mass
+            v += rows[at + 5, k] * mass
+            w += rows[at + 6, k] * mass
+            x += rows[at + 7, k] * mass
+        sums[first], sums[first + 1], sums[first + 2], sums[first + 3] = q, r, s, t
+        sums[first + 4], sums[first + 5], sums[first + 6], sums[first + 7] = u, v, w, x
+
+
+@compiled(parallel=True, error_model="numpy")
+def _at_points(
+    slot_stretch, slot_cell, slot_rows, begin, width, middle, half_range, in_scale, in_signal, class_of, log_density, tops, masses, exp_grid, even, rows,
+    values, shares,
+):
     """F and r at each point of the cells in use at one place."""
     for slot in numba.prange(slot_stretch.shape[0]):
-        t, here = slot_stretch[slot], slice(begin[slot], begin[slot + 1])
-        _in_cell(slot_cell[slot], width[t], middle[t], half_range[t], in_scale[t], in_signal[t], log_density[class_of[t]], exp_grid, values[here], shares[here])
+        t, start, held = slot_stretch[slot], begin[slot], slot_rows[slot]
+        n, m, position = in_scale[t], in_signal[t], class_of[t]
+        if held < 0:
+            here = slice(start, begin[slot + 1])
+            _in_cell(slot_cell[slot], width[t], middle[t], half_range[t], n, m, log_density[position], exp_grid, values[here], shares[here])
+            continue
+        sums = np.empty(n * m + _ROWS)
+        _with_masses(rows, held, n * m, masses, 0, position, sums)
+        for i in range(n * m):
+            values[start + i], inverse = even[held + i] + np.log(sums[i]) + tops[0, position], 1.0 / sums[i]
+            for k in range(exp_grid.shape[0]):
+                shares[start + i, k] = rows[held + i, k] * masses[0, position, k] * inverse
 
 
 @compiled(parallel=True, error_model="numpy")
 def _totals(
-    slots, density_of, slot_stretch, slot_cell, slot_records, begin, width, middle, half_range, in_scale, in_signal, kept, class_of, log_densities, exp_grid,
-    transforms, weights,
+    slots, density_of, slot_stretch, slot_cell, slot_records, slot_rows, begin, width, middle, half_range, in_scale, in_signal, kept, class_of, log_densities,
+    tops, masses, exp_grid, even, rows, transforms, weights,
 ):
     """For each of ``slots`` with its density: the sum over the cell's records, and the most that the coefficients which are not kept could add."""
     found = np.empty((slots.shape[0], 2))
     for index in numba.prange(slots.shape[0]):
-        slot = slots[index]
-        own = slot_stretch[slot]
+        slot, density = slots[index], density_of[index]
+        own, held = slot_stretch[slot], slot_rows[slot]
         t, n, m = own % middle.shape[0], in_scale[own], in_signal[own]
-        values, shares = np.empty(n * m), np.empty((n * m, exp_grid.shape[0]))
-        _in_cell(slot_cell[slot], width[own], middle[t], half_range[t], n, m, log_densities[density_of[index], class_of[t]], exp_grid, values, shares)
+        values, half_way = np.empty(n * m + _ROWS), np.empty(m)
+        if held < 0:
+            shares = np.empty((n * m, exp_grid.shape[0]))
+            _in_cell(slot_cell[slot], width[own], middle[t], half_range[t], n, m, log_densities[density, class_of[t]], exp_grid, values, shares)
+        else:
+            _with_masses(rows, held, n * m, masses, density, class_of[t], values)
+            for i in range(n * m):
+                values[i] = even[held + i] + np.log(values[i]) + tops[density, class_of[t]]
         total, beyond = 0.0, 0.0
         for point in range(n * m):
             total += weights[begin[slot] + point, 0] * values[point]
-        for l in range(m):
-            for i in range(kept[own, l], n):
-                coefficient = 0.0
-                for j in range(n):
+        for i in range(n):
+            half_way[:] = 0.0
+            for j in range(n):
+                for k in range(m):
+                    half_way[k] += transforms[n, i, j] * values[j * m + k]
+            for l in range(m):
+                if i >= kept[own, l]:
+                    coefficient = 0.0
                     for k in range(m):
-                        coefficient += transforms[n, i, j] * transforms[m, l, k] * values[j * m + k]
-                beyond += abs(coefficient)
+                        coefficient += transforms[m, l, k] * half_way[k]
+                    beyond += abs(coefficient)
         found[index, 0], found[index, 1] = total, slot_records[slot] * beyond
     return found
 
@@ -639,12 +702,19 @@ def _point_slopes(tasks, between, weights, by_form, shares, applied):
     return found
 
 
+def _masses(log_densities: F64Array) -> tuple[F64Array, F64Array]:
+    """Each density's largest log mass, and its masses over the largest."""
+    tops = log_densities.max(axis=2)
+    return tops, np.exp(log_densities - tops[..., None])
+
+
 @dataclass
 class _Places:
-    """The records at some thetas. Each stretch's cells there, place after place; for each part and place its lowest and highest cell; what ``_in_use`` finds;
-    and at the cells' points the weights W, followed at a single place by V once a second pass over the records has made it."""
+    """The records at some thetas. Each stretch's cells there, place after place, and which of its widths they have; for each part and place its lowest
+    and highest cell; what ``_in_use`` finds; where the points of each cell in use begin among those held; and at these points the weights W, followed at a single place by V once a second pass over the records has made it."""
 
     thetas: F64Array
+    option: I64Array
     width: F64Array
     in_scale: I64Array
     in_signal: I64Array
@@ -659,6 +729,7 @@ class _Places:
     begins: I64Array
     slot_of: I64Array
     reach: I64Array
+    slot_rows: I64Array
     weights: F64Array
 
 
@@ -716,6 +787,9 @@ class LookedUpRecords:
             self.transforms[n, 0] *= 0.5
         self.at: _Places | None = None
         self.shares = np.empty((0, grid.shape[0]))
+        # the points held, and where those of each cell known by its stretch, width and number begin
+        self.most, self.held = max(_HELD, self.design.size) // grid.shape[0], 0
+        self.even, self.rows, self.keys, self.begins = np.empty(0), np.empty((0, grid.shape[0])), np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
 
     def _padded(self, columns: F64Array) -> F64Array:
         """With zeros to a multiple of ``_ROWS`` columns."""
@@ -747,8 +821,48 @@ class LookedUpRecords:
             lowest, highest, cell_room, sum_room, counts, sums,
         )
         *slots, weights = _in_use(self.stretch_of, in_scale, in_signal, lowest, highest, cell_room, sum_room, counts, sums)
-        found = _Places(thetas, width, in_scale, in_signal, kept, lowest, highest, *slots, weights)
+        rows = self._rows(own[1], width, in_scale * in_signal, slots[0], slots[1], places == 1)
+        if rows is None:
+            return self._look(thetas[: places // 2])
+        found = _Places(thetas, own[1], width, in_scale, in_signal, kept, lowest, highest, *slots, rows, weights)
         found.weights = self._through(found, weights, True)
+        return found
+
+    def _rows(self, option: I64Array, width: F64Array, size: I64Array, slot_stretch: I64Array, slot_cell: I64Array, alone: bool) -> I64Array | None:
+        """Where each cell's points begin among those held, made for the cells which have none; -1 where the terms of F at equal masses are so far
+        apart that a product with a mass could fall below float64's least number and still count. None if that is more than may be held at
+        once, unless one place ``alone`` needs it."""
+        stretch, nodes = slot_stretch % self.counts.shape[0], self.exp_grid.shape[0]
+        top = width[slot_stretch] * (slot_cell + 1.0) + math.log(self.exp_grid.max())
+        apart = 0.5 * (np.logaddexp(0.0, top) + self.middle[stretch] + self.half_range[stretch])
+        number = np.finfo(np.float64)
+        near = apart < math.log(number.eps / number.tiny) - 2.0 * math.log(nodes)
+        keys = ((stretch * self.widths.shape[1] + option[slot_stretch]) << _KEY_BITS) + slot_cell + (1 << (_KEY_BITS - 1))
+        distinct, first, which = np.unique(keys[near], return_index=True, return_inverse=True)
+        first = np.flatnonzero(near)[first]
+        room = -(-size[slot_stretch[first]] // _ROWS) * _ROWS
+        if room.sum() > self.most and not alone:
+            return None
+        new = ~np.isin(distinct, self.keys)
+        if self.held + room[new].sum() > self.most:
+            # the last place's cells begin somewhere else from now on
+            self.at, self.held, self.keys, self.begins, new = None, 0, self.keys[:0], self.begins[:0], np.ones(distinct.shape[0], dtype=bool)
+        make, ends = first[new], self.held + np.cumsum(room[new])
+        if make.shape[0]:
+            if ends[-1] > self.rows.shape[0]:
+                even, rows = np.empty(max(int(ends[-1]), 2 * self.held)), np.empty((max(int(ends[-1]), 2 * self.held), nodes))
+                even[: self.held], rows[: self.held] = self.even[: self.held], self.rows[: self.held]
+                self.even, self.rows = even, rows
+            own, t = slot_stretch[make], stretch[make]
+            launch(
+                _hold, slot_cell[make], ends - room[new], width[own], self.middle[t], self.half_range[t], self.in_scale[t, option[own]], self.in_signal[t, option[own]], self.exp_grid,
+                self.even, self.rows,
+            )
+            keys_held, begins = np.concatenate([self.keys, distinct[new]]), np.concatenate([self.begins, ends - room[new]])
+            order = np.argsort(keys_held)
+            self.held, self.keys, self.begins = int(ends[-1]), keys_held[order], begins[order]
+        found = np.full(slot_stretch.shape[0], -1)
+        found[near] = self.begins[np.searchsorted(self.keys, distinct)][which]
         return found
 
     def _at(self, theta: F64Array) -> _Places:
@@ -762,9 +876,10 @@ class LookedUpRecords:
         if self.shares.shape[0] < count:
             self.shares = np.empty((count, self.exp_grid.shape[0]))
         values, shares = np.empty(count), self.shares[:count]
+        tops, masses = _masses(log_density[None])
         launch(
-            _at_points, at.slot_stretch, at.slot_cell, at.begin, at.width, self.middle, self.half_range, at.in_scale, at.in_signal,
-            self.class_of, log_density, self.exp_grid, values, shares,
+            _at_points, at.slot_stretch, at.slot_cell, at.slot_rows, at.begin, at.width, self.middle, self.half_range, at.in_scale, at.in_signal,
+            self.class_of, log_density, tops, masses, self.exp_grid, self.even, self.rows, values, shares,
         )
         ends = at.begin[np.searchsorted(self.class_of[at.slot_stretch], np.arange(self.classes + 1))]
         step = -(-count // (_PARTS * _ROWS)) * _ROWS
@@ -793,7 +908,7 @@ class LookedUpRecords:
         rows: dict[bytes, int] = {}
         which = np.array([rows.setdefault(theta.tobytes(), len(rows)) for theta in thetas])
         distinct = thetas[np.unique(which, return_index=True)[1]]
-        found = np.empty((thetas.shape[0], 2))
+        found, (tops, masses) = np.empty((thetas.shape[0], 2)), _masses(log_densities)
         first = 0
         while first < distinct.shape[0]:
             at = self._at(distinct[0]) if distinct.shape[0] == 1 else self._look(distinct[first : first + _PLACES])
@@ -801,10 +916,14 @@ class LookedUpRecords:
             asked = np.flatnonzero((which >= first) & (which < first + places))
             ends = np.searchsorted(at.slot_stretch, np.arange(places + 1) * self.counts.shape[0])
             slots = [np.arange(ends[which[index] - first], ends[which[index] - first + 1]) for index in asked]
-            sizes = np.array([own.shape[0] for own in slots])
-            totals = launch(
-                _totals, np.concatenate(slots), np.repeat(asked, sizes), at.slot_stretch, at.slot_cell, at.slot_records, at.begin, at.width, self.middle,
-                self.half_range, at.in_scale, at.in_signal, at.kept, self.class_of, log_densities, self.exp_grid, self.transforms, at.weights,
+            sizes, every = np.array([own.shape[0] for own in slots]), np.concatenate(slots)
+            # those with the same points follow each other, and a core reads the points once
+            order = np.argsort(at.slot_rows[every], kind="stable")
+            totals = np.empty((every.shape[0], 2))
+            totals[order] = launch(
+                _totals, every[order], np.repeat(asked, sizes)[order], at.slot_stretch, at.slot_cell, at.slot_records, at.slot_rows, at.begin, at.width,
+                self.middle, self.half_range, at.in_scale, at.in_signal, at.kept, self.class_of, log_densities, tops, masses, self.exp_grid, self.even, self.rows,
+                self.transforms, at.weights,
             )
             found[asked] = np.add.reduceat(totals, np.cumsum(sizes) - sizes, axis=0)
             first += places

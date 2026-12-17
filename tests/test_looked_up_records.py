@@ -130,14 +130,20 @@ def test_a_cavity_without_a_positive_precision_is_refused():
         LookedUpRecords((np.arange(2),), np.zeros(2), np.zeros((2, 0)), np.zeros(0), np.linspace(-3.0, 0.0, 5), np.array([1.0, 0.0]), np.ones(2), 1e-8)
 
 
-def test_many_places_at_once_give_each_place_its_own_value(monkeypatch):
-    """Near and far, some with the same annotation effects at different densities, and more than one pass takes."""
+@pytest.mark.parametrize("held", [looked_up_records._HELD, 1])
+def test_many_places_at_once_give_each_place_its_own_value(monkeypatch, held):
+    """Near and far, some with the same annotation effects at different densities, and more than one pass takes; also where so few points may be
+    held that those of earlier places are made again."""
     monkeypatch.setattr(looked_up_records, "_PLACES", 3)
+    monkeypatch.setattr(looked_up_records, "_HELD", held)
     prior, cavity = _problem(variant_count=3000, seed=3)
     start = _hyperparameters(prior, 5).coefficients
     table = _table(prior, cavity, start, 1e-10)
     places = [_place(prior, _moved(prior, start, size, seed)) for seed, size in enumerate((0.0, 0.5, 40.0, 2.0, 1.0))]
     places += [(density, places[1][1]) for density, _theta in places[2:4]]
+    before = table.objective(*places[1])
     values, errors = table.values(np.stack([density for density, _theta in places]), np.stack([theta for _density, theta in places]))
+    for one, other in zip(before, table.objective(*places[1])):
+        np.testing.assert_array_equal(one, other)
     for place, value, error in zip(places, values, errors):
         assert (value, error) == _value(_table(prior, cavity, start, 1e-10), *place)
