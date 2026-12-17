@@ -31,7 +31,7 @@ from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
-from sv_pgs.data import InputError, read_arrays
+from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.feature_identity import layout_digest, portable
@@ -306,7 +306,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     }
     with _staging(target) as staging:
         with open(staging / _ARRAYS, "wb") as handle:
-            np.savez(handle, **arrays)
+            write_archive(handle, arrays)
             handle.flush()
             os.fsync(handle.fileno())
         metadata["arrays_sha256"] = _arrays_sha256(staging / _ARRAYS)
@@ -330,7 +330,8 @@ def _arrays_sha256(path: Path) -> str:
 
 
 def load_model(path: str | Path) -> FittedModel:
-    """Read a model written by ``save_model``; anything else raises ``InputError``."""
+    """Read a model written by ``save_model``; anything else raises ``InputError``. Its arrays are a map of their file, so a model of many traits takes
+    the memory of those being scored."""
     directory = Path(path)
     source = directory / _METADATA
     try:
@@ -348,7 +349,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     # Checked before the archive is opened, so arrays.npz of another save, or damaged, is this error and not a zipfile's.
     if metadata["arrays_sha256"] != _arrays_sha256(directory / _ARRAYS):
         raise InputError(f"{directory / _ARRAYS} is damaged or of another model: its checksum is not the one in model.json.")
-    arrays = read_arrays(directory / _ARRAYS, metadata["arrays"])
+    arrays = map_archive(directory / _ARRAYS, metadata["arrays"])
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
