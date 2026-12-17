@@ -90,3 +90,13 @@ def added_associations(correlation: np.ndarray, errors: np.ndarray, slope: np.nd
         precision[trait] = known * reach[trait] ** 2
         weights[trait] = pull / np.sqrt(curvature) * reach[trait]
     return weights, precision
+
+
+def of_the_sum(correlation: np.ndarray, errors: np.ndarray, slope: np.ndarray, weights: np.ndarray, precision: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What the new traits of ``added_associations`` are. MTAG counts the relatives' own effects in a sum as noise, but they lie in the LD like effects, and a fit takes them for some. So: a sum's
+    chance error alone, the variance of its effects, averages of all traits' effects, where the traits' own have 1, and the regression of the trait's own effects on them. A sum
+    fitted with the first two and multiplied by the last is the posterior mean from all traits' data, for normal effects in one and the same LD."""
+    average = weights * np.diag(errors) * slope / precision[:, None]
+    along = np.einsum("de,de->d", average, correlation)
+    spread = np.einsum("de,ef,df->d", average, correlation, average)
+    return np.einsum("de,ef,df->d", weights, errors, weights), spread, along / spread
