@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -255,6 +256,7 @@ def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[s
         reason = " ".join(f"{type(error).__name__}: {error}".split())[:300]
         if isinstance(error, InputError):
             return found | {"converged": "failed", "refusals": [reason]}
+        traceback.print_exc()
         return found | {"why": reason if isinstance(error, drivers.Stopped) else failures.told(error)}
     if ladder and study.risk is None:
         with np.load(keep) as kept:

@@ -114,6 +114,8 @@ def one(study: Study, trees: Mapping[str, str], limit: int) -> dict[str, object]
             try:
                 ended = subprocess.run([sys.executable, *command], cwd=tree, capture_output=True, text=True, timeout=most)
                 line["engines"][commit] = json.loads(ended.stdout.splitlines()[-1]) if ended.returncode == 0 else [{"r2": 0.0, "why": " ".join(ended.stderr.split())[-300:]}] * traits
+                if not all(map(hunt.scored, line["engines"][commit])):
+                    print(ended.stderr, file=sys.stderr)
             except subprocess.TimeoutExpired:
                 line["engines"][commit] = [{"r2": 0.0, "why": f"at the limit of {most} s"}] * traits
     return line

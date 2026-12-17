@@ -383,6 +383,7 @@ def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]
         seconds = time.perf_counter() - started
         rows = fitted_rows(data, model, store, budget)
     except Exception as error:  # a crash is what this script looks for
+        traceback.print_exc()
         note = told(error)
         rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
     return [row | {"seconds": time.perf_counter() - started if seconds is None else seconds} for row in rows]
