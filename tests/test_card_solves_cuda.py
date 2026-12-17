@@ -64,7 +64,8 @@ def test_the_preparation_is_the_inverse_of_its_own_matrix() -> None:
             joined = np.zeros((len(members) * WIDTH, middle.shape[0]))
             for index, block in enumerate(members):
                 joined[index * WIDTH : (index + 1) * WIDTH, index * 20 : (index + 1) * 20] = loadings[block]
-            held[start : start + joined.shape[0], start : start + joined.shape[0]] = joined @ middle @ joined.T
+            raised = middle + np.sqrt(np.finfo(np.float32).eps) * np.eye(middle.shape[0])
+            held[start : start + joined.shape[0], start : start + joined.shape[0]] = joined @ raised @ joined.T
             start += joined.shape[0]
         held *= weights[disease].astype(float).sum() / PEOPLE / noise[disease]
         omega = np.diagonal(gram)
@@ -88,7 +89,8 @@ def test_the_forms_are_the_dense_ones() -> None:
     for kept in (loadings, [np.zeros_like(part) + (np.arange(part.shape[1]) == 0) * 1e-9 for part in loadings]):
         solves = CardSolves(cupy, card, [part.astype(np.float32) for part in kept], middles)
         solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
-        forms, products = solves.forms(cupy.asarray(right), owner, 1e-7)
+        forms, products, errors = solves.forms(cupy.asarray(right), owner, 1e-7)
+        assert errors.max() <= 1e-7
         found.append(products)
         for disease, form in enumerate(forms):
             total, own = np.diag(precision[:, disease]) + grams[disease], right[owner == disease]
@@ -96,3 +98,15 @@ def test_the_forms_are_the_dense_ones() -> None:
             wanted = own @ np.linalg.solve(total, own.T)
             assert np.linalg.norm(form - wanted) <= 1e-5 * np.linalg.norm(wanted)
     assert found[0] < found[1], found
+
+
+def test_a_singular_precision_ends_and_says_how_far_it_came() -> None:
+    card, state, grams, _precision, squares, noise, loadings, middles, _weights = _problem()
+    # t is less than nothing by an eigenvalue of X'WX: one direction has no solution.
+    lengths = [np.linalg.eigvalsh(gram)[-1] for gram in grams]
+    precision = np.repeat(-np.array(lengths)[None], BLOCKS * WIDTH, axis=0)
+    solves = CardSolves(cupy, card, loadings, middles)
+    solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
+    axis = np.linalg.eigh(grams[0])[1][:, -1]
+    forms, _products, errors = solves.forms(cupy.asarray(axis[None]), np.array([0]), 1e-10)
+    assert errors[0] > 1e-10 and np.isfinite(forms[0]).all()

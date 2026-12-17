@@ -1,24 +1,27 @@
 // (diag(t) + X'WX / noise)^-1 times many columns of many diseases, X without the covariates' part: minimal residuals (Paige and Saunders), all
 // columns side by side, prepared by a cohort's few directions. The matrix needn't be positive definite, so every column goes this one way.
 //
-// The preparation of a disease is M = diag(d) + k N N', with N [record][direction] the records' loadings on a few directions of a chromosome's
-// people, the same for all diseases, and k = the disease's mean weight / noise. With S = I + k N'D N and D = share / kept,
-//     M^-1 = 1 / kept - (share^1/2 / kept) N k S^-1 N' (share^1/2 / kept).
-// ``kept`` is |t| + x'Wx / noise less what the directions hold of it, so a record that goes with no other loses nothing.
+// The preparation of a disease is M = diag(kept) + k share^1/2 N C N' share^1/2 on each chromosome, with k = the disease's mean weight / noise. N
+// holds each record's loadings on its LD block's few directions Z of the people, and C = Z'Z over all blocks of the chromosome; both are the same
+// for all diseases. ``kept`` is |t| + x'Wx / noise less what the directions hold of it, so a record that goes with no other loses nothing. Then
+//     M^-1 = 1 / kept - (share^1/2 / kept) N H N' (share^1/2 / kept),    H = (C^-1 / k + N' (share / kept) N)^-1,
+// and N' (share / kept) N has no part between two blocks: H costs one factor and one inverse.
 //
 // Shapes: vectors [column][record] double; owner [column] = its disease, places [i] = the columns still at work; t and omega = x'Wx / noise
-// [record][disease]; loadings [record][WIDE] single, zeros past a chromosome's last direction; root, inverse [disease][record] single
-// (share^1/2 / kept and 1 / kept); small [chromosome][disease][WIDE][WIDE] single = k S^-1. WIDE, a multiple of TILE, is the caller's constant.
+// [record][disease]; root, inverse [disease][record] single = share^1/2 / kept and 1 / kept. An LD block has the records [starts[b], starts[b + 1])
+// and the directions [offsets[b], offsets[b + 1]) of all; those of a chromosome begin at firsts[chromosome]. loadings from entries[b] on
+// [record of b][direction of b] single. inverses of C and matrices [WIDE][WIDE], double, lower; small [chromosome][disease][WIDE][WIDE] single = H;
+// sums, turned [i][chromosome][WIDE] single. WIDE, a multiple of 256, is the caller's constant: the most directions of a chromosome.
 //
-// Bytes for P records and S columns: ``apply`` 8 P WIDE for every TOGETHER columns, ``lanczos`` 40 P S, ``advance`` 64 P S.
-// Operations: ``weigh`` P WIDE^2 a disease, ``apply`` 4 P WIDE a column.
+// Bytes for P records, S columns and w directions a block: ``gather`` and ``scatter`` 4 P w each for every TOGETHER columns and 12 to 20 P S,
+// ``lanczos`` 40 P S, ``advance`` 64 P S. Operations: ``weigh`` P w^2 a disease, ``gather`` and ``scatter`` 2 P w a column each.
 
 #define TILE 64
 #define DEPTH 32
 #define SIDE 16
 #define TOGETHER 8
 
-// A record's share of the preparation. ``held`` [record] = |N_j|^2.
+// A record's share of the preparation. ``held`` [record] = the diagonal of N C N'.
 extern "C" __global__ void diagonals(
     const double* const precision, const double* const omega, const float* const held, const double* const level, const int records, const int diseases,
     float* const root, float* const inverse)
@@ -33,14 +36,23 @@ extern "C" __global__ void diagonals(
     inverse[to] = (float)(1.0 / kept);
 }
 
-// matrices [disease - first][WIDE][WIDE], lower tiles = S over the records [start, stop) of one chromosome, summed in single precision: S >= I,
-// and the preparation needs no more. 2 TILE^2 operations and 8 TILE bytes for a record and tile. D = root^2 / inverse.
+// The matrices of one chromosome before the records: C^-1 / k, and ones on the diagonal past its last direction.
+extern "C" __global__ void lay(const double* const middle, const double* const level, const int directions, double* const matrices)
+{
+    const int disease = blockIdx.x, row = blockIdx.y;
+    for (int column = threadIdx.x; column <= row; column += blockDim.x)
+        matrices[((long long)disease * WIDE + row) * WIDE + column] = row < directions ? middle[row * WIDE + column] / level[disease] : row == column ? 1.0 : 0.0;
+}
+
+// matrices [disease][WIDE][WIDE], from row and column ``place`` on, += N' (share / kept) N over one LD block, lower part, summed in single precision:
+// a preparation needs no more. blockIdx.y counts pairs of TILE directions. 2 TILE^2 operations and 8 TILE bytes for a record and pair.
+// share / kept = root^2 / inverse.
 extern "C" __global__ void weigh(
-    const float* const loadings, const float* const root, const float* const inverse, const double* const level, const int first, const int start, const int stop,
-    const int records, double* const matrices)
+    const float* const loadings, const int width, const float* const root, const float* const inverse, const int start, const int stop, const int records,
+    const int place, double* const matrices)
 {
     __shared__ __align__(16) float given_left[DEPTH][TILE], given_right[DEPTH][TILE];
-    const int disease = first + blockIdx.x, thread = threadIdx.x;
+    const int disease = blockIdx.x, thread = threadIdx.x;
     int row_tile = 0, column_tile = blockIdx.y;
     while (column_tile > row_tile) { column_tile -= row_tile + 1; ++row_tile; }
     const float* const roots = root + (long long)disease * records;
@@ -56,10 +68,10 @@ extern "C" __global__ void weigh(
         for (int part = 0; part < TILE * DEPTH / (SIDE * SIDE); ++part) {
             const int at = part * SIDE * SIDE + thread, k = at / TILE, line = at % TILE, record = from + k;
             const bool present = record < stop;
-            const float* const own = loadings + (long long)record * WIDE;
+            const float* const own = loadings + (long long)(record - start) * width;
             const float scale = present ? roots[record] * (roots[record] / inverses[record]) : 0.0f;
-            given_left[k][line] = present ? scale * own[row_tile * TILE + line] : 0.0f;
-            given_right[k][line] = present ? own[column_tile * TILE + line] : 0.0f;
+            given_left[k][line] = present && row_tile * TILE + line < width ? scale * own[row_tile * TILE + line] : 0.0f;
+            given_right[k][line] = present && column_tile * TILE + line < width ? own[column_tile * TILE + line] : 0.0f;
         }
         __syncthreads();
         #pragma unroll
@@ -73,77 +85,97 @@ extern "C" __global__ void weigh(
         }
         __syncthreads();
     }
-    double* const target = matrices + ((long long)blockIdx.x * WIDE + row_tile * TILE) * WIDE + column_tile * TILE;
     #pragma unroll
     for (int i = 0; i < 4; ++i)
         #pragma unroll
-        for (int j = 0; j < 4; ++j)
-            target[(long long)(row + i) * WIDE + column + j] = level[disease] * (double)sum[i][j] + (row_tile == column_tile && row + i == column + j ? 1.0 : 0.0);
+        for (int j = 0; j < 4; ++j) {
+            const int line = row_tile * TILE + row + i, other = column_tile * TILE + column + j;
+            if (line < width && other <= line) matrices[((long long)disease * WIDE + place + line) * WIDE + place + other] += (double)sum[i][j];
+        }
 }
 
 // One chromosome's part of ``small``, both triangles, from the inverses' lower ones.
-extern "C" __global__ void keep(const double* const inverses, const double* const level, const int first, float* const small)
+extern "C" __global__ void keep(const double* const inverses, float* const small)
 {
-    const int row = blockIdx.y, column = blockIdx.z * blockDim.x + threadIdx.x, disease = first + blockIdx.x;
-    if (column >= WIDE) return;
-    const int high = max(row, column), low = min(row, column);
-    small[((long long)disease * WIDE + row) * WIDE + column] = (float)(level[disease] * inverses[((long long)blockIdx.x * WIDE + high) * WIDE + low]);
+    const long long disease = blockIdx.x;
+    const int row = blockIdx.y;
+    for (int column = threadIdx.x; column < WIDE; column += blockDim.x)
+        small[(disease * WIDE + row) * WIDE + column] = (float)inverses[(disease * WIDE + max(row, column)) * WIDE + min(row, column)];
 }
 
-// z = M^-1 r for TOGETHER of the columns at work and the records [starts[c], starts[c + 1]) of one chromosome to a block.
-extern "C" __global__ void apply(
-    const float* const loadings, const float* const small, const float* const root, const float* const inverse, const int* const owner, const int* const places,
-    const int* const starts, const double* const r, double* const z, const int records, const int diseases, const int columns)
+// sums = N' (share^1/2 / kept) r for TOGETHER of the columns at work and one LD block to a block of threads.
+extern "C" __global__ void gather(
+    const float* const loadings, const long long* const entries, const int* const starts, const int* const offsets, const int* const chromosomes,
+    const int* const firsts, const float* const root, const int* const owner, const int* const places, const double* const r, float* const sums,
+    const int records, const int columns, const int chromosome_count)
 {
-    __shared__ float sums[TOGETHER][WIDE];
-    const int thread = threadIdx.x, first = blockIdx.x * TOGETHER, count = min(TOGETHER, columns - first), lane = thread % 32;
-    const int start = starts[blockIdx.y], stop = starts[blockIdx.y + 1];
+    const int thread = threadIdx.x, b = blockIdx.y, first = blockIdx.x * TOGETHER, count = min(TOGETHER, columns - first);
+    const int start = starts[b], stop = starts[b + 1], width = offsets[b + 1] - offsets[b], chromosome = chromosomes[b], place = offsets[b] - firsts[chromosome];
+    const float* const own = loadings + entries[b];
     long long base[TOGETHER], held[TOGETHER];
     #pragma unroll
-    for (int c = 0; c < TOGETHER; ++c) { const int place = places[first + min(c, count - 1)]; base[c] = (long long)place * records; held[c] = (long long)owner[place] * records; }
-    #pragma unroll 1
-    for (int direction = thread; direction < WIDE; direction += blockDim.x) {
+    for (int c = 0; c < TOGETHER; ++c) { const int at = places[first + min(c, count - 1)]; base[c] = (long long)at * records; held[c] = (long long)owner[at] * records; }
+    for (int direction = thread; direction < width; direction += blockDim.x) {
         float sum[TOGETHER];
         #pragma unroll
         for (int c = 0; c < TOGETHER; ++c) sum[c] = 0.0f;
         for (int record = start; record < stop; ++record) {
-            const float loading = loadings[(long long)record * WIDE + direction];
+            const float loading = own[(long long)(record - start) * width + direction];
             #pragma unroll
             for (int c = 0; c < TOGETHER; ++c)
                 if (c < count) sum[c] += loading * (root[held[c] + record] * (float)r[base[c] + record]);
         }
+        for (int c = 0; c < count; ++c) sums[((long long)(first + c) * chromosome_count + chromosome) * WIDE + place + direction] = sum[c];
+    }
+}
+
+// turned = H sums, a column and chromosome to a block of 256 threads.
+extern "C" __global__ void turn(
+    const float* const small, const float* const sums, const int* const owner, const int* const places, float* const turned, const int diseases, const int chromosome_count)
+{
+    const int column = blockIdx.x, chromosome = blockIdx.y;
+    const float* const own = small + ((long long)chromosome * diseases + owner[places[column]]) * WIDE * WIDE;
+    const long long at = ((long long)column * chromosome_count + chromosome) * WIDE;
+    float sum[WIDE / 256];
+    #pragma unroll
+    for (int part = 0; part < WIDE / 256; ++part) sum[part] = 0.0f;
+    for (int k = 0; k < WIDE; ++k) {
+        const float given = sums[at + k];
         #pragma unroll
-        for (int c = 0; c < TOGETHER; ++c) sums[c][direction] = sum[c];
+        for (int part = 0; part < WIDE / 256; ++part) sum[part] += own[(long long)k * WIDE + part * 256 + threadIdx.x] * given;
     }
-    __syncthreads();
-    float turned[TOGETHER][(WIDE + 255) / 256];
-    for (int c = 0; c < count; ++c) {
-        const float* const own = small + ((long long)blockIdx.y * diseases + owner[places[first + c]]) * WIDE * WIDE;
-        for (int part = 0; part * blockDim.x + thread < WIDE; ++part) {
-            float sum = 0.0f;
-            for (int k = 0; k < WIDE; ++k) sum += own[(long long)k * WIDE + part * blockDim.x + thread] * sums[c][k];
-            turned[c][part] = sum;
-        }
-    }
-    __syncthreads();
-    for (int c = 0; c < count; ++c)
-        for (int part = 0; part * blockDim.x + thread < WIDE; ++part) sums[c][part * blockDim.x + thread] = turned[c][part];
-    __syncthreads();
-    for (int record = start + thread / 32; record < stop; record += blockDim.x / 32) {
-        const float* const own = loadings + (long long)record * WIDE;
+    #pragma unroll
+    for (int part = 0; part < WIDE / 256; ++part) turned[at + part * 256 + threadIdx.x] = sum[part];
+}
+
+// z = r / kept - (share^1/2 / kept) N turned, a record to a warp.
+extern "C" __global__ void scatter(
+    const float* const loadings, const long long* const entries, const int* const starts, const int* const offsets, const int* const chromosomes,
+    const int* const firsts, const float* const root, const float* const inverse, const int* const owner, const int* const places, const float* const turned,
+    const double* const r, double* const z, const int records, const int columns, const int chromosome_count)
+{
+    const int lane = threadIdx.x % 32, b = blockIdx.y, first = blockIdx.x * TOGETHER, count = min(TOGETHER, columns - first);
+    const int stop = starts[b + 1], width = offsets[b + 1] - offsets[b], chromosome = chromosomes[b], place = offsets[b] - firsts[chromosome];
+    for (int record = starts[b] + threadIdx.x / 32; record < stop; record += blockDim.x / 32) {
+        const float* const own = loadings + entries[b] + (long long)(record - starts[b]) * width;
         float sum[TOGETHER];
         #pragma unroll
         for (int c = 0; c < TOGETHER; ++c) sum[c] = 0.0f;
-        for (int k = lane; k < WIDE; k += 32) {
+        for (int k = lane; k < width; k += 32) {
             const float loading = own[k];
             #pragma unroll
-            for (int c = 0; c < TOGETHER; ++c) sum[c] += loading * sums[c][k];
+            for (int c = 0; c < TOGETHER; ++c)
+                if (c < count) sum[c] += loading * turned[((long long)(first + c) * chromosome_count + chromosome) * WIDE + place + k];
         }
         #pragma unroll
         for (int c = 0; c < TOGETHER; ++c) {
             #pragma unroll
             for (int apart = 16; apart > 0; apart /= 2) sum[c] += __shfl_xor_sync(0xFFFFFFFFu, sum[c], apart);
-            if (c == lane && c < count) z[base[c] + record] = (double)inverse[held[c] + record] * r[base[c] + record] - (double)root[held[c] + record] * (double)sum[c];
+            if (c == lane && c < count) {
+                const int column = places[first + c];
+                const long long at = (long long)column * records + record, held = (long long)owner[column] * records + record;
+                z[at] = (double)inverse[held] * r[at] - (double)root[held] * (double)sum[c];
+            }
         }
     }
 }
