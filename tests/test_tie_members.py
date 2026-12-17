@@ -103,19 +103,15 @@ def test_from_tie_map_reads_groups_and_signs():
     assert ties.group_count == 3
 
 
-def test_the_drivers_member_solve_is_the_dense_members_covariance():
-    # full_data_fit's Sigma R over the members, for the total curvature, from the solver's over the groups.
-    from sv_pgs.full_data_fit import _member_solve
-
-    reduced, members, group, sign, precision, shift, _target = _problem(9)
+def test_the_members_form_is_the_dense_covariance_s():
+    # T' Sigma T over the members from the one over the groups, as the total curvature takes it (``full_data_fit._inverse_form``).
+    reduced, members, group, sign, precision, _shift, _target = _problem(9)
     ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
-    group_precision = MemberSplit(ties, precision).group_precision
-    reduced_covariance = np.linalg.inv(reduced.T @ reduced + np.diag(group_precision))
-    member_covariance = np.linalg.inv(members.T @ members + np.diag(precision))
-    solve = _member_solve(lambda right, _tolerance: reduced_covariance @ right, ties, precision)
-    generator = np.random.default_rng(11)
-    right = generator.standard_normal((group.shape[0], 3))
-    np.testing.assert_allclose(solve(right, 1e-12), member_covariance @ right, rtol=1e-9, atol=1e-12)
+    split = MemberSplit(ties, precision)
+    right = np.random.default_rng(11).standard_normal((group.shape[0], 3))
+    grouped = ties.sums(split.weight, right)
+    form = split.conditional_form(right) + grouped.T @ np.linalg.solve(reduced.T @ reduced + np.diag(split.group_precision), grouped)
+    np.testing.assert_allclose(form, right.T @ np.linalg.solve(members.T @ members + np.diag(precision), right), rtol=1e-9, atol=1e-12)
 
 
 def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():
