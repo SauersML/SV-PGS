@@ -1,6 +1,6 @@
 """What structural variants add to a score, from the fits of ``arms`` with and without them.
 
-    python -m benchmarks.prior_study.sv_gain --cohort <cohort/chr22> --results <arms' --out> --tagging <tagging.npz> --out benchmarks/results/sv_gain
+    python -m benchmarks.prior_study.sv_gain --cohort <cohort> --results <arms' --out> --tagging <tagging.npz> --out benchmarks/results/sv_gain
 
 The same people, traits and noise are fitted with the SVs and without them, under the default prior (``full``), one density
 for all records (``one_density``) and the true prior (``oracle``). Written is what came out of each fit, nothing averaged:
