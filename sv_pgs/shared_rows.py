@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, workers_for
-from sv_pgs.shared_codes import GROUP, PART, PARTS, Shared, SharedCodes, stretch
+from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, Shared, SharedCodes, stretch
 
 _WIDTHS = (64, 16, 4, 1)
 _L64, _L16, _L4, _L1 = ((0,) * width for width in _WIDTHS)
@@ -264,6 +264,26 @@ def _sums(values, weights, sums, whole):
 
 
 @compiled(parallel=True, nogil=True)
+def _sum_columns(values, parts, sums):
+    for task in numba.prange(parts.shape[0]):
+        parts[task] = 0.0
+        for i in range(np.int64(task) * PEOPLE, min((np.int64(task) + 1) * PEOPLE, values.shape[0])):
+            for k in range(values.shape[1]):
+                parts[task, k] += values[i, k]
+    sums[:] = 0.0
+    for task in range(parts.shape[0]):
+        for k in range(values.shape[1]):
+            sums[k] += parts[task, k]
+
+
+def column_sums(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The sums of the columns of ``values`` [people, K], added up by blocks of people and so the same on any number of threads."""
+    sums = np.empty(values.shape[1])
+    launch(_sum_columns, values, np.empty((-(-values.shape[0] // PEOPLE), values.shape[1])), sums)
+    return sums
+
+
+@compiled(parallel=True, nogil=True)
 def _back(form, part, first, last, squared, left, whole, shift, factor, wide, at, scratch, out):
     """The groups ``first`` to ``last`` and all tiles of columns: first the sums of every stretch of people, then what they come to. ``wide``: each tile's
     first column and lanes. The scratch of a tile, a group and a stretch begins at ``at[tile] + lanes (stretches ahead + stretch) rows``."""
@@ -385,7 +405,7 @@ class SharedRows:
         ahead = part.ahead[part.start] + GROUP * np.arange(groups + 1)  # rows of scratch
         first, scratch = 0, np.empty(0)
         with workers_for(self.size * left.shape[1]):
-            whole = self._whole(left, np.ones(left.shape[0])) if whole is None else whole
+            whole = column_sums(left) if whole is None else whole
             while first < groups:
                 last = max(first + 1, int(np.searchsorted(ahead, ahead[first] + left.shape[0] // stretches, side="right")) - 1)
                 rows = stretches * int(ahead[last] - ahead[first])

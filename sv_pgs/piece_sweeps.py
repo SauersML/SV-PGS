@@ -34,7 +34,7 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.shared_codes import stretch
-from sv_pgs.shared_rows import SharedRows
+from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
 """The members that share one table of correlations."""
@@ -368,20 +368,6 @@ def _settle(which, turns, begins, ends, models, laws, held):
                 held[models[k], quantity, j] = laws[k, quantity, j]
 
 
-@compiled(parallel=True, nogil=True)
-def _sum_columns(values, parts, sums):
-    """The columns' sums, added in the order in which ``_move`` adds them."""
-    for task in numba.prange(parts.shape[0]):
-        parts[task] = 0.0
-        for i in range(np.int64(task) * _SAMPLES, min((np.int64(task) + 1) * _SAMPLES, values.shape[0])):
-            for k in range(values.shape[1]):
-                parts[task, k] += values[i, k]
-    sums[:] = 0.0
-    for task in range(parts.shape[0]):
-        for k in range(values.shape[1]):
-            sums[k] += parts[task, k]
-
-
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
 def _move(image, carried, weights, covariates, factors, across, parts, curvature, sums):
     """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
@@ -526,8 +512,7 @@ class PieceSweeps:
         so a model that goes on elsewhere (``part``) goes on to the bit."""
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
         self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
-        self._sums = np.empty(self.model_count)
-        launch(_sum_columns, self._carried, np.empty((-(-self._carried.shape[0] // _SAMPLES), self.model_count)), self._sums)
+        self._sums = column_sums(self._carried)
         state = self._models
         entered = np.flatnonzero(np.isnan(state.held[:, _VARIANCE]).all(axis=1))
         if entered.size:

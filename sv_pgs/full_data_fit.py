@@ -46,7 +46,7 @@ from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
-from sv_pgs.phase_timer import TimedOracle, timing
+from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
 from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
@@ -1034,6 +1034,7 @@ class _FullDataMeanField:
         self.gaussian.count.note(len(models), "residual")
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
+    @part("curvature")
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
         """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
@@ -1204,6 +1205,7 @@ class _FullDataMeanField:
         summands = 2 * self.prior.variant_count + int(self.training_counts[model])
         return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (abs(residual_term) + fit_term + sizes)
 
+    @part("means")
     def _solve_models(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
     ) -> list[BaseException | None]:
@@ -1214,6 +1216,14 @@ class _FullDataMeanField:
         many sweeps. Returns each model's outcome: None where it ended solved, else what it raised (``_PassBudget``, or a
         refusal's FloatingPointError or ZeroDivisionError). A device's residuals are checked (``_check_residuals``)."""
         outcomes: dict[int, BaseException | None] = {}
+        started, before, sweeps = time.perf_counter(), self.model_passes.copy(), dict.fromkeys(models, 0)
+
+        def ended(model: int, outcome: str) -> None:
+            del solves[model]
+            seconds, passes, count = time.perf_counter() - started, int(self.model_passes[model] - before[model]), sweeps[model]
+            log(f"mean-field solve: model {model} {outcome} after {count} sweeps in {seconds:.1f} s, {passes} passes")
+            timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=count, **({"per_sweep": seconds / count} if count else {}))
+
         solves = {model: self._solve_steps(model, hyperparameters[model], budget) for model, budget in zip(models, budgets)}
         swept: dict[int, Any] = {model: None for model in models}
         try:
@@ -1223,12 +1233,14 @@ class _FullDataMeanField:
                         solves[model].send(swept.pop(model))
                     except StopIteration:
                         outcomes[model] = None
-                        del solves[model]
+                        ended(model, "solved")
                     except (_PassBudget, FloatingPointError, ZeroDivisionError) as error:
                         outcomes[model] = error
-                        del solves[model]
+                        ended(model, "stopped" if isinstance(error, _PassBudget) else "refused")
                 if solves:
                     swept = self._sweeps({model: hyperparameters[model] for model in solves})
+                    for model in swept:
+                        sweeps[model] += 1
         finally:
             self._fetch_moments()
         self._check_residuals(models)
@@ -1258,16 +1270,8 @@ class _FullDataMeanField:
         previous_gain: float | None = None
         pending_noise: float | None = None
         passes_at_entry = int(self.model_passes[model])
-        started = time.perf_counter()
-        sweeps = 0
         ascent = SiteAscent(tolerance, rate=float(self.site_rate[model]))
         fitted: Any = None  # X m at the state whose sites move next
-
-        def done(outcome: str) -> None:
-            seconds = time.perf_counter() - started
-            passes = int(self.model_passes[model]) - passes_at_entry
-            log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
-            timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
         def base() -> tuple[_ModelState, Any, F64Array]:
             squares = self.member_squares[:, model].copy()
@@ -1296,7 +1300,6 @@ class _FullDataMeanField:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
             divergence, weighted_variance, residual_square, sizes = yield
-            sweeps += 1
             if not (np.isfinite(divergence) and np.isfinite(weighted_variance) and np.isfinite(residual_square)):
                 raise FloatingPointError(f"model {model}: a mean-field sweep is not finite")
             value, rounding = self._elbo(model, divergence, weighted_variance, residual_square, sizes)
@@ -1326,7 +1329,6 @@ class _FullDataMeanField:
             model_sites = self.sites[model]
             if model_sites is None:
                 if remaining + float(self.noise_gain[model]) <= tolerance:
-                    done("solved")
                     return
             elif ascent.enough(value, remaining, rounding, float(self._bernoulli_ceiling[model])):
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
@@ -1340,7 +1342,6 @@ class _FullDataMeanField:
                     self.site_rate[model] = ascent.rate
                     self.noise_gain[model] = ascent.pending - remaining
                     self.elbo[model] = ascent.bound
-                    done("solved")
                     return
                 self._reweight(model, following, fitted)
                 elbo = ascent.start
@@ -1440,7 +1441,6 @@ class _FullDataMeanField:
                 used = int(self.model_passes[model] - before[model])
                 if isinstance(outcome, _PassBudget):
                     self._cold_need[model] = used + 1
-                    log(f"mean-field solve: model {model}'s cold start abandoned at its budget of {budgets[model]} passes (the carried solve's)")
                     continue
                 if outcome is not None:
                     self.refusals.append(f"{type(outcome).__name__}: {outcome}")
@@ -1535,6 +1535,7 @@ class _FullDataMeanField:
         self._held, self._at = list(nothing), list(nothing)
         return kept
 
+    @part("fixed_point")
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
         """Model ``model``'s state as the outer loop's fixed point, with its curvature in the hyperparameters x.
 
