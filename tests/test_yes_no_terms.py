@@ -12,7 +12,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces, entering
 from sv_pgs.shared_covariates import Adjusted
-from sv_pgs.yes_no_terms import Asked, about, terms_of
+from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source
 
@@ -246,6 +246,44 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
         "mean": averages[:, SUMS.index("mean")] / deviation / error, "exact": halves.mean(axis=0)[0], "halves": halves[:, 0],
         "slopes": averages[:, len(SUMS) :], "exact slopes": halves.mean(axis=0)[1:], "halves of the slopes": halves[:, 1:], "states": np.array(states) / error,
     }
+
+
+def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
+    """An allele that lowers the odds to .03, and one that is with it on 14 % of the haplotypes and on another 1 % without it, in 5 % cases. While all people count alike they correlate at .96. About the
+    odds as they are the first one's carriers hardly count, and it is far less: by the first table each visit would multiply the chains' distance from the posterior. What goes by
+    the weights is that of chains which began with them, and no chain grows."""
+    rng, people = np.random.default_rng(12), 100_000
+    haplotypes = rng.random((2, people))
+    alleles = np.stack([(haplotypes < below).sum(axis=0) for below in (0.14, 0.15)])
+    protected, covariates, everybody = np.log(0.03) * alleles[0], np.ones((people, 1)), np.ones(people, dtype=bool)
+    labels = (rng.random(people) < expit(protected - 2.63)).astype(np.float64)
+    codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    means, scales, pieces, count = codes.mean(axis=1), codes.std(axis=1), Pieces([np.arange(2)]), 8
+    deviation, none = scales / CODES_PER_DOSAGE, np.zeros((2, 1))
+    problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 2)]}
+    first, now = (about(labels, covariates, score, everybody) for score in (np.zeros(people), protected))
+
+    def begun(reference: Reference) -> PieceChains:
+        part = entering(
+            pieces, masks=np.sqrt(reference.weights)[None], residuals=reference.residuals(covariates, reference.predictor[None]), columns=np.arange(1), factors=[reference.factor],
+            classes=np.zeros(2, dtype=np.int64), log_density=np.zeros((1, 1, 1)), grid=np.zeros((1, 1, 1)), log_scale=2.0 * np.log(deviation)[:, None], squares=none, mean=none, shift=none,
+        )
+        names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+        return PieceChains(Source(), np.arange(2), np.ones(2), [Adjusted.alone(covariates)], [chains_of(part, count)], names=names, sets=range(count), passes=10, seed=3, yes_no={0: reference})
+
+    chains, fresh = begun(first), begun(now)
+    read(chains, problem, np.ones(count))
+    old, = chains._weighed[0].tables.whole()
+    assert abs(old[0, 1]) > 0.95 * old[0, 0]
+    chains.write_about(0, now)
+    for _turn in range(20):
+        read(chains, problem, np.ones(count))
+    read(fresh, problem, np.ones(count))
+    (own,), (wanted,) = chains._weighed, fresh._weighed
+    np.testing.assert_array_equal(own.tables.whole()[0], wanted.tables.whole()[0])
+    np.testing.assert_array_equal(own.links[0][2], wanted.links[0][2])
+    assert abs(wanted.tables.whole()[0][0, 1]) < 0.75 * old[0, 0]
+    assert np.max(np.abs(chains.states() / deviation)) < 10.0
 
 
 def visits_apart(states: np.ndarray) -> np.ndarray:
