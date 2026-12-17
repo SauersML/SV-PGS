@@ -3,6 +3,7 @@ import os
 import threading
 from contextlib import suppress
 from fractions import Fraction
+from types import SimpleNamespace
 
 import numba
 import numpy as np
@@ -387,3 +388,16 @@ def test_each_worker_of_a_launch_has_a_processor_of_its_own():
                 assert len(found) >= count - 1 and len(set.union(*found)) == len(found)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_the_calling_thread_only_leaves_a_processor_that_is_another_worker_s(monkeypatch):
+    """And may use all of them again before the kernel starts; from any other processor nothing is set."""
+    moves, kept = [], host_kernels._Kept()
+    kept.workers, kept.processors, kept.taken = 3, (2, 5, 6, 9), frozenset({5, 6})
+    monkeypatch.setattr(host_kernels, "_kept", kept)
+    monkeypatch.setattr(host_kernels.numba, "get_num_threads", lambda: 3)
+    monkeypatch.setattr(host_kernels.os, "sched_setaffinity", lambda process, places: moves.append((process, places)), raising=False)
+    for processor, expected in ((2, []), (9, []), (6, [(0, (2,)), (0, (2, 5, 6, 9))])):
+        monkeypatch.setattr(host_kernels, "_libc", lambda here=processor: SimpleNamespace(sched_getcpu=lambda: here))
+        launch(lambda: None)
+        assert moves == expected
