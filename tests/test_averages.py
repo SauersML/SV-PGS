@@ -193,6 +193,15 @@ def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
     assert (found.matters == 1.0).all()
 
 
+def test_the_level_is_the_mean_of_what_the_products_allow():
+    error = np.sqrt(2.0 * 5000.0)
+    grid = np.linspace(0.0, 4000.0, 400_001)
+    for above in (-150.0, 0.0, 60.0, 2000.0):
+        log = -0.5 * np.square((grid - above) / error)
+        weight = np.exp(log - log.max())
+        np.testing.assert_allclose(learn_law.level_of(above, 5000.0, 1e4) * 5000.0 * 1e4, (weight @ grid) / weight.sum(), rtol=1e-3)
+
+
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
     rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])

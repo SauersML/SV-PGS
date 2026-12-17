@@ -10,7 +10,7 @@ import pytest
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, covariances, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
 )
 
@@ -43,7 +43,8 @@ def layout(study: dict[str, np.ndarray]) -> Layout:
 
 
 def read(study: dict[str, np.ndarray], working_bytes: int = 10**9) -> dict[tuple[str, str], np.ndarray]:
-    return quantities(*drawn(study["law"], study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, working_bytes, 3))
+    tally, values = drawn(study["law"], study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, working_bytes, 3)
+    return quantities(tally, covariances(values))
 
 
 def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
@@ -153,7 +154,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))
-        found = finding("ratio_to_small", quantities(tally, np.ones((2, 3, 64)) * np.arange(3)[None, :, None])["deletion", "ratio_to_small"])
+        found = finding("ratio_to_small", quantities(tally, np.ones((2, 2, 64)))["deletion", "ratio_to_small"])
         held += found.low <= 1.0 <= found.high
     assert 0.82 <= held / 200 <= 0.96
 
@@ -164,3 +165,8 @@ def test_verdicts() -> None:
     assert verdict("slope_with_length", -0.6, 0.7) == UNKNOWN and verdict("slope_with_frequency", -0.9, -0.1) == "below"
     assert verdict("variants_with_50%", 10, 41) == UNKNOWN and verdict("variants_with_50%", 10, 39) == "" and verdict("share", 0.1, 0.9) == ""
     assert finding("share", np.array([0.1, np.nan])).verdict == ""
+
+
+def test_a_lopsided_share_is_estimated_by_its_mean_and_a_ratio_by_its_median() -> None:
+    lopsided = np.array([0.0] * 9 + [1.0])
+    assert np.isclose(finding("share", lopsided).estimate, 0.1) and finding("ratio_to_small", lopsided).estimate == 0.0

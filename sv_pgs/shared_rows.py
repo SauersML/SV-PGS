@@ -14,6 +14,10 @@ from weakref import WeakKeyDictionary
 
 import numba
 import numpy as np
+from llvmlite import ir
+from numba.core import cgutils, types
+from numba.extending import intrinsic
+from numba.np import arrayobj
 from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled
@@ -23,8 +27,8 @@ from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
 from sv_pgs.shared_numbers import add, give_way, load
 
-_WIDTHS = (64, 16, 8, 4, 1)
-_L64, _L16, _L8, _L4, _L1 = ((0,) * width for width in _WIDTHS)
+_WIDTHS = (64, 32, 16, 8, 4, 1)
+_L64, _L32, _L16, _L8, _L4, _L1 = ((0,) * width for width in _WIDTHS)
 """The numbers of columns the kernels are compiled for. A tuple of that length tells them, so that every inner loop has a fixed length."""
 _TASKS = 24
 """``_back`` adds people up in about so many tasks a tile, each with sums of its own: groups of records, and stretches of people where the groups are fewer."""
@@ -105,27 +109,37 @@ def _away(code, in_run, base, power):
     return _raised(code - base, power) - _raised(rule - base, power)
 
 
+@intrinsic
+def _put_vector(typingctx, target, t, value, source, s, lanes):
+    """target[t] += value source[s] with each row read, and written, as one vector, which the compiler cuts into the processor's own."""
+    def generated(context, builder, signature, arguments):
+        places, zero = [], context.get_constant(types.intp, 0)
+        for own, row in ((0, 1), (3, 4)):
+            array = arrayobj.make_array(signature.args[own])(context, builder, arguments[own])
+            index = context.cast(builder, arguments[row], signature.args[row], types.intp)
+            places.append(cgutils.get_item_pointer(context, builder, signature.args[own], array, [index, zero]))
+        number, size = context.get_value_type(signature.args[0].dtype), signature.args[0].dtype.bitwidth // 8
+        vector, word = ir.VectorType(number, signature.args[5].count), ir.IntType(32)
+        into, out_of = (builder.bitcast(place, vector.as_pointer()) for place in places)
+        nothing = ir.Constant(vector, ir.Undefined)
+        first = builder.insert_element(nothing, arguments[2], ir.Constant(word, 0))
+        everywhere = builder.shuffle_vector(first, nothing, ir.Constant(ir.VectorType(word, vector.count), [0] * vector.count))
+        product = builder.fmul(everywhere, builder.load(out_of, align=size), flags=tuple(_FAST))
+        builder.store(builder.fadd(builder.load(into, align=size), product, flags=tuple(_FAST)), into, align=size)
+        return context.get_dummy_value()
+    return types.void(target, t, target.dtype, source, s, lanes), generated
+
+
 @compiled(nogil=True, fastmath=_FAST)
 def _put(target, t, value, source, s, lanes):
-    """target[t] += value source[s], in the rows' precision. The compiler takes the few lanes of a narrow tile one by one, for it can't know that the two rows lie apart. It
-    makes vectors of them where up to eight are read before any is written."""
+    """target[t] += value source[s], in the rows' precision. The compiler makes vectors of the widest tile's loop by itself. A narrower one it takes number by number, for it can't know that the two
+    rows lie apart."""
     value = target.dtype.type(value)
-    if len(lanes) > 2 * _LINE:
+    if len(_L64) > len(lanes) > 1:
+        _put_vector(target, t, value, source, s, lanes)
+    else:
         for k in range(len(lanes)):
             target[t, k] += value * source[s, k]
-    elif len(lanes) >= _LINE:
-        for k in range(0, len(lanes), _LINE):
-            a, b = target[t, k] + value * source[s, k], target[t, k + 1] + value * source[s, k + 1]
-            c, d = target[t, k + 2] + value * source[s, k + 2], target[t, k + 3] + value * source[s, k + 3]
-            e, f = target[t, k + 4] + value * source[s, k + 4], target[t, k + 5] + value * source[s, k + 5]
-            g, h = target[t, k + 6] + value * source[s, k + 6], target[t, k + 7] + value * source[s, k + 7]
-            target[t, k], target[t, k + 1], target[t, k + 2], target[t, k + 3] = a, b, c, d
-            target[t, k + 4], target[t, k + 5], target[t, k + 6], target[t, k + 7] = e, f, g, h
-    elif len(lanes) == _LINE // 2:
-        a, b, c, d = target[t, 0] + value * source[s, 0], target[t, 1] + value * source[s, 1], target[t, 2] + value * source[s, 2], target[t, 3] + value * source[s, 3]
-        target[t, 0], target[t, 1], target[t, 2], target[t, 3] = a, b, c, d
-    else:
-        target[t, 0] += value * source[s, 0]
 
 
 @compiled(nogil=True)
@@ -368,6 +382,8 @@ def _back(form, part, power, left, shift, factor, stretches, wide, at, sums, who
             column, width, held = wide[c, 0], wide[c, 1], sums[at[c] : at[c + 1]]
             if width == len(_L64):
                 _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L64))), whole, out, _L64)
+            elif width == len(_L32):
+                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L32))), whole, out, _L32)
             elif width == len(_L16):
                 _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L16))), whole, out, _L16)
             elif width == len(_L8):
@@ -418,6 +434,8 @@ def _forward(form, part, power, right, shift, factor, wide, at, values, image, t
             column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
             if width == len(_L64):
                 _forward_task(form, part, own, power, right, shift, factor, column, held.reshape((-1, len(_L64))), whole, image, _L64)
+            elif width == len(_L32):
+                _forward_task(form, part, own, power, right, shift, factor, column, held.reshape((-1, len(_L32))), whole, image, _L32)
             elif width == len(_L16):
                 _forward_task(form, part, own, power, right, shift, factor, column, held.reshape((-1, len(_L16))), whole, image, _L16)
             elif width == len(_L8):
@@ -529,10 +547,10 @@ class SharedRows:
 
     @staticmethod
     def _tiles(columns: int) -> NDArray[np.int64]:
-        """The first column and the lanes of each tile. A wide tile takes little longer than a narrow one, so it is taken where more than half its lanes have a column."""
+        """The first column and the lanes of each tile. A tile takes less time than two of half its lanes, so each is the narrowest that holds all columns left."""
         tiles, column = [], 0
         while column < columns:
-            width = next(width for width in _WIDTHS if width == 1 or 2 * (columns - column) > width)
+            width = min((width for width in _WIDTHS if width >= columns - column), default=_WIDTHS[0])
             tiles.append((column, width))
             column += width
         return np.reshape(tiles, (-1, 2)).astype(np.int64)

@@ -1,6 +1,7 @@
 """What a law of the effects is worth: one test for every way to learn the prior, on common traits whose true law is known.
 
-    python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``; again: the new ones
+    python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``; again: the new ones;
+                                                                                   --kinds KIND... --draws FIRST STOP: only these
     python -m benchmarks.law_test products COHORT                                  what every test shares; once more after new traits
     python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit, and its law
     python -m benchmarks.law_test test COHORT TABLE.tsv TRAIT=LAW.npz...           a row for each law
@@ -194,7 +195,20 @@ def acting_law(path: Path, chance: np.ndarray, variance: np.ndarray, unit: str, 
     write_law(path, np.column_stack([1.0 - chance, chance]), np.arange(chance.size), np.array([0.0, 1.0]), variance, unit, label=label, commit="true")
 
 
-def cohort(source: Path, out: Path, people: int | None, count: int | None, final: bool) -> None:
+def drawn(kind: str, seed: int, records: dict[str, np.ndarray], spread: np.ndarray, left: np.ndarray) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], np.ndarray, np.random.Generator]:
+    """A trait's laws by label, each record's chance to act and its effect's variance per allele if it does; the effects per allele that the true one gave; and what draws the rest of the trait."""
+    index, (heritability, _cases, form) = list(TRAITS).index(kind), TRAITS[kind]
+    rng = np.random.default_rng([SEED, 1, index, seed])
+    parts = true_parts(records, spread, (*form[:3], own_factors(form[3], records, index, seed) if isinstance(form[3], str) else form[3]))
+    laws = {}
+    for label, (chance, size, by_frequency) in {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}.items():
+        variance = size * by_frequency
+        laws[label] = chance, variance * (heritability / float(chance @ (variance * left)))
+    chance, variance = laws["true"]
+    return laws, np.where(rng.random(chance.size) < chance, 1.0, 0.0) * rng.standard_normal(chance.size) * np.sqrt(variance), rng
+
+
+def cohort(source: Path, out: Path, people: int | None, count: int | None, kinds: list[str], draws: range) -> None:
     own, traits = dict(np.load(source / "traits.npz")), {}
     if (out / "traits.npz").exists():
         records, crowd, given, traits = (dict(np.load(out / f"{name}.npz")) for name in ("records", "people", "spreads", "traits"))
@@ -223,22 +237,18 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
             value += effects[acting[piece]] @ (codes[acting[piece]].astype(np.float32) / CODES_PER_ALLELE)
         return value - value.mean()
 
-    for index, (kind, (heritability, cases, form)) in enumerate(TRAITS.items()):
-        for seed in range(FINAL, FINAL + DRAWS) if final else range(DRAWS):
-            rng, name = np.random.default_rng([SEED, 1, index, seed]), f"{kind}_{seed}"
+    for kind in kinds:
+        heritability, cases, _form = TRAITS[kind]
+        for seed in draws:
+            name = f"{kind}_{seed}"
             if name in traits:
                 continue
-            strengths = own_factors(form[3], records, index, seed) if isinstance(form[3], str) else form[3]
-            parts = true_parts(records, spread, (*form[:3], strengths))
-            laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
-            for label, (chance, size, by_frequency) in laws.items():
-                variance = size * by_frequency
-                variance = variance * (heritability / float(chance @ (variance * left)))
+            laws, effects, rng = drawn(kind, seed, records, spread, left)
+            for label, (chance, variance) in laws.items():
                 acting_law(out / "laws" / f"{name}.{label.replace(' ', '_')}.npz", chance, variance, "trait" if cases is None else "liability", label)
-                if label == "true":
-                    expected = chance * variance * left
-                    enriched = {mark: round(float(expected[records[mark] > 0].sum() / expected.sum() / np.mean(records[mark] > 0)), 2) if heritability else 0.0 for mark in ("in_exon", "conserved")}
-                    effects = np.where(rng.random(chance.size) < chance, 1.0, 0.0) * rng.standard_normal(chance.size) * np.sqrt(variance)
+            chance, variance = laws["true"]
+            expected = chance * variance * left
+            enriched = {mark: round(float(expected[records[mark] > 0].sum() / expected.sum() / np.mean(records[mark] > 0)), 2) if heritability else 0.0 for mark in ("in_exon", "conserved")}
             genetic = genetic_of(effects)
             values = genetic + 0.2 * crowd["covariates"][:, 0] + 0.2 * (crowd["covariates"][:, 1] - 0.5) + np.sqrt(1.0 - heritability) * rng.standard_normal(genetic.size)
             traits |= {name: values if cases is None else simulate.with_cases(values, cases), f"genetic_{name}": genetic,
@@ -539,6 +549,8 @@ def main() -> None:
     make.add_argument("--people", type=int, help="a small cohort of the first so many training people")
     make.add_argument("--records", type=int, help="and of the first so many records")
     make.add_argument("--final", action="store_true", help="the draws for the last comparison")
+    make.add_argument("--kinds", nargs="+", choices=TRAITS, default=list(TRAITS))
+    make.add_argument("--draws", type=int, nargs=2, default=(0, DRAWS), metavar=("FIRST", "STOP"))
     steps.add_parser("products").add_argument("cohort", type=Path)
     of_package = steps.add_parser("learn")
     of_package.add_argument("cohort", type=Path)
@@ -561,7 +573,9 @@ def main() -> None:
     replace.add_argument("tables", type=Path, nargs="+")
     asked = parser.parse_args()
     if asked.step == "cohort":
-        cohort(asked.source, asked.cohort, asked.people, asked.records, asked.final)
+        if asked.draws[1] > FINAL:
+            parser.error(f"the draws from {FINAL} on are made by --final alone")
+        cohort(asked.source, asked.cohort, asked.people, asked.records, asked.kinds, range(FINAL, FINAL + DRAWS) if asked.final else range(*asked.draws))
     elif asked.step == "products":
         shared(asked.cohort)
     elif asked.step == "learn":

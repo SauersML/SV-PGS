@@ -121,14 +121,14 @@ def test_intervals_are_counted_where_something_acts():
     def line(seed, values, trait="few_evolved"):
         return {"strength": "weak", "seed": seed, "trait": trait, "method": "svpgs", "by_type": {"prior": [1.0, seed], "square": [1.0, 0.0]}, "report": values and {"deletion share": values}}
 
-    lines = [line(0, [0.1, 0.2, 0.3, 0.2, 0.25]), line(0, [0.1, 0.2, 0.3, 0.2, 0.4], "some_evolved"), line(1, [0.1, 0.2, 0.3, 0.2, 0.05]), line(2, [0.0, 0.1, 0.2, 0.1, 0.0]), line(3, None)]
+    lines = [line(0, [0.1, 0.2, 0.3, 0.25, 0.25]), line(0, [0.1, 0.2, 0.3, 0.2, 0.4], "some_evolved"), line(1, [0.1, 0.2, 0.3, 0.2, 0.05]), line(2, [0.0, 0.1, 0.2, 0.1, 0.0]), line(3, None)]
     every_row = list(interval_rows(lines))
     assert {(row["prior"], row["traits"]) for row in every_row if row["traits_of"] == "all"} == {("learned", 3), ("learned, one width", 2), ("learned, several widths", 1)}
     rows = {row["traits_of"]: row for row in every_row if row["prior"] == "learned"}
     every = rows["all"]
     assert (every["traits"], every["regions"], every["prior"]) == (3, 2, "learned")
     assert (every["held"], every["truth_above"], every["truth_below"]) == (pytest.approx(1 / 3),) * 3
-    assert every["estimate_over_truth"] == pytest.approx(0.6 / 0.7)
+    assert (every["median_over_truth"], every["estimate_over_truth"]) == (pytest.approx(0.6 / 0.7), pytest.approx(0.65 / 0.7))
     assert rows["some_evolved"]["held"] == 0 and rows["some_evolved"]["held_se"] is None
 
 
