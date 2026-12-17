@@ -37,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -267,31 +267,19 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
         yield
 
 
-def begun_at(start: Callable) -> Callable:
-    """The engine's first stage (``fit_place``) with ``start(prior, mean variance)`` in place of the one variance it learns."""
-    def place(prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: Callable, _working_bytes: int, _tolerance: float) -> list:
-        starts = [start(prior, value) for value in mean_variances]
-        for point in fixed_points(starts):
-            if point is None:
-                raise FloatingPointError("this arm's start has no certified fixed point")
-            if point.restore is not None:
-                point.restore()
-        return starts
-    return place
-
-
 @contextlib.contextmanager
 def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, near: float | None = None) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one. ``near``: the summed prior variance of ``full_near_start``."""
     if arm == "full":
         yield
         return
-    if arm == "full_sparse_start":
-        with replaced(full_data_fit, fit_place=begun_at(sparse_start)):
-            yield
-        return
-    if arm == "full_near_start":
-        with replaced(full_data_fit, fit_place=begun_at(lambda prior, _mean_variance: near_start(prior, near))):
+    if arm in ("full_sparse_start", "full_near_start"):
+        start = sparse_start if arm == "full_sparse_start" else lambda prior, _mean_variance: near_start(prior, near)
+        # A yes/no trait starts at its densities. A quantitative one would first learn one variance: this start replaces that whole stage.
+        def densities(prior, mean_variances, *_engine):
+            return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
+
+        with replaced(full_data_fit, initial_hyperparameters=start), replaced(full_data_fit, required=False, fit_place=densities):
             yield
         return
     if arm == "one_density":

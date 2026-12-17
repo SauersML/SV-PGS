@@ -556,8 +556,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_the_sparse_and_the_near_start_have_the_variance_asked_for():
-    from benchmarks.prior_study.arms import SPARSE_SHARE, near_start, sparse_start
+def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():
+    from benchmarks.prior_study.arms import SPARSE_SHARE, arm_prior, near_start, sparse_start
+    from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import class_log_density, prior_second_moment, scale_mixture_prior
 
     table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
@@ -571,6 +572,12 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for():
     near = near_start(prior, 2e-4)
     assert np.isclose(prior_second_moment(prior, near).sum(), 2e-4, rtol=1e-6) and np.all(near.log_smoothing == np.inf)
     assert np.all(np.exp(class_log_density(prior, near.coefficients))[:, np.abs(nodes - np.log(1e-6)) > 3.0].sum(axis=1) < 1e-3)
+    first_stage = full_data_fit.fit_place
+    with arm_prior("full_sparse_start", None, np.zeros(0), 1):
+        begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
+    assert full_data_fit.fit_place is first_stage
+    for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
+        np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [
