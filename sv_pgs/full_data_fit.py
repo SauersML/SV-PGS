@@ -53,7 +53,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.window_rounds import CohortWindows, Laws, Members, Problem, cohort_windows, divergence, members_of, open_gains, shortened, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import Climb, CohortWindows, Laws, Members, Problem, climbed, cohort_windows, divergence, members_of, open_gains, swept, wide_records, wide_rows
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -722,9 +722,10 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
-        # On processors: what a round reads of each model's prior, and X'M r with the residual r it belongs to.
+        # On processors: what a round reads of each model's prior, X'M r with the residual r it belongs to, and the last round of a running solve.
         self._problems: dict[int, tuple[MixtureHyperparameters, tuple[F64Array, F64Array, F64Array]]] = {}
         self._products: dict[int, tuple[F64Array, F64Array]] = {}
+        self._climbs: dict[int, Climb] = {}
         self.version = 0
         # Per model, 1 once its allowance is spent (the reason is in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
@@ -1090,7 +1091,7 @@ class _FullDataMeanField:
         xp = self.gaussian.array_module
         return None if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
 
-    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
+    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | FloatingPointError]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
         pass over the blocks, on the device that holds each block's codes (``device_sweep.PanelSweeps``, which keeps the
         moments there from one request to the next of the same models: ``_fetch_moments``); each model's divergence sum_j
@@ -1132,6 +1133,7 @@ class _FullDataMeanField:
         if held is None or held[0] is not hyperparameters:
             density = class_log_density(self.prior, hyperparameters.coefficients)
             grid = np.ascontiguousarray(np.broadcast_to(self.prior.log_variance_grid, density.shape))
+            self._climbs.pop(model, None)
             held = self._problems[model] = hyperparameters, (np.ascontiguousarray(density), grid, np.ascontiguousarray(log_scale(self.prior, hyperparameters.coefficients)))
         return Problem(*held[1], self.class_index, np.ascontiguousarray(self.group_squares[:, model]), float(self.noise[model]))
 
@@ -1142,10 +1144,12 @@ class _FullDataMeanField:
             back = _transposed_times(self.gaussian.source, self.root[:, missing] * np.column_stack([self.residual[model] for model in missing]))
             self.gaussian.count.note(len(missing), "residual")
             for model, products in zip(missing, back.T):
+                self._climbs.pop(model, None)
                 self._products[model] = self.residual[model], np.ascontiguousarray(products)
 
-    def _round(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
-        """``_sweeps`` on processors: one round of each model (``window_rounds``), all of them in one read there and back."""
+    def _round(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | FloatingPointError]:
+        """``_sweeps`` on processors: one round of each model (``window_rounds``), all of them in one read there and back. A model whose round fails keeps its state and gets
+        the error for its solve; the others go on."""
         models, source, windows, started = sorted(requests), self.gaussian.source, self._windows, time.perf_counter()
         self._records_products(models)
         problems = {model: self._problem(model, requests[model]) for model in models}
@@ -1164,26 +1168,33 @@ class _FullDataMeanField:
         ahead = np.column_stack([self.residual[model] for model in models]) - image
         back = _transposed_times(source, self.root[:, models] * ahead)
         read = time.perf_counter()
-        found, shares, bounds = {}, [], []
+        found: dict[int, tuple[float, float, float, float] | FloatingPointError] = {}
+        climbs, bounds, gains = [], [], np.zeros(self.class_index.shape[0])
         for column, model in enumerate(models):
-            before, after = self._products[model][1], np.ascontiguousarray(back[:, column])
-            share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after, self.residual[model], image[:, column], 0.5 / self.draw_count)
-            residual = self.residual[model] - share * image[:, column]
-            self.residual[model], shares = residual, [*shares, share]
-            self._products[model] = residual, (1.0 - share) * before + share * after
-            gains = open_gains(problems[model], self._members, laws, self._products[model][1])
+            try:
+                climb = climbed(
+                    problems[model], self._members, begin[model], ends[model][0], self._products[model][1], np.ascontiguousarray(back[:, column]), self.residual[model],
+                    image[:, column], 0.5 / self.draw_count, self._climbs.pop(model, None),
+                )
+                laws, residual = climb.laws, climb.residual
+                apart, weighted, sizes = divergence(problems[model], laws, self.ties.group)
+                found[model] = answer = apart, weighted, float(residual @ residual), sizes
+                bounds.append(self._elbo(model, *answer)[0])
+            except FloatingPointError as error:
+                found[model] = error
+                continue
+            climbs.append(climb)
+            self._climbs[model], self.residual[model], self._products[model] = climb, residual, (residual, climb.products)
+            gains = open_gains(problems[model], self._members, laws, climb.products)
             self._open[model] = float(gains.sum())
             for name, values in zip(Laws._fields[:-1], laws):
                 getattr(self, name)[:, model] = values
-            apart, weighted, sizes = divergence(problems[model], laws, self.ties.group)
-            found[model] = apart, weighted, float(residual @ residual), sizes
-            bounds.append(self._elbo(model, *found[model])[0])
         self.gaussian.count.note(len(models), "sweep")
         self.passes += 1
         self.model_passes[models] += 1
         timing(
             "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside, steps_s=time.perf_counter() - read,
-            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares), bound=f"{sum(bounds):.3f}", open=float(max(self._open[models])), passes=self.passes,
+            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min((climb.share for climb in climbs), default=0.0), kept=max((climb.kept for climb in climbs), default=0.0), bound=f"{sum(bounds):.3f}", open=float(max(self._open[models])), passes=self.passes,
             moving=int(np.argmax(np.add.reduceat(np.bincount(self.ties.group, weights=gains, minlength=windows.squares.shape[0]), windows.edges[:-1]))),
         )
         return found
@@ -1258,7 +1269,8 @@ class _FullDataMeanField:
             while solves:
                 for model in list(solves):
                     try:
-                        solves[model].send(swept.pop(model))
+                        answer = swept.pop(model)
+                        solves[model].throw(answer) if isinstance(answer, FloatingPointError) else solves[model].send(answer)
                     except StopIteration:
                         outcomes[model] = None
                         del solves[model]
@@ -1302,6 +1314,7 @@ class _FullDataMeanField:
         fitted: Any = None  # X m at the state whose sites move next
 
         def done(outcome: str) -> None:
+            self._climbs.pop(model, None)
             seconds = time.perf_counter() - started
             passes = int(self.model_passes[model]) - passes_at_entry
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
