@@ -33,7 +33,7 @@ pytestmark = pytest.mark.cuda
 @pytest.mark.parametrize("beside", (1, 3))
 def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(full_data_fit, "PanelSweeps", None)  # nothing goes in panels on the card
-    monkeypatch.setattr(wide_sweeps, "_PEOPLE_A_BLOCK", TRAINING // beside)
+    monkeypatch.setattr(wide_sweeps, "PEOPLE_A_BLOCK", TRAINING // beside)
     budget = _cuda_budget(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
@@ -138,7 +138,7 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
 
 def test_the_linked_effects_go_by_the_card_s_own_correlations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A piece's are the host's, times its members' signs, also where the blocks stand in another order on the card; and none of them stay on the host."""
-    monkeypatch.setattr(wide_sweeps, "_PEOPLE_A_BLOCK", TRAINING // 2)
+    monkeypatch.setattr(wide_sweeps, "PEOPLE_A_BLOCK", TRAINING // 2)
     budget = _cuda_budget(1)
     with memory_scope(budget):
         oracle_of, _starts = _store_oracles(tmp_path, budget)

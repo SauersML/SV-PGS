@@ -55,6 +55,7 @@
 #define WIDE 255  // in place of a drawn node: a point, of all wide nodes together
 #define UNIT (1.0f / 32767.0f)  // of the correlations, as in piece_sweeps.py
 #define WHOLE 2097152.0f  // 2^21, as in genotypes.cu
+#define CHUNK 8192  // the people whose terms are added together, as there
 #define LEAST 1e-12  // a precision that tells nothing beside any prior's, and whose products with one single precision still holds
 #define LAWS 4  // what is summed of an effect's law given all others
 #define SUMS (LAWS + NUMBERS)
@@ -472,15 +473,15 @@ extern "C" __global__ void draw(
     }
 }
 
-// Every set's sums with the laws of its columns, one column after the other: so the sums have the same bits every time. One block of 256 threads for so many
-// records and one of the SUMS.
+// Every set's sums with the laws of its columns, one column after the other: so the sums have the same bits every time. ``seats`` are the records' places among
+// the ``records`` that have sums here, -1 for none. One block of 256 threads for so many records and one of the SUMS.
 extern "C" __global__ void add_up(
-    const float* const laws, const int* const members, const int* const sets, float* const sums, const long long records, const int group, const int columns,
+    const float* const laws, const int* const seats, const int* const sets, float* const sums, const long long records, const int group, const int columns,
     const int set_count)
 {
     const int record = blockIdx.x * 256 + threadIdx.x, which = blockIdx.y;
-    if (record >= group) return;
-    float* const own = sums + (which * records + members[record]) * set_count;
+    if (record >= group || seats[record] < 0) return;
+    float* const own = sums + (which * records + seats[record]) * set_count;
     float sum = 0.0f;
     int set = sets[0];
     for (int column = 0; column < columns; ++column) {
@@ -535,18 +536,18 @@ extern "C" __global__ void resize(
     for (int person = threadIdx.x; person < people; person += 256) own[person] = (float)(factor * (double)own[person] + (1.0 - factor) * (double)target[person]);
 }
 
-// r'W^-1 r and r'W^-1 target of every column, as r and the target hold a factor W each: found [2][column]. From them come the chain's noise and its size.
-// One block of 256 threads a column.
+// r'W^-1 r and r'W^-1 target of every column, as r and the target hold a factor W each, by the CHUNK of people: found [chunk][2][column]. From them come the chain's
+// noise and its size. One block of 256 threads a column and chunk.
 extern "C" __global__ void measure(
     const float* const residuals, const float* const targets, const float* const weights, const int* const owner, const int people, const int columns,
     double* const found)
 {
     __shared__ double of_warp[2][8];
-    const int column = blockIdx.x, thread = threadIdx.x;
+    const int column = blockIdx.x, chunk = blockIdx.y, thread = threadIdx.x, last = min((chunk + 1) * CHUNK, people);
     const float *const own = residuals + (long long)column * people, *const target = targets + (long long)owner[column] * people;
     const float* const weight = weights + (long long)owner[column] * people;
     double sums[2] = {0.0, 0.0};
-    for (int person = thread; person < people; person += 256) {
+    for (int person = chunk * CHUNK + thread; person < last; person += 256) {
         if (!(weight[person] > 0.0f)) continue;
         const double per_weight = (double)own[person] / (double)weight[person];
         sums[0] += per_weight * (double)own[person];
@@ -563,5 +564,5 @@ extern "C" __global__ void measure(
     double sum = 0.0;
     #pragma unroll
     for (int warp = 0; warp < 8; ++warp) sum += of_warp[thread][warp];
-    found[thread * columns + column] = sum;
+    found[((long long)chunk * 2 + thread) * columns + column] = sum;
 }

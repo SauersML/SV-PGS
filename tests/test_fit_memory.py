@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes, traits_within
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
@@ -113,3 +114,11 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     said = capsys.readouterr().out.splitlines()
     assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 traits; genotypes 0\.0 GB", said[0]) and re.fullmatch(r"all of it runs on \d+ processors?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
+
+
+@pytest.mark.parametrize("cards", [1, 4])
+def test_as_many_traits_are_sampled_at_once_as_the_smallest_card_has_room_for(cards: int) -> None:
+    size = dict(people=100_000, records=1_000_000, covariates=12, chains=8, sets=1)
+    needed = lambda traits: laid_out_bytes(100_000, 1_000_000, 12, 8 * traits, cards) + sampler_bytes(traits=traits, cards=cards, **size)
+    assert [traits_within(needed(traits) + more, 100, cards=cards, **size) for traits in (1, 37) for more in (-1, 0)] == [0, 1, 36, 37]
+    assert traits_within(needed(100), 5, cards=cards, **size) == 5

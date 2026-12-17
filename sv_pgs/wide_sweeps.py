@@ -16,7 +16,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from sv_pgs.card_genotypes import CardGenotypes, Covariates, Group, People, far_apart
+from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, Group, People, far_apart
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
@@ -27,7 +27,6 @@ from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_sweeps import _KL, _LEFT, _MEAN, _QUANTITIES, _SHIFT, _VARIANCE, _WHILE_JOINING, PIECE, Pieces, _begin_laws, _look, _shorten, ways_on
 
 _BESIDE = 4
-_PEOPLE_A_BLOCK = 5_000
 """The most blocks, far apart in the genome, that step from the same residuals, and how many people there have to be for each: unrelated records correlate by
 chance the more, the fewer people there are. Four blocks in 20,000 people needed a tenth more passes than one."""
 
@@ -38,7 +37,7 @@ WHOLE = 2.0**-21
 
 
 def _beside(people: int) -> int:
-    return min(_BESIDE, max(1, people // _PEOPLE_A_BLOCK))
+    return min(_BESIDE, max(1, people // PEOPLE_A_BLOCK))
 
 
 class CardCodes:
