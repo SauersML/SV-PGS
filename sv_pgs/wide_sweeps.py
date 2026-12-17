@@ -158,7 +158,7 @@ def entering(
     shape = codes.members.shape[0], weights.shape[0]
     return Part(
         weights=of_people(weights), residuals=of_people(residuals * np.sqrt(weights)), variance=cupy.zeros(shape), shift=cupy.zeros(shape),
-        divergence=cupy.zeros(shape, dtype=np.float32), objective=cupy.asarray(0.5 * np.einsum("ij,ij->i", residuals, residuals) / noise), noise=np.array(noise),
+        divergence=cupy.full(shape, np.nan, dtype=np.float32), objective=cupy.asarray(0.5 * np.einsum("ij,ij->i", residuals, residuals) / noise), noise=np.array(noise),
         log_density=log_density, grid=grid, **{name: cupy.asarray(np.ascontiguousarray(values[codes.members])) for name, values in (("squares", squares), ("log_scale", log_scale), ("mean", mean))},
     )
 

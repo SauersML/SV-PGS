@@ -18,7 +18,7 @@ class Laws:
 
     ``squares`` is x'Wx without the covariates' part; ``classes`` [record]; ``density`` [disease][class][node] and ``node_exp`` [disease][node], a
     node's prior weight and its variance over the record's ``exp(log_scale)``, in float32; ``divergence`` (float32) is the law's part of the
-    objective, KL + x'Wx variance / (2 noise)."""
+    objective, KL + x'Wx variance / (2 noise), and NaN before the record's first step."""
 
     squares: Any
     log_scale: Any
@@ -66,23 +66,46 @@ class CardSweeps:
         cupy, width = self.cupy, self.width
         self.genotypes.widen(diseases)
         self.products, self.steps = cupy.empty(diseases * width), cupy.empty(diseases * width)
-        self.changes, self.objective, self.rises = cupy.empty(diseases), cupy.zeros(diseases), cupy.zeros(diseases, dtype=np.int32)
+        self.changes, self.sizes, self.objective = cupy.empty(diseases), cupy.empty(diseases), cupy.zeros(diseases)
+        self.refused, self.rises = (cupy.zeros(diseases, dtype=np.int32) for _ in range(2))
         self.largest = cupy.zeros((len(self.genotypes.blocks), diseases), dtype=np.float32)
+        self.proposed, self.divergences = cupy.empty(3 * width * diseases), cupy.empty(width * diseases, dtype=np.float32)
+        self.together = np.full(self.largest.shape, width, dtype=np.int32)
+        """How many records of a block step together before r moves, [block][disease]: halved where a disease's objective rose."""
 
     def sweep(self, state: People, laws: Laws, rounds: int, least: float) -> None:
         """One pass over every block, ``rounds`` rounds in each. A step below ``least`` of its effect's own standard deviation is not passed on
         inside its block. ``objective`` moves by the pass's exact change, and ``largest`` [block][disease] is each block's largest first step."""
-        diseases, genotypes = state.residuals.shape[0], self.genotypes
-        nodes, constants = laws.density.shape[2], {"WIDTH": self.width, "STRETCHES": self.stretches}
-        chain, tally = kernel("chain", "chain", NODES=nodes, **constants), kernel("chain", "tally", NODES=nodes, **constants)
-        for number, (block, correlation) in enumerate(zip(genotypes.blocks, self.correlations)):
-            here = slice(block.first, block.last)
-            genotypes.open(block)
-            genotypes.back(block, state, self.products)
-            chain((diseases,), (_THREADS,), (
-                self.products, correlation, laws.squares[here], laws.log_scale[here], laws.classes[here], laws.density, laws.node_exp, laws.noise, laws.mean[here],
-                laws.variance[here], laws.shift[here], laws.divergence[here], self.steps, self.changes, self.largest[number], np.int32(block.last - block.first),
-                np.int32(diseases), np.int32(laws.density.shape[1]), np.int32(rounds), np.float32(least),
-            ))
+        for number, block in enumerate(self.genotypes.blocks):
+            self.genotypes.open(block)
+            first = np.zeros(state.residuals.shape[0], dtype=np.int32)
+            while first.min() < block.last - block.first:
+                last = np.minimum(first + self.together[number], block.last - block.first).astype(np.int32)
+                refused = self._step(number, state, laws, first, last, rounds, least)
+                self.together[number, refused] = (last - first)[refused] // 2
+                first = np.where(refused, first, last)
+
+    def _step(self, number: int, state: People, laws: Laws, first: np.ndarray, last: np.ndarray, rounds: int, least: float) -> np.ndarray:
+        """The records ``first`` to ``last`` [disease] of the open block, and which diseases refused their step."""
+        genotypes, block, diseases = self.genotypes, self.genotypes.blocks[number], np.int32(first.size)
+        here, records, constants = slice(block.first, block.last), np.int32(block.last - block.first), {"WIDTH": self.width, "STRETCHES": self.stretches, "NODES": laws.density.shape[2]}
+        starts, stops = self.cupy.asarray(first), self.cupy.asarray(last)
+        genotypes.back(block, state, self.products)
+        kernel("chain", "chain", **constants)((first.size,), (_THREADS,), (
+            self.products, self.correlations[number], laws.squares[here], laws.log_scale[here], laws.classes[here], laws.density, laws.node_exp, laws.noise,
+            laws.mean[here], laws.divergence[here], starts, stops, self.proposed, self.divergences, self.steps, self.changes, self.sizes, self.largest[number],
+            records, diseases, np.int32(laws.density.shape[1]), np.int32(rounds), np.float32(least),
+        ))
+        genotypes.there(block, self.steps, state)
+        groups = -(-first.size // 32)
+        kernel("chain", "judge", **constants)((groups,), (32,), (
+            self.changes, self.sizes, state.curvatures, laws.noise, starts, stops, self.objective, self.refused, self.rises, diseases,
+        ))
+        kernel("chain", "settle", **constants)((int(records), groups), (32,), (
+            self.refused, starts, stops, laws.squares[here], self.proposed, self.divergences, laws.mean[here], laws.variance[here], laws.shift[here],
+            laws.divergence[here], self.steps, records, diseases,
+        ))
+        refused = self.refused.get() != 0
+        if refused.any():
             genotypes.there(block, self.steps, state)
-            tally((-(-diseases // 32),), (32,), (self.changes, state.curvatures, laws.noise, self.objective, self.rises, np.int32(diseases)))
+        return refused
