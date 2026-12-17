@@ -1,9 +1,10 @@
 # Is a whole fit faster or cheaper with a graphics card?
 
 *Nothing has been measured yet. The question, the rule, the prices and the expectations were written before the first result. The rule was changed
-once, on 16 December 2026 at 18:56 US Central time, also before the first result.*
+once, on 16 December 2026 at 18:56 US Central time, and the fits with 100,000 people were added at 18:59, both before the first result.*
 
-**Question.** The code for graphics cards is large, and it has only been timed step by step. Does one card make a whole fit fast enough to pay
+**Question.** The code for graphics cards is large. Whole-genome fits have run on cards, but none that we know of was compared with
+the same fit without one. Does one card make a whole fit fast enough to pay
 for itself?
 
 **Answer.** Not known yet.
@@ -11,7 +12,7 @@ for itself?
 **Compared.** The same fit with one V100 and with 16 processor cores, at the same commit: the first 30,000 training people of the cohort `100k` and its
 100,000 records. Once with one quantitative trait, once with four yes/no traits together, once with 32. The yes/no traits have the cohort's genetic
 value and noise of their own; 50, 20, 10 and 2% of the people are cases, in turn. Each fit includes the full search for other solutions. With one and
-four traits the card's machine also runs the fit with the card hidden.
+four traits the card's machine also runs the fit with the card hidden. The four yes/no traits are fitted once more with 100,000 people.
 
 ## How it will be judged
 
@@ -25,8 +26,9 @@ The fits here run on a V100. By the makers' figures an A100 has 1.7 times its me
 1.7 times as fast. If the V100 is less than 1.6 times as fast as the cores, the A100 can't reach its 2.7 either, and the answer is no. Between 1.6 and
 2.3 times, a fit on an A100 decides.
 
-A "no" here is safe, because these fits flatter the card (see below). A "yes" needs one more fit, with 100,000 people whose genotypes don't fit in the
-card's memory.
+The size matters, and 30,000 people alone can't settle it. A sweep on a card waits for its chain of updates and hardly takes longer with more people; on
+processors it does (four traits: 34 ms for 4,096 records at 30,000 people, 64 to 66 at 100,000). So a "no" needs the fits with 100,000 people as well,
+and a "yes" one more fit whose records are as many as a whole genome's.
 
 *Before the change the code would also have stayed if a fit was twice as fast at any price, or cost a third less.*
 
@@ -40,10 +42,14 @@ US dollars an hour, on demand, in a US region, looked up on 16 December 2026. 16
 | Google | one V100, 2.48, and a host for it, about 0.57 | n2d-standard-32: 1.352 | 2.3 times |
 | Google | a2-highgpu-1g, one A100: 3.673 | n2d-standard-32: 1.352 | 2.7 times |
 
-The two card prices of Google are from its own pages ([cards](https://cloud.google.com/compute/gpus-pricing),
+The first card price of Google and the A100's are from its own pages ([cards](https://cloud.google.com/compute/gpus-pricing),
 [A100 machines](https://cloud.google.com/products/compute/pricing/accelerator-optimized?region=us-central1)). The host's 0.57 is an estimate. The
 others are from pages that track the list prices: [p3.2xlarge](https://calculator.holori.com/aws/ec2/p3.2xlarge/us-east-1),
-[c6a.8xlarge](https://instances.vantage.sh/aws/ec2/c6a.8xlarge), [n2d-standard-32](https://calculator.holori.com/gcp/vm/n2d-standard-32).
+[c6a.8xlarge](https://instances.vantage.sh/aws/ec2/c6a.8xlarge). n2d-standard-32 and the A100 also stand in `launcher/workspace/spend.py`, from a copy
+of Google's price list of 15 October 2026.
+
+The study's launcher rents one A100 for a fit, and by default at spot prices. Those are 2.204 with the A100 and 0.654 for the 16 cores (same file), so there a
+fit must be 3.4 times as fast to cost the same.
 
 ## What was expected
 
@@ -55,8 +61,8 @@ others are from pages that track the list prices: [p3.2xlarge](https://calculato
 
 ## What this can't show
 
-- 100,000 people, or millions of records. Here all genotypes fit in the card's memory. Where they don't, they have to be sent to the card in every
-  sweep, so these fits flatter it.
+- A whole genome's records. All genotypes fit in the card's memory here, as those of the study's fits do on an A100. Where they don't, they have to be
+  sent to the card in every sweep.
 - A cheaper or a newer card.
 - What a rented machine with a V100 does with its few cores: it has 4 to 6, and the card's fit here has 16.
 
