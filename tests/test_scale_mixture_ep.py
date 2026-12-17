@@ -2316,21 +2316,33 @@ def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monke
         assert chunk * row_bytes < budget
 
 
-@pytest.mark.parametrize("rows", [np.arange(12), np.arange(3, 9), np.arange(0, 12, 2)])
-def test_density_blocks_share_contiguous_rows_and_preserve_interleaved_classes(rows):
+@pytest.mark.parametrize("classes", [np.repeat([0, 1], 6), np.tile([0, 1], 6)], ids=["consecutive", "interleaved"])
+@pytest.mark.parametrize("working_bytes", [1, 1 << 20])
+def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(classes: np.ndarray, working_bytes: int) -> None:
+    """Every variant once, with its own class's density derivatives and its row of the scale design, along each combination of the directions."""
     from types import SimpleNamespace
 
-    values = np.arange(60, dtype=np.float64).reshape(12, 5)
-    derivatives = engine._VariantDerivatives(
-        mean_by_density=values, second_by_density=values.copy(),
-        **{name: np.zeros(12) for name in engine._DERIVATIVE_FIELDS},
+    generator = np.random.default_rng(6)
+    by_density, design = generator.standard_normal((2, 12, 5)), generator.standard_normal((12, 3))
+    fields = {name: generator.standard_normal(12) for name in engine._DERIVATIVE_FIELDS}
+    derivatives = engine._VariantDerivatives(mean_by_density=by_density[0], second_by_density=by_density[1], **fields)
+    prior = SimpleNamespace(
+        class_rows=tuple(np.flatnonzero(classes == label) for label in (0, 1)), class_count=2, grid_size=5, density_size=10, scale_size=3, scale_design=design,
     )
-    prior = SimpleNamespace(class_rows=(rows,))
-    blocks = derivatives.density_blocks("mean_by_density", prior)
-    np.testing.assert_array_equal(blocks[0], values[rows])
-    assert blocks[0].flags.c_contiguous
-    assert np.shares_memory(blocks[0], values) == bool(np.all(np.diff(rows) == 1))
-    assert derivatives.density_blocks("mean_by_density", prior) is blocks
+    directions, combinations = generator.standard_normal((13, 4)), generator.standard_normal((4, 2))
+    along = directions @ combinations
+    of_class = along[:10].reshape(2, 5, 2)[classes]
+    means, seconds = (
+        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ along[10:])
+        for values, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
+    )
+    found, seen = np.zeros((2, 12, 2)), np.zeros(12, dtype=int)
+    for rows, tile_means, tile_variances in derivatives.moves(prior, directions, working_bytes, combinations):
+        found[0][rows], found[1][rows] = tile_means, tile_variances
+        seen[rows] += 1
+    np.testing.assert_array_equal(seen, 1)
+    np.testing.assert_allclose(found[0], means, atol=1e-13)
+    np.testing.assert_allclose(found[1], seconds - 2.0 * fields["mean"][:, None] * means, atol=1e-13)
 
 
 def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic_gc(monkeypatch):

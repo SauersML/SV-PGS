@@ -883,9 +883,13 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
-    moves = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
+    change = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
+
+    def moves(combinations):
+        yield slice(None), change @ combinations, change @ combinations
+
     (point,) = oracle(starts[:1])
-    point.curvature(moves, moves, 1e-3)
+    point.curvature(moves, 1, 1e-3)
     first = oracle.best[0]
     first[0].elbo = -np.inf
     (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
@@ -896,5 +900,5 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(oracle, "_inverse_form", singular)
     with pytest.raises(NoResponse):
-        point.curvature(moves, moves, 1e-3)
+        point.curvature(moves, 1, 1e-3)
     assert oracle.best[0] is first and first[1] is starts[0]

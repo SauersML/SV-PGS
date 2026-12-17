@@ -122,7 +122,7 @@ from scipy.special import log_ndtr
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.condensed_records import condense
-from sv_pgs.host_kernels import _block_side, row_kernel
+from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
 from sv_pgs.progress import log
 
@@ -1949,9 +1949,12 @@ def _maximize_coefficients(
             ascent = _ascent_direction(-hessian, gradient, spectrum)
 
 
-CavityCurvature = Callable[[F64Array, F64Array, float], F64Array]
-"""(m_x E, v_x E, e) -> E'(B - A)E to relative error e: what the cavities' response to the prior adds to the fixed-cavity curvature,
-from the directions E's fixed-cavity moment changes (both p x r; ``band_solve.mean_field_curvature``)."""
+CavityMoves = Callable[[F64Array], Iterator[tuple[slice | I64Array, F64Array, F64Array]]]
+"""T (r x s) -> for one tile of variants after the other its rows and what its means and variances change by at fixed cavities along
+the directions E T: (m_x E T, v_x E T), rows x s each. The directions of all variants at once would be the largest arrays of a fit."""
+CavityCurvature = Callable[[CavityMoves, int, float], F64Array]
+"""(those changes, r, e) -> E'(B - A)E (r x r) to relative error e: what the cavities' response to the prior adds to the fixed-cavity
+curvature (``band_solve.mean_field_curvature``)."""
 
 
 class NoCertifiedProgress(FloatingPointError):
@@ -2120,11 +2123,9 @@ def curvature_correction(
         started = time.perf_counter()
         if not formed:
             formed.append(_variant_derivatives(prior, coefficients, cavity, working_bytes))
-        derivatives, = formed
-        mean_by_x = _through_z(prior, derivatives.density_blocks("mean_by_density", prior), derivatives.mean_by_log_scale, directions)
-        second_by_x = _through_z(prior, derivatives.density_blocks("second_by_density", prior), derivatives.second_by_log_scale, directions)
         formed_at = time.perf_counter()
-        total = directions.T @ fixed @ directions + curvature(mean_by_x, second_by_x - 2.0 * derivatives.mean[:, None] * mean_by_x, relative_tolerance)
+        moves = functools.partial(formed[0].moves, prior, directions, working_bytes)
+        total = directions.T @ fixed @ directions + curvature(moves, directions.shape[1], relative_tolerance)
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
             f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s to {relative_tolerance:.2g} asked"
@@ -2150,21 +2151,20 @@ class _VariantDerivatives:
     second_by_density: F64Array
     mean_by_log_scale: F64Array
     second_by_log_scale: F64Array
-    # Each density derivative's rows gathered by class, contiguous, formed on first use (``density_blocks``).
-    _blocks: dict = field(default_factory=dict, compare=False, repr=False)
 
-    def density_blocks(self, name: str, prior: ScaleMixturePrior) -> tuple[F64Array, ...]:
-        """``name`` (``mean_by_density`` or ``second_by_density``) with its rows gathered per class of ``prior``, once
-        per fixed point: every direction the correction is asked for reads the same p x K array, and gathering a
-        class's rows on each call copied the whole array per class, on one thread (e2e bench-sim 005 [sim]: 100% of a
-        90 s sample of stage 2 on that gather, the process at 87% of one core)."""
-        key = (name, id(prior.class_rows))
-        blocks = self._blocks.get(key)
-        if blocks is None:
-            values = getattr(self, name)
-            blocks = tuple(np.ascontiguousarray(values[_contiguous_rows(rows)]) for rows in prior.class_rows)
-            self._blocks[key] = blocks
-        return blocks
+    def moves(self, prior: ScaleMixturePrior, directions_z: F64Array, working_bytes: int, combinations: F64Array) -> Iterator[tuple[slice | I64Array, F64Array, F64Array]]:
+        """``CavityMoves`` for the directions (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's."""
+        directions = directions_z @ combinations
+        density = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
+        for position, class_rows in enumerate(prior.class_rows):
+            for piece in _row_chunks(class_rows, directions.shape[1], working_bytes):
+                rows = _contiguous_rows(piece)
+                means, seconds = (dense_product(values[rows], density[position]) for values in (self.mean_by_density, self.second_by_density))
+                if prior.scale_size:
+                    scales = prior.scale_design[rows] @ directions[prior.density_size :]
+                    means += self.mean_by_log_scale[rows, None] * scales
+                    seconds += self.second_by_log_scale[rows, None] * scales
+                yield rows, means, seconds - 2.0 * self.mean[rows, None] * means
 
 
 def _contiguous_rows(rows: I64Array) -> slice | I64Array:
@@ -2384,20 +2384,6 @@ def _variant_derivatives(prior: ScaleMixturePrior, coefficients: F64Array, cavit
         mean_by_density=mean_by_density, second_by_density=second_by_density,
         **{name: np.ascontiguousarray(fields[:, position]) for position, name in enumerate(_DERIVATIVE_FIELDS)},
     )
-
-
-def _through_z(prior: ScaleMixturePrior, by_density: tuple[F64Array, ...], by_log_scale: F64Array, directions_z: F64Array) -> F64Array:
-    """(p x r): each variant's derivative in z applied to the directions (C K + L) x r; ``by_density`` is the p x K
-    derivative's rows per class (``_VariantDerivatives.density_blocks``)."""
-    grid_size = prior.grid_size
-    density_part = directions_z[: prior.density_size].reshape(prior.class_count, grid_size, -1)
-    # One GEMM per class (the same sums; gathering the class directions per variant would hold p x K x r at once).
-    result = np.empty((prior.variant_count, directions_z.shape[1]))
-    for class_position, rows in enumerate(prior.class_rows):
-        result[rows] = by_density[class_position] @ density_part[class_position]
-    if prior.scale_size:
-        result += by_log_scale[:, None] * (prior.scale_design @ directions_z[prior.density_size :])
-    return result
 
 
 # ------------------------------------------------------- the Laplace evidence for the weights

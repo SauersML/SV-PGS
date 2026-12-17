@@ -54,7 +54,7 @@ def fixed_points(prior: engine.ScaleMixturePrior, cavity: engine.Cavity, models:
     for model in models:
         moments = engine.tilted_moments(prior, model, cavity, WORKING_BYTES)
         points.append(engine.FixedPoint(
-            cavity=cavity, curvature=lambda mean, _variance, _tolerance: np.zeros((mean.shape[1], mean.shape[1])), mean=moments.mean, evidence_offset=0.0, effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            cavity=cavity, curvature=lambda _moves, count, _tolerance: np.zeros((count, count)), mean=moments.mean, evidence_offset=0.0, effective_effects=float(np.sum(cavity.precision * moments.variance)),
             precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
         ))
     return points

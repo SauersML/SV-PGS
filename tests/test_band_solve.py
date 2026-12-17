@@ -129,8 +129,8 @@ def _dense_curvature(oracle: _FullDataMeanField, columns: np.ndarray) -> CavityC
     precision = np.diag(tau[live]) + columns[:, live].T @ columns[:, live] / float(oracle.noise[0])
     moments = tuple(getattr(oracle, name)[:, 0].copy() for name in ("mean", "variance", "shift", "third", "fourth"))
     residual_dimension = None if oracle.sites[0] is not None else float(oracle.residual_dimension[0])
-    return lambda mean_by_x, variance_by_x, _error: mean_field_curvature(
-        mean_by_x, variance_by_x, omega, moments, residual_dimension, lambda right: right[live].T @ np.linalg.solve(precision, right[live])
+    return lambda moves, count, _error: mean_field_curvature(
+        moves, count, omega, moments, residual_dimension, lambda right: right[live].T @ np.linalg.solve(precision, right[live])
     )
 
 
@@ -140,6 +140,41 @@ def _members_columns(tmp_path: Path, oracle: _FullDataMeanField, statistics) -> 
     codes = store.read_codes(0, store.n_variants).astype(np.float64)[statistics.active_rows][:, :TRAINING].T - 127.0
     columns, covariates = (codes - statistics.means) / statistics.scales, np.asarray(oracle.gaussian.covariates)[:TRAINING]
     return columns - covariates @ np.linalg.lstsq(covariates, columns, rcond=None)[0]
+
+
+@pytest.mark.parametrize("residual_dimension", [None, 300.0])
+def test_the_form_holds_the_independent_directions_alone(residual_dimension: float | None) -> None:
+    """Twelve coefficients that move forty variants in three ways, given in tiles: the solve gets three columns, and the noise's where it responds, and
+    the part is the one of all twelve columns."""
+    generator = np.random.default_rng(8)
+    variants, mixed = 40, generator.standard_normal((3, 12))
+    means, variances = generator.standard_normal((variants, 3)) @ mixed, generator.standard_normal((variants, 12))
+    mean, shift, third = generator.standard_normal((3, variants))
+    variance, omega = generator.uniform(0.5, 1.0, variants), generator.uniform(0.1, 0.9, variants)
+    third, fourth = 0.1 * third, 3.0 * variance**2
+    design = generator.standard_normal((60, variants)) / 10.0
+    inverse = np.linalg.inv(np.diag(1.0 / variance - omega) + design.T @ design)
+    widths = []
+
+    def moves(combinations):
+        for start in range(0, variants, 7):
+            rows = slice(start, min(start + 7, variants))
+            yield rows, means[rows] @ combinations, variances[rows] @ combinations
+
+    def form(columns):
+        widths.append(columns.shape[1])
+        return columns.T @ inverse @ columns
+
+    part = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
+    scaled = means / variance[:, None]
+    expected = means.T @ scaled - scaled.T @ inverse @ scaled
+    if residual_dimension is not None:
+        noise = shift - omega * mean - 0.5 * omega * third / variance
+        slope = 0.5 * (omega @ variances - (omega * third / variance) @ means) - noise @ inverse @ scaled
+        rest = np.sum(omega**2 * (fourth - variance**2 - third**2 / variance))
+        expected -= 2.0 * np.outer(slope, slope) / (residual_dimension - 2.0 * noise @ inverse @ noise - 0.5 * rest)
+    assert widths == [3 + (residual_dimension is not None)]
+    np.testing.assert_allclose(part, expected, rtol=0.0, atol=1e-10 * np.max(np.abs(expected)))
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:

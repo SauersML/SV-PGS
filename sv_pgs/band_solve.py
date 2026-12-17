@@ -19,6 +19,7 @@ from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
 from sv_pgs.host_kernels import cross, product as dense_product, promoted_product
+from sv_pgs.scale_mixture_ep import CavityMoves
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -145,28 +146,42 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
 
 
 def mean_field_curvature(
-    mean_by_x: F64Array, variance_by_x: F64Array, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
+    moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
     residual_dimension: float | None, inverse_form: Callable[[F64Array], F64Array],
 ) -> F64Array:
     """The cavities' part of B at a mean-field fixed point: B is the fixed-cavity curvature plus this k x k matrix.
 
-    With Y and W the derivatives of every variant's mean and variance in the coefficients at its fixed cavity, and (m, v, h,
+    With Y and W the derivatives of every variant's mean and variance in the ``count`` coefficients at its fixed cavity (``moves``), and (m, v, h,
     k3, k4) its ``moments`` (mean, variance, shift, third and fourth central moment), the means respond by
     R dm = Y / v - c dlog sigma^2, R = diag(1/v - omega) + Xp'Xp / sigma^2 and c = h - omega m - omega k3 / (2 v), so with
     U = Y / v the part is
         Y'U - U'R^-1 U - (2 / s) a a',   a = (W'omega - Y'(omega k3 / v)) / 2 - U'R^-1 c,
         s = n' - 2 c'R^-1 c - sum_j omega_j^2 (k4 - v^2 - k3^2 / v) / 2,
     the last term the noise's own response; a known noise (``residual_dimension`` None) has none. ``inverse_form`` is
-    T -> T'R^-1 T. A variant with no variance does not respond."""
+    T -> T'R^-1 T. A variant with no variance does not respond.
+
+    Of many coefficients few move the variants independently: a class density's 700 did so in about 150 directions. Y'U tells which, to
+    float64, and U is held on those alone; over all variants it is the largest array of a fit."""
     mean, variance, shift, third, fourth = moments
     live = variance > 0.0
     inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)
-    scaled = inverse[:, None] * mean_by_x
-    own = cross(mean_by_x, scaled)
+    skewed, answering = omega * third * inverse, omega * live
+    own, pull = np.zeros((count, count)), np.zeros(count)
+    for rows, means, variances in moves(np.eye(count)):
+        own += cross(means, inverse[rows, None] * means)
+        pull += answering[rows] @ variances - skewed[rows] @ means
+    lengths, axes = np.linalg.eigh(0.5 * (own + own.T))
+    axes = axes[:, lengths > _EPSILON * count * np.max(lengths, initial=0.0)]
+    rank = axes.shape[1]
+    columns = np.empty((mean.shape[0], rank + (residual_dimension is not None)))
+    for rows, means, _variances in moves(axes):
+        columns[rows, :rank] = inverse[rows, None] * means
+    if residual_dimension is not None:
+        columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
+    form = inverse_form(columns)
+    part = own - axes @ form[:rank, :rank] @ axes.T
     if residual_dimension is None:
-        return own - inverse_form(scaled)
-    skewed = omega * third * inverse
-    form = inverse_form(np.column_stack([scaled, np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)]))
-    slope = 0.5 * ((omega * live) @ variance_by_x - skewed @ mean_by_x) - form[-1, :-1]
-    scalar = residual_dimension - 2.0 * float(form[-1, -1]) - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse)))
-    return own - form[:-1, :-1] - (2.0 / scalar) * np.outer(slope, slope)
+        return part
+    slope = 0.5 * pull - axes @ form[rank, :rank]
+    scalar = residual_dimension - 2.0 * float(form[rank, rank]) - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse)))
+    return part - (2.0 / scalar) * np.outer(slope, slope)

@@ -52,6 +52,7 @@ from sv_pgs.progress import log
 from sv_pgs.thin_factors import CohortDirections, cohort_directions
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
+    CavityMoves,
     Cavity,
     Course,
     _data_value,
@@ -1316,10 +1317,10 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
+        def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> F64Array:
             try:
                 part = mean_field_curvature(
-                    mean_by_x, variance_by_x, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
+                    moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                     lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                 )
             except (np.linalg.LinAlgError, MemoryError) as error:
