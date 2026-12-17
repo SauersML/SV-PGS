@@ -7,17 +7,14 @@ weights. A record's effect is zero, or with probability ``share`` normal with va
 part). Each class but the largest has a shift of log 4 with probability 1/4, and each annotation a part with probability 1/4. As in
 ``unlinked`` an effect's estimate has a precision uniform on [100, 800], and the r2 with the genetic value of new people is exact.
 
-At a place whose weight i is at infinity, the quadratic model of the log likelihood gives the criterion V over the whole range of weight i in
-closed form (``proposals``), all weights from one evaluation: the gain it promises, where, and x there. The rules:
+The rules by which a search tries the weights that are at infinity:
 
-    centre      every weight in its order, at the middle of its range, from three starts (what the package does)
-    model N     the weights in the order of the promised gain, each at its promised place from its promised x alone; the round ends after N
-                that bring nothing (``all``: after the last)
-    promising   as ``model all``, but only the weights whose promised gain is above the tolerance
-    asked       only the weights whose promised gain is above the tolerance, each as in ``centre``
-    walk        the same weights, the highest promise first; the model only decides whether to try. From its place V is followed uphill along the
-                weight by its own slope (``engine._uphill``), with x from place to place, beginning at the x of the closed place
-    nine        every weight, at nine places over its range from the upper end down, x from place to place and from the flat start: the thorough reference
+    package     the package's: those to which the quadratic model of the log likelihood promises more than the tolerance, the highest promise first,
+                each by following V uphill from the model's place (``engine._promised_gains``, ``engine._release``)
+    package N   the same, but a round ends after N weights that were tried in vain
+    centre      every weight in its order, at the middle of its range, from three starts (the package's until 2026-12-16)
+    nine        every weight at nine places over its range from the upper end down, x from place to place and from the flat start, and the best
+                of all is taken: the thorough reference
 
 "then all" goes on where such a fit ended: every weight that is still at infinity is tried once more by the rule ``centre`` (or ``nine``), and
 if one opens, the fit continues by its own rule from there. ``missed`` names the weights at infinity at the fit's end for which V is higher by more than the
@@ -87,48 +84,35 @@ class Search:
     correction: engine.CurvatureCorrection
 
     def at(self, position: int, log_weight: float, starts: Sequence[np.ndarray]) -> tuple | None:
-        """(position, weights, edges, (restriction, evidence)) with weight ``position`` at ``log_weight``, where V is higher by more than the tolerance."""
+        """(position, weights, edges, x, V) with weight ``position`` at ``log_weight``, where V is higher by more than the tolerance."""
         COUNTS["tried"] += 1
         weights = self.weights.copy()
         weights[position] = log_weight
         edges = self.edges - {position}
         bar = self.value + TOLERANCE
-        found = engine._edge_evidence(self.prior, weights, edges, starts, self.cavity, self.correction, BYTES, TOLERANCE, screen=bar)
-        return (position, weights, edges, found) if found is not None and found[1].value > bar else None
+        found = engine._edge_evidence(self.prior, weights, edges, starts, self.cavity, self.correction, BYTES, TOLERANCE)
+        return (position, weights, edges, found[0] @ found[1].coefficients, found[1].value) if found is not None and found[1].value > bar else None
 
 
-def proposals(search: Search) -> list[tuple[float, int, float, np.ndarray]]:
-    """(promised gain, weight, its logarithm, x) for each weight that may be tried, the highest gain first.
-
-    With g and B the gradient and the curvature of the log likelihood on the penalized directions of weight i, all that stays free
-    profiled out, in coordinates in which its penalty is lambda I, and b_k, c_k the eigenvalues of B and g along them:
-    V(lambda) - V(infinity) = 1/2 sum c_k^2 / (b_k + lambda) - 1/2 sum log(1 + b_k / lambda), and x moves by c_k / (b_k + lambda)."""
-    prior, x = search.prior, search.coefficients
-    finite = [k for k in range(len(prior.smoothing_blocks)) if k not in search.edges]
-    free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[k] for k in finite))
-    objective = engine._data_objective(free, x, search.cavity, BYTES)
-    _value, gradient, hessian = engine._penalized(free, objective, search.weights[finite], engine._penalty_matrix(free, search.weights[finite]), x)
-    found = []
-    for i in search.open_to:
-        rest = search.edges - {i}
-        view, allowed = engine._restricted_prior(prior, rest)
-        factor = view.smoothing_blocks[[k for k in range(len(prior.smoothing_blocks)) if k not in rest].index(i)].factor
-        curvature, slope = -allowed.T @ hessian @ allowed, allowed.T @ gradient
-        _left, sizes, right = np.linalg.svd(factor)
-        rank = int(np.sum(sizes > engine._HALF_PRECISION * sizes[0]))
-        # Coordinates in which the penalty is lambda I, with the free directions following: x = moves y.
-        penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
-        moves = penalized - kept @ np.linalg.lstsq(kept.T @ curvature @ kept, kept.T @ curvature @ penalized, rcond=None)[0]
-        b, axes = np.linalg.eigh(moves.T @ curvature @ moves)
-        c = axes.T @ (moves.T @ slope)
-        places = np.linspace(search.lower[i], search.upper[i], 400)
-        weights = np.exp(places)[:, None]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            gains = 0.5 * np.sum(c * c / (b + weights), axis=1) - 0.5 * np.sum(np.log1p(b / weights), axis=1)
-        gains[np.any(b + weights <= 0.0, axis=1)] = -np.inf
-        best = int(np.argmax(gains))
-        found.append((float(gains[best]), i, float(places[best]), x + allowed @ (moves @ (axes @ (c / (b + weights[best]))))))
-    return sorted(found, key=lambda proposal: -proposal[0])
+def package(search: Search, misses: float = np.inf) -> tuple | None:
+    if not search.open_to:
+        return None
+    here = search.prior, search.weights, search.edges
+    missed = 0
+    for promised, position, place in engine._promised_gains(*here, search.open_to, search.coefficients, search.cavity, BYTES, search.lower, search.upper):
+        if promised <= TOLERANCE or missed >= misses:
+            return None
+        COUNTS["tried"] += 1
+        found = engine._release(
+            *here, position, place, search.coefficients, search.value, search.cavity, search.correction, BYTES, TOLERANCE,
+            float(search.lower[position]), float(search.upper[position]),
+        )
+        if found is not None:
+            weights = search.weights.copy()
+            weights[position] = found[0]
+            return position, weights, search.edges - {position}, found[1], np.nan
+        missed += 1
+    return None
 
 
 def centre(search: Search) -> tuple | None:
@@ -139,54 +123,6 @@ def centre(search: Search) -> tuple | None:
     return None
 
 
-def model(search: Search, misses: float = np.inf, least: float = -np.inf) -> tuple | None:
-    missed = 0
-    for gain, position, log_weight, x in proposals(search) if search.open_to else []:
-        if gain <= least or missed >= misses:
-            return None
-        found = search.at(position, log_weight, [x])
-        if found is not None:
-            return found
-        missed += 1
-    return None
-
-
-def asked(search: Search) -> tuple | None:
-    promised = {position for gain, position, _log_weight, _x in (proposals(search) if search.open_to else []) if gain > TOLERANCE}
-    return centre(replace(search, open_to=[position for position in search.open_to if position in promised]))
-
-
-def walk(search: Search) -> tuple | None:
-    for gain, position, log_weight, x in proposals(search) if search.open_to else []:
-        if gain <= TOLERANCE:
-            return None
-        view, allowed = engine._restricted_prior(search.prior, search.edges - {position})
-        finite = [k for k in range(len(search.weights)) if k == position or k not in search.edges]
-        lower, upper = search.lower[position], search.upper[position]
-        # One unit of a log weight is a factor of e: the scale on which a penalty's hold on x changes.
-        way = engine._uphill(float(log_weight), float(lower), float(upper), 1.0, TOLERANCE)
-        place, starts, best = next(way), [allowed.T @ search.coefficients, allowed.T @ x], None
-        while True:
-            weights = search.weights.copy()
-            weights[position] = place
-            found = [engine._evidence(view, weights[finite], start, search.cavity, search.correction, BYTES, TOLERANCE) for start in starts]
-            here = max((evidence for evidence in found if evidence is not None), key=lambda evidence: evidence.value, default=None)
-            if here is None:
-                break
-            starts = [here.coefficients]
-            if best is None or here.value > best[0]:
-                best = here.value, place, allowed @ here.coefficients
-            try:
-                place = way.send((here.value, float(here.gradient[finite.index(position)])))
-            except StopIteration:
-                break
-        # The certified V, with its line integrals, decides.
-        opened = search.at(position, best[1], [best[2]]) if best is not None and best[0] > search.value + TOLERANCE else None
-        if opened is not None:
-            return opened
-    return None
-
-
 def nine(search: Search) -> tuple | None:
     best = None
     for position in search.open_to:
@@ -194,15 +130,14 @@ def nine(search: Search) -> tuple | None:
         for place in np.linspace(search.upper[position], search.lower[position], 9):
             found = search.at(position, place, [near, search.structural[0]])
             if found is not None:
-                near = found[3][0] @ found[3][1].coefficients
-                best = found if best is None or found[3][1].value > best[3][1].value else best
+                near = found[3]
+                best = found if best is None or found[4] > best[4] else best
     return best
 
 
 Rule = Callable[[Search], "tuple | None"]
 RULES: dict[str, Rule] = {
-    "centre": centre, "model 1": partial(model, misses=1), "model 2": partial(model, misses=2), "model 3": partial(model, misses=3), "model all": model,
-    "promising": partial(model, least=TOLERANCE), "asked": asked, "walk": walk, "nine": nine,
+    "package": package, "package 1": partial(package, misses=1), "package 3": partial(package, misses=3), "centre": centre, "nine": nine,
 }
 COUNTS = dict.fromkeys(("objective", "in_trials", "value", "plans", "tried", "opened"), 0)
 STATE: dict[str, object] = {"rule": centre, "trying": False}
@@ -223,14 +158,14 @@ def tried(prior, weights, edges, released, coefficients, flat, log_normal, value
 def install() -> None:
     """Put ``tried`` in the place of the package's own loop, and count evaluations."""
     source = inspect.getsource(engine._maximize_evidence)
-    start = source.index("            for position in sorted(edges):\n")
+    start = source.index("            asked = sorted(edges - released_once)\n")
     end = source.index("        if not moved:\n            log_smoothing = weights.copy()")
     call = (
         "            found = _tried(prior, weights, edges, released_once, coefficients, flat, log_normal, current_value, lower, upper, cavity, correction)\n"
         "            if found is not None:\n"
-        "                position, weights, infinite, trial = found\n"
+        "                position, weights, infinite, coefficients, _value = found\n"
         "                released_once.add(position)\n"
-        "                moved, coefficients = True, trial[0] @ trial[1].coefficients\n"
+        "                moved = True\n"
     )
     vars(engine)["_tried"] = tried
     exec(compile(source[:start] + call + source[end:], "the search with a rule of its own", "exec"), vars(engine))
@@ -261,18 +196,18 @@ def hidden(prior: engine.ScaleMixturePrior, cavity: engine.Cavity, end: engine.M
     flat = engine.initial_hyperparameters(prior).coefficients
     search = Search(prior, np.where(np.isinf(end.log_smoothing), upper, end.log_smoothing), edges, sorted(edges), end.coefficients, [flat], value, lower, upper, cavity, none)
     gains = {}
-    for _gain, i, log_weight, x in proposals(search) if edges else []:
+    for i in sorted(edges):
         near, best = end.coefficients, 0.0
-        for place in sorted({log_weight, *np.linspace(lower[i], upper[i], 9)}, reverse=True):
-            found = search.at(i, place, [near, x, flat])
+        for place in np.linspace(upper[i], lower[i], 9):
+            found = search.at(i, place, [near, flat])
             if found is not None:
-                near, best = found[3][0] @ found[3][1].coefficients, max(best, found[3][1].value - value)
+                near, best = found[3], max(best, found[4] - value)
         if best > TOLERANCE:
             gains[i] = best
     return gains
 
 
-def study(task: tuple[float, int]) -> list[dict[str, object]]:
+def study(task: tuple[float, int], rules: Sequence[str]) -> list[dict[str, object]]:
     share, seed = task
     priors, cavity, effect, variance = problem(share, seed)
 
@@ -282,7 +217,7 @@ def study(task: tuple[float, int]) -> list[dict[str, object]]:
 
     reachable = r2(unlinked.true_means(variance, share, cavity))
     second = float(np.mean(np.square(cavity.shift / cavity.precision) - 1.0 / cavity.precision))
-    (place,) = engine.fit_place(priors[0], [max(second, float(np.exp(priors[0].log_variance_grid[0])))], partial(unlinked.fixed_points, priors[0], cavity), BYTES, TOLERANCE)
+    (place,) = engine.fit_place(priors[:1], [max(second, float(np.exp(priors[0].log_variance_grid[0])))], partial(unlinked.fixed_points, priors[0], cavity), BYTES, TOLERANCE)
     rows: list[dict[str, object]] = []
     seen: list[tuple[str, engine.MixtureHyperparameters, dict[int, float]]] = []
 
@@ -311,7 +246,7 @@ def study(task: tuple[float, int]) -> list[dict[str, object]]:
 
     def fitted(prior: engine.ScaleMixturePrior, start: engine.MixtureHyperparameters, rule: Rule, spent: dict[str, float]) -> engine.OuterFit:
         before, began, STATE["rule"] = COUNTS.copy(), time.perf_counter(), rule
-        (fit,) = engine.fit_hyperparameters(prior, [start], partial(unlinked.fixed_points, prior, cavity), BYTES, TOLERANCE)
+        (fit,) = engine.fit_hyperparameters([prior], [start], partial(unlinked.fixed_points, prior, cavity), BYTES, TOLERANCE)
         charge(spent, before, began)
         return fit
 
@@ -335,8 +270,8 @@ def study(task: tuple[float, int]) -> list[dict[str, object]]:
             fit = further
 
     # Both stages of a fit are made by one rule; the second starts where the first one ended after its last round.
-    for name, rule in RULES.items():
-        for last_name, last in (("centre", centre), ("nine", nine)) if name == "walk" else (("centre", centre),):
+    for name, rule in ((name, RULES[name]) for name in rules):
+        for last_name, last in (("centre", centre), ("nine", nine)) if name == "package" else (("centre", centre),):
             start = place
             for stage, prior in zip(("classes", "annotations"), priors):
                 if stage == "annotations":
@@ -359,10 +294,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seeds", type=int, nargs=2, required=True, help="the first seed, and the one after the last")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--rules", nargs="+", choices=RULES, default=list(RULES))
     arguments = parser.parse_args()
     print(*FIELDS, sep="\t", flush=True)
     with ProcessPoolExecutor(arguments.workers, initializer=begin) as pool:
-        waiting = {pool.submit(study, task): task for task in product(SHARES, range(*arguments.seeds))}
+        waiting = {pool.submit(study, task, arguments.rules): task for task in product(SHARES, range(*arguments.seeds))}
         for done in as_completed(waiting):
             for row in done.result():
                 print(*(f"{row[name]:.7g}" if isinstance(row[name], float) else row[name] for name in FIELDS), sep="\t", flush=True)
