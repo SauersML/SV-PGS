@@ -1285,6 +1285,10 @@ class _FullDataMeanField:
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
         variance, residual square, sizes), so that one round's sweeps of several models can run as one."""
+        lowest = float(np.max(log_scale(self.prior, hyperparameters.coefficients)) + self.prior.log_variance_grid[0])
+        if not lowest <= np.log(np.finfo(np.float64).max):
+            # Every node of some variant's prior overflows: the sweeps would go on for hours toward no fixed point.
+            raise FloatingPointError(f"model {model}: no prior in double precision: a variant's smallest variance is exp({lowest:.4g})")
         tolerance = 0.5 / self.draw_count
         elbo: float | None = None
         gain: float | None = None
