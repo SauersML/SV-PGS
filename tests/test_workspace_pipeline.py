@@ -2033,7 +2033,7 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     ("bernoulli", False, "uncertified"),
     ("gaussian_working", False, "quarantined"),
 ])
-def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting(fitting, likelihood, cross_fit, flagged) -> None:
+def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting(fitting, likelihood, cross_fit, flagged, caplog) -> None:
     """The expensive handoff: independent arm runs with one fit key, their mirrors merged by copying a whole arm,
     then restored to a fresh disk. Real artifact loading and prediction take the result through effects and report,
     including a reordered saved fold axis, a binary and a quantitative trait, and an uncertified or refused arm."""
@@ -2068,6 +2068,8 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     disease = config.diseases[0]
     assert summaries["score"][flagged][disease]
     assert disease not in summaries["score"]["quarantined" if flagged == "uncertified" else "uncertified"]
+    failed = [line for line in caplog.messages if f"{disease} FAILED in the {ARMS[1]} arm" in line and line.endswith(": synthetic refusal")]
+    assert len(failed) == (flagged == "quarantined")
     cohort = read_cohort(Run(config, _artifact_bindings(resumed, client), BUDGET, {}))
     run = Run(config, _artifact_bindings(resumed, client), BUDGET, {})
     with DosageStore.open(final_store(run)) as store:

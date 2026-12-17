@@ -513,19 +513,21 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     )
 
 
-def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
+def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
-    ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
-    existing output is never overwritten."""
+    any order; write an NPZ of ``model_names``, those with a fit, whether each model ``converged``, how many of its
+    ``penalty_weights`` were ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the
+    order given. The models without a fit have no column: the file names them (``failed``, ``failed_reasons``), and they are
+    returned, each with the reason. A file without any score is not written. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    if 0 < len(model.failed) < len(model.model_names):
-        model = model_subset(model, [name for name in model.model_names if name not in model.failed])
+    failed = model.failed
+    if 0 < len(failed) < len(model.model_names):
+        model = model_subset(model, [name for name in model.model_names if name not in failed])
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
@@ -544,6 +546,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
             np.savez(
                 handle,
                 model_names=np.array(model.model_names),
+                failed=np.array(list(failed), dtype=str),
+                failed_reasons=np.array(list(failed.values()), dtype=str),
                 converged=model.converged,
                 penalty_weights=model.certificate["penalty_weights"],
                 never_tried=model.certificate["never_tried"],
@@ -557,3 +561,4 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
             handle.flush()
             os.fsync(handle.fileno())
         os.rename(staging / output.name, output)
+    return failed

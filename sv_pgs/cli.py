@@ -77,7 +77,7 @@ def _resolve_version_info() -> tuple[str, str]:
 
 
 FAILED_FITS = 3
-"""``sv-pgs fit``'s exit status where the model is saved but some of its traits have no fit."""
+"""The exit status of ``sv-pgs fit`` and ``sv-pgs score`` where the output is written but some traits have no fit."""
 
 
 def _main_impl(argv: list[str] | None = None) -> int:
@@ -93,19 +93,19 @@ def _main_impl(argv: list[str] | None = None) -> int:
             if args.command == "annotate":
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
-            elif args.command == "fit":
-                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
+                return 0
+            if args.command == "fit":
+                failed, missing = write_model(args.store, args.cohort, args.model, detect_compute_budget()), "its model has no effects"
                 print("model\t" + str(args.model))
-                for name, reason in failed.items():
-                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no effects: {reason}\n")
-                return FAILED_FITS if failed else 0
             else:
-                write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
+                failed, missing = write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget()), "it has no scores"
                 print("predictions\t" + str(args.output))
         except (InputError, OSError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
             return 1
-        return 0
+        for name, reason in failed.items():
+            sys.stderr.write(f"sv-pgs {args.command}: {name} FAILED, {missing}: {reason}\n")
+        return FAILED_FITS if failed else 0
 
     raise AssertionError(f"unhandled command {args.command!r}")
 
