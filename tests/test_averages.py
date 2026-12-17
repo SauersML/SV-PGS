@@ -8,6 +8,7 @@ import pytest
 
 from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people, solvers
 from sv_pgs import effect_law
+from sv_pgs.annotation_design import law_columns
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -225,18 +226,23 @@ def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     np.testing.assert_allclose(found.draws.mean(axis=0), found.mean, atol=0.12)
 
 
-def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
-    rng, count, people = np.random.default_rng(8), 6000, 100_000
-    useful, noise = (rng.random(count) < 0.2 for _column in range(2))
-    odds = np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2)
-    effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-odds))) * rng.normal(0.0, 0.02, count)
+def products_of(effect: np.ndarray, people: int, rng: np.random.Generator) -> learn_law.Products:
+    """A trait's products with records in a row, each correlated by .6 with the next, for a noise variance of 1."""
+    count = len(effect)
     gram = people * 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count)).astype(np.float32)
     left = rng.standard_normal(count)
     for record in range(1, count):
         left[record] = 0.6 * left[record - 1] + 0.8 * left[record]
     scores = gram @ effect + np.sqrt(people) * left
-    square = people + 2.0 * effect @ scores - effect @ (gram @ effect)
-    products = learn_law.Products.of(gram, scores, square, people, 1)
+    return learn_law.Products.of(gram, scores, people + 2.0 * effect @ scores - effect @ (gram @ effect), people, 1)
+
+
+def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
+    rng, count = np.random.default_rng(8), 6000
+    useful, noise = (rng.random(count) < 0.2 for _column in range(2))
+    odds = np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2)
+    effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-odds))) * rng.normal(0.0, 0.02, count)
+    products = products_of(effect, 100_000, rng)
     columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
     with ThreadPoolExecutor(4) as pool:
         for name, rounds, share in (("few", 40, 1), ("wide", 40, 1), ("wide", 65, 4)):
@@ -248,6 +254,29 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
             assert 1 / 1.3 < told["noise"]["factor"][0] < 1.3, told
             assert told["noise"]["factor"][1] < 1.0 < told["noise"]["factor"][2], told
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
+
+
+def test_a_constant_column_keeps_its_prior_and_two_equal_ones_share_what_is_found():
+    """A trait has every second record of a store. Among them "elsewhere" is 0 and "again" repeats "useful", but not in the store."""
+    rng, count = np.random.default_rng(12), 3000
+    rows, useful, again, elsewhere = 2 * np.arange(count), *(rng.random((3, 2 * count)) < 0.2)
+    again[rows], elsewhere[rows] = useful[rows], False
+    annotations = {"useful": useful, "again": again, "elsewhere": elsewhere}
+    names, columns, base = law_columns(np.full(count, 0.3), np.zeros(count), np.zeros(count, dtype=bool), np.ones(count), annotations, {}, rows)
+    assert names == ["frequency", "SV", "SV length", "useful", "again", "elsewhere"]
+    effect = (rng.random(count) < np.where(useful[rows], 0.15, 0.01)) * rng.normal(0.0, 0.02, count)
+    known, silent = np.full((2, 4 + 2 * len(names)), np.nan), 4 + np.array([5, len(names) + 5])
+    known[:, silent] = [[0.3, -0.2], [0.7, 0.4]]
+    with ThreadPoolExecutor(4) as pool:
+        found = learn_law.learn(products_of(effect, 100_000, rng), columns, base, "few", 40, 40, pool, 3, known=known)
+    assert all(np.all(np.isfinite(found[part])) for part in ("numbers", "draws", "matrix", "linear", "chance"))
+    # Nothing says anything of a constant column: where other traits tell its prior the numbers have that middle and width, and otherwise the middle 0.
+    np.testing.assert_allclose(found["numbers"][silent], [0.3, -0.2], atol=1e-6)
+    np.testing.assert_allclose(found["draws"][:, silent].std(axis=0), [0.7, 0.4], rtol=0.08)
+    np.testing.assert_allclose(found["numbers"][[4, 5, 6, 10, 11, 12]], 0.0, atol=1e-6)
+    # Of two equal columns the data tell the sum.
+    odds, variance = (found["draws"][:, first : first + 2].sum(axis=1) for first in (4 + 3, 4 + len(names) + 3))
+    assert np.quantile(odds / (1.0 + np.exp(found["draws"][:, 0])) + variance, 0.025) > np.log(1.5)
 
 
 def test_the_chains_common_part_predicts_as_endless_chains_would():
