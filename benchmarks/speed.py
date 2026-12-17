@@ -38,16 +38,16 @@ CODES = {
 """The SHA-256 of each cohort's dosages. Another version of msprime or NumPy may draw another cohort."""
 SECONDS = ("seconds_stage0", "seconds_rounds", "seconds_curvature", "seconds_factor", "seconds_means", "seconds_rest", "seconds_after", "seconds_whole")
 COLUMNS = (
-    "cohort", "seed", "people", "records", "traits", "cases", "method", "commit", "on_main", "python", "processor", "card", "cores", "threads", "orders", "searches", "rounds", "converged",
+    "cohort", "seed", "people", "records", "traits", "cases", "method", "commit", "on_main", "python", "processor", "card", "cores", "threads", "orders", "cap", "searches", "rounds", "converged",
     *SECONDS, "core_hours_per_trait", "round_seconds", "peak_gb", "r2", "r2_genetic", "note",
 )
 """``cases`` is the share of people with the disease, empty for quantitative traits. ``orders`` are those the search for other solutions tries at
-most. ``searches`` are the finished ones of three for each trait: without annotations, with them, and the closing one on the samples. ``on_main`` says whether
+most, ``cap`` the records of the widest LD block that the fit may choose. ``searches`` are the finished ones of three for each trait: without annotations, with them, and the closing one on the samples. ``on_main`` says whether
 the commit can be had from main's history. ``seconds_after`` is what ran after the last finished round: a round the fit's limit ended, or what
 follows the searches where all three have finished. ``card`` is the graphics card's name where the fit used one. ``core_hours_per_trait`` is of finished fits alone. ``r2`` is the squared
 correlation of score and trait in the held-out people beyond the covariates, ``r2_genetic`` that with the genetic value; the traits' means."""
 SUMMARY = (
-    "people", "records", "traits", "cases", "method", "commit", "processor", "cores", "orders", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "core_hours_per_trait", "peak_gb", "r2", "r2_genetic",
+    "people", "records", "traits", "cases", "method", "commit", "processor", "cores", "orders", "cap", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "core_hours_per_trait", "peak_gb", "r2", "r2_genetic",
 )
 PEAK = re.compile(r"\| peak (\d+) MB \|")
 
@@ -96,7 +96,7 @@ def held_out(cohort: Path, names: list[str], scores: Path) -> dict[str, str]:
     return {column: f"{mean:.4f}" for column, mean in zip(("r2", "r2_genetic"), np.mean(found, axis=0), strict=True)}
 
 
-def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: float, traits: int | None, cases: float | None, orders: int | None) -> dict[str, str]:
+def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: float, traits: int | None, cases: float | None, orders: int | None, cap: int) -> dict[str, str]:
     """One fit's row."""
     work.mkdir(parents=True, exist_ok=True)
     cohort(name, work / name)
@@ -114,7 +114,7 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     commit.runner.write_text((REPOSITORY / RUNNER).read_text())
     commit.run("store", source, folder)
     try:
-        commit.run("whole", source, folder, str(people), str(CAP), "all" if orders is None else str(orders), *names, limit=60 * minutes)
+        commit.run("whole", source, folder, str(people), str(cap), "all" if orders is None else str(orders), *names, limit=60 * minutes)
         note = ""
     except Unfinished:
         note = f"stopped by its time limit of {minutes:.0f} minutes"
@@ -129,7 +129,7 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     return {
         "cohort": name, "seed": str(SEED), "people": str(people), "records": str(size["records"]), "traits": str(len(names)), "cases": "" if cases is None else str(cases), "method": "SV-PGS", "commit": commit.name, "on_main": "yes" if on_main else "no",
         "python": python, "processor": processor[1] if processor else "", "card": "", "cores": str(cores), "threads": os.environ["NUMBA_NUM_THREADS"],
-        "orders": str(64 if orders is None else orders), **parts, "converged": "yes" if accepted else "no", "note": note,
+        "orders": str(64 if orders is None else orders), "cap": str(cap), **parts, "converged": "yes" if accepted else "no", "note": note,
         **({"core_hours_per_trait": "", "r2": "", "r2_genetic": ""} if note else {
             "core_hours_per_trait": f"{cores * int(parts['seconds_whole']) / 3600 / len(names):.2f}", **held_out(source, names, folder / "scores.npz"),
         }),
@@ -160,12 +160,13 @@ def main() -> None:
     fitting.add_argument("--traits", type=int, help="fit so many other traits together, each with causal records of its own")
     fitting.add_argument("--cases", type=float, help="make them diseases that this share of the people has")
     fitting.add_argument("--orders", type=int, help="the orders the search for other solutions tries, 64 unless given")
+    fitting.add_argument("--cap", type=int, default=CAP, help="the widest LD block, in records")
     commands.add_parser("row").add_argument("log", type=Path)
     given = parser.parse_args()
     if given.command == "fit" and given.cases is not None and given.traits is None:
         parser.error("--cases needs --traits")
     if given.command == "fit":
-        print(table_text(COLUMNS, [fit(given.cohort, given.work, given.people, given.commit, given.minutes, given.traits, given.cases, given.orders)]), end="")
+        print(table_text(COLUMNS, [fit(given.cohort, given.work, given.people, given.commit, given.minutes, given.traits, given.cases, given.orders, given.cap)]), end="")
     else:
         print(json.dumps(timed(given.log.read_text(errors="replace"))))
 

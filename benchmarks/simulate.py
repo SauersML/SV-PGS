@@ -42,6 +42,7 @@ class Size:
     causal: int
     heritability: float
     early_migration: bool = True  # between Africans and the others' ancestors; "100k" was first drawn without it
+    still_megabases: float = 0.0  # in each chromosome's middle, with a fiftieth of the recombination, as in an inversion or beside a centromere
 
 
 SIZES = {
@@ -53,6 +54,8 @@ SIZES = {
     # speed.py: 100,000 people take 40 GB of memory and 10 minutes to simulate; 2,000 people have the same records a megabase.
     "2k": Size(training=2_000, test=500, records=4_000, chromosomes=1, megabases=1.4, causal=40, heritability=0.05),
     "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, early_migration=False),
+    # Its still stretch has about 17,000 records in LD, more than two blocks of 8,192.
+    "linked": Size(training=30_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, still_megabases=6.0),
 }
 
 
@@ -79,8 +82,9 @@ def demography(early_migration: bool = True):
     return model
 
 
-def recombination_map(length: int, rng: np.random.Generator):
-    """A mean of 1.2 cM/Mb, 80% of it in 2 kb hotspots about 50 kb apart with gamma-distributed intensities."""
+def recombination_map(length: int, rng: np.random.Generator, still: int = 0):
+    """A mean of 1.2 cM/Mb, 80% of it in 2 kb hotspots about 50 kb apart with gamma-distributed intensities; then a fiftieth
+    of that in the ``still`` bases in the middle."""
     import msprime
 
     starts = np.sort(rng.choice(np.arange(1, length // 4_000), size=length // 50_000, replace=False)) * 4_000
@@ -89,16 +93,22 @@ def recombination_map(length: int, rng: np.random.Generator):
     width = np.diff(edges)
     weight = np.where(hot, rng.gamma(0.5, size=hot.size), 0.0) * width
     morgans = 1.2e-8 * length * (0.8 * weight / weight.sum() + 0.2 * width / length)
-    return msprime.RateMap(position=edges.astype(float), rate=morgans / width)
+    rate = morgans / width
+    if still:
+        low, high = (length - still) // 2, (length + still) // 2
+        finer = np.unique(np.concatenate([edges, [low, high]]))
+        rate = rate[np.searchsorted(edges, finer[:-1], side="right") - 1] / np.where((finer[:-1] >= low) & (finer[:-1] < high), 50.0, 1.0)
+        edges = finer
+    return msprime.RateMap(position=edges.astype(float), rate=rate)
 
 
-def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool):
+def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool, still: int):
     """``wanted`` sites of one chromosome: positions, map positions in cM and haplotypes [sites, 2 * people], whose
     people are reordered by ``order``. At least half of the sites have a minor allele frequency of 1% or more."""
     import msprime
 
     rng = np.random.default_rng(seed)
-    rates = recombination_map(length, rng)
+    rates = recombination_map(length, rng, still)
     trees = msprime.sim_ancestry(people, demography=demography(early_migration), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
     trees = msprime.sim_mutations(trees, rate=1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     haplotypes = trees.num_samples
@@ -209,7 +219,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
     wanted = np.diff(np.linspace(0, size.records, size.chromosomes + 1).astype(int))
     first = 0
     for index in range(size.chromosomes):
-        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)), size.early_migration)
+        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)), size.early_migration, int(size.still_megabases * 1e6))
         frequency = alleles.mean(axis=1)
         table = records_of(position, frequency, rng)
         kind, effect = table["kind"], np.zeros(position.size)
