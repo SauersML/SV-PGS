@@ -67,11 +67,11 @@ def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
     }
 
 
-def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Adjusted] | None = None, **options) -> PieceChains:
+def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Adjusted] | None = None, source: Source | None = None, **options) -> PieceChains:
     """The chains of each of ``parts``, all of one trait. Each trait number's covariates are its of ``adjusted``, or the problem's."""
     names = [(trait, chain) for trait, part in zip(traits, parts, strict=True) for chain in range(len(part.pieces))]
     covariates = [Adjusted.alone(problem["covariates"])] * len(traits) if adjusted is None else [adjusted[trait] for trait in sorted(traits)]
-    return PieceChains(Source(), problem["group"], problem["sign"], covariates, parts, names=np.array(names), **options)
+    return PieceChains(source or Source(), problem["group"], problem["sign"], covariates, parts, names=np.array(names), **options)
 
 
 def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
@@ -258,6 +258,15 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in named(partners[own, j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
+
+
+def test_the_table_of_all_people_alike_is_made_for_a_trait_that_goes_by_it() -> None:
+    problem, source = ancestry_problem(3), Source()
+    pieces = Pieces(problem["member_blocks"])
+    for model, tables in ((1, 0), (0, 1)):  # the people of the second trait have weights of their own
+        chains = chains_over(problem, [chains_of(part_of(problem, model, pieces), 2)], [0], source=source, sets=range(2), passes=1, seed=1)
+        read(chains, problem, np.ones(2))
+        assert len(source.kept()) == tables
 
 
 def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:

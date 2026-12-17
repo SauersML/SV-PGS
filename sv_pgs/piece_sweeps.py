@@ -30,6 +30,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
+from functools import cached_property
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 import numba
@@ -681,7 +682,7 @@ class PieceSweeps:
             raise ValueError("models that share a sweep need the same pieces")
         self._models = _joined(parts)
         members = self._pieces.members
-        self._tables = _tables(source, self._pieces)
+        self._source = source
         self._rows, self._signs = np.asarray(group, dtype=np.int64)[members], np.asarray(sign, dtype=np.float64)[members]
         self._covariates = np.ascontiguousarray(covariates, dtype=np.float64)
         self._counts = np.array([own.shape[0] for own in self._models.columns], dtype=np.int64)
@@ -696,6 +697,15 @@ class PieceSweeps:
     @property
     def model_count(self) -> int:
         return len(self._models.pieces)
+
+    @cached_property
+    def _tables(self) -> _Tables:
+        """Of all people alike. Chains whose people all count by weights of their own never ask for them."""
+        return _tables(self._source, self._pieces)
+
+    def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
+        """Those of the piece ``number``, whose members have the ``rows`` of ``codes``."""
+        return self._tables.of(number, codes, rows)
 
     def part(self, models: Any = slice(None)) -> Part:
         """``models`` as they stand after a sweep, to go on beside others and no longer here."""
@@ -744,7 +754,7 @@ class PieceSweeps:
             rows = self._rows[here] - start
             if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
                 raise ValueError("a block's tile is not where the sweep's pieces place it")
-            self._sweep_piece(number, here, self._tables.of(number, tile.host_codes, rows))
+            self._sweep_piece(number, here, self._genotypes(number, tile.host_codes, rows))
         self._next += count
 
     def end(self) -> tuple[np.ndarray, np.ndarray]:

@@ -29,6 +29,7 @@ from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
 from sv_pgs.shared_covariates import Adjusted
+from sv_pgs.shared_rows import SharedRows
 from sv_pgs.single_precision import _exponentials
 from sv_pgs.yes_no_terms import (
     BEYOND, CURVE, NARROW, Asked, Reference, Terms, _end, _heights, _law_at, _leaning, _peak, _points, _together, _wide_masses, in_units, terms_of,
@@ -617,7 +618,6 @@ class PieceChains(PieceSweeps):
         before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None, like: PieceChains | None = None,
     ) -> None:
         super().__init__(source, group, sign, adjusted[0].values, parts)
-        self._source = source
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
             raise ValueError(f"{self.model_count} chains need a name of their own and a set of sums each")
@@ -769,6 +769,9 @@ class PieceChains(PieceSweeps):
         if not gathered:
             self.visits[:, list(self._moving)] += self._passes * np.bincount(self._sets)[:, None]
         return self.residuals()
+
+    def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
+        return self._by_weights[0].of(number, codes, rows)
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         products = genotypes.codes.back(self._carried, self._sums, np.float32)

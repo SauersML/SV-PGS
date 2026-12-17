@@ -66,9 +66,10 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
 
 
-def test_tables_of_their_own_stand_beside_the_shared_ones() -> None:
+def test_tables_of_their_own_take_the_shared_ones_place_once_all_traits_have_them() -> None:
     table, three = table_bytes(SIZE.records), LEARNING.of(3)
-    assert [learned_bytes(SIZE, three._replace(own=own)) - learned_bytes(SIZE, three) for own in range(4)] == [own * table for own in range(4)]
+    assert learned_bytes(SIZE, LEARNING._replace(own=1)) == learned_bytes(SIZE, LEARNING)
+    assert [learned_bytes(SIZE, three._replace(own=own)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, 2 * table]
     # One card has all tables.
     beside_card = SIZE._replace(tables=False)
     assert learned_bytes(beside_card, three._replace(own=3)) == learned_bytes(beside_card, three) == learned_bytes(SIZE, three) - table
