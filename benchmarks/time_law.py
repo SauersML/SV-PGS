@@ -66,11 +66,12 @@ PARTS = (
     "seconds_rest",
 )
 COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb", "others_share")
-OWN = ("knob", "width", "share", "traits", *PARTS, *COUNTS, "remaining_gain", "issues")
+OWN = ("knob", "width", "share", "traits", "route", *PARTS, *COUNTS, "remaining_gain", "issues")
 """The seconds of the parts add up to those of the fit. ``seconds_around_means`` is what the rounds' calls for the means took beside
 the solves. ``products`` is how often the genotypes and the preparation were applied for the curvature, ``product_columns`` the same
 times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest preparation. ``others_share`` is the share of
-the fit's processors that other programs took meanwhile: seconds with a large one say little."""
+the fit's processors that other programs took meanwhile: seconds with a large one say little. ``route`` is what the fit's sweeps went over:
+the "band" of the LD or the "samples"."""
 
 
 def covered(phases: list[profile_log.Phase]) -> float:
@@ -160,7 +161,6 @@ def one(work: Path, folder: Path, seed: int, knobs: Knobs) -> None:
 
     widest = stage2_wiring._block_cap
     stage2_wiring._block_cap = lambda *given: min(knobs.width, widest(*given))
-    stage2_wiring.pass_costs = lambda *given: (float("inf"), 0.0)  # always over the band
     whole, rows, chosen = np.load(work / "whole" / "people.npz"), rows_of(knobs.people), slice(seed * max(VALUES["traits"]), seed * max(VALUES["traits"]) + knobs.traits)
     genetic = np.load(work / "genetic.npy", mmap_mode="r")[VALUES["records"].index(knobs.records), VALUES["share"].index(knobs.share), chosen][:, rows].T.astype(np.float64)
     noise = np.load(work / "noise.npy", mmap_mode="r")[chosen][:, rows].T
@@ -204,7 +204,7 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
     command = ["taskset", "-c", ",".join(map(str, processors)), *itself, "one", str(work), str(folder), str(seed), json.dumps(knobs)]
     environment = {**os.environ, "NUMBA_NUM_THREADS": str(knobs.cores), "OPENBLAS_NUM_THREADS": "1"}
     row: dict[str, object] = {
-        "scenario": f"{knob} alone" if knob in VALUES else knob, "heritability": HERITABILITY * knobs.records, "seed": seed, "trained": "all", "people": knobs.people, "records": knobs.records,
+        "scenario": f"{knob} {getattr(knobs, knob)}" if knob in VALUES else knob, "heritability": HERITABILITY * knobs.records, "seed": seed, "trained": "all", "people": knobs.people, "records": knobs.records,
         "variants": "all", "method": "SV-PGS", "scored": "all", "cores": knobs.cores, "commit": git("rev-parse", "HEAD"), "python": platform.python_version(), "processor": processor(),
         "knob": knob, "width": knobs.width, "share": knobs.share, "traits": knobs.traits,
     }
@@ -220,7 +220,7 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
     taken = busy_seconds(processors) - busy - (after.ru_utime - own.ru_utime + after.ru_stime - own.ru_stime)
     row["others_share"] = taken / (time.perf_counter() - began) / len(processors)
     shutil.rmtree(folder / "work", ignore_errors=True)
-    row |= parts(text)
+    row |= parts(text) | {"route": "band" if "band-accelerated full-data route" in text else "samples"}
     if "seconds" in row:
         row["seconds_rest"] = float(row["seconds"]) - sum(float(row[name]) for name in PARTS[:-1])
     return row
