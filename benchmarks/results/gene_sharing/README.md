@@ -1,6 +1,6 @@
 # Do variants that break the same gene in the same way help each other in a polygenic score?
 
-*Nothing has been simulated or fitted. The question, the design and the rule were written down first.*
+*The question, the design and the rule were written down before anything was simulated. A later change says when it was made, and why.*
 
 **Question.** Most structural variants (SVs) are too rare to be measured one by one, and one that nobody in training carries gets no
 effect at all. But several of them may take away a working copy of the same gene. Can a score learn what they share and still give each
@@ -89,10 +89,22 @@ k L(k m l) + (1 - 1/m) (1 - rho) L((1 - rho) l). So for weak genes, genes only b
 Both are never worse than either. The proof is the module `SharedGeneEffect` of [Descent](https://github.com/SauersML/Descent).
 That a sum over a gene and single variants are two ends of one model is known ([SKAT-O](https://doi.org/10.1093/biostatistics/kxs014)); this only says how much a score gains.
 
+## Which traits decide
+
+At the realistic strength, trained on 10,000 people of all groups, rho 0 and rho 0.7 are decided by new traits only: **seeds 1000 to 1127 for the
+first set of genes, seeds 2000 to 2127 for the second.** The limit and the four points of the rule below stay as they were, and so does the way the two
+sets of genes are read together. The other cases keep their 32 or 16 traits, and point 3 looks at them too.
+
+This was changed on 16 December 2026, after the calculation above had shown that the first 32 traits are unlucky for sharing, and before anybody
+had read the gain of a fit or started one with a learned prior. Had those 32 looked good, nobody would have asked for more. Adding traits to them
+would therefore tilt the answer. So the first 32 are fitted as planned and shown on their own, beside what was calculated for them, but they don't
+count. What the best scores should reach on the new traits is calculated from the traits as drawn, and stands here before one of their fits is
+read. The new traits decide whatever that calculation says, and their number doesn't change again.
+
 ## The rule, fixed before the first trait
 
 Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over 32 traits per case at the
-realistic strength and 16 at the strong one.
+realistic strength and 16 at the strong one, and over the new traits where they decide.
 Gene columns come into the package if all of this holds with the *learned* prior:
 
 1. At rho = 0, both is not worse than own effects only by more than the limit below.
