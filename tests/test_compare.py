@@ -105,6 +105,23 @@ def test_what_is_stored_is_not_fitted_again(tmp_path, monkeypatch):
     assert tasks[-1] == (1, ["base"]) and known["base"]["middle", 1]["run"] == "mine"
 
 
+def test_both_are_fitted_again_only_until_the_seconds_have_their_answer(tmp_path, monkeypatch):
+    asked = []
+
+    def fits(of, held, trees, _level, _workers, _out, again):
+        asked.append(again)
+        for commit in trees:
+            held[commit].update({study: {"fits": [fit(0.5 + (0.2 * (-1) ** (study[1] // 4) if commit == "new" else 0.0))], "run": "mine"} for study in of})
+
+    monkeypatch.setattr(compare, "fit", fits)
+    monkeypatch.setattr(compare, "warm", lambda *_: None)
+    monkeypatch.setattr(compare.shutil, "copy", lambda *_: None)
+    monkeypatch.setattr(compare.yardstick, "unpacked", lambda commit, _tree: commit)
+    monkeypatch.setitem(compare.LEVELS, "seconds", compare.Level(tuple(compare.parts({"middle": range(16)})), 0.02, 1, 60))
+    assert not compare.compare(tmp_path, "base", "new", "seconds", 1, "mine", True)
+    assert asked == [True, False, False, False]  # as fast as each other at the first look, while their r2 stays open
+
+
 def test_another_study_under_the_same_name_stops_the_run(tmp_path):
     path = tmp_path / "a.jsonl"
     path.write_text("".join(json.dumps({"setting": "middle", "seed": 1, "genetic_variance": [value], "engines": {}, "run": "a"}) + "\n" for value in (0.1, 0.11)))
