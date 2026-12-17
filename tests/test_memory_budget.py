@@ -30,6 +30,13 @@ def test_an_untouched_reservation_past_the_plan_fails() -> None:
         run_within_budget(untouched_reservation, count, working_bytes=_BUDGET)
 
 
+class _Sent(PackedCodes):
+    """Packed codes that a child process gets as int8 codes and packs again."""
+
+    def __reduce__(self):
+        return PackedCodes.of, (self.signed(np.arange(self.kind.size)),)
+
+
 def tile_rmatmat(codes: PackedCodes, means: np.ndarray, scales: np.ndarray, left: np.ndarray) -> np.ndarray:
     """X_b.T @ left from a CPU CodeBlockTile over packed codes the caller already holds (no copy)."""
     return CodeBlockTile.from_rows(codes, np.arange(means.shape[0]), means, scales).rmatmat(left)
@@ -48,9 +55,9 @@ def test_a_code_tile_product_holds_a_few_cache_sized_blocks(columns: int) -> Non
     side = _block_side()
     # the operand's C-ordered copy; the result, its column sums and a task's running sums; its block, its carriers and a record's unpacked codes
     working_bytes = _FLOAT64_BYTES * (samples * columns + 4 * variants * columns + side * side + 2 * (side + 1)) + 2 * side
-    warmup = (PackedCodes.of(aligned[:, :side]), means, scales, left[:side])
+    warmup = (_Sent.of(aligned[:, :side]), means, scales, left[:side])
 
-    product = run_within_budget(tile_rmatmat, PackedCodes.of(aligned), means, scales, left, working_bytes=working_bytes, warmup=warmup)
+    product = run_within_budget(tile_rmatmat, _Sent.of(aligned), means, scales, left, working_bytes=working_bytes, warmup=warmup)
 
     # The product's accuracy is test_host_kernels' concern; here it only has to complete within the plan.
     assert product.shape == (variants, columns) and np.all(np.isfinite(product))
