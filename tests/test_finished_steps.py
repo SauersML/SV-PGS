@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from all_of_us import pipeline
+from all_of_us.bucket import DownloadFailed
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.mirror import PushIncomplete, fetch_restart, fetch_units, push
 from all_of_us.pipeline import run_pipeline
@@ -207,7 +208,7 @@ def test_a_step_that_changes_while_it_is_brought_here_is_not_taken(tmp_path: Pat
             return super().download(name, path)
 
     (tmp_path / "run").mkdir()
-    with pytest.raises(RuntimeError, match="cohort changed at"):
+    with pytest.raises(DownloadFailed, match="cohort changed at"):
         fetch_step(Changing(mirror), "cohort", record.encode(), tmp_path / "run")
     assert not (tmp_path / "run" / "cohort").exists()
     run = Run(SimpleNamespace(run_directory=tmp_path / "run"), None, BUDGET, {}, mirror=DirectoryRemote(mirror))
@@ -230,9 +231,11 @@ def test_what_two_jobs_finished_of_a_step_meets_on_the_disk_of_either(tmp_path: 
     # A model whose push was cut off before its record, and one of another key, stay behind.
     _write(tmp_path / "mirror" / "fit" / "models" / ARMS[0] / "asthma" / "model.npz", "cut off")
     fit = tmp_path / ARMS[0] / "fit"
-    fetch_units(mirror, fit, "another key")
+    fetch_units(mirror, fit, "another key", ARMS)
     assert not (fit / "models" / ARMS[1]).exists()
-    fetch_units(mirror, fit, "fitkey")
+    fetch_units(mirror, fit, "fitkey", [ARMS[0]])
+    assert not (fit / "models" / ARMS[1]).exists()
+    fetch_units(mirror, fit, "fitkey", ARMS)
     assert {path.relative_to(fit / "models").as_posix() for path in (fit / "models").rglob("*") if path.is_file()} == {
         f"{arm}/gout/{name}" for arm in ARMS for name in (RECORD, "model.npz")
     }
@@ -256,10 +259,10 @@ def test_a_chromosome_that_another_job_converted_comes_with_its_record_last(tmp_
                 raise ConnectionError("cut off")
             return super().download(name, path)
 
-    with pytest.raises(ConnectionError):
-        fetch_units(Cut(tmp_path / "mirror"), store, "storekey")
+    with pytest.raises(DownloadFailed, match="cut off"):
+        fetch_units(Cut(tmp_path / "mirror"), store, "storekey", ARMS)
     assert not (store / "chromosomes" / "chr10.json").exists()
-    fetch_units(mirror, store, "storekey")
+    fetch_units(mirror, store, "storekey", ARMS)
     assert {path.relative_to(store).as_posix() for path in store.rglob("*") if path.is_file()} == {KEY_FILE} | {
         f"{folder}/{chromosome}{end}" for chromosome in ("chr1", "chr10")
         for folder, end in (("store/variants", "/values"), ("fill", ".npy"), ("chromosomes", ".json"))

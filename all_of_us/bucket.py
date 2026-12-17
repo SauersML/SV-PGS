@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import multiprocessing
@@ -17,6 +18,9 @@ from typing import Protocol
 
 import google_crc32c
 
+DOWNLOAD_SECONDS = 3600.0
+"""How long a broken read is resumed from its last byte. The client's own 120 s would end a whole step's download for one stalled
+stream, and without an end a machine would be paid for that waits."""
 COMPOSE_SOURCES = 32
 """Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)."""
 COMPOSING = ".composing"
@@ -54,6 +58,9 @@ class Remote(Protocol):
     def version(self, name: str) -> Version: ...
 
     def write(self, name: str, content: bytes) -> None: ...
+
+    def claim(self, name: str, content: bytes) -> bytes:
+        """Write the object unless there is one, and return what it then holds: of several callers at once, the first's content."""
 
     def upload(self, path: Path, name: str) -> None: ...
 
@@ -118,11 +125,21 @@ class GcsRemote:
     def version(self, name: str) -> Version:
         blob = self._bucket.get_blob(self._root + name)
         if blob is None:
-            raise FileNotFoundError(f"{self._url}/{name} left the mirror after it was listed; restore again.")
+            raise FileNotFoundError(f"{self._url}/{name} left the mirror after it was listed; start the run again.")
         return Version(int(blob.size), int(blob.generation), base64.b64decode(blob.crc32c))
 
     def write(self, name: str, content: bytes) -> None:
         self._bucket.blob(self._root + name).upload_from_string(content)
+
+    def claim(self, name: str, content: bytes) -> bytes:
+        from google.api_core.exceptions import PreconditionFailed
+
+        blob = self._bucket.blob(self._root + name)
+        # Generation 0 is no live object (docs.cloud.google.com/storage/docs/request-preconditions). A refusal may also be the
+        # client's own second try after a lost answer, so only the content says whose it is.
+        with contextlib.suppress(PreconditionFailed):
+            blob.upload_from_string(content, if_generation_match=0)
+        return blob.download_as_bytes()
 
     def upload(self, path: Path, name: str) -> None:
         self._bucket.blob(self._root + name).upload_from_filename(str(path))
@@ -157,11 +174,9 @@ class GcsRemote:
     def download(self, name: str, path: Path) -> str | None:
         from google.cloud.storage.retry import DEFAULT_RETRY
 
-        # A broken read resumes from its last byte for as long as it keeps failing transiently: the client's default
-        # deadline of 120 s would end a whole restore for one stalled stream.
         with open(path, "wb") as handle:
             written = _HashingFile(handle)
-            self._bucket.blob(self._root + name).download_to_file(written, retry=DEFAULT_RETRY.with_timeout(None))
+            self._bucket.blob(self._root + name).download_to_file(written, retry=DEFAULT_RETRY.with_timeout(DOWNLOAD_SECONDS))
         return written.hexdigest()
 
     def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
@@ -172,7 +187,7 @@ class GcsRemote:
         with open(path, "r+b") as handle:
             written = _RangeWriter(handle, start, stop)
             self._bucket.blob(self._root + name, generation=generation).download_to_file(
-                written, start=start, end=stop - 1, checksum=None, retry=DEFAULT_RETRY.with_timeout(None),
+                written, start=start, end=stop - 1, checksum=None, retry=DEFAULT_RETRY.with_timeout(DOWNLOAD_SECONDS),
             )
             written.close()
 
@@ -225,7 +240,7 @@ class _RangeWriter:
 
     def write(self, data) -> int:
         if self._handle.tell() + len(data) > self._stop:
-            raise OSError(f"a ranged read returned bytes past {self._stop}; restore again.")
+            raise OSError(f"a ranged read returned bytes past {self._stop}; start the run again.")
         return self._handle.write(data)
 
     def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
@@ -243,7 +258,7 @@ class _RangeWriter:
     def close(self) -> None:
         self._handle.flush()
         if self._handle.tell() != self._stop:
-            raise OSError(f"a ranged read wrote {self._handle.tell() - self._start} of {self._stop - self._start} bytes; restore again.")
+            raise OSError(f"a ranged read wrote {self._handle.tell() - self._start} of {self._stop - self._start} bytes; start the run again.")
 
 
 class _HashingFile:
@@ -281,8 +296,8 @@ class _HashingFile:
 
 
 def _piece_bytes(total: int, workers: int) -> int:
-    """The range a restore's large files are read in: its ``total`` bytes over ``workers`` squared, so each worker reads
-    about ``workers`` pieces and the last ones end within 1/``workers`` of the restore's time after its last byte could;
+    """The range that large files are read in: its ``total`` bytes over ``workers`` squared, so each worker reads
+    about ``workers`` pieces and the last ones end within 1/``workers`` of the download's time after its last byte could;
     at least the client library's chunk for ranged reads at once (``transfer_manager.TM_DEFAULT_CHUNK_SIZE``)."""
     from google.cloud.storage import transfer_manager
 
@@ -300,14 +315,19 @@ def _check_pieces(path: Path, version: Version, pieces: Sequence[tuple[int, int,
             while start < stop:
                 chunk = handle.read(min(stop - start, shutil.COPY_BUFSIZE))
                 if not chunk:
-                    raise OSError(f"{path} ended at {start} of its {version.size} bytes; restore again.")
+                    raise OSError(f"{path} ended at {start} of its {version.size} bytes; start the run again.")
                 checksum.update(chunk)
                 if digest is not None:
                     digest.update(chunk)
                 start += len(chunk)
     if checksum.digest() != version.crc32c:
-        raise OSError(f"{path}'s restored bytes do not match its object's CRC32C; restore again.")
+        raise OSError(f"{path}'s bytes do not match its object's CRC32C; start the run again.")
     return None if digest is None else digest.hexdigest()
+
+
+class DownloadFailed(RuntimeError):
+    """An object of a mirror could not be brought here whole. A step that ends with it can be started again as it is: the marker
+    that names it (``run.write_marker``) tells it from an error of the code."""
 
 
 def download(objects: Sequence[tuple[Remote, str, Path, int]], hashed: bool) -> list[str | None]:
@@ -344,8 +364,10 @@ def download(objects: Sequence[tuple[Remote, str, Path, int]], hashed: bool) -> 
                 digests[index] = hashers.submit(_check_pieces, objects[index][2], version, pieces[index], hashed)
             for ended in wait(digests.values(), return_when=FIRST_EXCEPTION).done:
                 ended.result()
-        except BaseException:
+        except BaseException as error:
             pool.shutdown(wait=False, cancel_futures=True)
+            if isinstance(error, Exception):
+                raise DownloadFailed(f"{type(error).__name__}: {error}") from error
             raise
     return [digests[index].result() for index in range(len(objects))]
 

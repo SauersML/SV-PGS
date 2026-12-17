@@ -6,14 +6,16 @@ import argparse
 import os
 import sys
 
-from all_of_us import bucket, mirror
+from all_of_us import mirror
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import STEP_NAMES
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.content_identity import mounted
 from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
+
+PART = 4
+"""``workspace-run``'s exit status where this job made its part of a step and another job makes the rest: a store shard's, or an arm's."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,7 +37,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     workspace_parser.add_argument(
         "--base", action="append", default=None,
-        help="The mirror of a run this one is based on, whose finished steps before the fit serve this run (repeatable; see run-mirror --base).",
+        help=(
+            "The mirror of a run this one is based on, whose finished steps before the fit serve this run (repeatable; the first that holds a "
+            "step serves it, then the runs that this run's mirror and each base name). It is only read."
+        ),
     )
     workspace_parser.add_argument(
         "--store-shard", type=int, default=None,
@@ -44,15 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     workspace_parser.add_argument(
         "--fit-arm", action="append", choices=ARMS, default=None,
         help=(
-            "Fit only this arm in the fit step (repeatable), one machine's part of the arms, then score and summarize "
-            "it while the store is on this disk (run_pipeline)."
-        ),
-    )
-    workspace_parser.add_argument(
-        "--finish", action="store_true",
-        help=(
-            "Finish the steps from the fit on from the arms' parts in the run directory (run-mirror adopt brings the other "
-            "arm's), making no step before the fit, fitting nothing and reading no store (run_pipeline)."
+            "Make only this arm's models, scores and effects (repeatable), and finish the run if the other arm's are then all in the mirror. "
+            f"Exit status {PART}: this job made its part, and the rest is another's."
         ),
     )
     workspace_parser.add_argument(
@@ -60,49 +58,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Set aside a finished fit that these inputs, this config or this code would not give, and fit again. Without it the run stops there.",
     )
 
-    mirror_parser = subparsers.add_parser(
-        "run-mirror",
-        help=(
-            "Copy a workspace run's durable state to its gs:// mirror (push) or from it into a new run directory "
-            "(restore), which carries the run from one Batch job to the next (all_of_us/mirror.py)."
-        ),
+    push_parser = subparsers.add_parser(
+        "push",
+        help="Copy a workspace run's durable state to its mirror, which carries the run from one Batch job to the next (all_of_us/mirror.py).",
     )
-    mirror_parser.add_argument("action", choices=("push", "restore", "adopt"))
-    mirror_parser.add_argument("--config", required=True, help="The run config JSON, whose run_directory is mirrored.")
-    mirror_parser.add_argument("--mirror", required=True, help="The mirror, gs://<workspace bucket>/<prefix>.")
-    mirror_parser.add_argument(
-        "--base", action="append", default=None,
-        help=(
-            "Another run's mirror, gs://<bucket>/<prefix>, that carries this run's completed steps before the fit: "
-            "restored from where this run's mirror holds none of a step, and not pushed again where it holds one whole "
-            "(repeatable; the first that holds a step serves it, then the bases this run's mirror and each base name). "
-            "It is only read."
-        ),
+    push_parser.add_argument("--config", required=True, help="The run config JSON, whose run_directory is copied.")
+    push_parser.add_argument("--mirror", required=True, help="The mirror, gs://<workspace bucket>/<prefix>.")
+    push_parser.add_argument(
+        "--base", action="append", default=None, help="The mirror of a run this one is based on, whose steps are not copied (repeatable; see workspace-run --base).",
     )
-    mirror_parser.add_argument(
+    push_parser.add_argument(
         "--fit-arm", action="append", choices=ARMS, default=None,
-        help="The arms whose restart units this job restores and pushes (repeatable; every arm's when omitted): a fit job "
-             "given --fit-arm, so jobs fitting other arms of the run at once never touch each other's units.",
-    )
-    mirror_parser.add_argument(
-        "--finishing", action="store_true",
-        help="restore: only what a finishing run reads (workspace-run --finish): no store and nothing of a stopped fit.",
-    )
-    mirror_parser.add_argument(
-        "--partner", default=None,
-        help=(
-            "adopt: the mirror of the run that fitted the other arm, gs://<bucket>/<prefix>, whose arm's parts are copied "
-            "into this run's partials; prints 'partner<TAB>adopted' when every arm's parts are then here, else "
-            "'partner<TAB>waiting' (the partner's job has not done its parts, or it finished the run)."
-        ),
+        help="The arms whose restart units are copied (repeatable; every arm's when omitted), so that no job touches those of an arm that another fits.",
     )
     return parser
-
-
-def _mirrors(args: argparse.Namespace) -> tuple[bucket.Remote, list[mirror.Base]]:
-    """The run's mirror, and those of the runs it is based on."""
-    remote = bucket.GcsRemote(args.mirror)
-    return remote, mirror.bases_of(args.mirror, remote, args.base or (), lambda url: mirror.Base(bucket.GcsRemote(url), url, mounted(url)))
 
 
 def _main_impl(argv: list[str] | None = None) -> int:
@@ -112,26 +81,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
             sample_quiet_stacks(float(os.environ[QUIET_STACK_SECONDS]))
         if args.base and args.mirror is None:
             raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
-        remote, bases = (None, []) if args.mirror is None else _mirrors(args)
+        remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
         summaries = run_pipeline(
             WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-            fit_arms=args.fit_arm, finish=args.finish, refit=args.refit, mirror=remote, bases=[base.remote for base in bases],
+            fit_arms=args.fit_arm, refit=args.refit, mirror=remote, bases=bases,
         )
         for step in summaries:
             print(f"{step}\tcomplete")
-        return 0
+        return 0 if (args.through or STEP_NAMES[-1]) in {name.rpartition("/")[2] for name in summaries} else PART
 
-    run_directory = WorkspaceConfig.read(args.config).run_directory
-    remote, bases = _mirrors(args)
-    if args.action == "adopt":
-        if args.partner is None or args.partner.rstrip("/") == args.mirror.rstrip("/"):
-            raise SystemExit("run-mirror adopt needs --partner, the other arm's run mirror.")
-        print("partner\t" + ("adopted" if mirror.adopt(run_directory, bucket.GcsRemote(args.partner)) else "waiting"))
-        return 0
-    if args.action == "push":
-        mirror.push(run_directory, remote, bases=bases, arms=args.fit_arm)
-    else:
-        mirror.restore(run_directory, remote, mounted(args.mirror), bases=bases, arms=args.fit_arm, finishing=args.finishing)
+    remote, bases = mirror.mirrors(args.mirror, args.base or ())
+    mirror.push(WorkspaceConfig.read(args.config).run_directory, remote, bases=bases, arms=args.fit_arm)
     return 0
 
 

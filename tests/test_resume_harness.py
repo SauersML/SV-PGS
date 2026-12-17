@@ -27,7 +27,7 @@ import pytest
 
 from all_of_us import score as score_step
 from all_of_us.config import WorkspaceConfig
-from all_of_us.mirror import push, restore
+from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from sv_pgs.units import RECORD
@@ -140,9 +140,9 @@ def whole(tmp_path_factory: pytest.TempPathFactory):
         })
         run = config.run_directory
 
-        def through(step: str) -> None:
+        def through(step: str, mirror: DirectoryRemote | None = None) -> None:
             calls.made.clear()
-            run_pipeline(config, bindings, BUDGET, through=step)
+            run_pipeline(config, bindings, BUDGET, through=step, mirror=mirror)
 
         totals = {}
         for step, where, _finished, _kept in STOPS:
@@ -160,13 +160,6 @@ def whole(tmp_path_factory: pytest.TempPathFactory):
         yield SimpleNamespace(run=run, whole_run=kept_run, calls=calls, through=through, before=before, totals=totals, outputs=_outputs(run, STEP_NAMES))
 
 
-def _on_a_new_disk(run: Path, mirror: Path) -> None:
-    remote = DirectoryRemote(mirror)
-    push(run, remote)
-    shutil.rmtree(run)
-    restore(run, remote)
-
-
 @pytest.mark.parametrize("mirrored", [True, False], ids=["new-disk", "same-disk"])
 @pytest.mark.parametrize("step,where,finished,kept", STOPS, ids=[stop[0] for stop in STOPS])
 def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_outputs(whole, tmp_path, step, where, finished, kept, mirrored) -> None:
@@ -178,12 +171,17 @@ def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_
         whole.through(step)
     calls.stop = None
     assert calls.made[where] == finished and not (run / step / COMPLETE_FILE).exists()
+    remote = None
     if mirrored:
-        _on_a_new_disk(run, tmp_path / "mirror")
-    whole.through(step)
+        remote = DirectoryRemote(tmp_path / "mirror")
+        push(run, remote)
+        shutil.rmtree(run)
+    whole.through(step, remote)
     assert calls.made[where] == (total - finished if kept else total)
     assert step == "fit" or not calls.made["bindings.fit"]
-    through_step = STEP_NAMES[: STEP_NAMES.index(step) + 1]
+    # On a new disk, the steps before it are there only where it read them.
+    through_step = [name for name in STEP_NAMES[: STEP_NAMES.index(step) + 1] if (run / name).exists()]
+    assert step in through_step and (mirrored or len(through_step) == STEP_NAMES.index(step) + 1)
     _assert_same(_outputs(run, through_step), {name: value for name, value in whole.outputs.items() if name.split("/")[0] in through_step})
 
 

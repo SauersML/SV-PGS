@@ -164,10 +164,10 @@ def test_without_nvidia_smi_the_sampler_writes_gpu_n_a_and_exits_cleanly(tmp_pat
 TEMPLATE = Path(__file__).parents[1] / "launcher/workspace/run_step.sh.template"
 
 
-def test_the_task_samples_from_before_the_restore_to_the_driver_s_end_into_the_driver_s_log() -> None:
+def test_the_task_samples_from_before_the_driver_to_its_end_into_the_driver_s_log() -> None:
     script = TEMPLATE.read_text()
     driver = script.index('wait "$driver"')
-    assert script.index("sample_resources.py") < script.index("mirror restore") < script.index("timing: store_restore") < script.index("workspace-run")
+    assert script.index("sample_resources.py") < script.index("workspace-run")
     # every writer appends, and the whole log goes beside the task log for benchmarks/profile_log.py
     assert '2> >(tee -a "$RUN/driver.log" >&2)' in script and 'cp "$RUN/driver.log" "${progress%.log}.full.log"' in script
     assert driver < script.index('kill "$sampler"', driver) < script.index("copy_progress\n", driver)
@@ -177,7 +177,7 @@ def test_the_sampler_stops_with_the_task_and_never_changes_its_exit_status(tmp_p
     """The template's own sampler lines, run with a stand-in run directory: a task that succeeds, fails, or is
     terminated (the template's TERM trap exits 75) leaves no sampler behind and keeps its status."""
     script = TEMPLATE.read_text()
-    lines = script[script.index(': > "$RUN/driver.log"') : script.index("restore_started=$SECONDS")]
+    lines = script[script.index(': > "$RUN/driver.log"') : script.index("# The job's bucket mounts")]
     run = tmp_path / "run"
     (run / "venv" / "bin").mkdir(parents=True)
     (run / "venv" / "bin" / "python").symlink_to(sys.executable)

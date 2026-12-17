@@ -277,10 +277,7 @@ def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
     staging_end = script.index("\n  fi\n", script.index('if [ ! -f "$RUN/tools/staged" ]'))
     assert script.index("sync --project") > staging_end and "sync --project" in script and "--extra gpu" in script
     assert script.index("exit-no-gpu") < script.index("workspace-run")
-    # Batch cannot write to an existing disk: the job's disk is new, and the run is restored from the workspace bucket
-    # before the driver and pushed back after it.
-    assert script.index("mirror restore") < script.index("workspace-run") < script.rindex("mirror push")
-    assert '--mirror "gs://workspace/svpgs/study/run"' in script
+    assert 'export MIRROR="gs://workspace/svpgs/study/run"' in script
     # Input files on the bucket mounts are keyed by their objects' generations, not a pass over their bytes.
     assert (
         """SVPGS_GCS_MOUNTS='{"/mnt/disks/ops": "gs://workspace", "/mnt/disks/cdr": "gs://cdr-bucket/v8", """
@@ -325,53 +322,46 @@ def test_a_store_fan_out_gives_each_task_its_chromosome_and_the_fit_job_has_one_
         assert chosen.stdout.strip() == expected
 
 
-def test_a_fit_job_given_its_arms_passes_them_to_the_driver(tmp_path):
+def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", BUDGET_SLOT="train-2", UV_EXTRAS="--extra gpu", FIT_ARMS="with_sv")
-    _spec, script = _submitted(environment)
-    assert "for arm in with_sv; do" in script and '${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"}' in script
-    arms = subprocess.run(["bash", "-c", 'fit_arm=(); for arm in snv_indel with_sv; do fit_arm+=(--fit-arm "$arm"); done; echo "${fit_arm[@]}"'], capture_output=True, text=True)
-    assert arms.stdout.split() == ["--fit-arm", "snv_indel", "--fit-arm", "with_sv"]
     for refused_arms in ("with_sv snv", "all"):
-        environment["FIT_ARMS"] = refused_arms
-        _refused(environment, "FIT_ARMS")
+        _refused(environment, "FIT_ARMS", FIT_ARMS=refused_arms)
+    _refused(environment, "FIT_ARMS", job="store", FIT_ARMS="with_sv", THROUGH="store")
 
 
-def test_a_job_given_an_after_script_runs_it_once_its_driver_has_finished(tmp_path):
+def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
+    """Each arm's job is reserved in full while the other runs, so the second is refused where the two together are too much."""
+    most = 9 * HOURLY
+    for cap, fits in ((2 * most - 1, False), (2 * most + 1, True)):
+        cloud = tmp_path / str(fits)
+        cloud.mkdir()
+        environment = {**_fake_cloud(cloud, cap_usd=cap), "THROUGH": "report"}
+        _submitted(environment, FIT_ARMS="snv_indel", BUDGET_SLOT="train-1")
+        second = {"FIT_ARMS": "with_sv", "BUDGET_SLOT": "train-2"}
+        if fits:
+            _submitted(environment, **second)
+        else:
+            _refused(environment, "more than is left", **second)
+        assert sorted(_ledger(cloud)["jobs"]) == [f"svpgs-study-train-{number}" for number in range(1, 3 if fits else 2)]
+
+
+def test_an_after_script_is_one_of_the_source_tree(tmp_path):
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", BUDGET_SLOT="train-2", UV_EXTRAS="--extra gpu", AFTER_SCRIPT="benchmarks/bench_real/aou_ldpred2.sh")
-    _spec, script = _submitted(environment)
-    assert '[ -n "benchmarks/bench_real/aou_ldpred2.sh" ]' in script and 'bash "$RUN/source/benchmarks/bench_real/aou_ldpred2.sh"' in script
-    assert script.index('bash "$RUN/source/benchmarks') < script.index('mirror push || { mark "exit-push"')
     for refused_script in ("../escape.sh", "/abs/path.sh", "benchmarks/run.py"):
-        environment["AFTER_SCRIPT"] = refused_script
-        _refused(environment, "AFTER_SCRIPT")
+        _refused(environment, "AFTER_SCRIPT", AFTER_SCRIPT=refused_script)
 
 
-@pytest.mark.skipif(shutil.which("flock") is None, reason="run_step.sh runs on Linux")
-def test_a_job_given_a_base_run_names_its_mirror_in_every_restore_and_push(tmp_path):
-    """BASE_RUN is another run of the ops bucket, whose mirror carries this run's steps before the fit (run-mirror
-    --base); without it the mirror commands are as before."""
+@pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
+def test_a_job_given_a_base_run_names_its_mirror_to_its_driver_and_pushes(tmp_path):
+    """BASE_RUN is another run of the ops bucket, whose mirror carries this run's steps before the fit."""
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", UV_EXTRAS="--extra gpu")
+    environment.update(THROUGH="report", UV_EXTRAS="")
     for refused_base in ("study", "Base", "../other"):
-        environment["BASE_RUN"] = refused_base
-        _refused(environment, "BASE_RUN")
-    calls = {}
+        _refused(environment, "BASE_RUN", BASE_RUN=refused_base)
     for base, slot in (("aou-base", "pilot"), ("", "train-1")):
-        environment.update(BASE_RUN=base, BUDGET_SLOT=slot)
-        _spec, script = _submitted(environment)
-        # The script's mirror command, run with sv-pgs stubbed.
-        mirror = script[script.index("base=()"):script.index('mirror restore ${finishing')]
-        run = tmp_path / slot
-        (run / "venv/bin").mkdir(parents=True)
-        (run / "venv/bin/all-of-us").write_text('#!/bin/bash\necho "$*" >> "$(dirname "$0")/calls"\n')
-        (run / "venv/bin/all-of-us").chmod(0o755)
-        subprocess.run(["bash", "-c", f"RUN={run}; OPS=/ops\n{mirror}\nmirror restore && mirror push"], check=True)
-        calls[base] = (run / "venv/bin/calls").read_text().splitlines()
-    mirrored = "--config /ops/run_config.json --mirror gs://workspace/svpgs/study/run"
-    assert calls["aou-base"] == [f"run-mirror {action} {mirrored} --base gs://workspace/svpgs/aou-base/run" for action in ("restore", "push")]
-    assert calls[""] == [f"run-mirror {action} {mirrored}" for action in ("restore", "push")]
+        calls, _markers, status = _ran_task(tmp_path, _submitted(environment, BASE_RUN=base, BUDGET_SLOT=slot)[1], slot, "0")
+        mirrored = f"--config {tmp_path / slot}/ops/run_config.json --mirror gs://workspace/svpgs/study/run" + (f" --base gs://workspace/svpgs/{base}/run" if base else "")
+        assert status == 0 and calls == [f"workspace-run {mirrored} --through report", f"push {mirrored}"]
 
 
 def test_each_attempt_stops_at_its_cap_in_whole_hours(tmp_path):
@@ -431,7 +421,7 @@ def test_a_task_is_retried_only_when_its_vm_went_away(tmp_path, job, slot):
     (terminated,) = re.findall(r"trap 'mark \"terminated\"; exit (\d+)' TERM", script)
     for exit_code in (50001, 50003, 50006, int(terminated)):
         assert _retried(policies, exit_code), exit_code
-    # The script's own failures (install, GPU check, restore, push: exit 1), the driver's status passed through (an
+    # The script's own failures (install, GPU check, push: exit 1), the driver's status passed through (an
     # argument error's 2, 128 + a signal: abort, OOM kill, segfault), Batch's generic failure, and the VM-level codes a
     # task can cause itself or that end an attempt at its cap.
     own = {int(code) for code in re.findall(r"exit (\d+)", script)} - {int(terminated)}
@@ -440,15 +430,6 @@ def test_a_task_is_retried_only_when_its_vm_went_away(tmp_path, job, slot):
     assert 'mark "exit-push-stuck"\n    status=3' in script
     for exit_code in (*own, 2, 3, 134, 137, 139, 143, 50000, 50002, 50004, 50005):
         assert not _retried(policies, exit_code), exit_code
-
-
-def _configured(ops: Path, run_directory: Path, **changes) -> None:
-    """The template's run config, filled, which the task itself reads twice: for the fit's memory and for a completed run."""
-    from tests.test_workspace_pipeline import _filled
-
-    filled = json.loads(_filled((LAUNCHER / "run_config.template.json").read_text()))
-    ops.mkdir(parents=True, exist_ok=True)
-    (ops / "run_config.json").write_text(json.dumps({**filled, "run_directory": str(run_directory), **changes}))
 
 
 _UV = """#!/bin/bash
@@ -487,7 +468,7 @@ def _task_run(script: str, ops: Path, run: Path, edit: bool = False, **environme
     # A linked interpreter does not find this one's packages by itself.
     ran = subprocess.run(["bash", str(task)], env=dict(os.environ, BATCH_TASK_INDEX="0", PYTHONPATH=os.pathsep.join(sys.path), **environment),
                          capture_output=True, text=True, timeout=240)
-    return ran, {path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir()}
+    return ran, {path.name.split("_task_", 1)[1] for path in (ops / "markers").rglob("*_task_*")}
 
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
@@ -502,7 +483,6 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
     assert 'if [ "1" = 1 ]; then' in script
     ops = tmp_path / "ops/svpgs/study"
     _staged(tmp_path, ops, _UV)
-    _configured(ops, tmp_path / "pipeline")
     shutil.copy(LAUNCHER / "runtime_pack.py", ops / "source/launcher/workspace")
     runtime = tmp_path / "ops/svpgs/_runtime"
     for job in ("first", "second"):
@@ -510,8 +490,8 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
         ran, markers = _task_run(script, ops, run)
         assert ran.returncode == 0, ran.stderr
         calls = (run / "all-of-us-calls").read_text().splitlines()
-        assert calls[0].startswith("run-mirror restore") and calls[1].startswith("workspace-run") and calls[-1].startswith("run-mirror push")
-        assert {"started", "env-ready", "restored", "exit-0"} <= markers
+        assert calls[0].startswith("workspace-run") and calls[-1].startswith("push")
+        assert {"started", "env-ready", "exit-0"} <= markers
         published = sorted(runtime.glob("*/*/COMPLETE"))
         assert len(published) == 1 and published[0].read_text() == "8\n"
         if job == "first":
@@ -524,107 +504,69 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
             assert (run / "venv/lib/python3.12/site-packages/module.py").read_text() == "VALUE = 1\n"
 
 
-_UV_ADOPTING = """#!/bin/bash
-# uv sync, as far as run_step.sh sees it: the venv with its interpreter and an sv-pgs that logs its calls and answers
-# run-mirror adopt with ADOPTED ("adopted" or "waiting"). Where EDIT_TASK names the task script, its driver rewrites it
-# in place, a line longer near its top, as a patch of a running job's script in the bucket would.
+_UV_DRIVING = """#!/bin/bash
+# uv sync, as far as run_step.sh sees it: the venv with its interpreter and an all-of-us that logs its calls. Its drivers end with
+# the statuses that DRIVES lists, one after another, and its first PUSH_FAILS pushes fail. Where EDIT_TASK names the task script,
+# its driver rewrites it in place, a line longer near its top, as a patch of a running job's script in the bucket would.
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
-# A wrapper, not a link: the interpreter finds its own environment (its packages) from its own path.
-printf '#!/bin/sh\\nexec PYTHON "$@"\\n' > "$UV_PROJECT_ENVIRONMENT/bin/python"
-chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python"
+ln -sfn "PYTHON" "$UV_PROJECT_ENVIRONMENT/bin/python"
 cat > "$UV_PROJECT_ENVIRONMENT/bin/all-of-us" <<'STUB'
 #!/bin/bash
-echo "$*" >> "$(dirname "$0")/../../all-of-us-calls"
-[ "$1 $2" != "run-mirror adopt" ] || printf 'partner\\t%s\\n' "$ADOPTED"
-if [ "$1" = workspace-run ] && [ -n "${EDIT_TASK:-}" ]; then
+run="$(dirname "$0")/../.."
+echo "$*" >> "$run/all-of-us-calls"
+count=$(grep -c "^$1 " "$run/all-of-us-calls")
+if [ "$1" = push ]; then [ "$count" -gt "${PUSH_FAILS:-0}" ]; exit; fi
+if [ -n "${EDIT_TASK:-}" ]; then
   "$(dirname "$0")/python" -c 'import sys; text = open(sys.argv[1]).read(); handle = open(sys.argv[1], "r+"); handle.write(text.replace("set -uo pipefail\\n", "set -uo pipefail\\nexport SVPGS_GPU_GUARD=sync\\n", 1)); handle.close()' "$EDIT_TASK"
 fi
+statuses=($DRIVES)
+exit "${statuses[$((count - 1))]}"
 STUB
 chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
 """
 
 
-def _ran_task(tmp_path: Path, script: str, name: str, adopted: str, edit: bool = False, finished: bool = False, **changes) -> tuple[list[str], set[str], int]:
-    """The rendered task script run once on a new run disk against its own ops directory, with uv and sv-pgs stubbed:
-    sv-pgs's calls, the task's markers and its exit status. ``edit``: its driver rewrites the script as it runs;
-    ``finished``: the mirror holds a finished fit; ``changes``: to the run config."""
+def _ran_task(tmp_path: Path, script: str, name: str, drives: str, edit: bool = False, push_fails: int = 0) -> tuple[list[str], set[str], int]:
+    """The rendered task script run once on a new run disk against its own ops directory, with uv and all-of-us stubbed
+    (_UV_DRIVING): all-of-us's calls, the task's markers and its exit status."""
     folder = tmp_path / name
     ops, run = folder / "ops", folder / "run"
-    _staged(folder, ops, _UV_ADOPTING)
-    _configured(ops, folder / "pipeline", **changes)
-    if finished:
-        (ops / "run/fit").mkdir(parents=True)
-        (ops / "run/fit/_COMPLETE.json").write_text("{}")
-    ran, markers = _task_run(script, ops, run, edit, ADOPTED=adopted)
-    calls = run / "all-of-us-calls"
-    return calls.read_text().splitlines() if calls.exists() else [], markers, ran.returncode
+    _staged(folder, ops, _UV_DRIVING)
+    (ops / "source/after.sh").write_text('echo "after $RUN $OPS $MIRROR" >> "$RUN/all-of-us-calls"\n')
+    ran, markers = _task_run(script, ops, run, edit, DRIVES=drives, PUSH_FAILS=str(push_fails))
+    return (run / "all-of-us-calls").read_text().splitlines(), markers, ran.returncode
 
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
-def test_a_fit_with_more_memory_than_the_machine_has_ends_before_its_run_is_restored(tmp_path):
+def test_an_arm_s_job_sends_its_part_and_then_looks_once_whether_the_run_is_its_to_finish(tmp_path):
+    """The driver's status 4 says that this job made its part. An arm's job then pushes and drives once more. It ends well where the
+    rest is the other arm's, without its AFTER_SCRIPT, and fails where its own part could not be sent, or its driver failed."""
     environment = _fake_cloud(tmp_path)
-    environment.update(UV_EXTRAS="")
-    scripts = {"pilot": _submitted(environment)[1], "train-1": _submitted(environment, BUDGET_SLOT="train-1", THROUGH="cohort")[1]}
-    more = {"fit_memory_gb": {"host": 1e6, "card": 1}}
-    calls, markers, status = _ran_task(tmp_path, scripts["pilot"], "small", "", **more)
-    assert (calls, status) == ([], 1) and "exit-memory" in markers and not {"exit-check", "restored"} & markers
-    # A config that names no memory is not a machine with too little of it.
-    calls, markers, status = _ran_task(tmp_path, scripts["pilot"], "unset", "", fit_memory_gb=None)
-    assert (calls, status) == ([], 1) and "exit-check" in markers and not {"exit-memory", "restored"} & markers
-    # A finished fit is kept whatever the machine has, and a job that ends before the fit needs none of it.
-    for name, slot, finished in (("kept", "pilot", True), ("before", "train-1", False)):
-        calls, markers, status = _ran_task(tmp_path, scripts[slot], name, "", finished=finished, **more)
-        assert calls[0].startswith("run-mirror restore") and status == 0 and "exit-0" in markers, name
-    # Asked to fit again, the finished one saves nothing.
-    again = scripts["pilot"].replace('/run" "fit" ""', '/run" "fit" "1"')
-    assert again != scripts["pilot"]
-    assert _ran_task(tmp_path, again, "again", "", finished=True, **more)[::2] == ([], 1)
-
-
-@pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
-def test_an_arm_job_given_its_partner_finishes_the_run_from_both_arms_parts_or_leaves_it_to_the_partner(tmp_path):
-    """PARTNER_RUN names the run fitting the other arm: an arm job pushes its parts, adopts the partner's and finishes the
-    run with no store (workspace-run --finish), or leaves it to the partner when its parts are not mirrored yet. A merge
-    job (submit.sh merge, CPUs) restores only what finishing reads, and fails where the partner's parts are missing."""
-    environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", UV_EXTRAS="", FIT_ARMS="with_sv", BUDGET_SLOT="train-1")
-    for refused in ({"PARTNER_RUN": "study"}, {"PARTNER_RUN": "Other"}, {"PARTNER_RUN": "partner", "FIT_ARMS": ""}):
-        _refused(environment, "PARTNER_RUN", **refused)
-    _refused(environment, "PARTNER_RUN", job="merge", FIT_ARMS="")
-    environment["PARTNER_RUN"] = "partner"
-    _spec, arm_script = _submitted(environment)
-    spec, merge_script = _submitted(environment, job="merge", FIT_ARMS="", BUDGET_SLOT="evaluate")
-    assert spec["taskGroups"][0]["taskCount"] == 1 and "accelerators" not in json.dumps(spec)
-    url = "gs://workspace/svpgs/study/run"
-    mirrored = f"--config {{ops}}/run_config.json --mirror {url}"
-    partner = "--partner gs://workspace/svpgs/partner/run"
-
-    calls, markers, status = _ran_task(tmp_path, arm_script, "adopting", "adopted")
-    # The arm job's mirror calls name its arm until it finishes the run, which holds every arm.
-    arm = "--fit-arm with_sv"
-    expected = [
-        f"run-mirror restore {mirrored} {arm}", f"workspace-run --config {{ops}}/run_config.json --through report --mirror {url} {arm}", f"run-mirror push {mirrored} {arm}",
-        f"run-mirror adopt {mirrored} {arm} {partner}", f"workspace-run --config {{ops}}/run_config.json --through report --mirror {url} --finish", f"run-mirror push {mirrored}",
-    ]
-    assert calls == [call.format(ops=tmp_path / "adopting" / "ops") for call in expected]
-    assert status == 0 and {"merge-started", "exit-0"} <= markers
-    # The script rewritten in place while its driver runs, a line longer near its top: the task runs as it was read,
-    # through its final push and exit marker.
-    calls, markers, status = _ran_task(tmp_path, arm_script, "edited", "adopted", edit=True)
+    environment.update(THROUGH="report", UV_EXTRAS="", AFTER_SCRIPT="after.sh")
+    script = _submitted(environment, FIT_ARMS="with_sv", BUDGET_SLOT="train-2")[1]
+    for name, drives, push_fails, shown, status, marked in (
+        ("later", "4 0", 0, "drive push drive after push", 0, {"after-done", "exit-0"}),
+        ("earlier", "4 4", 0, "drive push drive push", 0, {"after-deferred", "exit-0"}),
+        ("alone", "0", 0, "drive after push", 0, {"after-done", "exit-0"}),
+        ("failed", "1", 0, "drive push", 1, {"exit-1"}),
+        ("failed-to-finish", "4 1", 0, "drive push drive push", 1, {"exit-1"}),
+        ("not-sent", "4 0", 1, "drive push push", 1, {"exit-push", "exit-1"}),
+        # The script rewritten in place while its driver runs: the task runs as it was read, through its last push and marker.
+        ("edited", "4 0", 0, "drive push drive after push", 0, {"after-done", "exit-0"}),
+    ):
+        calls, markers, code = _ran_task(tmp_path, script, name, drives, edit=name == "edited", push_fails=push_fails)
+        ops, run = tmp_path / name / "ops", tmp_path / name / "run"
+        mirrored = f"--config {ops}/run_config.json --mirror gs://workspace/svpgs/study/run --fit-arm with_sv"
+        said = {"drive": f"workspace-run {mirrored} --through report", "push": f"push {mirrored}", "after": f"after {run} {ops} gs://workspace/svpgs/study/run"}
+        assert calls == [said[word] for word in shown.split()], name
+        assert code == status and marked <= markers and ("after-done" in markers) == ("after" in shown), name
+        # The run's two jobs mark apart.
+        assert [path.name for path in (ops / "markers").iterdir()] == ["with_sv"]
     assert "SVPGS_GPU_GUARD=sync" in (tmp_path / "edited/run-launcher/run_step.sh").read_text()
-    assert calls == [call.format(ops=tmp_path / "edited" / "ops") for call in expected]
-    assert status == 0 and {"merge-started", "exit-0"} <= markers
-    calls, markers, status = _ran_task(tmp_path, arm_script, "deferring", "waiting")
-    assert calls == [call.format(ops=tmp_path / "deferring" / "ops") for call in [*expected[:4], expected[2]]]
-    assert status == 0 and {"merge-deferred", "exit-0"} <= markers and "merge-started" not in markers
-
-    calls, markers, status = _ran_task(tmp_path, merge_script, "merging", "adopted")
-    expected = [f"run-mirror restore {mirrored} --finishing", f"run-mirror adopt {mirrored} {partner}", expected[4], expected[5]]
-    assert calls == [call.format(ops=tmp_path / "merging" / "ops") for call in expected]
-    assert status == 0 and {"merge-started", "exit-0"} <= markers
-    calls, markers, status = _ran_task(tmp_path, merge_script, "waiting", "waiting")
-    assert calls == [call.format(ops=tmp_path / "waiting" / "ops") for call in (expected[0], expected[1], expected[3])]
-    assert status == 1 and {"merge-waiting", "exit-1"} <= markers
+    # A store shard's job ends with its part.
+    script = _submitted(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store", STORE_SHARDS="3", AFTER_SCRIPT="", TASK_COUNT="1")[1]
+    calls, markers, code = _ran_task(tmp_path, script, "shard", "4")
+    assert [call.split()[0] for call in calls] == ["workspace-run", "push"] and calls[0].endswith("--store-shard 3") and code == 0 and "3-exit-0" in markers
 
 
 _UV_PUSHING = """#!/bin/bash
@@ -635,10 +577,10 @@ ln -sfn "PYTHON" "$UV_PROJECT_ENVIRONMENT/bin/python"
 cat > "$UV_PROJECT_ENVIRONMENT/bin/all-of-us" <<'STUB'
 #!/bin/bash
 run="$(dirname "$0")/../.."
-echo "$1 $2" >> "$run/all-of-us-calls"
-case "$1 $2" in
-  "run-mirror push") count=$(( $(cat "$run/pushes" 2>/dev/null || echo 0) + 1 )); echo "$count" > "$run/pushes"; [ "$count" -gt "$PUSH_FAILS" ] ;;
-  "workspace-run "*) exec sleep "$DRIVE_SECONDS" ;;
+echo "$1" >> "$run/all-of-us-calls"
+case "$1" in
+  push) count=$(( $(cat "$run/pushes" 2>/dev/null || echo 0) + 1 )); echo "$count" > "$run/pushes"; [ "$count" -gt "$PUSH_FAILS" ] ;;
+  workspace-run) exec sleep "$DRIVE_SECONDS" ;;
 esac
 STUB
 chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
@@ -660,7 +602,6 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
         script = script.replace(constant, value)
     ops, run = tmp_path / "ops", tmp_path / "run"
     _staged(tmp_path, ops, _UV_PUSHING)
-    _configured(ops, tmp_path / "pipeline")
     started = time.monotonic()
     ran, markers = _task_run(script, ops, run, PUSH_FAILS=str(failures), DRIVE_SECONDS=str(drive))
     took = time.monotonic() - started
@@ -671,7 +612,7 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
         # The driver was stopped well before its 120 s, and the last push was tried once more. The time includes the task's own
         # start of Python, which imports the pipeline.
         assert took < 90
-        assert (run / "all-of-us-calls").read_text().splitlines()[-1] == "run-mirror push"
+        assert (run / "all-of-us-calls").read_text().splitlines()[-1] == "push"
     else:
         assert {"push-failed-1", "push-failed-2", "push-recovered-2", "exit-0"} <= markers
         assert not {"push-stuck", "exit-push-stuck", "exit-push"} & markers

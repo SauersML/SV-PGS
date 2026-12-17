@@ -17,8 +17,8 @@ from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
 from all_of_us.fit import checked_trait_model, saved_model, structural_lengths
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import Run, StepPart, write_json
-from all_of_us.score import ARM_SCORES, arm_scores, batch_unit, opened_store, read_scores, score_batch, scored_traits
+from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
+from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType, VariantClass
@@ -40,7 +40,7 @@ from sv_pgs.output_tables import (
     values_shown,
     write_tables,
 )
-from sv_pgs.units import Unit
+from sv_pgs.units import Unit, facts
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LENGTH_DECADE = 10
@@ -491,16 +491,9 @@ class _StoreRecords:
         )
 
 
-HANDOFF = "handoff.json"
-"""An arm's handoff in the effects step (``arm_handoff``)."""
-
-
-def arm_handoff(directory: Path, step_key: str, arm: str) -> Unit:
-    """The handoff of one arm's parts (ARM_PARTS) in the effects step's ``directory``, keyed by the
-    step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their steps, and it
-    names them for a run holding the other arm to adopt (``all_of_us.mirror.adopt``): the traits whose models and records are the
-    arm's in the fit step, and the arm's batch directories in the score step and in this one."""
-    return batch_unit(directory, step_key, handoff=arm)
+def arm_done(directory: Path, step_key: str, arm: str) -> Unit:
+    """The unit, without files, in the effects step's ``directory`` that says that ``arm``'s models, scores and effects are all made."""
+    return Unit(directory / BATCHES / arm / ARM_DONE, facts({"step": step_key, "arm": arm}))
 
 
 def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffects, binary: bool) -> pd.DataFrame:
@@ -527,17 +520,17 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
 
 
 def _effects_batch(
-    run: Run, directory: Path, step_key: str, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[str], _StoreRecords],
+    run: Run, directory: Path, step_key: str, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[], _StoreRecords],
     arm: str, trait: int,
 ) -> Path:
     """The effects step's batch of one arm and trait, made where ``directory`` does not hold it whole: its
     per-record table and its already formatted summary rows, committed together."""
     trait_name = cohort.trait_names[trait]
     table_name = f"{trait_name}.{arm}.tsv.gz"
-    unit = batch_unit(directory, step_key, arm=arm, trait=trait_name)
+    unit = batch_unit(directory, step_key, arm, trait=trait_name)
     if unit.record() is not None:
         return unit.place
-    records = read_records(f"the {arm} effects of {trait_name}")
+    records = read_records()
     table = records.table
     with unit.make() as folder:
         fitted = checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, trait_name).place)
@@ -563,50 +556,30 @@ def _effects_batch(
     return unit.place
 
 
-def _hand_off_effects(run: Run, directory: Path, step_key: str, cohort: Cohort, arm: str, batch: Callable[[str, int], Path]) -> None:
-    """Make ``arm``'s effects (``batch``) for the traits its scores hold, and write its handoff (``arm_handoff``)."""
-    handoff = arm_handoff(directory, step_key, arm)
-    if handoff.record() is not None:
-        return
-    score_directory, score_key = run.output("score"), run.keys["score"]
-    traits = scored_traits(run, cohort, arm)
-    shape = (cohort.store_columns.shape[0], len(cohort.model_names))
-    recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape)
-    if recorded.record() is None:
-        raise ValueError(f"the score step holds no record of the {arm} scores.")
-    plan = json.loads((recorded.place / ARM_SCORES).read_text(encoding="utf-8"))
-    made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
-    scored = [score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names]).place for names in plan["batches"]]
-    with handoff.make() as folder:
-        write_json(folder / HANDOFF, {
-            "arm": arm, "models": list(cohort.trait_names), "score": [recorded.place.name, *(path.name for path in scored)],
-            "effects": [path.name for path in made],
-        })
-
-
-def effects_step(run: Run, directory: Path) -> dict[str, Any]:
+def effects_step(run: Run, directory: Path) -> dict[str, Any] | None:
     """Both arms' all-rows model of each reported trait: a table of every record's effect (``_effects_batch``), which stays in the
-    workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run with the
-    parts of some arms makes theirs, hands them off and stops there (StepPart)."""
+    workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run of some
+    arms makes their tables, and then says that all of the arm's parts are made (``arm_done``)."""
     step_key = run.keys["effects"]
     cohort = read_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
     stored: list[_StoreRecords] = []
 
-    def read_records(needed: str) -> _StoreRecords:
-        store = opened_store(run, needed)
+    def read_records() -> _StoreRecords:
         if not stored:
-            stored.append(_StoreRecords.read(store))
+            stored.append(_StoreRecords.read(opened_store(run)))
         return stored[0]
 
     def batch(arm: str, trait: int) -> Path:
         return _effects_batch(run, directory, step_key, cohort, loci, read_records, arm, trait)
 
-    if "score" in run.parts:
-        arms = tuple(run.fit_arms or ARMS)
-        for arm in arms:
-            _hand_off_effects(run, directory, step_key, cohort, arm, batch)
-        raise StepPart(f"the effects step holds the effects of {list(arms)}; the run that holds every arm joins them.")
+    if run.arms != ARMS:
+        for arm in run.arms:
+            for trait in reported_traits(run, cohort, arm):
+                batch(arm, trait)
+            with arm_done(directory, step_key, arm).make():
+                pass
+        return None
     scores = read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     reported = [(trait, trait_name) for trait, trait_name in enumerate(cohort.trait_names) if trait_name not in quarantined]

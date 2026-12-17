@@ -24,11 +24,11 @@ COMPLETE_FILE = "_COMPLETE.json"
 STORE = "store"
 BASES = ".bases"
 CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
-"""all_of_us.mirror.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
+"""all_of_us.run.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
 ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
-PARTS = ("restored", "linked stores", "partial", "staged", "logs")
-"""A run's parts: the completed steps a restore downloads; the stores it only links, because a later completed step's replaces them;
+PARTS = ("finished", "replaced stores", "partial", "staged", "logs")
+"""A run's parts: its completed steps; those of their stores that a later completed step's replaces, so that no job reads them;
 what its other steps have finished; the staged environment; and the launcher's logs and markers."""
 
 
@@ -62,8 +62,8 @@ def parts_of(entries: list[tuple[str, int, str, str]]) -> tuple[dict[str, str], 
         parts = inside.split("/")
         if parts[0] == "run" and len(parts) >= 4 and parts[1] in complete and parts[2] == STORE:
             payloads[parts[1]].append(("/".join(parts[3:]), size, crc))
-    # As all_of_us.mirror._replaced_stores: every completed step's store but the last one's.
-    linked = [step for step in STEP_NAMES if step in payloads][:-1]
+    # Every completed step's store but the last one's.
+    replaced = [step for step in STEP_NAMES if step in payloads][:-1]
     part = {}
     for inside, _size, _crc, _date in entries:
         parts = inside.split("/")
@@ -71,10 +71,10 @@ def parts_of(entries: list[tuple[str, int, str, str]]) -> tuple[dict[str, str], 
             part[inside] = "staged" if parts[0] in STAGED else "logs"
         elif parts[1] in STEP_NAMES and parts[1] not in complete:
             part[inside] = "partial"
-        elif len(parts) >= 4 and parts[1] in linked and parts[2] == STORE:
-            part[inside] = "linked stores"
+        elif len(parts) >= 4 and parts[1] in replaced and parts[2] == STORE:
+            part[inside] = "replaced stores"
         else:
-            part[inside] = "restored"
+            part[inside] = "finished"
     return part, payloads
 
 
@@ -107,7 +107,7 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
         + "".join(f"{totals[name] / 1e12:>18.3f}" for name in PARTS)
     )
     shared = sorted((group for group in holders.values() if len(group) > 1), key=lambda group: -group[0][2] * (len(group) - 1))
-    # all_of_us.mirror.Base.reference: run/.bases/<bucket>/<prefix>, svpgs/<base>/run for a run of this bucket.
+    # all_of_us.run.base_reference: run/.bases/<bucket>/<prefix>, svpgs/<base>/run for a run of this bucket.
     carried: dict[str, list[str]] = defaultdict(list)
     for run, entries in runs.items():
         for inside, _size, _crc, _date in entries:
@@ -132,7 +132,7 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
             gone = not base.startswith("gs://") and not any(f"run/{step}/{COMPLETE_FILE}" in kept for step in CARRIED)
             lines.append(
                 f"  {base}: carries {', '.join(sorted(carried[base]))}"
-                + ("  HOLDS NO COMPLETED STEP: their next restores make those steps again" if gone else "")
+                + ("  HOLDS NO COMPLETED STEP: their next jobs make those steps again" if gone else "")
             )
     return "\n".join(lines)
 

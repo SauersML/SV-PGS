@@ -3,7 +3,7 @@ reserved or submitted; and a yes asked of a person where a finished fit would ha
 
 A step is kept where the run's mirror (or a base's, for a step before the fit) holds it finished by the version the
 staged source writes (all_of_us.run.STEP_VERSIONS) and every step it reads is kept. A changed config or input file
-also makes a step again, which only the job can see, once it has restored the run onto its disk: it then stops before it
+also makes a step again, which only the job can see: it then stops before it
 converts a finished store or repeats a finished fit (all_of_us.pipeline._stop_before_repeating). Submitted again with
 REFIT=1, the question is asked whatever this list says of the fit, and the yes lets the job repeat it.
 

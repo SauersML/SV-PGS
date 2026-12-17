@@ -1,19 +1,15 @@
 """The run directory's copy in the workspace bucket, which carries a run from one Google Batch job to the next. Each job works on
-a new disk (https://docs.cloud.google.com/batch/docs/create-run-job-storage): ``restore`` fills it before the driver starts, and
-``push`` copies the run's durable state back while the driver runs and once more after it.
+a new disk (https://docs.cloud.google.com/batch/docs/create-run-job-storage): ``push`` copies the run's durable state to the mirror
+while the driver runs and once more after it, and the driver brings back what it reads (``run.Run.find``, ``fetch_units``,
+``fetch_restart``).
 
 That state is made of units, each a set of files and the record that marks them whole: a completed step's directory, what a
 begun step has finished (``units``, ``_chromosomes``), what a stopped fit goes on from (``units``), and the same of each region's run. A record
-is sent after its files and removed before one of them is replaced, so a unit without a record is never restored; everything else
-is made again.
+is sent after its files and removed before one of them is replaced, so a unit without a record is never brought back; everything
+else is made again.
 
-An arm's restart folder is one with its copy: a restore puts it in place only when all of it is here, and a push removes from
-the copy what the folder no longer holds. A disk without the folder, new or after a restore that was cut off, removes nothing,
-and a job pushes only the folders of the arms it fits.
-
-Of a step's store that a later completed step's replaces, a restore makes only a link, where the bucket is mounted. Base mirrors
-(``Base``) of other runs, only ever read, may carry a run's steps before the fit. ``adopt`` brings in the parts of the run that
-fitted the other arm."""
+An arm's restart folder is one with its copy: it comes to a disk only as a whole, and a push removes from the copy what the
+folder no longer holds. A disk without the folder removes nothing, and a job pushes only the folders of the arms it fits."""
 from __future__ import annotations
 
 import json
@@ -22,27 +18,22 @@ import os
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 
-from sv_pgs.content_identity import record_restored
 from sv_pgs.units import RECORD, discard, places, read_record, sync, write_record
-from all_of_us.bucket import Remote, cpus, crc32c, download
+from all_of_us.bucket import GcsRemote, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (
-    ARM_PARTS,
+    ARM_DONE,
     BASES,
     BATCHES,
     CARRIED,
     COMPLETE_FILE,
     DIRECTORIES,
-    FINISH_INPUTS,
     KEY_FILE,
     RESTART_DIRECTORY,
     RESTORING,
     STEP_NAMES,
-    Disk,
-    base_reference,
     key_at,
 )
 
@@ -96,37 +87,27 @@ def _gigabytes(sizes: Iterable[int]) -> str:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Base:
-    """Another run's mirror at ``url`` that carries completed steps (CARRIED) for this run, which only reads it;
-    ``mount`` is where it shows on this machine (``mounted``)."""
-
-    remote: Remote
-    url: str
-    mount: Path | None = None
-
-    @property
-    def reference(self) -> str:
-        """Its name in a mirror it carries steps for (BASES)."""
-        return base_reference(self.url)
-
-    @property
-    def place(self) -> str:
-        return f"the base {self.url}" if self.url else "this run's mirror"
+def mirrors(url: str, bases: Iterable[str] = ()) -> tuple[Remote, list[Remote]]:
+    """The mirror at ``url`` of a run, and those of the runs it is based on (``bases_of``)."""
+    remote = GcsRemote(url)
+    return remote, bases_of(remote, bases, GcsRemote)
 
 
-def bases_of(url: str, remote: Remote, urls: Sequence[str], opened: Callable[[str], Base]) -> list[Base]:
-    """The bases the run whose mirror is ``remote`` at ``url`` reads, each once: ``urls`` first, then those its mirror
-    names (BASES), then those each base names in turn, whose steps that base does not hold itself. So a run need be
-    given its base only until its first push names it, and a run based on another based run reads both."""
-    found: dict[str, Base | None] = {url: None}
-    pending = [*urls, *("gs://" + name.removeprefix(f"{BASES}/") for name in sorted(remote.sizes(f"{BASES}/")))]
+def bases_of(remote: Remote, urls: Iterable[str], opened: Callable[[str], Remote]) -> list[Remote]:
+    """The mirrors of the runs that the run of ``remote`` is based on, each once: ``urls`` first, then those its mirror names (BASES),
+    then those each of them names in turn, whose steps that one does not hold itself. So a run need be given its base only until
+    it has found a step there, and a run based on another based run reads both."""
+    def named(mirror: Remote) -> list[str]:
+        return ["gs://" + name.removeprefix(f"{BASES}/") for name in sorted(mirror.sizes(f"{BASES}/"))]
+
+    found: dict[str, Remote] = {}
+    pending = [*urls, *named(remote)]
     while pending:
-        named = pending.pop(0)
-        if named not in found:
-            base = found[named] = opened(named)
-            pending.extend("gs://" + name.removeprefix(f"{BASES}/") for name in sorted(base.remote.sizes(f"{BASES}/")))
-    return [base for base in found.values() if base is not None]
+        url = pending.pop(0)
+        if url not in found and url != remote.url:
+            found[url] = opened(url)
+            pending.extend(named(found[url]))
+    return list(found.values())
 
 
 def _of_chromosome(name: str, chromosome: str) -> bool:
@@ -157,38 +138,29 @@ def _refuse_other(remote: Remote, step: str, key: str) -> None:
         raise ValueError(f"the mirror holds {step} under the key {other[:16]}, not this job's {key[:16]}: another job makes this run from other code or config.")
 
 
-def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | None:
-    """Send a completed step, and then remove what it no longer needs; or, where a base holds it whole under the same COMPLETE_FILE,
-    remove this mirror's own copy and return that base. A whole mirrored copy under the same key is the same step, made again from
-    the same inputs: it is kept, never removed to be sent again, so the mirror always holds one."""
+def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
+    """Send a completed step, and then remove what it no longer needs, unless it was brought from a base, which has the same
+    COMPLETE_FILE. A whole mirrored copy under the same key is the same step, made again from the same inputs: it is kept, never
+    removed to be sent again, so the mirror always holds one."""
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
-
-    def whole(record: bytes | None, held: Mapping[str, int]) -> bool:
-        return record == content and all(held.get(f"{name}/{file}") == size for file, size in sizes.items())
+    if name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
+        return
+    _refuse_other(remote, name, json.loads(content)["key"])
 
     def released(held: Mapping[str, int]) -> list[str]:
         return sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, COMPLETE_FILE)})
 
     held = remote.sizes(f"{name}/")
-    if whole(remote.read(f"{name}/{COMPLETE_FILE}"), held):
-        remote.delete(released(held))
-        return None
-    for base in bases if name in CARRIED else ():
-        if whole(base.remote.read(f"{name}/{COMPLETE_FILE}"), base.remote.sizes(f"{name}/")):
-            if held:
-                LOGGER.info("run mirror: %s is carried by the base %s; this mirror's own copy is removed", name, base.url)
-            remote.delete(sorted(held, key=lambda other: other != f"{name}/{COMPLETE_FILE}"))
-            return base
-    _refuse_other(remote, name, json.loads(content)["key"])
     if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
-        return None
+        if remote.read(f"{name}/{COMPLETE_FILE}") == content and all(held[f"{name}/{file}"] == size for file, size in sizes.items()):
+            remote.delete(released(held))
+        return
     remote.write(f"{name}{DIRECTORIES}", json.dumps(_relative((path for path in entries if path.is_dir()), place)).encode())
     sent = _send(remote, held, name, place, sizes, COMPLETE_FILE, content)
     remote.delete(released(held))
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
-    return None
 
 
 def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, int]], None]) -> None:
@@ -217,12 +189,15 @@ class PushIncomplete(RuntimeError):
         self.names = [name for name, _error in failures]
 
 
-def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: Sequence[str] | None = None) -> None:
+def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None) -> None:
     """Send the run's durable state that the mirror lacks: the restart units first (a finished model is the newest
-    progress), of ``arms`` only where given (a job that fits those arms), then the steps, but those a base carries. A
-    file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A unit or step whose push fails does not stop the others': the push sends the
-    rest and then raises ``PushIncomplete``. Only a push that sent everything removes what the restart folders no longer
-    hold (``_left``), found before anything is sent: what took its place is then on the mirror."""
+    progress), of ``arms`` only where given (a job that fits those arms), then the steps, but those of ``bases``. A
+    file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A
+    unit or step whose push fails does not stop the others': the push sends the rest and then raises ``PushIncomplete``.
+
+    Only a push that sent everything removes what the restart folders no longer hold (``_left``), found before anything is sent:
+    what took its place is then on the mirror. And only after everything else goes an arm's ARM_DONE, with which another arm's job
+    takes this one's parts for whole."""
     failed: list[tuple[str, BaseException]] = []
     moved: list[str] = []
 
@@ -233,7 +208,9 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
     def push_units(folder: Path, prefix: str, held: Mapping[str, int]) -> None:
         mirrored = _records(remote, _named(held), held)
         # A finished model first: it is the fit's newest state, and Stage 0's LD store takes minutes to send.
-        for place in sorted(places(folder), key=lambda place: (place.parent.name != "models", place)):
+        for place in sorted(places(folder), key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)):
+            if place.name == ARM_DONE and (failed or moved):
+                continue
             name = f"{prefix}/{place.relative_to(folder).as_posix()}"
             try:
                 _push_unit(remote, place, name, held, mirrored.get(name))
@@ -248,27 +225,21 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
     left = _left(run_directory, [name for held in names.values() for name in held])
     for prefix, folder in folders.items():
         push_units(folder, prefix, names[prefix])
-    references: set[str] = set()
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
         if place.is_symlink() or not (place / KEY_FILE).is_file():
             continue
         try:
-            if not (place / COMPLETE_FILE).is_file():
+            if (place / COMPLETE_FILE).is_file():
+                _push_step(remote, place, bases)
+            else:
                 _push_begun(remote, place, push_units)
-            elif (carrier := _push_step(remote, place, bases)) is not None:
-                references.add(carrier.reference)
         except FileNotFoundError as error:
             LOGGER.info("run mirror: %s moved during the push (%s); it is pushed next time", step, error)
             moved.append(step)
         except Exception as error:  # noqa: BLE001 - one step's failed upload must not stop the others'
             failing(step, error)
-    try:
-        for reference in sorted(references - remote.sizes(f"{BASES}/").keys()) if references else ():
-            remote.write(reference, b"")
-    except Exception as error:  # noqa: BLE001 - the regions' pushes go on
-        failing(BASES, error)
     if left and not failed and not moved:
         remote.delete(_left(run_directory, left))
         LOGGER.info("run mirror: removed %d restart files the fit released", len(left))
@@ -281,84 +252,6 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
             failed.extend((inside + name, error) for name, error in incomplete.failures)
     if failed:
         raise PushIncomplete(failed) from failed[0][1]
-
-
-def _replaced_stores(names: Iterable[str]) -> set[str]:
-    """The completed steps whose mirrored store payload a later completed step's replaces: each but the last."""
-    complete = {name.split("/")[0] for name in names if name.split("/")[1:] == [COMPLETE_FILE]}
-    holding = {name.split("/")[0] for name in names if name.split("/")[1:2] == [STORE]}
-    return set([step for step in STEP_NAMES if step in complete & holding][:-1])
-
-
-def restore(
-    run_directory: Path, remote: Remote, mount: Path | None = None, bases: Sequence[Base] = (), arms: Sequence[str] | None = None,
-    finishing: bool = False,
-) -> None:
-    """Fill a run directory from the mirror: every step it does not hold, complete or what is finished of it, and the restart
-    units of ``arms`` (every arm's where None). A step of CARRIED that the mirror lacks comes from the first of ``bases`` that
-    holds it, and a store that a later completed step's replaces is linked to the ``mount``. Steps are downloaded aside and
-    renamed into place; one whose COMPLETE_FILE changes meanwhile stops the restore. ``finishing``: for a run that only finishes,
-    no store and no restart unit, and of the steps before the fit only their keys and records and the files of FINISH_INPUTS."""
-    names = remote.sizes("")
-    run_directory.mkdir(parents=True, exist_ok=True)
-    here = Base(remote, "", mount)
-    listings = [(here, names), *((base, base.remote.sizes("")) for base in bases)]
-    sources: dict[str, tuple[Base, dict[str, int]]] = {}
-    for step in STEP_NAMES:
-        for source, listed in listings if step in CARRIED and f"{step}/{KEY_FILE}" not in names else listings[:1]:
-            if f"{step}/{COMPLETE_FILE}" in listed:
-                sources[step] = source, {name: size for name, size in listed.items() if name.startswith(f"{step}/")}
-                break
-    replaced = _replaced_stores([name for _source, held in sources.values() for name in held])
-    planned, objects = [], []
-    for step in STEP_NAMES:
-        if (run_directory / step).exists() or (step not in sources and f"{step}/{KEY_FILE}" not in names):
-            continue
-        aside = run_directory / f"{step}{RESTORING}"
-        if aside.exists():
-            shutil.rmtree(aside)
-        aside.mkdir()
-        source, marker = here, None
-        if step in sources:
-            source, held = sources[step]
-            marker = source.remote.read(f"{step}/{COMPLETE_FILE}")
-            if marker is None:
-                raise RuntimeError(f"{step}'s {COMPLETE_FILE} left {source.place} after it was listed; restore again.")
-            if finishing and step in CARRIED and step not in FINISH_INPUTS:
-                held, directories = {name: held[name] for name in (f"{step}/{KEY_FILE}", f"{step}/{COMPLETE_FILE}")}, []
-            else:
-                directories = json.loads(source.remote.read(f"{step}{DIRECTORIES}") or "[]")
-                payload = source.mount / step / STORE if source.mount is not None and step in replaced else None
-                if payload is not None and payload.is_dir():
-                    held = {entry: size for entry, size in held.items() if not entry.startswith(f"{step}/{STORE}/")}
-                    directories = [directory for directory in directories if Path(directory).parts[0] != STORE]
-                    (aside / STORE).symlink_to(payload, target_is_directory=True)
-                    LOGGER.info("run mirror: %s/%s, which a later step's store replaces, is read from %s", step, STORE, payload)
-            for directory in directories:
-                (aside / directory).mkdir(parents=True, exist_ok=True)
-        else:
-            chromosomes = _chromosomes(step, [entry.removeprefix(f"{step}/") for entry in names if entry.startswith(f"{step}/")])
-            chosen = [KEY_FILE, *chromosomes, *(file for files in chromosomes.values() for file in files)]
-            held = {f"{step}/{file}": names[f"{step}/{file}"] for file in chosen}
-        planned.append((step, aside, source, marker, held))
-        objects.extend((source.remote, entry, aside / entry.removeprefix(f"{step}/"), size) for entry, size in held.items())
-    digests = dict(zip((path for _remote, _name, path, _size in objects), download(objects, hashed=True)))
-    for name, aside, source, marker, held in planned:
-        if marker is None:
-            begun = {entry: size for entry, size in names.items() if entry.startswith(f"{name}/")}
-            _fetch(remote, begun, {unit: aside / unit.removeprefix(f"{name}/") for unit in _named(begun)})
-        elif source.remote.read(f"{name}/{COMPLETE_FILE}") != marker:
-            raise RuntimeError(f"{name} changed on {source.place} while it was restored; restore again.")
-        # Each file's digest as its bytes were written, so a digest of this step's store reads none of them again.
-        record_restored((path, digest) for path, digest in digests.items() if digest is not None and path.is_relative_to(aside))
-        os.rename(aside, run_directory / name)
-        LOGGER.info("run mirror: restored %s from %s, %d files of %s", name, source.place, len(held), _gigabytes(held.values()))
-    if not finishing:
-        for arm in arms or ARMS:
-            fetch_restart(remote, run_directory, arm)
-    # Each region's own steps; the driver links the run's steps before the fit into its directory again.
-    for region in sorted({entry.split("/")[1] for entry in names if entry.startswith(f"{REGIONS_DIRECTORY}/")}):
-        restore(run_directory / REGIONS_DIRECTORY / region, remote.within(f"{REGIONS_DIRECTORY}/{region}/"), arms=arms, finishing=finishing)
 
 
 # ---------------------------------------------------------------------------
@@ -442,15 +335,15 @@ def fetch_restart(remote: Remote, run_directory: Path, arm: str) -> None:
     os.rename(aside, folder)
 
 
-def fetch_units(remote: Remote, place: Path, key: str) -> None:
+def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str]) -> None:
     """Bring to ``place``, a step begun on this disk under ``key``, what the mirror holds finished of it under the same key and this
-    disk lacks: its units, and a store or direct_sv step's chromosomes, each one's record last, so that a chromosome cut off here
-    is made again as after any stop."""
+    disk lacks: the units of ``arms``, and a store or direct_sv step's chromosomes, each one's record last, so that a chromosome cut
+    off here is made again as after any stop."""
     step = place.name
     if key_at(remote, step) != key:
         return
     held = remote.sizes(f"{step}/")
-    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step}
+    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and unit.split("/")[2] in arms}
     _fetch(remote, held, {unit: here for unit, here in units.items() if read_record(here) is None})
     chromosomes = _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])
     lacking = {record: files for record, files in chromosomes.items() if not (place / record).is_file()}
@@ -466,72 +359,3 @@ def fetch_units(remote: Remote, place: Path, key: str) -> None:
         (aside := place / f".{Path(record).name}").write_bytes(raw)
         os.replace(aside, place / record)
         LOGGER.info("run mirror: brought %s/%s here, %d files of %s", step, record, len(files), _gigabytes(held[f"{step}/{file}"] for file in files))
-
-
-# ---------------------------------------------------------------------------
-# The other arm's parts
-# ---------------------------------------------------------------------------
-
-
-def _adopt_arm(run_directory: Path, partner: Remote, arm: str, listed: dict, handoff: str) -> bool:
-    """The units the partner's ``handoff`` of ``arm`` lists (``adopt``) and this run lacks, then the handoff itself; False where one is
-    not whole in the partner's mirror."""
-    held = {name: size for step in ("fit", *ARM_PARTS) for name, size in partner.sizes(f"{step}/").items()}
-    parts = {"fit": [f"models/{arm}/{trait}" for trait in listed["models"]], **{step: [f"{BATCHES}/{name}" for name in listed[step]] for step in ARM_PARTS}}
-    units = [f"{step}/{part}" for step, names in parts.items() if not (run_directory / step / COMPLETE_FILE).is_file() for part in names]
-    lacking = {unit: run_directory / unit for unit in units if read_record(run_directory / unit) is None}
-    return _fetch(partner, held, lacking) == lacking.keys() and bool(_fetch(partner, held, {handoff: run_directory / handoff}))
-
-
-def adopt(run_directory: Path, partner: Remote) -> bool:
-    """Bring the other arm's parts from ``partner``, the mirror of the run that fitted it, into this run's steps, so that this
-    run can finish with no store; whether every arm's parts are then here. The partner's handoff
-    (``all_of_us.effects.arm_handoff``) names them, and each is renamed into place, the handoff last. False where the partner has
-    no handoff: its job is not done, or has finished the run itself. Parts made under other step keys than this run's are an
-    error."""
-    regions = run_directory / REGIONS_DIRECTORY
-    if regions.is_dir():
-        return all([adopt(region, partner.within(f"{REGIONS_DIRECTORY}/{region.name}/")) for region in sorted(regions.iterdir()) if region.is_dir()])
-    if (run_directory / "effects" / COMPLETE_FILE).is_file():
-        return True
-    from all_of_us.effects import HANDOFF, arm_handoff
-
-    keys = {step: key_at(Disk(run_directory), step) for step in ("fit", *ARM_PARTS)}
-    for step, key in keys.items():
-        if (run_directory / step / COMPLETE_FILE).is_file():
-            continue
-        if key is None:
-            raise ValueError(f"{run_directory} holds no {step} part to finish from: its own arm's job has not done its parts.")
-        mirrored = partner.read(f"{step}/{KEY_FILE}")
-        if mirrored is None:
-            LOGGER.info("run mirror: the partner holds no %s part: its job has not done its parts", step)
-            return False
-        if mirrored.decode() != key:
-            raise ValueError(f"the partner's {step} part is keyed {mirrored.decode()[:16]}, not {key[:16]} as this run's: the runs differ in config or code.")
-    effects = run_directory / "effects"
-    for arm in ARMS:
-        handoff = arm_handoff(effects, str(keys["effects"]), arm)
-        if handoff.record() is not None:
-            continue
-        unit = handoff.place.relative_to(run_directory).as_posix()
-        record, content = partner.read(f"{unit}/{RECORD}"), partner.read(f"{unit}/{HANDOFF}")
-        if record is None or content is None:
-            LOGGER.info("run mirror: the partner's mirror holds no %s handoff yet", arm)
-            return False
-        if json.loads(record)["facts"] != handoff.facts:
-            raise ValueError(f"the partner's {arm} handoff is of another effects key than this run's.")
-        listed = json.loads(content)
-        if listed.get("arm") != arm:
-            raise ValueError(f"the partner's {arm} handoff names the arm {listed.get('arm')!r}.")
-        try:
-            whole = _adopt_arm(run_directory, partner, arm, listed, unit)
-        except Exception:
-            # Objects that vanish with the handoff were the partner's parts of a run it has since finished.
-            if partner.read(f"{unit}/{RECORD}") is not None:
-                raise
-            whole = False
-        if not whole or handoff.record() is None:
-            LOGGER.info("run mirror: the partner's %s parts are not all mirrored; nothing is finished from them yet", arm)
-            return False
-        LOGGER.info("run mirror: adopted the %s parts: %d models, %d score and %d effects batches", arm, len(listed["models"]), len(listed["score"]), len(listed["effects"]))
-    return True

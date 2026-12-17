@@ -52,12 +52,10 @@ step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")
 """A scoring batch (its models loaded, read with the store and committed) and an arm's whole (its batches made or read
 back, ``all_of_us.score._arm_scores``)."""
-OTHER_PHASES = ("store_restore", "fetch", "tree_digest")
-"""The job's restore (run_step.sh, before the driver's first step), a finished step brought from a mirror by the step that reads it
-(``all_of_us.run.fetch_step``) and a store's digest (a fit's, a score's)."""
-JOB_PHASES = ("store_restore",)
-"""The phases of a job, not of its driver's steps: the restore before the driver."""
-KNOWN_PHASES = frozenset((*ENGINE_PHASES, *FIT_PHASES, *KEY_PHASES, *SCORE_PHASES, *OTHER_PHASES, *JOB_PHASES, *(STEP + name for name in STEP_NAMES)))
+OTHER_PHASES = ("fetch", "tree_digest")
+"""A finished step brought from a mirror by the step that reads it (``all_of_us.run.fetch_step``) and a store's digest (a fit's, a
+score's)."""
+KNOWN_PHASES = frozenset((*ENGINE_PHASES, *FIT_PHASES, *KEY_PHASES, *SCORE_PHASES, *OTHER_PHASES, *(STEP + name for name in STEP_NAMES)))
 GROUP_LINE = re.compile(r"^stage2 wiring: group \d+ of \d+: ")
 RESUMED_LINE = re.compile(r"^stage2 wiring: resumed completed models ")
 COUNTED_EXTRAS = {"mean_field_solve": "sweeps", "eb": "rounds", "score_batch": "models"}
@@ -91,8 +89,6 @@ class Timeline:
     phases: list
     outside: list
     """The phases after the last step line (a driver that stopped mid-step), or of a log without step lines."""
-    job: list
-    """The job's own phases (JOB_PHASES), which belong to no step."""
 
     def drivers(self) -> list:
         """The steps by driver run: a run passes the steps in STEP_NAMES' order, so a step at or before the one logged
@@ -113,7 +109,7 @@ def read(lines) -> Timeline:
     profile = profile_log.parse(lines)
     # profile_log keeps the timing lines in the order written; the same filter here walks them alongside the group lines.
     phases = iter(profile.phases)
-    steps, pending, job, groups, resumed = [], [], [], 0, 0
+    steps, pending, groups, resumed = [], [], 0, 0
     for line in lines:
         stamp, message = profile_log.STAMP.search(line), profile_log.MESSAGE.match(line.rstrip("\n"))
         if stamp is None or message is None:
@@ -125,14 +121,12 @@ def read(lines) -> Timeline:
             resumed += 1
         elif profile_log.TIMING.match(text) and not text.startswith("resources: "):
             phase = next(phases)
-            if phase.name in JOB_PHASES:
-                job.append(phase)
-            elif not phase.name.startswith(STEP):
+            if not phase.name.startswith(STEP):
                 pending.append(phase)
             else:
                 steps.append(Step(phase.name[len(STEP):], phase.extra.get("state", "?"), phase, pending, groups, resumed))
                 pending, groups, resumed = [], 0, 0
-    return Timeline(steps, profile.phases, pending, job)
+    return Timeline(steps, profile.phases, pending)
 
 
 def problems(timeline: Timeline) -> list:

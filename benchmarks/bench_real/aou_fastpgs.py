@@ -32,6 +32,7 @@ from all_of_us.config import WorkspaceConfig, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model as _final_measurement_model, final_store as _final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
 from all_of_us.held_out import partial_r2 as _partial_r2
+from all_of_us.mirror import mirrors
 from all_of_us.people import read_cohort as _cohort_of
 from all_of_us.run import Run as _Run
 from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar
@@ -267,10 +268,10 @@ class Units:
 
 def step_keys(run: _Run) -> dict[str, str]:
     """The keys of the run's finished steps through direct_sv, whose store is read (``aou_ldpred2.run_identity``)."""
-    from all_of_us.run import COMPLETE_FILE, STEP_NAMES
+    from all_of_us.run import STEP_NAMES
 
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
-    return {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}
+    return {step: record["key"] for step in steps if (record := run.record(step)) is not None}
 
 
 def code_digest() -> str:
@@ -514,12 +515,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scores", required=True, type=pathlib.Path, help="The directory of each trait's held-out arrays (<trait>.npz): kept in the workspace.")
     parser.add_argument("--units", type=pathlib.Path, help="Where each trait's fitted effects are kept, and found again after a restart (Units).")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS), help="The methods to fit (default all three).")
+    parser.add_argument("--mirror", help="The run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read.")
     args = parser.parse_args(argv)
     methods = tuple(method for method in METHODS if method in args.methods)
     config = WorkspaceConfig.read(args.config)
     if getattr(config, "direct_sv", None) is not None:
         raise ValueError("the run adds direct SV calls to its store: with_sv would test them beside the imputed SVs.")
-    run = _Run(config, workspace_bindings(), detect_compute_budget(), {})
+    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
+    run = _Run(config, workspace_bindings(), detect_compute_budget(), {}, mirror=remote, bases=tuple(bases))
     cohort = _cohort_of(run)
     units = None if args.units is None else Units(args.units, {"format": "aou-fastpgs-v1", "code": code_digest(), "steps": step_keys(run), "config": pathlib.Path(args.config).read_text()})
     measurement = run.bindings.load_measurement_model(_final_measurement_model(run))

@@ -1,4 +1,4 @@
-"""Plan, start and follow a round of the study's fits: a job for each trait and arm, all from one staged source.
+"""Plan, start and follow a round of the study's fits: a run for each trait, with a job for each arm, all from one staged source.
 
     python3 launcher/workspace/round.py ROUND.json [--offline]
     python3 launcher/workspace/round.py ROUND.json --execute
@@ -41,8 +41,8 @@ except ImportError:  # run as a script, from its own directory
 HERE = Path(__file__).resolve().parent
 ARMS = ("snv_indel", "with_sv")
 """all_of_us.config.ARMS."""
-ARM_DIGITS = {"snv_indel": "1", "with_sv": "2"}
-"""A run's arm in its RUN_ID (aou-wl1, aou-wl2)."""
+SLOTS = {"snv_indel": "train-1", "with_sv": "train-2"}
+"""The name of each arm's planned job in its run (submit.sh's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
 UPSTREAM = {
     "samples": (), "store": (), "phenotypes": (), "cohort": ("samples", "phenotypes"), "measurement": ("samples", "cohort", "store"),
     "direct_sv": ("samples", "cohort", "store", "measurement"), "fit": ("cohort", "measurement", "direct_sv"), "score": ("cohort", "fit"),
@@ -63,7 +63,7 @@ NULL_EFFECT = 1e-12
 """A saved model whose coefficients' mean |b| (``effect_scale``) is below this is a collapsed null: EB fitted no genetic
 signal. The two collapsed fits seen so far had 2.8e-21 and 5.4e-18, real ones 8e-7 and more."""
 NULL_COLLAPSE = "run/NULL_COLLAPSE.json"
-"""In a run whose trait's fitted arm is a collapsed null (``Follower.signal``): each arm's model and mean |b|. The pair
+"""In a run one of whose fitted arms is a collapsed null (``Follower.signal``): each arm's model and mean |b|. The pair
 is no SV test, and its report is no gain."""
 READ_AHEAD = 1 << 16
 """The least a byte-range read of a model's arrays.npz fetches (``_Ranged``): the zip's end records and central
@@ -92,13 +92,6 @@ ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gp
 serial chain that a second device only shards. Four local SSDs hold an arm of the whole 547 GB store (~830-880 GB)."""
 TWO_GPU = dict(ONE_GPU, machine_type="a2-highgpu-2g", gpu_count=2)
 """Every arm's shape but the canaries' while canaries are named, on the same disks."""
-CPU_MERGE = {"machine_type": "n2d-standard-16", "run_disk_type": "pd-balanced", "run_disk_gb": 200}
-"""A merge job's shape (submit.sh merge, on the store job's CPU template): it restores no store, only
-what finishing reads (the steps' records, the cohort and both arms' parts), so a small disk; 16 vCPUs for the report
-is a choice, not a measurement."""
-FIT_SLOT, MERGE_SLOT = "train-1", "train-2"
-"""The planned jobs' names in their runs (submit.sh's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
-
 
 class RoundError(ValueError):
     """A spec, a check or a cloud state that stops the round before anything is submitted."""
@@ -199,21 +192,20 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("env_from", traits[0]["base_run"])
     a2 = re.fullmatch(r"(a2-\w+)-(\d+)g", spec["machine_type"])
     spec = {**ONE_GPU, **({"gpu_type": GPU_TYPES.get(a2[1], ONE_GPU["gpu_type"]), "gpu_count": int(a2[2])} if a2 else {}), **spec}
-    for run_id, trait, arm in runs_of(spec):
+    for run_id, trait, arm in jobs_of(spec):
         shape = shape_of(spec, trait, arm)
         if shape["run_disk_type"] == "local-ssd" and shape["run_disk_gb"] % LOCAL_SSD_GB:
             raise RoundError(f"{run_id}'s local-ssd run_disk_gb is a multiple of {LOCAL_SSD_GB}; got {shape['run_disk_gb']}")
     return spec
 
 
-def runs_of(spec: dict) -> list:
-    """The round's runs, one per trait and arm: (RUN_ID, its trait, its arm)."""
-    listed = [(f"{spec['run_prefix']}-{trait['code']}{ARM_DIGITS[arm]}", trait, arm) for trait in spec["traits"] for arm in spec["arms"]]
-    return listed
+def jobs_of(spec: dict) -> list:
+    """The round's jobs, one per trait and arm: (its run's RUN_ID, which the trait's two jobs share, its trait, its arm)."""
+    return [(f"{spec['run_prefix']}-{trait['code']}", trait, arm) for trait in spec["traits"] for arm in spec["arms"]]
 
 
 def shape_of(spec: dict, trait: dict, arm: str) -> dict:
-    """A run's machine and disk: the round's, but TWO_GPU's for an arm that is not a canary while canaries are named, and
+    """An arm's machine and disk: the round's, but TWO_GPU's for an arm that is not a canary while canaries are named, and
     the trait's own keys over either."""
     shape = TWO_GPU if spec["canaries"] and f"{trait['code']}:{arm}" not in spec["canaries"] else spec
     return {key: trait.get(key, shape[key]) for key in SHAPE_KEYS}
@@ -385,7 +377,7 @@ def runtime_key(tree: Path, extras: str = UV_EXTRAS) -> str:
 
 def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
     """For each of ``steps``, the run whose mirror holds it completed: ``base``'s own, or a base it names (BASES), and
-    those the bases name in turn, as a job's restore reads them (all_of_us.mirror.bases_of). And the bases named in another
+    those the bases name in turn, as a job reads them (all_of_us.mirror.bases_of). And the bases named in another
     bucket, which this does not follow."""
     held, elsewhere, seen, pending = {}, [], set(), [base]
     while pending and len(held) < len(steps):
@@ -547,9 +539,8 @@ def run_config(base: dict, run_id: str, spec: dict) -> dict:
 # The plan
 # ---------------------------------------------------------------------------
 class Plan:
-    """The round as planned: its runs (each with the steps it keeps and remakes) and their fit jobs;
-    each trait's finish by the later arm's job and its CPU merge job for --follow (``finishes``); the checks and
-    the notes."""
+    """The round as planned: its runs, one a trait (each with the steps it keeps and remakes), their fit jobs, one an arm, the
+    checks and the notes."""
 
     def __init__(self, spec: dict) -> None:
         self.spec = spec
@@ -559,7 +550,6 @@ class Plan:
         self.files: dict = {}
         self.runs: list = []
         self.jobs: list = []
-        self.finishes: list = []
         self.checks: list = []
         self.notes: list = []
 
@@ -567,28 +557,22 @@ class Plan:
         self.checks.append(("ok" if passed else failure, text))
 
 
-def job_environment(spec: dict, run_id: str, slot: str, shape: dict, staging: str, base, gpu: bool = True, **own) -> dict:
-    """submit.sh's variables for one job, but the workspace's (WORKSPACE_ENVIRONMENT): ``shape``'s machine and disk, its
-    GPUs and the fit's extras where ``gpu`` (a CPU merge job has neither), and the job's ``own``
-    (FIT_ARMS, PARTNER_RUN) where set."""
-    environment = {"RUN_ID": run_id, "BUDGET_SLOT": slot, "THROUGH": spec["through"], "STAGED_SOURCE": staging, "MACHINE_TYPE": shape["machine_type"]}
-    if gpu:
-        environment.update(GPU_TYPE=shape["gpu_type"], GPU_COUNT=str(shape["gpu_count"]))
-    environment.update({
-        "PROVISIONING_MODEL": spec["provisioning_model"], "MAX_RETRIES": str(spec["max_retries"]), "MAX_RUN_HOURS": str(spec["max_run_hours"]), "RUN_DISK_TYPE": shape["run_disk_type"],
-        "RUN_DISK_GB": str(shape["run_disk_gb"]), "SHARED_RUNTIME": "1", "UV_EXTRAS": UV_EXTRAS if gpu else "",
-    })
-    if base is not None:
-        environment["BASE_RUN"] = base
-    environment.update(own)
-    return environment
+def job_environment(spec: dict, run_id: str, arm: str, shape: dict, staging: str, base: str) -> dict:
+    """submit.sh's variables for an arm's job, but the workspace's (WORKSPACE_ENVIRONMENT)."""
+    return {
+        "RUN_ID": run_id, "BUDGET_SLOT": SLOTS[arm], "FIT_ARMS": arm, "THROUGH": spec["through"], "STAGED_SOURCE": staging, "BASE_RUN": base,
+        "MACHINE_TYPE": shape["machine_type"], "GPU_TYPE": shape["gpu_type"], "GPU_COUNT": str(shape["gpu_count"]),
+        "PROVISIONING_MODEL": spec["provisioning_model"], "MAX_RETRIES": str(spec["max_retries"]), "MAX_RUN_HOURS": str(spec["max_run_hours"]),
+        "RUN_DISK_TYPE": shape["run_disk_type"], "RUN_DISK_GB": str(shape["run_disk_gb"]), "SHARED_RUNTIME": "1", "UV_EXTRAS": UV_EXTRAS,
+    }
 
 
-def _job(run_id: str, slot: str, command: str, environment: dict) -> dict:
-    """One job: submit.sh's ``command`` (fit or merge) with ``environment``, its rate and the most it can cost."""
+def _job(trait: str, arm: str, environment: dict) -> dict:
+    """One job: submit.sh fit with ``environment``, its rate and the most it can cost."""
     rate = budget_guard.hourly(environment["MACHINE_TYPE"], environment["PROVISIONING_MODEL"], [{"type": environment["RUN_DISK_TYPE"], "sizeGb": environment["RUN_DISK_GB"]}])
     most = budget_guard.most_usd(rate, int(environment["MAX_RUN_HOURS"]), int(environment["MAX_RETRIES"]))
-    return {"name": f"svpgs-{run_id}-{slot}", "run_id": run_id, "command": command, "environment": environment, "rate": rate, "most_usd": most}
+    return {"name": f"svpgs-{environment['RUN_ID']}-{environment['BUDGET_SLOT']}", "run_id": environment["RUN_ID"], "trait": trait, "arm": arm,
+            "environment": environment, "rate": rate, "most_usd": most}
 
 
 def build(spec: dict, cloud, repository: Path) -> Plan:
@@ -605,7 +589,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     launcher = sorted(name for name in plan.files if name.startswith("launcher/workspace/") and name != "launcher/workspace/round.py")
     differs = [name for name in launcher if not (repository / name).is_file() or hashlib.sha256((repository / name).read_bytes()).hexdigest() != plan.files[name][1]]
     plan.check(not differs, "launcher: this checkout's launcher/workspace " + (f"differs from the commit's: {', '.join(differs)}" if differs else "is the commit's (submit.sh renders each job's task from it)"))
-    listed = runs_of(spec)
+    listed = jobs_of(spec)
     if spec["canaries"]:
         plan.notes.append(f"canaries: {len(spec['canaries'])} of {len(listed)} arms on {spec['machine_type']} ({', '.join(spec['canaries'])}), the others on "
                           f"{TWO_GPU['machine_type']}: put every arm on {spec['machine_type']} once the canaries' Stage 0, fill and host memory lines are read")
@@ -629,8 +613,8 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.check(fresh or ours, f"staging: svpgs/{plan.staging}/source " + (
             "is new" if fresh else ("holds this tree; kept" if staged == expected else "holds part of this tree; completed") if ours else "holds another tree: name another round"))
         present = cloud.children("")
-        existing = [run_id for run_id, _trait, _arm in listed if run_id in present]
-        plan.check(not existing, f"runs: the round's {len(listed)} runs are new" + (f"; these exist already: {', '.join(existing)}" if existing else ""))
+        existing = sorted({run_id for run_id, _trait, _arm in listed} & present)
+        plan.check(not existing, f"runs: the round's {len(spec['traits'])} runs are new" + (f"; these exist already: {', '.join(existing)}" if existing else ""))
         for base in sorted({trait["base_run"] for trait in spec["traits"]}):
             text = cloud.read(f"{base}/run_config.json")
             if text is not None:
@@ -646,8 +630,9 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
-        config = None if base not in bases else run_config(bases[base], run_id, spec)
-        held = {}
+        plan.jobs.append(_job(trait["name"], arm, job_environment(spec, run_id, arm, shape, plan.staging, base)))
+        if plan.runs and plan.runs[-1]["run_id"] == run_id:
+            continue
         if cloud is None:
             made, taken = {"steps": "offline: the base was not read"}, []
         else:
@@ -660,24 +645,17 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})
             if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
-        plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
-                          "made": made, "config": config, "shape": shape})
-        plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
+        plan.runs.append({"run_id": run_id, "trait": trait["name"], "base": base, "reuse": taken, "made": made,
+                          "config": None if base not in bases else run_config(bases[base], run_id, spec)})
     foreign = sorted({key for run in plan.runs for key in run["config"] or {}} - config_keys((commit / "all_of_us/config.py").read_text(encoding="utf-8")))
     plan.check(not foreign, "config: the commit knows every key of the runs' configs" + (f", but not {', '.join(foreign)}: take them out of the base runs' run_config.json" if foreign else ""))
     unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]
     plan.check(not unset, "memory: each run's config sets fit_memory_gb, without which no fit starts" + (f"; not {', '.join(unset)}" if unset else ""))
-    if len(spec["arms"]) > 1:
-        for first, second in zip(plan.jobs[::2], plan.jobs[1::2]):
-            first["environment"]["PARTNER_RUN"], second["environment"]["PARTNER_RUN"] = second["run_id"], first["run_id"]
-            environment = job_environment(spec, first["run_id"], MERGE_SLOT, CPU_MERGE, plan.staging, first["environment"].get("BASE_RUN"), gpu=False, PARTNER_RUN=second["run_id"])
-            plan.finishes.append(dict(_job(first["run_id"], MERGE_SLOT, "merge", environment), after=[first["name"], second["name"]],
-                                      runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"]))
     if cloud is not None:
         _generation, ledger = budget_guard.read()
         budget_guard.bring_up_to_date(ledger)
         remaining, shown = budget_guard.left(ledger)
-        by_trait = [math.fsum(entry["most_usd"] for entry in plan.jobs + plan.finishes if entry["trait"] == trait["name"] and entry["name"] not in ledger["jobs"])
+        by_trait = [math.fsum(entry["most_usd"] for entry in plan.jobs if entry["trait"] == trait["name"] and entry["name"] not in ledger["jobs"])
                     for trait in spec["traits"]]
         most = math.fsum(by_trait)
         fits = most <= max(remaining, 0)
@@ -704,41 +682,28 @@ def _shown(environment: dict) -> str:
 def dollars(plan: Plan) -> str:
     """The most the round's planned jobs can cost, each attempt of each one running to its time cap, and the spend cap."""
     spec = plan.spec
-    return (f"dollars (VM and disk time at launcher/workspace/spend.py's list prices): the {len(plan.jobs)} fit jobs and {len(plan.finishes)} CPU merges can cost at most "
-            f"${math.fsum(entry['most_usd'] for entry in plan.jobs + plan.finishes):.2f}, each taking {1 + spec['max_retries']} attempts of {spec['max_run_hours']} h "
+    return (f"dollars (VM and disk time at launcher/workspace/spend.py's list prices): the {len(plan.jobs)} fit jobs can cost at most "
+            f"${math.fsum(entry['most_usd'] for entry in plan.jobs):.2f}, each taking {1 + spec['max_retries']} attempts of {spec['max_run_hours']} h "
             f"and {budget_guard.STARTUP_HOURS} h to start; --follow submits no job once the round has cost ${spec['spend_cap_usd']:.2f} (spend_cap_usd)")
 
 
 def render(plan: Plan) -> str:
     spec = plan.spec
-    shapes = [run["shape"] for run in plan.runs]
-    usual = max(shapes, key=shapes.count)
     lines = [
-        f"round {spec['round']}: {len(spec['traits'])} trait{'s' if len(spec['traits']) > 1 else ''} x {len(spec['arms'])} arms, one run each (FIT_ARMS), each trait's finished by its later arm's job",
-        f"jobs: {usual['machine_type']} x{usual['gpu_count']} {usual['gpu_type']} {spec['provisioning_model']}, MAX_RETRIES {spec['max_retries']}, "
-        f"run disk {usual['run_disk_type']} {usual['run_disk_gb']} GB, through {spec['through']}; steps before the fit by BASE_RUN (no copy)",
-        *plan.notes, "", f"runs ({len(plan.runs)}): each step before the fit kept from the base or remade by the job:",
-        f"  {'RUN_ID':<14} {'arm':<18} {'base':<12} steps before the fit",
+        f"round {spec['round']}: {len(plan.runs)} trait{'s' if len(plan.runs) > 1 else ''}, one run each with a job for each of {len(spec['arms'])} arms (FIT_ARMS); the later job finishes the run",
+        *plan.notes, "", f"runs ({len(plan.runs)}): each step before the fit kept from the base (BASE_RUN, no copy) or remade by the job:",
+        f"  {'RUN_ID':<14} {'base':<12} steps before the fit",
     ]
     for run in plan.runs:
         made = ", ".join(f"{step} ({why})" for step, why in run["made"].items()) or "-"
-        lines.append(f"  {run['run_id']:<14} {run['arm']:<18} {run['base']:<12} kept: {' '.join(run['reuse']) or '-'}; remade: {made}")
-        if run["shape"] != usual:
-            shape = run["shape"]
-            lines.append(f"  {'':<14} shape: {shape['machine_type']} x{shape['gpu_count']} {shape['gpu_type']}, {shape['run_disk_type']} {shape['run_disk_gb']} GB")
-    counts = f"{len(plan.jobs)} fit" + (f", then {len(plan.finishes)} CPU merge where needed" if plan.finishes else "")
-    lines += ["", f"jobs ({counts}), each by submit.sh with the workspace's settings (" + " ".join(WORKSPACE_ENVIRONMENT) + ") from the environment and these:"]
-    for entries, what in ((plan.jobs, "fit job (submit.sh fit)"), (plan.finishes, "CPU merge job (submit.sh merge)")):
-        if not entries:
-            continue
-        common = {name: value for name, value in entries[0]["environment"].items() if all(entry["environment"].get(name) == value for entry in entries)}
-        lines.append(f"  every {what}: {_shown(common)}")
-        for entry in entries:
-            own = {name: value for name, value in entry["environment"].items() if name not in common}
-            lines.append(f"  {entry['name']:<26} ${entry['rate']:.2f}/h  {_shown(own)}")
-    if plan.finishes:
-        lines.append("  each trait: the later of its two arms' jobs finishes the run on its VM (PARTNER_RUN); --follow submits its CPU merge job only "
-                     "where both jobs have ended, neither run holds the last step and each holds its arm's handoff")
+        lines.append(f"  {run['run_id']:<14} {run['base']:<12} kept: {' '.join(run['reuse']) or '-'}; remade: {made}")
+    environments = [entry["environment"] for entry in plan.jobs]
+    common = {name: value for name, value in environments[0].items() if all(environment[name] == value for environment in environments)}
+    lines += ["", f"jobs ({len(plan.jobs)}), each by submit.sh fit with the workspace's settings (" + " ".join(WORKSPACE_ENVIRONMENT) + ") from the environment and these:",
+              f"  every job: {_shown(common)}"]
+    for entry in plan.jobs:
+        own = {name: value for name, value in entry["environment"].items() if name not in common}
+        lines.append(f"  {entry['name']:<26} ${entry['rate']:.2f}/h  {_shown(own)}")
     lines += ["", dollars(plan)]
     lines += ["", "checks:"] + [f"  [{state}] {text}" for state, text in plan.checks]
     lines.append("  [--execute] the staging's source.sha256 is the commit's (written before its tree) and its names and sizes are the "
@@ -777,7 +742,7 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
 
 
 JOB_ENVIRONMENT = (
-    "RUN_ID", "BUDGET_SLOT", "THROUGH", "STAGED_SOURCE", "BASE_RUN", "FIT_ARMS", "PARTNER_RUN", "MACHINE_TYPE", "GPU_TYPE",
+    "RUN_ID", "BUDGET_SLOT", "THROUGH", "STAGED_SOURCE", "BASE_RUN", "FIT_ARMS", "MACHINE_TYPE", "GPU_TYPE",
     "GPU_COUNT", "PROVISIONING_MODEL", "MAX_RETRIES", "MAX_RUN_HOURS", "MAX_RUN_SECONDS", "RUN_DISK_TYPE", "RUN_DISK_GB", "SHARED_RUNTIME",
     "UV_EXTRAS", "TASK_COUNT", "STORE_SHARDS", "AFTER_SCRIPT", "REFIT",
 )
@@ -786,13 +751,13 @@ SUBMIT_SECONDS = 1800
 
 
 def submit(entry: dict, launcher: Path) -> None:
-    """submit.sh with the job's command (fit or merge) and environment over the workspace's, in a process group of its own:
+    """submit.sh fit with the job's environment over the workspace's, in a process group of its own:
     one cut short is ended whole, so nothing it started submits the job later."""
     missing = [name for name in WORKSPACE_ENVIRONMENT if not os.environ.get(name)]
     if missing:
         raise RoundError(f"the environment lacks the workspace's {missing}")
     environment = {name: value for name, value in os.environ.items() if name not in JOB_ENVIRONMENT}
-    with subprocess.Popen(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
+    with subprocess.Popen(["bash", str(launcher / "submit.sh"), "fit"], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
         try:
             _output, errors = process.communicate(timeout=SUBMIT_SECONDS)
@@ -808,8 +773,7 @@ def submit(entry: dict, launcher: Path) -> None:
 
 
 def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
-    """The round's staging, each run's config and STAGED_SOURCE object, the round's record, and every fit
-    job; --follow submits the CPU merges it takes."""
+    """The round's staging, each run's config and STAGED_SOURCE object, the round's record, and every job."""
     failed = [text for state, text in plan.checks if state == "FAIL"]
     if failed:
         raise RoundError("refused: " + "; ".join(failed))
@@ -819,7 +783,7 @@ def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
         cloud.write(f"{run['run_id']}/run_config.json", json.dumps(run["config"], indent=2) + "\n")
         cloud.write(f"{run['run_id']}/STAGED_SOURCE", plan.staging + "\n")
         print(f"{run['run_id']}: config written", flush=True)
-    record = {"spec": plan.spec, "jobs": [entry["name"] for entry in plan.jobs], "cpu_merges": [entry["name"] for entry in plan.finishes]}
+    record = {"spec": plan.spec, "jobs": [entry["name"] for entry in plan.jobs]}
     cloud.write(f"{plan.staging}/round.json", json.dumps(record, indent=2) + "\n")
     for entry in plan.jobs:
         submit(entry, launcher)
@@ -830,25 +794,23 @@ def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
 # ---------------------------------------------------------------------------
 FOLLOW = "follow"
 """Under the round's staging, --follow's own objects: chains/<job>.json (each job it submitted for a planned job, with
-why), follow.log (every action), signal/<trait>.json (whether EB fitted
-the trait's arms any genetic signal, ``Follower.signal``), and STOP, which a person writes to stop every follower of the
-round."""
+why), follow.log (every action), signal/<trait>.json (whether EB fitted the trait's arms any genetic signal,
+``Follower.signal``), and STOP, which a person writes to stop every follower of the round."""
 KILLED = ("exit-137", "exit-139")
 """run_step.sh's markers of a driver the kernel killed (out of host memory) or that crashed: the same code fails the same
 way on the same data, like an error the driver names."""
 ON_VM_EXITS = {50001: "preempted", 50003: "preempted", 50006: "preempted", 75: "preempted", 50005: "time-cap", 50002: "vm-lost", 50004: "vm-lost"}
 """A task's last exit that Batch, not the task, chose: its VM went away and Batch's retries ran out (the job templates'
 RETRY_TASK codes), its attempt reached maxRunDuration, or its VM stopped answering."""
-TASK_EXITS = {"exit-push-stuck": "push-stuck", "exit-no-gpu": "no-gpu", "exit-restore": "restore", "exit-push": "push", "exit-install": "install",
-              "exit-source": "source", "exit-memory": "memory", "exit-adopt": "adopt", "exit-after": "after", "exit-check": "check",
-              "merge-waiting": "merge-waiting"}
+TASK_EXITS = {"exit-push-stuck": "push-stuck", "exit-no-gpu": "no-gpu", "exit-push": "push", "exit-install": "install", "exit-source": "source",
+              "exit-after": "after"}
 """run_step.sh's markers of a task that stopped before or after its driver, and why."""
-RESUBMITTED = {"preempted": None, "time-cap": None, "vm-lost": 1, "push-stuck": 1, "no-gpu": 1, "restore": 1, "push": 1}
+RESUBMITTED = {"preempted": None, "time-cap": None, "vm-lost": 1, "push-stuck": 1, "no-gpu": 1, "download": 1, "push": 1}
 """The reasons a failed job is resubmitted for, and how often one chain may fail for each (None: as often as the chain's
 resubmissions allow). A preemption is the VM's, and the next job resumes from the mirror. A time cap is resubmitted only
 where the attempt left new restart units or steps on the mirror, so a stuck job is not. A VM that stopped answering, a
-push that kept failing, a GPU the task could not reach, and a restore, a last push that failed are each given one more
-job. Every other reason (the driver's error, such as an out-of-memory error, an install, a staged source that does not
+push that kept failing, a GPU the task could not reach, a download from the mirror (DownloadFailed) and a last push that
+failed are each given one more job. Every other reason (the driver's error, such as an out-of-memory error, an install, a staged source that does not
 match, an unknown exit) is this round's code or data failing the same way again: it is never resubmitted, and the
 round's next staging is the fix."""
 ACTIVE = ("QUEUED", "SCHEDULED", "SCHEDULED_PENDING_QUEUED", "RUNNING", "SUBMITTED", "CANCELLATION_IN_PROGRESS", "DELETION_IN_PROGRESS")
@@ -885,7 +847,7 @@ def classify(record: dict, exits: list, markers: list) -> tuple:
     # A driver interrupted from outside (run_step.sh's INT) names no error of its own.
     driver = [event for event in events if not event.startswith("task_") and "_failed-" in event and not event.endswith("failed-KeyboardInterrupt")]
     if driver:
-        return "driver", driver[-1]
+        return "download" if driver[-1].endswith("_failed-DownloadFailed") else "driver", driver[-1]
     killed = [marker for marker in task if marker in KILLED]
     if killed or any(code in (137, 139) for code in failed):
         return "killed", killed[-1] if killed else f"exits {failed}"
@@ -915,10 +877,6 @@ class Follower:
         self.signals: dict = {}
         self.cap = plan.spec["spend_cap_usd"]
 
-    def entries(self) -> list:
-        """Every job of the plan: the fit jobs and the CPU merges."""
-        return self.plan.jobs + self.plan.finishes
-
     def say(self, action: str, **fields) -> None:
         """One action, printed and appended to the log (with the round's copy in the bucket where --execute)."""
         now = self.clock()
@@ -946,23 +904,22 @@ class Follower:
         self.chains = {}
 
     def chain(self, entry: dict) -> list:
-        """The planned job's chain: its jobs in order, each {name, run_id, slot, environment, reason, time}. Without a job
-        on record, the one the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
+        """The planned job's chain: its jobs in order, each {name, slot, environment, reason, time}. Without a job on record, the
+        one the plan names where Batch has it."""
         if entry["name"] not in self.chains:
             path = self.path(entry)
             self.generations[entry["name"]] = self.cloud.number(path, "generation")
             text = self.cloud.read(path)
             jobs = json.loads(text)["jobs"] if text is not None else []
-            if not jobs:
-                runs = entry.get("runs", [entry["run_id"]])
-                for run in runs:
-                    name = f"svpgs-{run}-{entry['environment']['BUDGET_SLOT']}"
-                    if self.record(name) is not None:
-                        partner = [other for other in runs if other != run]
-                        environment = dict(entry["environment"], RUN_ID=run, **({"PARTNER_RUN": partner[0]} if partner else {}))
-                        jobs.append({"name": name, "run_id": run, "slot": entry["environment"]["BUDGET_SLOT"], "environment": environment, "reason": "planned", "time": None})
+            if not jobs and self.record(entry["name"]) is not None:
+                jobs = [dict(self.first(entry), time=None)]
             self.chains[entry["name"]] = jobs
         return self.chains[entry["name"]]
+
+    @staticmethod
+    def first(entry: dict) -> dict:
+        """The planned job as its chain's first."""
+        return {"name": entry["name"], "slot": entry["environment"]["BUDGET_SLOT"], "environment": entry["environment"], "reason": "planned"}
 
     def path(self, entry: dict) -> str:
         return f"{self.root}/chains/{entry['name']}.json"
@@ -995,7 +952,7 @@ class Follower:
         be read fails the pass); and where Batch has no such job any more, at the most it could cost. A job the ledger
         never held was never submitted."""
         ledger, total = self.cloud.reserved(), 0.0
-        for name in [job["name"] for entry in self.entries() for job in self.chain(entry)]:
+        for name in [job["name"] for entry in self.plan.jobs for job in self.chain(entry)]:
             entry, record = ledger.get(name, {}), self.record(name)
             if record is not None and "cost_usd" not in entry:
                 total += budget_guard.so_far(record)
@@ -1004,20 +961,21 @@ class Follower:
         return total
 
     def free_slot(self, run: str) -> str:
-        """The first of train-3, train-4, ... (after FIT_SLOT and MERGE_SLOT) that names no job of ``run`` in Batch or in
+        """The first of train-3, train-4, ... (after SLOTS) that names no job of ``run`` in Batch or in
         the study's ledger."""
         reserved = self.cloud.reserved()
         return next(slot for slot in (f"train-{number}" for number in itertools.count(3))
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
-    def progressed(self, run: str, record: dict) -> bool:
-        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began."""
+    def progressed(self, entry: dict, record: dict) -> bool:
+        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began, those
+        of the run's other arm, which another job makes, aside."""
         events = record.get("status", {}).get("statusEvents", [])
         began = [spend.moment(event["eventTime"]).timestamp() for event in events if "to RUNNING" in event.get("description", "")]
         since = max(began) if began else spend.moment(record["createTime"]).timestamp()
-        written = [stamp for path in ("run/restart", "run/fit", "run/score", "run/effects", f"run/{REGIONS}")
-                   for _size, stamp in self.cloud.listing(f"{run}/{path}").values()]
-        return any(stamp > since for stamp in written)
+        others = set(ARMS) - {entry["arm"]}
+        return any(stamp > since for path in ("restart", "fit", "score", "effects", REGIONS)
+                   for name, (_size, stamp) in self.cloud.listing(f"{entry['run_id']}/run/{path}").items() if not others & set(name.split("/")))
 
     def send(self, entry: dict, job: dict) -> bool:
         """``job`` recorded in the entry's chain (``write_chain``), then submitted; False where the spend cap stops it. A
@@ -1031,7 +989,7 @@ class Follower:
         before = self.chain(entry)
         self.write_chain(entry, before + [dict(job, time=self.clock(), id=uuid.uuid4().hex)])
         try:
-            submit(dict(entry, name=job["name"], run_id=job["run_id"], environment=job["environment"]), self.launcher)
+            submit(job, self.launcher)
         except RoundError as error:
             self.say("not submitted", job=job["name"], reason=job["reason"], why=str(error)[-300:])
             if job["name"] not in self.cloud.reserved():
@@ -1040,79 +998,77 @@ class Follower:
         self.say("submitted", job=job["name"], reason=job["reason"], spent_usd=round(spent, 2), cap_usd=self.cap)
         return True
 
-    def send_planned(self, planned: dict, entry: dict, waiting: list) -> None:
-        """The planned job ``entry`` (``planned``'s, or its CPU merge in the run that got further) submitted on its own
-        slot where nothing reserved it. A slot reserved with no job in Batch and no chain is a job someone deleted, or
-        one whose launcher stopped halfway: once the reservation is SUBMITTING_SECONDS old (a submission still running
-        has its job by then) it is ended, not submitted again. Before that it waits."""
-        run, slot = entry["run_id"], entry["environment"]["BUDGET_SLOT"]
-        reserved = self.cloud.reserved().get(f"svpgs-{run}-{slot}")
-        if reserved is not None:
-            if self.clock() - reserved.get("reserved_at", 0) < SUBMITTING_SECONDS:
-                waiting.append((planned["name"], {slot: "reserved just now, its job not yet in Batch"}))
-                return
-            why = f"its slot {slot} of {run} is reserved and Batch has no job for it (deleted, or its submission failed): not submitted again"
-            self.ended[planned["name"]] = ("FAILED", why)
-            self.say("ended", job=planned["name"], why=why)
-            return
-        self.send(planned, {"name": f"svpgs-{run}-{slot}", "run_id": run, "slot": slot, "environment": dict(entry["environment"], BUDGET_SLOT=slot),
-                            "reason": "planned"})
+    def send_planned(self, entry: dict, waiting: list) -> None:
+        """The planned job submitted where nothing reserved its slot. A slot reserved with no job in Batch and no chain is a job
+        someone deleted, or one whose launcher stopped halfway: once the reservation is SUBMITTING_SECONDS old (a submission
+        still running has its job by then) it is ended, not submitted again. Before that it waits."""
+        reserved = self.cloud.reserved().get(entry["name"])
+        if reserved is None:
+            self.send(entry, self.first(entry))
+        elif self.clock() - reserved.get("reserved_at", 0) < SUBMITTING_SECONDS:
+            waiting.append((entry["name"], "reserved just now, its job not yet in Batch"))
+        else:
+            why = "it is reserved and Batch has no job for it (deleted, or its submission failed): not submitted again"
+            self.ended[entry["name"]] = ("FAILED", why)
+            self.say("ended", job=entry["name"], why=why)
+
+    def over(self, run_id: str) -> bool:
+        """Whether every job of the run has ended."""
+        return all(self.state(entry) in ("SUCCEEDED", "FAILED", "DELETED") for entry in self.plan.jobs if entry["run_id"] == run_id)
+
+    def unfinished(self) -> dict:
+        """Each run that both arms' jobs should have finished and whose mirror does not hold it finished, with why. A trait is finished
+        by its run's last step alone, never by its jobs' own success: one that made its arm has succeeded."""
+        through = self.plan.spec["through"]
+        if len(self.plan.spec["arms"]) < len(ARMS):
+            return {}
+        return {run["run_id"]: f"{run['trait']} is not finished: its run holds no {through}" for run in self.plan.runs
+                if through not in {name.rpartition("/")[2] for within in ("", f"{REGIONS}/*/") for name in self.cloud.completed(run["run_id"], within)}}
 
     def signal(self) -> None:
-        """Each trait whose fit jobs have all ended, read once: each arm's saved model's mean |b| (``effect_scale``). A
-        trait any of whose arms is under NULL_EFFECT is a collapsed null, where EB fitted no genetic signal. Its pair is
-        no SV test: each of its runs gets NULL_COLLAPSE, and its merge job, which would report a gain of 0 by
-        construction, is ended unsubmitted. Each verdict is kept in FOLLOW/signal/<trait>.json, so a follower started
-        again reads no model twice."""
-        jobs = {entry["run_id"]: entry for entry in self.plan.jobs}
-        for trait in self.plan.spec["traits"]:
-            name = trait["name"]
-            runs = [run for run in self.plan.runs if run["trait"] == name]
-            if name in self.signals or any(self.state(jobs[run["run_id"]]) not in ("SUCCEEDED", "FAILED", "DELETED") for run in runs):
+        """Each trait whose jobs have all ended, read once: each arm's saved model's mean |b| (``effect_scale``). A trait any of
+        whose arms is under NULL_EFFECT is a collapsed null, where EB fitted no genetic signal: its pair is no SV test, whatever
+        its report says, so its run gets NULL_COLLAPSE. Each verdict is kept in FOLLOW/signal/<trait>.json, so a follower
+        started again reads no model twice."""
+        arms = self.plan.spec["arms"]
+        for run in self.plan.runs:
+            name, run_id = run["trait"], run["run_id"]
+            if name in self.signals or not self.over(run_id):
                 continue
             path = f"{self.root}/signal/{name}.json"
             text = self.cloud.read(path)
             if text is not None:
                 self.signals[name] = json.loads(text)
+                continue
+            self.signals[name] = None
+            models = {arm: folder for (arm, held), folder in self.cloud.models(run_id).items() if held == name}
+            if not set(arms) <= set(models):
+                # An arm whose fit left no model (its chain ended failed): nothing to read.
+                continue
+            try:
+                scales = {arm: effect_scale(self.cloud, models[arm]) for arm in arms}
+            except ValueError as error:
+                self.say("signal not read", trait=name, why=str(error)[-300:])
+                continue
+            null = [arm for arm in arms if not scales[arm] >= NULL_EFFECT]
+            why = ("EB fitted no genetic signal: " + ", ".join(f"the {arm} arm's mean |b| is {scales[arm]:.1e}" for arm in null)
+                   + f", under {NULL_EFFECT:g}; the pair is no SV test") if null else None
+            verdict = {"trait": name, "run": run_id, "null_collapse": bool(null), "why": why,
+                       "arms": {arm: {"model": f"svpgs/{models[arm]}", "mean_abs_effect": scales[arm]} for arm in arms}}
+            shown = json.dumps(verdict, indent=2) + "\n"
+            if null:
+                self.cloud.write(f"{run_id}/{NULL_COLLAPSE}", shown)
+                self.say("null collapse", trait=name, run=run_id, why=why)
             else:
-                models = {arm: folder for run in runs for (arm, held), folder in self.cloud.models(run["run_id"]).items() if held == name}
-                arms = sorted(run["arm"] for run in runs)
-                if any(arm not in models for arm in arms):
-                    # An arm whose fit left no model (its chain ended failed): nothing to read.
-                    self.signals[name] = None
-                    continue
-                try:
-                    scales = {arm: effect_scale(self.cloud, folder) for arm, folder in models.items()}
-                except ValueError as error:
-                    self.signals[name] = None
-                    self.say("signal not read", trait=name, why=str(error)[-300:])
-                    continue
-                null = [arm for arm in arms if not scales[arm] >= NULL_EFFECT]
-                why = ("EB fitted no genetic signal: " + ", ".join(f"the {arm} arm's mean |b| is {scales[arm]:.1e}" for arm in null)
-                       + f", under {NULL_EFFECT:g}; the pair is no SV test") if null else None
-                verdict = {"trait": name, "runs": [run["run_id"] for run in runs], "null_collapse": bool(null), "why": why,
-                           "arms": {arm: {"model": f"svpgs/{models[arm]}", "mean_abs_effect": scales[arm]} for arm in arms}}
-                shown = json.dumps(verdict, indent=2) + "\n"
-                if null:
-                    for run in runs:
-                        self.cloud.write(f"{run['run_id']}/{NULL_COLLAPSE}", shown)
-                    self.say("null collapse", trait=name, runs=verdict["runs"], why=why)
-                else:
-                    self.say("signal", trait=name, mean_abs_effect={arm: f"{scale:.1e}" for arm, scale in scales.items()})
-                self.cloud.write(path, shown)
-                self.signals[name] = verdict
-            verdict = self.signals[name]
-            if verdict and verdict["null_collapse"]:
-                for entry in self.plan.finishes:
-                    if entry["trait"] == name and not self.chain(entry) and entry["name"] not in self.ended:
-                        self.ended[entry["name"]] = ("FAILED", verdict["why"])
-                        self.say("ended", job=entry["name"], why=verdict["why"])
+                self.say("signal", trait=name, mean_abs_effect={arm: f"{scale:.1e}" for arm, scale in scales.items()})
+            self.cloud.write(path, shown)
+            self.signals[name] = verdict
 
     def resubmit(self) -> None:
         """Each chain whose latest job FAILED: resubmitted on a free slot of its run where its reason allows (RESUBMITTED)
         and the chain has resubmissions left, else ended, with why."""
         limit = self.plan.spec["max_resubmissions"]
-        for entry in self.entries():
+        for entry in self.plan.jobs:
             jobs = self.chain(entry)
             if not jobs or entry["name"] in self.ended:
                 continue
@@ -1131,7 +1087,7 @@ class Follower:
                 continue
             latest = jobs[-1]
             record = self.record(latest["name"])
-            markers = self.cloud.children(f"{latest['run_id']}/markers")
+            markers = self.cloud.children(f"{entry['run_id']}/markers/{entry['arm']}")
             created = spend.moment(record["createTime"]).strftime("%Y%m%dT%H%M%SZ") if record.get("createTime") else ""
             since = sorted(name for name in markers if MARKER_TIME.match(name) and name >= created)
             reason, detail = classify(record, self.cloud.exits(latest["name"], self.project, self.region), since)
@@ -1144,64 +1100,30 @@ class Follower:
                 why = f"{reason} ({detail}) again: resubmitted {before} time(s) for it already"
             elif len(jobs) - 1 >= limit:
                 why = f"{reason} ({detail}): the chain has used its {limit} resubmissions (max_resubmissions)"
-            elif reason == "time-cap" and not self.progressed(latest["run_id"], record):
+            elif reason == "time-cap" and not self.progressed(entry, record):
                 why = f"{reason} ({detail}) with nothing new on the mirror since the attempt began: stuck, not resubmitted"
             if why is not None:
                 self.ended[entry["name"]] = ("FAILED", why)
                 self.say("ended", job=latest["name"], reason=reason, why=why)
                 continue
-            slot = self.free_slot(latest["run_id"])
+            slot = self.free_slot(entry["run_id"])
             if not self.cloud.execute:
                 self.say("would resubmit", job=latest["name"], reason=reason, detail=detail, slot=slot)
                 continue
-            name = f"svpgs-{latest['run_id']}-{slot}"
-            self.send(entry, {"name": name, "run_id": latest["run_id"], "slot": slot, "environment": dict(latest["environment"], BUDGET_SLOT=slot),
-                              "reason": reason})
+            self.send(entry, {"name": f"svpgs-{entry['run_id']}-{slot}", "slot": slot, "environment": dict(latest["environment"], BUDGET_SLOT=slot), "reason": reason})
 
 
-def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, follower=None) -> list:
-    """Each CPU merge job not yet submitted, submitted (with --execute) only where both of its trait's fit jobs have
-    ended, neither run holds the round's last step (the later arm's job finished neither) and each holds its arm's handoff
-    (the effects step's handoff.json, written last). Its RUN_ID is the run that got further: one whose fit is complete or
-    that holds both arms' handoffs pushed its adoption, so the merge finishes in it: a step it has completed no longer has the
-    parts that its partner would adopt; otherwise the plan's order. None for a trait whose arms EB fitted no genetic signal in
-    (``Follower.signal``, with --execute). Then the fit jobs --execute did not reach. A job it waits for is its chain
-    (``Follower``): ended where it SUCCEEDED, or FAILED with no resubmission left. Returns what still waits, with why; a
-    merge that can no longer run is the follower's ``ended``, not waiting."""
-    follower = follower or Follower(plan, cloud, launcher, project, region)
+def follow(follower: Follower) -> list:
+    """What a pass does beside the resubmissions, all with --execute: the verdict on each trait whose jobs have ended
+    (``Follower.signal``), and the jobs that --execute stopped before (a refused submission). Returns the jobs that still wait,
+    each with why."""
+    plan, cloud, waiting = follower.plan, follower.cloud, []
     if cloud.execute:
         follower.signal()
-    fits = {entry["name"]: entry for entry in plan.jobs}
-    waiting = []
-    for planned in plan.finishes:
-        if follower.chain(planned) or planned["name"] in follower.ended:
-            continue
-        complete = {run: cloud.completed(run) for run in planned["runs"]}
-        if any(plan.spec["through"] in steps for steps in complete.values()):
-            follower.ended[planned["name"]] = ("SUCCEEDED", f"not needed: an arm's job finished the run through {plan.spec['through']}")
-            continue
-        before = {name: follower.state(fits[name]) or "not found" for name in planned["after"]}
-        if any(value not in ("SUCCEEDED", "FAILED", "DELETED") for value in before.values()):
-            waiting.append((planned["name"], before))
-            continue
-        handoffs = {run: [name for name in cloud.listing(f"{run}/run/effects/batches") if name.endswith("/handoff.json")] for run in planned["runs"]}
-        missing = [run for run, found in handoffs.items() if not found and "effects" not in complete[run]]
-        if missing:
-            why = "; ".join(f"{run} no handoff: its arm's parts are not mirrored, and its fit job ended failed" for run in missing)
-            follower.ended[planned["name"]] = ("FAILED", why)
-            follower.say("ended", job=planned["name"], why=why)
-            continue
-        if not cloud.execute:
-            waiting.append((planned["name"], {name: f"{value}: ready, --execute submits it" for name, value in before.items()}))
-            continue
-        run = next((run for run in planned["runs"] if "fit" in complete[run] or len(handoffs[run]) > 1), planned["run_id"])
-        partner = next(other for other in planned["runs"] if other != run)
-        follower.send_planned(planned, dict(planned, run_id=run, environment=dict(planned["environment"], RUN_ID=run, PARTNER_RUN=partner)), waiting)
-    if cloud.execute and cloud.read(f"{plan.staging}/round.json") is not None:
-        # The jobs --execute submits, where it stopped before submitting them all (a refused submission): this pass's.
-        for entry in plan.jobs:
-            if not follower.chain(entry) and entry["name"] not in follower.ended:
-                follower.send_planned(entry, entry, waiting)
+        if cloud.read(f"{plan.staging}/round.json") is not None:
+            for entry in plan.jobs:
+                if not follower.chain(entry) and entry["name"] not in follower.ended:
+                    follower.send_planned(entry, waiting)
     return waiting
 
 
@@ -1209,7 +1131,7 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
     """--follow: one pass (resubmissions, then the jobs that wait), and with --watch one every ``minutes`` until every chain has
     ended and nothing waits, or a STOP object, TERM or INT ends it between passes. A pass that fails is logged and tried again. A
     round that ended or was stopped leaves ``directory``/rounds, so ``follow.sh ensure`` does not start it again. Returns 1 where the
-    round ended with a job failed, else 0. HUP is not caught: the follower has its own session."""
+    round ended with a job failed or a trait not finished, else 0. HUP is not caught: the follower has its own session."""
     stopping: list = []
 
     def stop(number, _frame) -> None:
@@ -1233,14 +1155,15 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
                 return 0
             follower.forget()
             follower.resubmit()
-            waiting = follow(plan, cloud, launcher, project, region, follower)
-            for name, states in waiting:
-                print(f"{name}: " + ", ".join(f"{run} {state}" for run, state in states.items()), flush=True)
-            states = {entry["name"]: follower.state(entry) for entry in follower.entries()}
+            waiting = follow(follower)
+            for name, why in waiting:
+                print(f"{name}: {why}", flush=True)
+            states = {entry["name"]: follower.state(entry) for entry in plan.jobs}
             active = sorted(name for name, state in states.items() if state in ACTIVE)
             if not waiting and not active:
                 failed = {name: follower.ended.get(name, ("FAILED", state or "never submitted (round.py --execute submits it)"))[1]
                           for name, state in states.items() if state != "SUCCEEDED"}
+                failed.update(follower.unfinished())
                 null = {name: verdict["why"] for name, verdict in follower.signals.items() if verdict and verdict["null_collapse"]}
                 follower.say("follow ended", succeeded=sum(state == "SUCCEEDED" for state in states.values()), failed=failed,
                              **({"no_genetic_signal": null} if null else {}))
@@ -1268,8 +1191,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("spec", type=Path, help="The round's spec (ROUND.json).")
     parser.add_argument("--offline", action="store_true", help="Plan without reading the bucket (its checks are skipped).")
-    parser.add_argument("--execute", action="store_true", help="Stage, write each run's config and submit the fit jobs (with --follow: the CPU merges and resubmissions).")
-    parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume, and submit each CPU merge that is needed.")
+    parser.add_argument("--execute", action="store_true", help="Stage, write each run's config and submit the jobs (with --follow: the resubmissions).")
+    parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume.")
     parser.add_argument("--watch", type=float, default=0.0, help="With --follow: look again every this many minutes until the round has ended.")
     parser.add_argument("--state", type=Path, default=Path.home() / ".svpgs-follow",
                         help="With --follow --execute: the directory of the follower's log (launcher/workspace/follow.sh's).")

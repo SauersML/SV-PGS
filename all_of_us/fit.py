@@ -20,7 +20,7 @@ from all_of_us.config import ARMS, ARM_KEEPS_STRUCTURAL, KEY_HINTS, WorkspaceCon
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES, final_measurement_model, final_store
 from all_of_us.mirror import fetch_restart
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import RESTART_DIRECTORY, Run, StepPart, remove_own
+from all_of_us.run import RESTART_DIRECTORY, Run, remove_own
 from sv_pgs import fit_model
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.artifact import cohort_digest, model_subset, sites_digest
@@ -234,9 +234,9 @@ def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _saved_values(run: Run, cohort: Cohort) -> dict[str, dict[str, dict[str, Any]]]:
-    """The values of every saved model the fit step holds, by arm and trait. The models of an arm may be another run's
-    (``all_of_us.mirror.adopt``), whose measurement step may have come out otherwise from the same inputs."""
-    saved = {arm: {name: record["values"] for name in cohort.trait_names if (record := saved_model(run, arm, name).record()) is not None} for arm in ARMS}
+    """The values of every saved model of this run's arms that the fit step holds, by arm and trait. Two jobs of one run may each have
+    made the measurement step, which can come out otherwise from the same inputs."""
+    saved = {arm: {name: record["values"] for name in cohort.trait_names if (record := saved_model(run, arm, name).record()) is not None} for arm in run.arms}
     offsets = [values["offset_digests"] for by_trait in saved.values() for values in by_trait.values()]
     if any(other != offsets[0] for other in offsets):
         raise ValueError("the fit's saved models disagree on the arms' record offsets; the arms were fitted on other stores or filters.")
@@ -354,17 +354,13 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
             remove_own(work, directory)
 
 
-def fit_step(run: Run, directory: Path) -> dict[str, Any]:
-    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``). A run given ``fit_arms`` fits only those
-    and leaves its part (StepPart) while the others are missing; a finishing run fits nothing."""
+def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
+    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs."""
     clean(directory / "models")
     cohort = read_cohort(run)
     saved = _saved_values(run, cohort)
-    missing = [arm for arm in ARMS if len(saved[arm]) < len(cohort.trait_names)]
-    if missing and run.finish:
-        raise ValueError(f"the fit lacks {missing}'s models, and a finishing run fits nothing: adopt them first (run-mirror adopt).")
-    own = [arm for arm in missing if run.fit_arms is None or arm in run.fit_arms]
-    for arm in own:
+    missing = [arm for arm in run.arms if len(saved[arm]) < len(cohort.trait_names)]
+    for arm in missing:
         if run.mirror is not None:
             fetch_restart(run.mirror, run.config.run_directory, arm)
         if saved[arm] and not places(run.config.run_directory / RESTART_DIRECTORY / arm):
@@ -373,15 +369,14 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any]:
                 f"the fit holds {len(saved[arm])} of the {arm} arm's {len(cohort.trait_names)} models, and {RESTART_DIRECTORY}/{arm} nothing to make "
                 f"{lacking} from. An arm is fitted as a whole, for hours: bring those back, or move fit/models/{arm} away to fit it again."
             )
-    if own:
-        _fit_models(run, directory, cohort, saved, own)
-    for arm in ARMS:
-        if len(saved[arm]) == len(cohort.trait_names):
-            # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
-            (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)
-            empty(run.config.run_directory / RESTART_DIRECTORY / arm)
-    if own != missing:
-        raise StepPart(f"the fit holds its arms but {[arm for arm in missing if arm not in own]}, which are another run's.")
+    if missing:
+        _fit_models(run, directory, cohort, saved, missing)
+    for arm in run.arms:
+        # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
+        (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)
+        empty(run.config.run_directory / RESTART_DIRECTORY / arm)
+    if run.arms != ARMS:
+        return None
     remove_own(directory / "work", directory)
     return {
         "arms": {

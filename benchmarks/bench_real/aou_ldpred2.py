@@ -26,9 +26,10 @@ from all_of_us.config import WorkspaceConfig, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model, final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
 from all_of_us.held_out import partial_r2, write_baseline_scores
+from all_of_us.mirror import mirrors
 from all_of_us.people import read_cohort
 from all_of_us.report import fold_weighted
-from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
+from all_of_us.run import Run, STEP_NAMES
 from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
@@ -131,7 +132,7 @@ def run_identity(run: Run) -> dict[str, object]:
     whose store it reads (direct_sv's), and the code: this module, the bench-sim LDpred2 arm, its R script and the arm
     it borrows the band window and the covariate basis from."""
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
-    keys = {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}
+    keys = {step: record["key"] for step in steps if (record := run.record(step)) is not None}
     code = hashlib.sha256()
     for source in (pathlib.Path(__file__), *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto)), ldpred2_auto_allvar._SCRIPT):
         code.update(source.read_bytes())
@@ -239,11 +240,13 @@ def main(argv: list[str] | None = None) -> int:
         help="The baseline directory the report reads (default the run config's, WorkspaceConfig.baselines): ldpred2_auto.npz there, a region's under regions/<name>.",
     )
     parser.add_argument("--units", help="Where each fold's fit is kept as it ends, and found again after a restart (FoldUnits): kept in the workspace.")
+    parser.add_argument("--mirror", help="The run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read.")
     args = parser.parse_args(argv)
     if args.from_scores is None and (args.out is None or args.scores is None):
         parser.error("--out and --scores are required unless --from-scores names the scores to write.")
     config = WorkspaceConfig.read(args.config)
-    run = Run(config, workspace_bindings(), detect_compute_budget(), {})
+    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
+    run = Run(config, workspace_bindings(), detect_compute_budget(), {}, mirror=remote, bases=tuple(bases))
     units = None if args.units is None else FoldUnits(pathlib.Path(args.units), run_identity(run))
     cohort = read_cohort(run)
     if args.baselines is not None:

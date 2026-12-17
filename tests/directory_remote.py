@@ -1,16 +1,22 @@
 """A run mirror in a local directory for the tests, in place of GCS (``all_of_us.bucket.GcsRemote``)."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import shutil
+import uuid
 from collections.abc import Iterable
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import google_crc32c
 
-from all_of_us.bucket import Version, _HashingFile, _RangeWriter
+from all_of_us.bucket import Remote, Version, _HashingFile, _RangeWriter
+from all_of_us.config import ARMS, REGIONS_DIRECTORY
+from all_of_us.mirror import fetch_restart, fetch_units
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES
 
 
 class DirectoryRemote:
@@ -58,6 +64,16 @@ class DirectoryRemote:
         aside.write_bytes(content)
         os.replace(aside, target)
 
+    def claim(self, name: str, content: bytes) -> bytes:
+        target = self._root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        aside = target.with_name(f".{target.name}.{uuid.uuid4().hex}")
+        aside.write_bytes(content)
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, target)
+        aside.unlink()
+        return target.read_bytes()
+
     def download(self, name: str, path: Path) -> str | None:
         with open(self._root / name, "rb") as source, open(path, "wb") as handle:
             written = _HashingFile(handle)
@@ -86,3 +102,20 @@ class DirectoryRemote:
             while path.parent != self._root and not any(path.parent.iterdir()):
                 path = path.parent
                 path.rmdir()
+
+
+def bring(run_directory: Path, remote: Remote, bases: Iterable[Remote] = (), arms: Iterable[str] = ARMS) -> None:
+    """All that a driver of ``arms`` can read of the run that ``remote`` mirrors, brought to its disk: each finished step, what the begun
+    ones have finished, and what a stopped fit goes on from; and the same of each region."""
+    run_directory.mkdir(parents=True, exist_ok=True)
+    run = Run(SimpleNamespace(run_directory=run_directory), None, None, {}, mirror=remote, bases=tuple(bases))
+    for step in STEP_NAMES:
+        place, begun = run.output(step), remote.read(f"{step}/{KEY_FILE}")
+        if begun is not None and not (place / COMPLETE_FILE).exists():
+            place.mkdir(exist_ok=True)
+            (place / KEY_FILE).write_bytes(begun)
+            fetch_units(remote, place, begun.decode(), tuple(arms))
+    for arm in arms:
+        fetch_restart(remote, run_directory, arm)
+    for region in sorted({name.split("/")[1] for name in remote.sizes(f"{REGIONS_DIRECTORY}/")}):
+        bring(run_directory / REGIONS_DIRECTORY / region, remote.within(f"{REGIONS_DIRECTORY}/{region}/"), arms=arms)

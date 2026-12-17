@@ -6,8 +6,8 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
-| `submit.sh` | submits one job: `store` (up to the direct SV rows, on CPUs), `fit` (the rest, on GPUs) or `merge` (finishes a run from its two arms' parts); its settings are explained where it reads them |
-| `round.py` | plans, starts and follows a round: one fit job for each trait and arm |
+| `submit.sh` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs); its settings are explained where it reads them |
+| `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
 | `budget_guard.py` | the study's ledger: no job starts that could take the study over its cap |
 | `spend.py` | what each job has cost, estimated from list prices |
@@ -49,15 +49,19 @@ The workspace's own settings come from the environment (`WORKSPACE_ENVIRONMENT`)
 **One source.** A round is staged once, under `svpgs/_rounds/<round>/` in the ops bucket, with the digest of every file. Each job
 checks its copy against them before it runs anything.
 
-**Base runs.** A job restores the steps before the fit from the base run's mirror, where they were made by the commit's versions
+**Base runs.** A job takes the steps before the fit from the base run's mirror, where they were made by the commit's versions
 and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it.
 
-**Two arms, one run.** Each arm has a job. The later one finishes the trait's run, with the other arm's parts. `--follow` submits
-a merge job only where both have ended and neither could.
+**Two arms, one run.** A trait's run, `<run_prefix>-<code>`, has a job for each arm, and both work in the same mirror. A job makes its
+arm's models, scores and effects, sends them, and then looks: where the other arm's are there too, it finishes the run, and otherwise
+it ends and names the arm it leaves the rest to (the marker `fit_left-to-<arm>`). It never waits. If that arm's job has died, start
+it again with the same `FIT_ARMS`: it goes on from the mirror, even where only the finish is missing. A fit job without `FIT_ARMS`
+makes whatever the run still lacks. A trait is finished once its run holds the round's last step, whatever its jobs' states say, and
+`--follow` ends by naming every trait that is not. Each job's markers are in `markers/<arm>/`.
 
 **Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an
 attempt's time cap if the attempt saved something new, and once each after a VM that stopped answering, a GPU that could not be
-reached, or a restore or push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
+reached, or a download from the mirror or a push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
 tried again. The mirror holds a fit's Stage 0 and its finished models, not a model under way, so a model that needs more than
 `max_run_hours` never finishes.
 
