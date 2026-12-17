@@ -17,6 +17,9 @@ on:
       end:
         description: "The seed after the last one"
         default: "400"
+      minutes:
+        description: "No data set is started after this many minutes, 100 at most"
+        default: "30"
 
 permissions:
   contents: read
@@ -32,6 +35,7 @@ jobs:
     env:
       FIRST: ${{ inputs.first || '0' }}
       END: ${{ inputs.end || '400' }}
+      MINUTES: ${{ inputs.minutes || '100' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,7 +48,7 @@ jobs:
       - name: Fit them
         shell: bash
         run: |
-          uv run python -m benchmarks.failures --seeds "$FIRST" "$END" --minutes 100 --workers 4 --logs logs --out fits.tsv | tee said.txt
+          uv run python -m benchmarks.failures --seeds "$FIRST" "$END" --minutes "$MINUTES" --workers 4 --logs logs --out fits.tsv | tee said.txt
           { echo '```'; tail -n 1 said.txt; head -n 1 fits.tsv; head -n -1 said.txt | cut -c1-300 | head -n 150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
