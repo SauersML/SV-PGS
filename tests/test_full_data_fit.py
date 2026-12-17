@@ -546,35 +546,39 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
-def test_the_slope_over_frequency_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
-    """``frequency_slope`` of two traits, against slopes from -2 to 1, each with the best one variance there from an oracle of its own:
-    no slope has more evidence with its own prior than the one returned, though the place was not searched again for it."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, frequency_slope
-    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, fit_place
+@pytest.mark.parametrize("number", ["slope", "structural"])
+def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: Path, number: str) -> None:
+    """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
+    of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
+    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
     log_variance = 2.0 * np.log(statistics.scales)
     assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
-    offsets = log_variance - log_variance.max()
+    column, centre, spread = (
+        (log_variance, *FREQUENCY_SLOPE) if number == "slope" else ((np.arange(log_variance.shape[0]) % 5 == 0).astype(np.float64), 0.0, STRUCTURAL_SPREAD)
+    )
+    offsets = log_variance + centre * column
     for trait in range(2):
         view, start = _target_view(statistics, trait), oracle_of([trait])
 
-        def evidence(slope: float) -> float:
-            """The trait's at the best place for ``slope``, with the slope's own prior."""
-            measure = offsets + slope * log_variance
-            sloped = replace(prior, log_variance_offset=measure - measure.max())
-            moment, = moment_starts(view, sloped)
-            oracle = _FullDataMeanField(start.gaussian, view, sloped, DRAWS, 1 << 22, 13, np.array([moment.noise]))
-            fit_place(sloped, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
-            return float(oracle.elbo[0]) - 0.5 * ((slope - FREQUENCY_SLOPE[0]) / FREQUENCY_SLOPE[1]) ** 2
+        def evidence(shift: float) -> float:
+            """The trait's at the best place for ``shift``, with the shift's own prior."""
+            measure = offsets + shift * column
+            shifted = replace(prior, log_variance_offset=measure - measure.max())
+            moment, = moment_starts(view, shifted)
+            oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, 13, np.array([moment.noise]))
+            fit_place(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
+            return float(oracle.elbo[0]) - 0.5 * (shift / spread) ** 2
 
-        found = frequency_slope(
-            gaussian=start.gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_variance, start_noise=float(start.noise[0]),
+        found = learned_shift(
+            gaussian=start.gaussian, statistics=view, offsets=offsets, column=column, spread=spread, start_noise=float(start.noise[0]),
             highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=None,
         )
-        lost = max(evidence(slope) for slope in np.linspace(-2.0, 1.0, 13)) - evidence(found)
-        print("slope", found, "lost", lost)
+        lost = max(evidence(shift) for shift in spread * np.linspace(-3.0, 3.0, 13)) - evidence(found)
+        print(number, found, "lost", lost)
         assert lost <= 4.0 * 0.5 / DRAWS
 
 

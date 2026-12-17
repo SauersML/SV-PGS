@@ -45,19 +45,19 @@ from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import FitSize, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, frequency_slope, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record,
+    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
 )
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
@@ -595,6 +595,8 @@ def _fit_group(
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
+    lengths = np.asarray(table.annotations["sv_length"])[member_rows] if "sv_length" in table.annotations else None
+    structural = structural_records(class_labels, class_index, lengths).astype(np.float64)
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
@@ -676,14 +678,19 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
-        # The log variance per allele starts with a slope over log Var(genotype), its offsets still at most 0. A prior without a frequency
-        # function (one record, or a study's arm) has no slope over it either.
-        slope = 0.0 if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slope(
-            gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=float(start_noise[column]),
-            highest=highest, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
-        )
-        shift = slope * log_genotype_variance
-        measure = offsets + (shift - shift.max())
+        # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
+        measure = offsets
+        for name, values, (centre, spread) in (("log Var(genotype)", log_genotype_variance, FREQUENCY_SLOPE), ("being a structural variant", structural, (0.0, STRUCTURAL_SPREAD))):
+            if np.ptp(values) == 0.0 or values is log_genotype_variance and all(group.name != FREQUENCY for group in annotations.groups):
+                continue
+            measure = measure + centre * values
+            shift = learned_shift(
+                gaussian=gaussian, statistics=view, offsets=measure, column=values, spread=spread, start_noise=float(start_noise[column]), highest=highest,
+                draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
+            )
+            measure = measure + shift * values
+            log(f"stage2 wiring: {label}: an effect's log prior variance starts with {centre + shift:.3f} times {name}")
+        measure = measure - measure.max()
         with source.apart():
             nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), measure, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
