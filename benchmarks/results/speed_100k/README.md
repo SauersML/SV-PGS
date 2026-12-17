@@ -2,8 +2,10 @@
 
 **Answer.** It depends on the trait. With 30,000 people, 100,000 records and 16 cores, one simulated trait with 1,000 causal records took 15 minutes to converge
 (f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third processor. With 10,000 causal records the fit
-wasn't done after 55 minutes, and with 100 not after 52. A disease that 10% of the people have took 21 minutes; one that 1% have got no score at all (84a23460). With 100,000
-people no fit has converged yet: the one that came furthest was in its second search when it was stopped after 3.5 hours on 64 cores (61903549), and it lacked two of the changes named below.
+wasn't done after 55 minutes, and with 100 not after 52. A disease that 10% of the people have took 21 minutes; one that 1% have got no score at all (84a23460, and again at 5b690bb7).
+With 100,000 people no fit has converged yet. One ran to its end in 3.8 hours on 16 cores (8d4c36ac), but uncertified: its second search lost the release of the only two annotations it tried,
+and the search for other modes hadn't settled after its 64 orders. Another was in its second search when it was stopped after 3.5 hours on 64 cores (61903549), and it lacked two of the changes
+named below.
 
 From e76de5bb on, a fit began with one variance for all effects, and only from 3881309b on does a quantitative trait get a second start. The two commits measured in between (67d3b701, 71a71c53)
 end uncertified, and on the trait that took 15 minutes r2 with the genetic part is .215 instead of .259. Those rows say "no" under `converged`, and their time isn't that of a finished fit.
@@ -13,7 +15,7 @@ rest), 2 are reading the data, and 5 are what follows, nearly all of it the sear
 fit takes 13 minutes, but it is a worse fit: its scores differ from the full one's by .16 of their standard deviation, and r2 with the genetic part is .242, not .259.
 
 **The seconds of the other rows of `100k` don't hold for main.** They are older than one or more of three changes: the sweep over the genotypes that reads the
-int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Of the rows of `100k` and `linked`, those of f614e62c, 8d4c36ac, 84a23460, 67d3b701 and 71a71c53 have all.
+int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Of the rows of `100k` and `linked`, those of f614e62c, 8d4c36ac, 84a23460, 5b690bb7, 67d3b701 and 71a71c53 have all.
 
 **Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3.
 
