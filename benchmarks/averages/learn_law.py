@@ -588,23 +588,28 @@ def main() -> None:
                 continue
             learned_on = products if given.take == 1 else products_of(given.take)
 
-            def judged(*chains: Sequence[Law]) -> list[float]:
-                """r2 and ``lost`` of two chains together, and the r2 of each, from the laws of each."""
+            def judged(*chains: Sequence[Law]) -> tuple[list[float], np.ndarray]:
+                """r2 and ``lost`` of two chains together, and the r2 of each, from the laws of each; and the genetic score of both together for everybody held out, in the trait's own unit."""
                 means = [products.per_code(means_of(products, laws, given.last, 7_000_000 * copy, pool)) for copy, laws in enumerate(chains, 1)]
-                together, *alone = (trait.judged(mean.astype(np.float32) @ held) for mean in (0.5 * (means[0] + means[1]), *means))
-                return [round(value, 5) for value in (*together, *(one[0] for one in alone))]
+                scores = [mean.astype(np.float32) @ held for mean in (0.5 * (means[0] + means[1]), *means)]
+                together, *alone = map(trait.judged, scores)
+                return [round(value, 5) for value in (*together, *(one[0] for one in alone))], scores[0]
 
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
-            truth = None if law is None else judged([law], [law])
+            truth = None if law is None else judged([law], [law])[0]
             print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for begin, (rounds, share) in product(given.starts, given.rounds):
                 found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share, given.acting, known_of(given.known, names))
                 one, passes = [each(found["numbers"], columns, base)], round(1 + (rounds - 1) / share, 1)
                 drawn = [each(numbers, columns, base) for numbers in found["draws"][np.linspace(0, len(found["draws"]) - 1, 2 * given.laws).astype(int)]]
-                own, averaged = judged(one, one), judged(drawn[::2], drawn[1::2])
+                (own, alone), middle = judged(one, one), time.perf_counter()
+                averaged, score = judged(drawn[::2], drawn[1::2])
+                lasted = round(time.perf_counter() - middle, 1)
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
+                (given.out / "scores").mkdir(parents=True, exist_ok=True)
+                np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted)
                 write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", known columns" if given.known else ""), own[0])
-                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"],
+                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
                                                           **told(found, names), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 
