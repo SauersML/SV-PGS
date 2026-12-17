@@ -58,8 +58,7 @@ The weak and yes/no traits that were fitted again. The rewritten search ran over
   place predicts isn't known from these fits.
 - **It certifies fewer fits:** 2 of twelve, main 6. Main's certificate doesn't say that every annotation was tried; the rewritten one's did.
 
-**100,000 people.** One simulated trait, measured apart from these fits, each version once. Neither has been scored yet, so it says nothing about accuracy.
-[`rounds_100k.tsv`](rounds_100k.tsv) has every round: V, its error, and the released weights as `block:value` (7 is the density's place and width, 8 is `in_exon`).
+**100,000 people.** One simulated trait, measured apart from these fits, each search once. Neither run gave a score, so it says nothing about accuracy.
 
 - Both first searches ended at the same V, -139,980.97.
 - The rewritten search (`619035497`, 64 processors) was stopped after 12,341 s in its second search. It stood at V -139,971.0 (error 1.2) with two weights
@@ -67,11 +66,6 @@ The weak and yes/no traits that were fitted again. The rewritten search ran over
 - Main (`8d4c36ac`, 16 processors) tried the same release and ended its second search after 7,827 s without it, uncertified, at V -139,981.0 (error .04). Its last plan
   promised 1,829 nats, and none of eight trials gave a certified rise. So main left a true annotation closed, about 10 nats lower. This is a fault of main's search. It was
   repaired in several places after this version, and whether today's main releases `in_exon` here isn't known yet.
-- Main then fitted the trait a second time, from the start. Its first fit had been prepared with the band. At its end an earlier state was put back, because its ELBO was the highest,
-  and the acceptance check refused the fit. That was one of five reasons, and the fit was uncertified without it too. So the trait was fitted again without the band, in about
-  2,740 of the run's 13,658 s. This second fit, `search_number` 2 in the table, is the one main returned: V -139,981.83, no weight released, not converged.
-- The two fits' V can't be compared to a tenth of a nat. Where neither has a released weight, the first stands at -139,981.61 and the second at -139,981.83, with errors near .001.
-  So about .2 of the .86 between their ends comes from the way they were computed.
 - The seconds are no comparison of speed: the processors differ in number, and this main has two speedups that the rewritten version lacks (`a3e7abe5`, `0c052506`).
   In the table above neither version has them; both rest on the same main, `abbf7fb2`.
 

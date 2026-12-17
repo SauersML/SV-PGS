@@ -193,28 +193,11 @@ def lasso(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, binary
         return np.fromfile(folder / "beta.bin", dtype="<f8"), np.fromfile(folder / "intercept.bin", dtype="<f8")
 
 
-def relationship(kernel: np.ndarray, basis: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
-    """What scales ``kernel``, the people's cross product of projected dosages, to a mean diagonal of one, and its
-    eigenvalues and eigenvectors beyond the covariates' ``basis``."""
-    scale = kernel.shape[0] / float(np.trace(kernel, dtype=np.float64))
-    values, vectors = np.linalg.eigh(kernel.astype(np.float64) * scale - basis @ basis.T)  # the covariates' directions get -1 and come first
-    return scale, np.maximum(values[basis.shape[1] :], 0.0), vectors[:, basis.shape[1] :]
-
-
-def restricted_heritability(values: np.ndarray, rotated: np.ndarray) -> float:
-    """The heritability by restricted maximum likelihood, from ``relationship``'s eigenvalues and the outcome along its eigenvectors."""
-    from scipy.optimize import minimize_scalar
-
-    def likelihood(heritability: float) -> float:
-        variance = heritability * values + 1 - heritability
-        return 0.5 * (values.size * np.log(np.sum(rotated**2 / variance)) + np.log(variance).sum())
-
-    return float(minimize_scalar(likelihood, bounds=(0.0, 1.0), method="bounded").x)
-
-
 def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standardized: bool) -> tuple[np.ndarray, np.ndarray]:
     """The mean dosages and the effects of every record with one prior variance for all, per dosage or per standard
     deviation, and the heritability by restricted maximum likelihood."""
+    from scipy.optimize import minimize_scalar
+
     count, people = codes.shape
     basis, means, weights = covariate_basis(covariates).astype(np.float32), np.empty(count), np.empty(count)
     kernel = np.zeros((people, people), dtype=np.float32)
@@ -231,9 +214,16 @@ def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standa
         weights[part] = 1 / squares if standardized else 1.0
         dosages *= np.sqrt(weights[part]).astype(np.float32)[:, None]
         kernel += dosages.T @ dosages
-    scale, values, vectors = relationship(kernel, basis)
+    scale = people / float(np.trace(kernel, dtype=np.float64))
+    values, vectors = np.linalg.eigh(kernel.astype(np.float64) * scale - basis @ basis.T)  # the covariates' directions get -1 and come first
+    values, vectors = np.maximum(values[basis.shape[1] :], 0.0), vectors[:, basis.shape[1] :]
     rotated = vectors.T @ outcome
-    heritability = restricted_heritability(values, rotated)
+
+    def likelihood(heritability: float) -> float:
+        variance = heritability * values + 1 - heritability
+        return 0.5 * (values.size * np.log(np.sum(rotated**2 / variance)) + np.log(variance).sum())
+
+    heritability = minimize_scalar(likelihood, bounds=(0.0, 1.0), method="bounded").x
     print(f"ridge: h2 {heritability:.4f}", flush=True)
     dual = vectors @ (rotated / (heritability * values + 1 - heritability)) * heritability * scale
     return means, np.concatenate([projected(part) @ dual for part in parts]) * weights

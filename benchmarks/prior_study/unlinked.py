@@ -83,7 +83,7 @@ def fits(task: tuple[float, float, int], method: str, commit: str) -> list[dict[
         if name == "annotated":
             start = engine.embed_hyperparameters(priors[0], prior, start)
         began = time.perf_counter()
-        (fit,) = engine.fit_hyperparameters([prior], [start], partial(fixed_points, prior, cavity), WORKING_BYTES, TOLERANCE)
+        (fit,) = engine.fit_hyperparameters(prior, [start], partial(fixed_points, prior, cavity), WORKING_BYTES, TOLERANCE)
         seconds, start = time.perf_counter() - began, fit.hyperparameters
         weights = dict(zip(OWN[3:], map(float, start.log_smoothing)))
         rows.append(common | weights | scored(engine.tilted_moments(prior, start, cavity, WORKING_BYTES).mean) | {

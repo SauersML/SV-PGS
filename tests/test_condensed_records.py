@@ -93,7 +93,7 @@ def test_the_objective_over_condensed_records_is_the_pass_over_every_record():
     x = hyperparameters.coefficients
     records, _cavity, weights = engine._condensed(prior, x, cavity)
     assert weights.shape[0] < prior.variant_count / 2 and records.variant_count == weights.shape[0]
-    direct = engine._host_objective(prior, x, cavity, True)
+    direct = engine._host_objective(prior, x, cavity, _WORKING_BYTES, True)
     for working_bytes in (_WORKING_BYTES, 1 << 14):
         few = engine._data_objective(prior, x, cavity, working_bytes)
         assert abs(few.value - direct.value) <= few.rounding + direct.rounding
@@ -113,7 +113,7 @@ def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_eve
     step = 1e-5
 
     def trace_at(point):
-        return -float(np.sum(weight * (mapping.T @ engine._host_objective(prior, point, cavity, True).hessian @ mapping)))
+        return -float(np.sum(weight * (mapping.T @ engine._host_objective(prior, point, cavity, _WORKING_BYTES, True).hessian @ mapping)))
 
     numerical = np.array([(trace_at(x + step * unit) - trace_at(x - step * unit)) / (2.0 * step) for unit in np.eye(x.shape[0])])
     analytic = engine._curvature_trace_gradient(prior, x, cavity, weight, _WORKING_BYTES)
@@ -131,7 +131,7 @@ def test_the_lines_over_condensed_records_are_the_passes_over_every_record():
         for column, steps in requests.items():
             for value, t in zip(got[column], steps):
                 point = x + t * directions[:, column]
-                direct = engine._host_objective(prior, point, cavity, False)
+                direct = engine._host_objective(prior, point, cavity, _WORKING_BYTES, False)
                 penalty = engine._penalty_value(prior, log_smoothing, point)[0]
                 assert abs(value - (direct.value - penalty)) <= 1e-12 * (direct.magnitude + abs(penalty)) + direct.rounding
 

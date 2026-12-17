@@ -37,6 +37,6 @@ def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
                                                           (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True))})
     require_scorable(model)
     model.refusals = ('model 0: models 0: the fit failed: a starting point has no certified fixed point',)
-    with pytest.raises(ValueError, match='a starting point has no certified fixed point'):
+    with pytest.raises(ValueError, match='fit_failed'):
         require_scorable(model)
     assert failures(model.refusals, 2) == ['a starting point has no certified fixed point', '']
