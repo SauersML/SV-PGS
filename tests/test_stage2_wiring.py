@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
+from sv_pgs import fit_model, full_data_fit, law_learning, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -492,21 +492,25 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     def fit(name: str, models: list[int]):
         fitted = _fit(
             store, None, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(trait_type,) * len(models), covariates=covariates,
-            covariate_columns=chosen[models],
+            covariate_columns=chosen[models], budget=cpu_budget(1 << 32) if trait_type == TraitType.QUANTITATIVE else cpu_budget(),
         )
         laws.append(dict(zip(models, zip(fitted.hyperparameters, fitted.noise_variance, strict=True), strict=True)))
         return fitted.scoring
 
     laws: list[dict] = []
+    beside: list[int] = []  # how many traits each of the learner's reads was for
+    learners_read = law_learning.one_read
+    monkeypatch.setattr(law_learning, "one_read", lambda source, wanted: beside.append(len(wanted)) or learners_read(source, wanted))
     together, turned = fit("together", [0, 1, 2]), fit("turned", [2, 1, 0])[::-1]
     assert groups == [[0, 1, 2]] * 2
+    assert trait_type == TraitType.BINARY or max(beside) == 3, "the measured traits didn't learn in the same reads"
     alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
     assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
     if trait_type == TraitType.QUANTITATIVE:  # before the scores: where a law differs, the chains can't be the same
-        for beside in laws[:2]:
+        for shared in laws[:2]:
             for model, own in enumerate(laws[2:]):
-                (law, noise), (expected_law, expected_noise) = beside[model], own[model]
+                (law, noise), (expected_law, expected_noise) = shared[model], own[model]
                 for field in dataclasses.fields(expected_law):
                     np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
                 assert noise == expected_noise, model
