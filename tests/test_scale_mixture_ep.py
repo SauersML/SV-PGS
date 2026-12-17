@@ -11,6 +11,7 @@ import weakref
 from functools import partial
 from dataclasses import replace
 from decimal import Decimal, localcontext
+from itertools import product
 from types import SimpleNamespace
 
 import numpy as np
@@ -68,6 +69,7 @@ from sv_pgs.scale_mixture_ep import (
     scale_mixture_prior,
     spacing_bound,
     tilted_moments,
+    without_annotations,
 )
 from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, diagonal_posterior, normal_means_point, quadrature_majorant_ratio
 
@@ -727,6 +729,55 @@ def test_the_line_values_are_the_penalized_objective_at_each_step():
         np.testing.assert_allclose(values, expected, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(expected))))
 
 
+@pytest.mark.parametrize("annotated", [False, True])
+def test_no_lines_third_derivative_passes_its_bound(annotated):
+    prior, cavity = _problem(variant_count=60, seed=54, node_count=12)
+    if not annotated:
+        prior = without_annotations(prior)
+    origin = _hyperparameters(prior, 55, log_smoothing=1.0).coefficients
+    draws = np.random.default_rng(56)
+    directions = draws.standard_normal((prior.coefficient_size, 12)) * np.repeat([0.1, 1.0, 4.0], 4)
+    directions[: prior.coefficient_size - prior.scale_size, 1::4] *= 0.01  # mostly the scales move
+    bounds, width = engine._third_derivative_bounds(prior, directions, cavity), 0.01
+    places = np.linspace(-3.0, 3.0, 301)
+    for column in range(directions.shape[1]):
+        line = _line(prior, np.zeros(len(prior.smoothing_blocks)), origin, directions[:, column], cavity, _WORKING_BYTES)
+        far, near = (line(places + of * width) - line(places - of * width) for of in (2.0, 1.0))
+        thirds = np.abs(far - 2.0 * near) / (2.0 * width**3)
+        assert 0.0 < np.max(thirds) <= bounds[column]
+
+
+@pytest.mark.parametrize("third", [1e-3, 1e-2, 0.1, 0.5])
+def test_a_line_s_bound_holds_for_the_largest_third_derivative_everywhere(third):
+    # The two extremes: r = -M |t|^3 / 6 over the whole line, and + M |t|^3 / 6 as far as the bound reaches.
+    below = 2.0 * quad(lambda t: np.exp(-0.5 * t**2 - third * t**3 / 6.0), 0.0, 40.0, points=(1.0, 5.0), epsabs=1e-14)[0]
+    above = 2.0 * quad(lambda t: np.exp(-0.5 * t**2 + third * t**3 / 6.0), 0.0, min(1.0 / third, 40.0), points=(0.5, 1.5), epsabs=1e-14)[0]
+    bound = float(engine._cubic_shift(np.float64(third)))
+    assert -bound <= np.log(below / np.sqrt(2.0 * np.pi)) < 0.0
+    assert np.log(above / np.sqrt(2.0 * np.pi)) <= bound
+    assert third > 0.01 or np.log(above / np.sqrt(2.0 * np.pi)) > 0.97 * np.sqrt(2.0 / np.pi) / 3.0 * third
+
+
+def test_a_line_integral_without_points_is_within_its_error():
+    # The errors are held to the adaptive rule's integral at a share a thousandth of the one asked for.
+    evaluated = set()
+    for annotated, share in product((False, True), (1e-3, 1e-5)):
+        prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+        if not annotated:
+            prior = without_annotations(prior)
+        weights = np.full(len(prior.smoothing_blocks), 2.0)
+        evidence = _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+        value, directions = engine._standardized(prior, weights, evidence.coefficients, cavity, _WORKING_BYTES)
+        logs, reached, rules = engine._line_log_integrals(prior, weights, evidence.coefficients, directions, value, cavity, _WORKING_BYTES, share)
+        lines = engine._lines(prior, weights, evidence.coefficients, directions, cavity, _WORKING_BYTES)
+        exact = engine._adaptive_integrals(lines, list(range(logs.size)), value, 1e-3 * share, prior.density_size, _WORKING_BYTES)
+        for column, (steps, _rule) in enumerate(rules):
+            evaluated.add(steps.size > 0)
+            assert abs(logs[column] - exact[column][0]) <= reached[column] + exact[column][1]
+            assert reached[column] <= share
+    assert evaluated == {False, True}
+
+
 def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
@@ -752,13 +803,11 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
 
 
 @pytest.mark.parametrize("seen_in", [1, 2])
-def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones_the_handled_error(monkeypatch, seen_in):
+def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones_the_handled_error(seen_in):
     # A spike on a node inflates that round's total, and the next round misses it. The first round settles no interval, so
     # nothing is held to its total and the integral comes out right (the spike is 2e-4 of it). In the second round the rough
     # left half-line settles against the inflated total, which then falls below what the settled errors allow while every open
     # interval is within its share: an error the callers handle, where it was numpy's empty-concatenate ValueError.
-    from types import SimpleNamespace
-
     nodes = np.concatenate([-engine._KRONROD_NODES[:-1], engine._KRONROD_NODES[::-1]])
     point = 0.5 + 0.5 * nodes[3] if seen_in == 1 else 0.75 + 0.25 * nodes[3]
     spike = (1.0 - point) / point
@@ -770,9 +819,8 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
         return np.logaddexp(base, np.log(1e5) - 0.5 * np.square((steps - spike) / 1e-9))
 
     def integral() -> float:
-        return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
+        return engine._adaptive_integrals(lambda steps: {column: log_integrand(step) for column, step in steps.items()}, [0], 0.0, 1e-3, 1, _WORKING_BYTES)[0][0]
 
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     if seen_in == 1:
         assert integral() == pytest.approx(np.log(0.5 * (1.0 + 0.02)), abs=1e-3)
     else:
@@ -780,27 +828,22 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
             integral()
 
 
-def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once(monkeypatch):
+def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once():
     # Every node's integrand is finite and their weighted sum is not: the error was nan, no interval ever settled, and
     # the open intervals doubled until they filled the working budget, which is the machine's memory in a real fit.
-    from types import SimpleNamespace
-
     rounds = []
 
     def lines(steps: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
         rounds.append(len(steps))
         return {column: np.log(1.5e308) - 2.0 * np.log1p(np.abs(step)) for column, step in steps.items()}
 
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+        engine._adaptive_integrals(lines, [0], 0.0, 1e-3, 1, _WORKING_BYTES)
     assert rounds == [1]
 
 
-def _rounds_of_lines(monkeypatch, height, share):
+def _rounds_of_lines(height, share):
     """The log integral of exp(height(t)) over the unit Gaussian's, the error reached, and the rounds it took."""
-    from types import SimpleNamespace
-
     rounds = []
 
     def lines(steps: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
@@ -808,22 +851,21 @@ def _rounds_of_lines(monkeypatch, height, share):
         with np.errstate(over="ignore"):
             return {column: height(step) for column, step in steps.items()}
 
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
-    return float(logs[0]), float(reached[0]), len(rounds)
+    log_integral, reached, _rule = engine._adaptive_integrals(lines, [0], 0.0, share, 1, _WORKING_BYTES)[0]
+    return log_integral, reached, len(rounds)
 
 
 @pytest.mark.parametrize(("skew", "in_one_round"), [(0.001, True), (0.3, False)])
-def test_a_line_integral_near_the_unit_gaussian_settles_in_one_round(monkeypatch, skew, in_one_round):
+def test_a_line_integral_near_the_unit_gaussian_settles_in_one_round(skew, in_one_round):
     # exp(-(e^(-a t) - 1 + a t) / a^2) has the unit Gaussian's curvature at 0, and its integral is Gamma(k) (e / k)^k / a
     # with k = 1 / a^2: over sqrt(2 pi), Stirling's series. Only its difference from the Gaussian is left to integrate.
     share = 1e-5
-    found, reached, rounds = _rounds_of_lines(monkeypatch, lambda step: -(np.expm1(-skew * step) + skew * step) / skew**2, share)
+    found, reached, rounds = _rounds_of_lines(lambda step: -(np.expm1(-skew * step) + skew * step) / skew**2, share)
     assert abs(found - (skew**2 / 12.0 - skew**6 / 360.0)) <= reached <= share
     assert (rounds == 1) == in_one_round
 
 
-def test_a_line_integral_sees_cliffs_between_its_first_nodes(monkeypatch):
+def test_a_line_integral_sees_cliffs_between_its_first_nodes():
     # Cut off at -.3745 and at a place between the nodes .148 and .261, which the first round can't tell from any other
     # between them. QUADPACK's estimate for the joined half-lines passes through zero as the quartic grows: 2e-6 at .34,
     # where the first round is .077 off.
@@ -834,17 +876,17 @@ def test_a_line_integral_sees_cliffs_between_its_first_nodes(monkeypatch):
                 return np.where((step > -0.3745) & (step < right), -0.5 * step**2 - quartic * step**4, -120.0 - 0.5 * step**2)
 
             exact, _error = quad(lambda step: float(np.exp(height(np.float64(step)))), -0.3745, right, epsabs=0.0, epsrel=1e-12)
-            found, _reached, rounds = _rounds_of_lines(monkeypatch, height, share)
+            found, _reached, rounds = _rounds_of_lines(height, share)
             assert rounds > 1
             assert abs(found - np.log(exact / np.sqrt(2.0 * np.pi))) <= share
 
 
 @pytest.mark.xfail(strict=True, reason="known limit: the first round takes the integrand for monotone between two nodes")
-def test_a_line_integral_sees_a_hill_between_its_first_nodes(monkeypatch):
+def test_a_line_integral_sees_a_hill_between_its_first_nodes():
     # A second hill of width .2 and height 1 at 5.25 adds a fifth of the unit Gaussian's integral. No line of a fitted
     # model has shown one; at width .4 none was missed.
     share = 1e-3
-    found, _reached, _rounds = _rounds_of_lines(monkeypatch, lambda step: np.logaddexp(-0.5 * step**2, -0.5 * ((step - 5.25) / 0.2) ** 2), share)
+    found, _reached, _rounds = _rounds_of_lines(lambda step: np.logaddexp(-0.5 * step**2, -0.5 * ((step - 5.25) / 0.2) ** 2), share)
     assert abs(found - np.log(1.2)) <= share
 
 
