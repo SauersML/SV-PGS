@@ -158,8 +158,8 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     for arm, call in zip(ARMS, recorder.fit_calls):
         assert call.covariates.shape[1] == len(call.covariate_names) == len(names) - 1
         assert len(call.research_ids) == len(call.store_columns) == fit_rows.sum()
-        # Every model, a disease's included, is fitted on the Gaussian working likelihood (FIT_TRAIT_TYPE).
-        assert call.trait_types == (TraitType.QUANTITATIVE,) * 6
+        # A disease is fitted with the likelihood that the config names, a measured trait always as one.
+        assert call.trait_types == (TraitType.BINARY,) * 3 + (TraitType.QUANTITATIVE,) * 3
         folds = cohort["folds"][fit_rows]
         for model, model_name in enumerate(call.model_names):
             trait, fold = model_name.split("/")
