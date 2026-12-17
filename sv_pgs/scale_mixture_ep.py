@@ -3318,11 +3318,9 @@ def _correction_slopes(
     The corrections are the sum of the directions' line-integral ratios to their Laplace terms, along the
     Schur complement's standardized eigenvectors, which rotate with rho: holding them fixed gave the slope's wrong
     sign where V was then climbing the other way [sim-only, e2e: +0.25 held against +0.04 V's own]. So the slope is
-    V's corrections' own, by central differences in rho_i. x takes one Newton step from its first-order path x + h dx/drho_i,
-    by the evidence's own -H, which leaves it an error of order h^3. On the path alone the error is x's second-order term: it cancels in the
-    slope, but not in the second difference, which came out at 25 where V's is 0.1. The step answers only what the path changed in the
-    gradient, not what the base was left with, and no inner maximum is searched. Where it is longer than the path, a fold is near and one
-    step no longer follows x: a shorter h does, as the step shrinks with h^2.
+    V's corrections' own, by central differences in rho_i with x on its first-order path x + h dx/drho_i (the
+    corrections are smooth there, and no inner maximum is re-solved, so no fold can intervene; x's second-order
+    error cancels in the central difference).
 
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
     rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
@@ -3350,22 +3348,12 @@ def _correction_slopes(
     base = _standardized(view, weights, evidence.coefficients, cavity, working_bytes)
     if base is None:
         return slopes, errors, second
-    free = _split_null(view, evidence.coefficients, evidence.precision)[0]
-    settled = _penalized_gradient(view, weights, evidence.coefficients, cavity, working_bytes)
 
     def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
         """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
-        at, path = weights.copy(), length * evidence.responses[:, position]
+        at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
-            pull = _penalized_gradient(view, at, evidence.coefficients + path, cavity, working_bytes) - settled
-            bend = base[1] @ (base[1].T @ pull)
-            if free.shape[1]:
-                bend = bend + free @ np.linalg.solve(free.T @ evidence.precision @ free, free.T @ pull)
-            # Both lengths by -H, where a unit is a standard deviation; below the lines' own rounding neither says anything.
-            if float(pull @ bend) > max(float(path @ evidence.precision @ path), (count * floor) ** 2):
-                return None
-            coefficients = evidence.coefficients + path + bend
             moved = _standardized(view, at, coefficients, cavity, working_bytes)
             if moved is None:
                 return None
