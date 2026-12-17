@@ -4,7 +4,7 @@
     uv run python -m benchmarks.prior_study.many_regions evidence --pieces PIECES --region middle_0 --out EVIDENCE --threads 16
     uv run python -m benchmarks.prior_study.many_regions table --out EVIDENCE --tables benchmarks/results/many_regions
 
-A **piece** is a quarter of a region of ``benchmarks/evolved_traits.py``. Its people are put in an order of their own, so the pieces are as independent as distant places of a
+A **piece** is an eighth of a region of ``benchmarks/evolved_traits.py``. Its people are put in an order of their own, so the pieces are as independent as distant places of a
 genome. A trait's effects are drawn from one of ``CANDIDATES``, at a level that is the same in all pieces, and the noise has variance 1: what other pieces do to the trait is part of it.
 
 With q = X'y and G = X'X over the people in training, a prior's **evidence** in a piece is log Z = log of the integral of exp(q'b - b'Gb / 2) over the prior, 0 without any effect. Pieces are
@@ -27,19 +27,19 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.linalg import cho_factor, cho_solve, lapack
 
-TRAIN, TEST, PIECES = 10_000, 5_000, 4
+TRAIN, TEST, PIECES, MEGABASES = 10_000, 5_000, 8, 0.25
 XI = np.arange(-4.5, 4.51, 0.3)
-WIDTHS, SHARES = (0.0, 1.0, 2.0, 3.0, 4.5, 6.0, 7.5, 9.0), (0.1, 0.03, 0.01, 0.003, 0.001)
-CANDIDATES = [("width", value, -0.5) for value in WIDTHS] + [("share", value, -0.5) for value in SHARES] + [(kind, value, power) for kind, value in (("width", 0.0), ("width", 4.5), ("share", 0.003)) for power in (0.0, -1.0)]
+CANDIDATES = [("width", value, -0.5) for value in (0.0, 2.0, 4.5, 7.5)] + [("share", value, -0.5) for value in (0.03, 0.003, 0.001, 0.0003)] + [(kind, value, power) for kind, value in (("width", 0.0), ("share", 0.003)) for power in (0.0, -1.0)]
 """Kind, value and power. ``width``: a log-normal over the variances whose log has this variance. ``share``: this share of the records acts, with one variance. An effect's variance per allele
 goes with (2p(1 - p))^power."""
-TRUTHS = {"one": 0, "wide": 4, "share .03": 9, "share .003": 11}
-STRENGTHS = {"500,000": 43.0, "100,000": 8.6, "10,000": 0.86}
-"""Expected genetic variance of a piece over the noise's, times the people in training. The names are how many people see so much of a trait with heritability .5 in half a megabase."""
+TRUTHS = {"one": 0, "wide": 2, "share .003": 5, "share .0003": 7}
+"""Places in ``CANDIDATES``. By the numbers in ``published_prior.py`` a share of .0003 of these records is a common disease, .003 the most polygenic trait."""
+STRENGTHS = {"500,000": 21.5, "100,000": 4.3, "10,000": 0.43}
+"""Expected genetic variance of a piece over the noise's, times the people in training. The names are how many people see so much of a trait with heritability .5 in a quarter of a megabase."""
 OCTAVES = np.array([-14, -11, -9, -7, *np.arange(-6, 6)], dtype=float)
 """Levels, as powers of 2 of the true one."""
 TRUE_LEVEL = int(np.flatnonzero(OCTAVES == 0)[0])
-TURNS, BURN, SEED = 1_500, 300, 20261217
+TURNS, SEED = 2_500, 20261217
 
 
 def shape_of(kind: str, value: float) -> tuple[np.ndarray, np.ndarray]:
@@ -176,6 +176,14 @@ def ascent(G, q, omega, offset, half, order, limit, tolerance, start):
     return beta, variance, bound, turn + 1
 
 
+def from_nothing(rate: np.ndarray) -> np.ndarray:
+    """log Z at every level from d log Z / dt. Near level 0 log Z is proportional to e^t, so the slope over e^t is what gets interpolated, and it stays what it is below the first level."""
+    fine = np.linspace(OCTAVES[0], OCTAVES[-1], int(OCTAVES[-1] - OCTAVES[0]) * 64 + 1)
+    slope = CubicSpline(OCTAVES, rate / 2.0**OCTAVES)(fine)
+    area = np.concatenate([[0.0], np.cumsum(np.diff(2.0**fine) * 0.5 * (slope[1:] + slope[:-1]))]) + slope[0] * 2.0 ** OCTAVES[0]
+    return area[((OCTAVES - OCTAVES[0]) * 64).astype(int)]
+
+
 def linked_effects(G: np.ndarray, variance: np.ndarray) -> tuple[float, bool]:
     """``term``, and whether the bound has a direction upwards there."""
     a = np.sqrt(variance)
@@ -220,7 +228,7 @@ def levels_of(folder: Path) -> dict[float, float]:
 def evidence(arguments: argparse.Namespace) -> None:
     kept = dict(np.load(arguments.pieces / f"{arguments.region}.npz"))
     genotypes = np.load(arguments.pieces / f"{arguments.region}.npy", mmap_mode="r")
-    totals, seed = levels_of(arguments.pieces), int(arguments.region.rpartition("_")[2])
+    totals, seed = levels_of(arguments.levels or arguments.pieces), int(arguments.region.rpartition("_")[2])
     arguments.out.mkdir(parents=True, exist_ok=True)
     steps = np.exp(0.5 * np.log(2) * np.diff(OCTAVES))
     for piece in arguments.piece:
@@ -232,7 +240,8 @@ def evidence(arguments: argparse.Namespace) -> None:
         G = np.ascontiguousarray(train @ train.T, np.float32)
         omega = np.diag(G).astype(np.float64)
         for truth, strength in ((truth, strength) for truth in arguments.truths for strength in arguments.strengths):
-            rng = np.random.default_rng([SEED, seed, piece, *arguments.region.encode(), *f"{truth} {strength}".encode()])
+            about = [SEED, seed, piece, *arguments.region.encode(), *f"{truth} {strength}".encode()]  # each data set has chains of its own: their errors must not repeat from piece to piece
+            rng = np.random.default_rng(about)
             kind, value, power = CANDIDATES[TRUTHS[truth]]
             nodes, logw = shape_of(kind, value)
             variance = STRENGTHS[strength] / TRAIN / totals[power] * spread**power * nodes[rng.choice(nodes.size, spread.size, p=np.exp(logw))]
@@ -252,9 +261,9 @@ def evidence(arguments: argparse.Namespace) -> None:
                 nodes, logw = shape_of(kind, value)
                 base = STRENGTHS[strength] / TRAIN / totals[power] * spread**power
                 offset, half, keep = (np.stack(part) for part in zip(*(components(base * 2.0**octave, omega, nodes, logw) for octave in OCTAVES)))
-                mean, slope, taken = chains(G, q, omega, offset, half, keep, steps, arguments.turns, arguments.turns // 5, 1 + 1000 * copy + place)
+                mean, slope, taken = chains(G, q, omega, offset, half, keep, steps, arguments.turns, arguments.turns // 5, int(np.random.default_rng([*about, copy, place]).integers(2**31)))
                 rate = slope[arguments.turns // 5 :].mean(axis=0)
-                found = {"rate": rate, "exact": rate[0] + CubicSpline(OCTAVES * np.log(2), rate).antiderivative()(OCTAVES * np.log(2)), "exact_judged": judged(mean), "taken": np.array(taken)}
+                found = {"rate": rate, "exact": from_nothing(rate), "exact_judged": judged(mean), "taken": np.array(taken)}
                 order = np.random.default_rng([copy, 11]).permutation(omega.size) if copy else np.arange(omega.size)
                 rows = [ascent(G, q, omega, offset[level], half[level], order, 3_000, 1e-4, np.zeros(omega.size)) for level in range(OCTAVES.size)]
                 terms = [linked_effects(G, row[1]) for row in rows]
@@ -275,8 +284,8 @@ def evidence(arguments: argparse.Namespace) -> None:
             began = time.perf_counter()
 
 
-def label(place: int) -> str:
-    kind, value, power = CANDIDATES[place]
+def label(prior: tuple[str, float, float]) -> str:
+    kind, value, power = prior
     name = "one variance" if (kind, value) == ("width", 0.0) else f"w^2 {value:g}" if kind == "width" else f"{100 * value:g} % act"
     return name if power == -0.5 else f"{name}, power {power:g}"
 
@@ -305,7 +314,7 @@ def table(arguments: argparse.Namespace) -> None:
             print(f"SET {truth} | {strength} | {count} pieces | check with the determinant: median {np.median(check):.3f}, worst {check.max():.3f} | chains apart: median {np.median(error):.3f}, worst {error.max():.3f} | "
                   f"r2 with the true prior: exact {float(r2(judged['exact'], at, true, TRUE_LEVEL)):.4f}, mean field {float(r2(judged['bound'], at, true, TRUE_LEVEL)):.4f}", flush=True)
             for place in range(len(CANDIDATES)):
-                line = {"truth": truth, "people": strength, "pieces": count, "prior": label(place)}
+                line = {"truth": truth, "people": strength, "pieces": count, "prior": label(CANDIDATES[place])}
                 for name, value in values.items():
                     level, own = int(np.argmax(value[:, place].sum(axis=0))), int(np.argmax(value[:, true].sum(axis=0)))
                     ahead = value[:, true, own] - value[:, place, level]
@@ -313,14 +322,14 @@ def table(arguments: argparse.Namespace) -> None:
                 line |= {"r2 exact": float(r2(judged["exact"], at, place, int(np.argmax(values["exact"][:, place].sum(axis=0))))), "r2 mean field": float(r2(judged["bound"], at, place, int(np.argmax(values["bound"][:, place].sum(axis=0)))))}
                 lines.append(line)
             rng = np.random.default_rng(SEED)
-            for size in (1, 5, 20, 50, 200):
+            for size in (1, 8, 40, 160, 400, 1_600):
                 drawn = rng.integers(count, size=(2_000, size))
                 best = {part: r2(judged[part], drawn, true, TRUE_LEVEL) for part in judged}
                 for name, value in values.items():
                     top = np.stack([value[pieces].sum(axis=0).ravel().argmax() for pieces in drawn])
                     place, level = np.unravel_index(top, value.shape[1:])
                     many = np.array([kind == "width" and value == 0 for kind, value, _ in CANDIDATES])
-                    line = {"truth": truth, "people": strength, "regions": size, "evidence": name, "true prior picked": np.mean(place == true), "one variance picked": np.mean(many[place]), "most often": label(int(np.bincount(place).argmax()))}
+                    line = {"truth": truth, "people": strength, "megabases": size * MEGABASES, "evidence": name, "true prior picked": np.mean(place == true), "one variance picked": np.mean(many[place]), "most often": label(CANDIDATES[int(np.bincount(place).argmax())])}
                     for part in judged:
                         lost = best[part] - r2(judged[part], drawn, place[:, None], level[:, None])
                         line |= {f"r2 true, {part}": best[part].mean(), f"r2 lost, {part}": lost.mean(), f"r2 lost, {part}, tenth worst": np.quantile(lost, 0.9)}
@@ -337,6 +346,7 @@ def main() -> None:
     parser.add_argument("what", choices=("pieces", "evidence", "table"))
     parser.add_argument("--genomes", type=Path)
     parser.add_argument("--pieces", type=Path)
+    parser.add_argument("--levels", type=Path, help="the folder of all pieces, if --pieces isn't it")
     parser.add_argument("--region")
     parser.add_argument("--piece", type=int, nargs="+", default=list(range(PIECES)))
     parser.add_argument("--truths", nargs="+", default=list(TRUTHS))

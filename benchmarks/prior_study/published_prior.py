@@ -12,11 +12,13 @@
   and the mean .018 over 44 traits; about .05 in the most polygenic, .001 to .003 in the least. It grows with the number of people. The power S of 2p(1 - p) in an effect's variance has the median -.578 and the
   standard deviation .096.
 - Prive et al. 2023 (American Journal of Human Genetics 110:2042), 306,409 people, 248 traits, half of them diseases: the share is between .001 and .04 in most, the power between -1 and -.3 in most, mode -.65.
+- Schoech et al. 2019 (Nature Communications 10:790), 25 traits, about 110,000 people: the power has the mean -.38 (standard error .02) and, without the estimation error, the standard deviation .08 (.03) over traits.
+  All 25 estimates are negative; in Zeng's 44 traits all are below 0 at P < .001. So no trait is known in which effects don't depend on frequency.
 - O'Connor et al., preprint of American Journal of Human Genetics 105:456 (bioRxiv 420497), 33 traits, 361,000 people on average: over 15 of them, variants with a frequency from .5 to 5 % act 3.9 times (2.9 to
   5.2) less often than those from 5 % on, and explain 3.9 times (3.5 to 4.4) less variance each.
 - Wainschtein et al. 2025 (Nature 649:1219, abstract), whole genomes of 347,630 people, 34 traits: rare variants, down to a frequency of .01 %, explain 20 of the 88 % of the pedigree's heritability that were found.
 
-**Records below 1 %, an assumption.** They act as often as the others, and the power of -.6 holds for them too. No paper read here gives their number. By a rough count this gives them somewhat more than the 20 of 88.
+**Records below 1 %, an assumption.** They act as often as the others, and the power of -.5 holds for them too. No paper read here gives their number. By a rough count this gives them somewhat more than the 20 of 88.
 O'Connor's 3.9 is another description of the same decline with frequency: whoever lets fewer rare records act has to take a power near -1 with it.
 
 **What is ours.** The two methods differ by a factor of 2 for diseases, so ``ACTING`` lies in their middle. For measured traits it is the middle of 9,500 (the median of the 19 traits of Zhang et al. 2018) and 14,600
@@ -56,7 +58,8 @@ SPREAD = {"disease": 0.45, "measured": 0.45, "few cases": float(LOGS.std(ddof=1)
 """The middle of the number of acting variants over traits, and the standard deviation of its log10."""
 FLOOR = 0.05
 """The weight outside the printed range."""
-POWER, POWER_SPREAD = -0.6, 0.12
+POWER, POWER_SPREAD = -0.5, 0.15
+"""The middle of the four methods; the spread holds the one between traits (.08) and the one between methods (.13)."""
 
 
 def acting_per_piece(kind: str) -> float:
