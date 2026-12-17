@@ -30,7 +30,7 @@ extern "C" __global__ void spread_steps(
 }
 
 extern "C" __global__ void gather(
-    const float* const sums, const float* const peaks, const double* const centres, const float* const covariates, const int first, const int people,
+    const float* const sums, const float* const peaks, const double* const centres, const float* const* const covariates, const int first, const int people,
     const int part, double* const spread)
 {
     const int person = blockIdx.x * blockDim.x + threadIdx.x, own = part == OF_COVARIATES ? COVARIATES : 1, parts = part == OF_COVARIATES ? 1 : 2;
@@ -40,7 +40,7 @@ extern "C" __global__ void gather(
         const int column = blockIdx.y * own + i;
         const float* const high = sums + (long long)parts * column * people + person;
         const double line = (double)peaks[column] / 1024.0 * ((double)high[0] + (parts == 2 ? (double)high[people] / 2048.0 : 0.0));
-        if (part == OF_COVARIATES) found += -2.0 * (double)covariates[(long long)i * people + person] * (line - centres[column]);
+        if (part == OF_COVARIATES) found += -2.0 * (double)covariates[first + blockIdx.y][(long long)i * people + person] * (line - centres[column]);
         else found += part == OF_SQUARES ? line : line - 0.5 * centres[column];
     }
     spread[((long long)first + blockIdx.y) * people + person] += found;
@@ -65,16 +65,18 @@ extern "C" __global__ void moments(
 }
 
 // spread += C_i' M C_i, and 0 for a person who doesn't count.
-extern "C" __global__ void spread_end(const double* const moment, const float* const covariates, const float* const weights, const int people, double* const spread)
+extern "C" __global__ void spread_end(
+    const double* const moment, const float* const* const covariates, const float* const weights, const int people, double* const spread)
 {
     const int person = blockIdx.x * blockDim.x + threadIdx.x, disease = blockIdx.y;
     if (person >= people) return;
     const double* const held = moment + (long long)disease * COVARIATES * COVARIATES;
+    const float* const own = covariates[disease];
     double found = 0.0;
     for (int i = 0; i < COVARIATES; ++i) {
         double line = 0.0;
-        for (int j = 0; j < COVARIATES; ++j) line += held[i * COVARIATES + j] * (double)covariates[(long long)j * people + person];
-        found += line * (double)covariates[(long long)i * people + person];
+        for (int j = 0; j < COVARIATES; ++j) line += held[i * COVARIATES + j] * (double)own[(long long)j * people + person];
+        found += line * (double)own[(long long)i * people + person];
     }
     const long long at = (long long)disease * people + person;
     spread[at] = weights[at] > 0.0f ? spread[at] + found : 0.0;

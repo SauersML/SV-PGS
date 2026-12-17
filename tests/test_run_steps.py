@@ -14,7 +14,7 @@ from tests.test_study_budget import HOURLY, _fake_cloud, _ledger
 @pytest.fixture
 def cloud(tmp_path):
     environment = _fake_cloud(tmp_path)
-    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"]}))
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "disease_likelihood": "bernoulli"}))
     return tmp_path, environment
 
 
@@ -85,7 +85,7 @@ def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
 
 def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
     root, environment = cloud
-    put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]}))
+    put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "disease_likelihood": "bernoulli", "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]}))
     put(root, "gs://workspace/svpgs/study/run/regions/hla/fit/_KEY", "a-key")
     _finish(root, "study", (*PREPARED, "regions/apoe/fit"))
     submitted, text = _submit(environment, THROUGH="fit")

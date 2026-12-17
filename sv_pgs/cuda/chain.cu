@@ -262,11 +262,10 @@ extern "C" __global__ void propose(
     if (thread < SUMS) sums[disease * SUMS + thread] = found[thread];
 }
 
-// correlation [WIDTH][WIDTH], in UNIT, of a block's records without the covariates' part, from the sums of the products of their tile's rows over the people.
-// ``cross`` [covariate][record] = L^-1 C x with C C' = L L'. Records past the last, and those without variation, get zeros.
+// correlation [WIDTH][WIDTH], in UNIT, of a block's records over all people, from the ``products`` of their tile's rows and these rows' ``sums``: it follows
+// from the genotypes alone, whoever counts for a disease and whatever it adjusts for. Records past the last, and those without variation, get zeros.
 extern "C" __global__ void correlate(
-    const float* const sums, const float* const means, const float* const scales, const double* const cross, const int covariates,
-    const double people, const int records, short* const correlation)
+    const float* const products, const float* const sums, const double people, const int records, short* const correlation)
 {
     const int row = blockIdx.y, column = blockIdx.x * blockDim.x + threadIdx.x;
     if (column >= WIDTH) return;
@@ -274,13 +273,14 @@ extern "C" __global__ void correlate(
     if (row < records && column < records) {
         const int pairs[3][2] = {{row, column}, {row, row}, {column, column}};
         double value[3];
+        bool varies = true;
         for (int i = 0; i < 3; ++i) {
             const int one = pairs[i][0], other = pairs[i][1];
-            const double codes = (double)sums[(long long)one * records + other] - people * (double)means[one] * (double)means[other];
-            value[i] = codes / ((double)scales[one] * (double)scales[other]);
-            for (int k = 0; k < covariates; ++k) value[i] -= cross[(long long)k * records + one] * cross[(long long)k * records + other];
+            const double whole = people * (double)products[(long long)one * records + other];
+            value[i] = whole - (double)sums[one] * (double)sums[other];
+            varies = varies && (i == 0 || value[i] > SINGLE * whole);
         }
-        if (value[1] > 0.0 && value[2] > 0.0) found = row == column ? 1.0f : (float)fmin(fmax(value[0] / sqrt(value[1] * value[2]), -1.0), 1.0);
+        if (varies) found = row == column ? 1.0f : (float)fmin(fmax(value[0] / sqrt(value[1] * value[2]), -1.0), 1.0);
     }
     correlation[(long long)row * WIDTH + column] = (short)__float2int_rn(found / UNIT);
 }

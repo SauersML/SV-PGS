@@ -62,10 +62,13 @@ def table(stored: Iterable[dict[str, str]], fits: Iterable[dict[str, str]]) -> t
     for group in (SILENT, BESIDE):
         keys = [key for key, row in before.items() if row["group"] == group]
         mean = {name: np.array([sizes.value(found[key], "r2", 0.0) for key in keys]) for name, found in (("ridge", ridge), ("before", before), ("now", now))}
-        left, harm, allowed = (sum(map(test, (found[key] for key in keys))) for test, found in ((nothing, now), (worse_than_none, now), (worse_than_none, ridge)))
+        harm, allowed = (sum(worse_than_none(found[key]) for key in keys) for found in (now, ridge))
+        both = [key for key in keys if not nothing(ridge[key])]
+        left, neither = sum(nothing(now[key]) for key in both), [key for key in keys if nothing(ridge[key])]
         accurate = mean["now"].mean() >= SHARE_OF_RIDGE * mean["ridge"].mean() if group == SILENT else mean["now"].mean() >= mean["before"].mean() - ALLOWED_LOSS
         met += [left == 0, bool(accurate), harm <= allowed]
-        lines += [f"{group}: {left} of {len(keys)} without a score, before {sum(nothing(before[key]) for key in keys)}",
+        lines += [f"{group}: {left} of {len(both)} without a score where ridge has one, before {sum(nothing(before[key]) for key in both)}",
+                  f"{group}: {sum(nothing(now[key]) for key in neither)} of {len(neither)} without a score where ridge has none either, before {sum(nothing(before[key]) for key in neither)}",
                   f"{group}: mean r2 {mean['now'].mean():.4f}, before {mean['before'].mean():.4f}, ridge {mean['ridge'].mean():.4f}{'' if accurate else ', too low'}",
                   f"{group}: {harm} scores worse than none, before {sum(worse_than_none(before[key]) for key in keys)}, ridge {allowed}"]
     return "\n".join([*lines, "passed" if all(met) else "not passed"]), all(met)

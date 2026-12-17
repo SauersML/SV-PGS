@@ -23,10 +23,10 @@ from pathlib import Path
 
 import numba
 import numpy as np
-from scipy.stats import norm
 
 from benchmarks.prior_study.shared_places import ACTIVE, CASES, COPIES, DISEASES, GROUPS, OTHERS, PER_CASES, SEED, Region, _move
 from benchmarks.summarize import FITS, table_text
+from sv_pgs.related_traits import odds_per_liability
 
 HERITABILITY = 0.008
 SWEEPS, BURN = 2000, 300
@@ -128,11 +128,6 @@ def posterior(gram: np.ndarray, score: np.ndarray, families: np.ndarray, errors:
     for own, begin, turn in zip(members, first, turns):
         result[:, own] = np.einsum("de,cej->cdj", turn, means[:, begin : begin + len(own)])
     return result
-
-
-def odds_per_liability(share: np.ndarray) -> np.ndarray:
-    """An effect on the liability becomes one on the log odds, to first order."""
-    return norm.pdf(norm.ppf(share)) / (share * (1.0 - share))
 
 
 @dataclass(frozen=True)
@@ -251,9 +246,10 @@ def pairs(covariance: np.ndarray, cross: np.ndarray, overlap: np.ndarray, errors
     return Pairs(covariance, (cross - shared * chance[:, None]) / curvature[None, :], 1.0 / (1.0 / (curvature * slope**2) + np.mean(overlap / own)))
 
 
-def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps: int = 4000) -> tuple[np.ndarray, np.ndarray]:
+def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps: int = 4000, middle: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """The weights [targets, traits] that turn finished effects into better ones, and how likely each trait is a relative. The first
-    ``targets`` of the traits are the diseases that a score is wanted for. ``asked`` [traits] says who may be a relative, by default everybody.
+    ``targets`` of the traits are the diseases that a score is wanted for. ``asked`` [traits] says who may be a relative, by default everybody. Without ``middle`` the
+    relatives' weights are spread around 0, as they were at first; ``reported_relations`` compares the two.
 
     The regression of d's true effects on all other b_e gives m, what the others say about d. b_d and m overlap, because the relatives' effects lie
     where d's own do and because of shared chance errors. The two are added with the weights that solve their normal
@@ -273,7 +269,7 @@ def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps:
         found = chances[0].sum()
         often = (found + 1.0) / (others.sum() + count)
         total = np.sum(mean[0] / size)
-        centre = total / (found + 1.0)
+        centre = total / (found + 1.0) if middle else 0.0
         square = (np.sum(squares[0] / own) - 2.0 * centre * total + centre**2 * found + 0.25) / (found + 1.0)
     said, mine = mean[0], own[:targets]
     strength, both = np.einsum("de,ef,df->d", said, unit, said), size[:targets] * np.einsum("de,de->d", unit[:targets], said)
@@ -302,12 +298,11 @@ def correlations(seen: Pairs, most: int = 20, rounds: int = 600) -> np.ndarray:
     signal = max(float(np.mean((measured**2 - 1.0 / precision)[apart])), 1e-4)
     values, vectors = np.linalg.eigh(measured * signal / (signal + 1.0 / precision))
     mean, cover = vectors[:, -few:] * np.sqrt(np.maximum(values[-few:], 1e-4)), np.repeat(0.01 * np.eye(few)[None], count, axis=0)
-    beyond, often, square = np.zeros_like(measured), 1.0 / count, 0.25
+    weight, beyond, often, square = np.where(apart, precision, 0.0), np.zeros_like(measured), 1.0 / count, 0.25
     for _round in range(rounds):
         middle = mean.mean(axis=0)
         spread = ((mean - middle).T @ (mean - middle) + cover.sum(axis=0) + 1e-3 * np.eye(few)) / (count + 1)
         inner = np.linalg.inv(spread)
-        weight = np.where(apart, precision, 0.0)
         for disease in range(count):
             cover[disease] = np.linalg.inv(inner + (mean * weight[disease][:, None]).T @ mean + np.einsum("e,eab->ab", weight[disease], cover))
             mean[disease] = cover[disease] @ (inner @ middle + (weight[disease] * (measured - beyond)[disease]) @ mean)

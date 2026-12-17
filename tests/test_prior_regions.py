@@ -66,7 +66,8 @@ def test_the_true_law_has_the_variance_of_the_effects_that_are_drawn():
     _prior, whole_law = true_law(whole, kind, in_exon, frequency, trait, 0.1, "")
     for acting in (0.003, 0.03):
         prior, law = true_law(whole, kind, in_exon, frequency, trait, 0.1, "flat", acting)
-        assert np.isclose(prior_second_moment(prior.prior, law).sum(), prior_second_moment(_prior.prior, whole_law).sum(), rtol=1e-6)
+        # A record without an effect keeps exp(NO_EFFECT) of the variance of one with an effect: 4e-5 of the total where 3 in 1,000 act.
+        assert np.isclose(prior_second_moment(prior.prior, law).sum(), prior_second_moment(_prior.prior, whole_law).sum(), rtol=1e-4)
         weights = np.exp(class_log_density(prior.prior, law.coefficients))
         assert np.allclose(weights[:, -1], acting) and np.allclose(weights.sum(axis=1), 1.0)
 

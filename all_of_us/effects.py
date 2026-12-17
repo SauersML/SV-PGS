@@ -79,15 +79,18 @@ class VariantEffects:
 
 def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
     """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draw law a tile of rows
-    at a time within ``working_bytes``."""
-    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.asarray(scoring.coefficients, dtype=np.float64)
+    at a time within ``working_bytes``. They are what the trait's own data say, without what related traits add to its score (``sv_pgs.related_traits``)."""
+    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.array(scoring.coefficients, dtype=np.float64)
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
     law, count = scoring.posterior_draws, rows.shape[0]
     variance, positive, negative = np.empty(count), np.empty(count), np.empty(count)
     step = tile_rows(law, working_bytes)
     for start in range(0, count, step):
         stop = min(start + step, count)
-        tile, mean = slice(start, stop), coefficients[start:stop]
+        tile = slice(start, stop)
+        if scoring.draw_spread is not None:
+            coefficients[tile] = law.means(start, stop)
+        mean = coefficients[tile]
         variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean)
     return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
 
@@ -222,10 +225,10 @@ def _enrichments(parts: _RecordParts, second: F64Array) -> tuple[Callable[[BoolA
 
 
 def effect_summaries(
-    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, log_scale: F64Array, frequency: F64Array,
+    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, frequency: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECTS_BY_CLASS, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file
-    name, from its records in store order, ``log_scale`` the log of the learned prior's scale u_j of each, averaged over the priors where the fit has several."""
+    name, from its records in store order."""
     parts, second = _RecordParts.of(classes, lengths), effects.second_moment
 
     def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
@@ -247,7 +250,7 @@ def effect_summaries(
         POSTERIOR_ENRICHMENT.name: [
             POSTERIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()
         ],
-        **frequency_dependence(trait, arm, classes, lengths, frequency, second, np.exp(log_scale) * effects.unit * effects.unit),
+        **frequency_dependence(trait, arm, classes, lengths, frequency, second),
     }
 
 
@@ -274,13 +277,10 @@ def frequency_alpha(heterozygosity: F64Array, variance: F64Array, counts: F64Arr
     return np.where((held.sum(axis=-1) >= 2) & (spread > 0), slope, np.nan)
 
 
-def frequency_dependence(
-    trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, scale: F64Array,
-) -> dict[str, Rows]:
+def frequency_dependence(trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array) -> dict[str, Rows]:
     """One model's rows of EFFECT_BY_FREQUENCY and FREQUENCY_ALPHA from its records in store order: ``frequency`` is the counted
-    allele's, ``second`` one allele's posterior second moment, and ``scale`` its scale u_j in the learned prior, which the density of
-    its class only multiplies by one factor. The rows are POSTERIOR_ENRICHMENT's without the copy numbers, whose unit is no allele; a
-    class's bins are hidden as a partition, and every alpha reads only shown bins. ALL_STRUCTURAL's is hidden too where 1 to 20 copy
+    allele's, and ``second`` one allele's posterior second moment. The rows are POSTERIOR_ENRICHMENT's without the copy numbers, whose
+    unit is no allele; a class's bins are hidden as a partition, and every alpha reads only shown bins. ALL_STRUCTURAL's is hidden too where 1 to 20 copy
     numbers are left out, or 1 to 20 records kept."""
     copies = classes == VariantClass.COPY_NUMBER.value
     rows: list[tuple[str, BoolArray, bool]] = []
@@ -312,24 +312,23 @@ def frequency_dependence(
     shape = min(JACKKNIFE_BLOCKS, classes.shape[0]), len(FREQUENCY_BINS)
     cell = jackknife_blocks(classes.shape[0], JACKKNIFE_BLOCKS) * shape[1] + level
 
-    def alphas(member: BoolArray) -> tuple[float, float, F64Array]:
-        """Over ``member``'s records: the prior's alpha, the posterior's, and the posterior's without each jackknife block."""
+    def alphas(member: BoolArray) -> tuple[float, F64Array]:
+        """Over ``member``'s records: alpha, and alpha without each jackknife block."""
         def sums(values: F64Array) -> F64Array:
             return np.bincount(cell[member], weights=values[member], minlength=shape[0] * shape[1]).reshape(shape)
 
         counts, mixed, moment = sums(np.ones(classes.shape[0])), sums(heterozygosity), sums(second)
         whole = float(frequency_alpha(mixed.sum(axis=0), moment.sum(axis=0), counts.sum(axis=0)))
-        deleted = frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
-        return float(frequency_alpha(mixed.sum(axis=0), sums(scale).sum(axis=0), counts.sum(axis=0))), whole, deleted
+        return whole, frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
 
     snvs = next((member for name, member, hidden in rows if name == REFERENCE_CLASS and not hidden), None)
-    _prior, snv_alpha, snv_deleted = (np.nan, np.nan, np.nan) if snvs is None else alphas(snvs & readable)
+    snv_alpha, snv_deleted = (np.nan, np.nan) if snvs is None else alphas(snvs & readable)
 
     def slopes(member: BoolArray) -> Sequence[Any]:
-        learned, whole, deleted = alphas(member & readable)
+        whole, deleted = alphas(member & readable)
         # the SNVs' own row is not compared with itself
         difference = (np.nan, np.nan) if member is snvs else (whole - snv_alpha, _jackknife_error(deleted - snv_deleted))
-        return np.unique(level[member & readable]).shape[0], learned, *with_interval(whole, _jackknife_error(deleted)), *with_interval(*difference)
+        return np.unique(level[member & readable]).shape[0], *with_interval(whole, _jackknife_error(deleted)), *with_interval(*difference)
 
     return {
         EFFECT_BY_FREQUENCY.name: by_frequency,
@@ -512,8 +511,7 @@ def _effects_batch(
         )
         classes, bins = records.classes[rows], records.bins[rows]
         frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        learned = np.log(scoring.posterior_draws.over_priors(lambda scales, _density: np.exp(scales)))
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, learned, frequency)
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, frequency)
         if loci:
             trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
             tables[LOCUS_VARIANCE.name] = locus_variance(

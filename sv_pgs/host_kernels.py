@@ -70,7 +70,7 @@ def _launch_blas(kernel, *arguments):
     """``launch`` for a kernel whose workers call BLAS, on one thread each."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
-        kernel(*arguments)
+        return kernel(*arguments)
 
 
 @contextmanager

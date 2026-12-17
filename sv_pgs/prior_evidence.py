@@ -31,6 +31,7 @@ import numpy as np
 from scipy.linalg import qr, solve_triangular
 
 from sv_pgs._typing import F64Array
+from sv_pgs.fit_journal import recorded
 from sv_pgs.line_integrals import _GAUSSIAN_INTEGRAL, _QUADPACK_RELATIVE_FLOOR, _data_value, _line_log_integrals, _lines
 from sv_pgs.phase_timer import timing
 from sv_pgs.prior_curvature import CurvatureCorrection, _Response, _response, _trace_gradient
@@ -460,6 +461,7 @@ def _narrowed(
     return None
 
 
+@recorded
 def _gain_beyond(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, directions: F64Array, value: float, rounding: float, refused: float,
     cavity: Cavity, working_bytes: int,

@@ -120,8 +120,8 @@ class DenseMoves:
     def sums(self, weight: NDArray[np.float64], by_mean: NDArray[np.float64], by_variance: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         return self.means.T @ (weight[:, None] * self.means), by_mean @ self.means + by_variance @ self.variances
 
-    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], out: NDArray[np.float64]) -> None:
-        out[:, : combinations.shape[1]] = weight[:, None] * (self.means @ combinations)
+    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], beside: int) -> NDArray[np.float64]:
+        return np.pad(weight[:, None] * (self.means @ combinations), ((0, 0), (0, beside)))
 
 
 def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
@@ -198,8 +198,7 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
     whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
 
     def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
-        mean = np.empty((apart.shape[0], count))
-        moves.columns(np.eye(count), np.ones(apart.shape[0]), mean)
+        mean = moves.columns(np.eye(count), np.ones(apart.shape[0]), 0)
         return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature

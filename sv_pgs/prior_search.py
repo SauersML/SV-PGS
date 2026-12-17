@@ -14,12 +14,13 @@ with A + S, and it overshoots where (A + S)^-1 (B + S) exceeds 2.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Callable, Generator, Sequence
+from typing import Any, Callable, Generator, Sequence
 
 import numpy as np
 from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
+from sv_pgs.fit_journal import once, pause, recorded
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CurvatureCorrection, NoResponse, _anchored, _response, curvature_correction
@@ -79,6 +80,10 @@ class HyperStep:
     evidence_error: float = 0.0
     # The weights for which V had a value at a finite place in this step's search (``_maximize_evidence``).
     tried: frozenset[int] = frozenset()
+
+    def __getstate__(self) -> dict[str, object]:
+        """Its numbers: what goes on from it needs the search that made it, and is over where the step leaves that search's process."""
+        return {**vars(self), "tighten": None, "resolve": None, "measured": None}
 
 
 @dataclass(frozen=True)
@@ -473,6 +478,7 @@ def _searched_step(
     )
 
 
+@recorded
 def hyper_step(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
     held_edges: frozenset[int] = frozenset(),
@@ -545,6 +551,7 @@ def _checked_hyper_step(
     a local recursive ``checked`` captured itself, its anchored view and correction, keeping the derivatives and
     posterior's device arrays alive until cyclic GC even after the outer loop replaced the step."""
 
+    @recorded
     def tighten(budget: float) -> HyperStep | None:
         """This step with its stationarity bound tightened to ``budget`` at its final weights; None where the
         check then finds a better side or no finite bound (the search, not the bound, is what is left there)."""
@@ -571,6 +578,7 @@ def _checked_hyper_step(
             final_allowed, log_smoothing, tried,
         )
 
+    @recorded
     def resolve(budget: float, tightened: CurvatureCorrection) -> HyperStep | None:
         """This step with V at its returned weights certified to ``budget`` with C from ``tightened``: x
         re-maximized to the inner tolerance that budget asks (the determinant's first-order move under x's remaining
@@ -635,7 +643,7 @@ class FixedPoint:
     # E_q log l_j), whose x-gradient at fixed q is zero: E = F + G has the fixed-cavity gradient and is one function
     # across fixed points, so two states' E differ exactly by their values plus offsets (``_path_gain``), with no
     # path integral, and a release polished at its own fixed point is judged on a comparable value
-    # (``settle_release``; V alone moved by 48 nats between two fixed points 2.4 nats of ELBO apart on
+    # (``_Search._settle_release``; V alone moved by 48 nats between two fixed points 2.4 nats of ELBO apart on
     # ENSG00000274602.5 [real]). NaN where the oracle gives none: the path integral then.
     evidence_offset: float = np.nan
     # How far E is expected to stand at other hyperparameters above its value here, before their fixed point is solved
@@ -643,6 +651,12 @@ class FixedPoint:
     rise: Callable[[MixtureHyperparameters], float] | None = None
     # How the effects' moves act together (``CavityCoupling``). None where they don't: independent effects.
     coupling: CavityCoupling | None = None
+
+
+@recorded
+def _moves(start: FixedPoint, end: FixedPoint) -> F64Array:
+    """How far q's mean goes from one fixed point to the other, in the first one's posterior metric: one move per model scored by itself."""
+    return np.atleast_1d(np.asarray(start.precision_norm(end.mean - start.mean), dtype=np.float64))
 
 
 FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint | None"]]
@@ -733,6 +747,7 @@ class _NewtonB:
     rounding: float = 0.0
 
 
+@recorded
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
     """The fixed-cavity gradient of the penalized objective in x: at a fixed point, the evidence's."""
     objective = _data_objective(prior, coefficients, cavity, working_bytes, hessian_too=False)
@@ -975,6 +990,7 @@ class _State:
     at_resolution: bool = False
 
 
+@recorded
 @part("evidence")
 def _outer_state(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
@@ -1084,35 +1100,6 @@ def _halved_reach(slope: float, predicted: float, fraction: float) -> float:
     if curvature < 0.0 and 0.0 < slope / (2.0 * -curvature) < half:
         reach = max(reach, slope * slope / (4.0 * -curvature))
     return reach
-
-
-@dataclass(frozen=True)
-class _OuterTrial:
-    """A pending outer trial: the joint step to ``hyperparameters`` at ``fraction`` of its segment (``newton`` None;
-    ``predicted`` the model's gain pi_k for the whole step, ``realized`` the previous, longer halving's realized
-    gain), or an inner x step at the state's weights (``newton``, its ``proposal`` and trust ``radius``, and whether
-    it ``polishes`` x after a refused joint trial or leaves a saddle). ``remaining`` and ``certifying`` are the
-    state's certificate."""
-
-    hyperparameters: MixtureHyperparameters
-    step: HyperStep | None
-    remaining: float
-    certifying: bool
-    fraction: float = 1.0
-    predicted: float = np.nan
-    realized: float = -np.inf
-    newton: _NewtonB | None = None
-    proposal: F64Array | None = None
-    radius: float = np.nan
-    polishes: bool = False
-    # A joint trial from a state where V's formula has no certified value (x_k outside every basin of its integrand at
-    # rho_k): it enters one, accepted where the trial's state is certified and not below x_k (``_enters_lower``).
-    enters: bool = False
-    # The tolerance the weights were searched to when this trial was planned (``weight_tolerances``).
-    weights_tolerance: float = np.nan
-    # A halving that moves the step's finite weights by its fraction as well, from rho_k, not at rho-hat: taken once
-    # a halving at rho-hat had no certified value (``fit_hyperparameters``).
-    blended: bool = False
 
 
 def _cubic_maximum(low: tuple[float, float, float], high: tuple[float, float, float]) -> tuple[float, float]:
@@ -1246,9 +1233,13 @@ def _places(
 
 
 FREQUENCY_SLOPE = (-0.5, 0.15)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). Published
-means are -0.38 over 25 traits (Schoech et al. 2019, Nat Commun 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08
-between traits, and none of these traits lies near 0: the width holds the methods' difference and the traits'."""
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log(Var(genotype) +
+``RARE_VARIANCE``), so over log Var(genotype) among common variants. Published means there are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
+10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08 between traits, and none of these traits lies near 0: the width holds
+the methods' difference and the traits'."""
+RARE_VARIANCE = 0.012
+"""The variance of a genotype whose rarer allele has a frequency of .6 %, below which an effect's size hardly depends on frequency in the simulations
+of selection of Schoech et al. 2019. Neither paper has a measurement in people for rare variants alone."""
 STRUCTURAL_SPREAD = 1.5
 """The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
 record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
@@ -1290,1079 +1281,833 @@ def fit_shift(
     return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "shift")]
 
 
-@_step_scoped
-def fit_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
-    courses: Sequence[Course] = (),
-) -> list[OuterFit]:
-    """Every model's empirical Bayes at its fixed point, run until its remaining gain on the computed V is within
-    ``tolerance`` nats (Newton-B, never plain EM), as the ascent of one function: V(rho), the
-    Laplace evidence of the weights with its line-integral corrections, with x its inner solve.
-    The tolerance is a numerical convergence criterion on that computed V, not a bound on its error
-    against the exact evidence (``_line_corrections``).
+@dataclass(frozen=True)
+class _OuterTrial:
+    """A pending trial: the joint step to ``hyperparameters`` at ``fraction`` of its segment (``newton`` None), or an inner step of x at the place's weights."""
 
-    At a fixed point x_k the evidence's x-gradient is the fixed-cavity g and its negative Hessian the total
-    curvature B = A + C, so its local model there is F_k - 1/2 (x - x_k)'C(x - x_k), which ``hyper_step`` searches
-    (``_Anchor``): its V is V's own model at x_k. The fixed-cavity maximizer (the EM step) solves with A + S instead:
-    to first order it maps the error e to (I - (A + S)^-1 (B + S)) e, which diverges wherever that pencil has an
-    eigenvalue above 2, and where A + S is indefinite the fixed-cavity objective has no maximum near x at all.
+    hyperparameters: MixtureHyperparameters
+    step: HyperStep | None
+    remaining: float
+    # Whether the place's certificate holds, which leaves only q's move to this trial to check.
+    certifying: bool
+    fraction: float = 1.0
+    # The model's gain for the whole joint step, and the realized gain of the longer halving before this one.
+    predicted: float = np.nan
+    realized: float = -np.inf
+    newton: _NewtonB | None = None
+    proposal: F64Array | None = None
+    radius: float = np.nan
+    # An inner step that takes x to its maximum at these weights, where another leaves a saddle.
+    polishes: bool = False
+    # A joint trial from a place where V has no certified value.
+    enters: bool = False
+    # What the weights were searched to when this trial was planned.
+    weights_tolerance: float = np.nan
+    # A halving that moves the step's finite weights by its fraction too, not only x.
+    blended: bool = False
 
-    Each outer iteration, at the state (x_k, rho_k) and its fixed point:
-    - ``hyper_step`` maximizes the model over the weights, to rho-hat and the model's own maximizer x there; the model
-      predicts V to gain pi_k = V_k(rho-hat) - W_k, with W_k V's formula at the state itself (``_outer_state``).
-    - The joint trial (rho-hat, x) is solved for its fixed point and its own B, and V's realized gain along the step
-      measured (``_path_gain``). It is accepted when that gain less its resolution, with the trial's own decrement
-      credited (``_rises``: x short of its maximum leaves V above W, never below), exceeds ``tolerance``: V(rho) then
-      rises by more than the fit's resolution at every accepted joint step, so there are at most
-      (V* - V(rho_0)) / tolerance of them. A refused joint trial is halved along its segment at rho-hat (where that
-      keeps the edges) while each halving raises the realized gain; once a halving at rho-hat has no certified value,
-      the later halvings move the finite weights by the same fraction, so they tend to the certified state, not to
-      (x_k, rho-hat), and halve while a trial has no certified value or its gain is positive and rising. From a state
-      where V's formula has no certified value (x_k outside every basin of its integrand at rho_k, as at an arbitrary
-      start) the joint trial enters one: it is accepted where the trial's own state is certified and not below x_k, and
-      every accepted joint step lands in a certified state, so only an inner step can leave one (and one from a state
-      whose error is mostly x's decrement is refused where it would).
-    - Otherwise x takes inner steps at rho_k. An inner step ascends L_rho, not V (a function of the weights alone),
-      so L_rho's own values at the fixed points decide wherever they differ by more than ``tolerance``, which each is
-      solved to: a rise above the step's start is accepted, a fall below the walk's highest value is refused. Between
-      them, and where the oracle gives no value, the trapezoid rule of the gradient's path integral decides. The
-      step maximizes the model inside a radius (More and Sorensen), starting at the Cauchy step's length on |B + S|,
-      ``_cauchy_radius``; a refused one halves, and one along which the evidence isn't expected to rise is halved before its
-      fixed point is solved (``_inner_step``).
-      After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
-      planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
-      a new plan.
-    A model is certified when its state is inside a basin, the predicted gain plus the weights' remaining stationarity
-    gain and the prediction's measured error (the model's realized remainder at its last whole joint trial and both
-    values' own errors) is at most ``tolerance``, and the joint trial then moves q's mean by at most 1 / K in q's
-    posterior metric, KL(q || q') <= 1 / (2K) nats (the certificate includes the prediction change; in
-    evidence units), at the trial's own fixed point. With K = 1 / (2 tolerance)
-    posterior draws that is the scorer's own Monte Carlo resolution. A trial that fails
-    the check is taken as an ordinary joint trial. Where the weights' stationarity bound is what stops the
-    certificate, it is tightened to the share the rest leaves it (``HyperStep.tighten``). A polished state whose
-    joint trial is refused again, or an inner step that halves to double precision at a saddle's weights with an
-    evaluated step, is returned uncertified with its measured remaining gain.
 
-    On return the oracle's state is each model's returned fixed point (it is solved there once more where the last
-    trial was elsewhere). ``courses`` (one per model) take what the plans tried and what was taken back.
-    """
-    count = len(starts)
-    courses = courses or [Course() for _model in range(count)]
-    names = [block.name for block in prior.smoothing_blocks]
-    # The highest V each model has certified, less its error, in units that compare fixed points.
-    heights = [-np.inf] * count
-    hyperparameters = list(starts)
-    points = list(fixed_points(hyperparameters))
-    if any(point is None for point in points):
-        raise FloatingPointError("a starting point has no certified fixed point")
+@dataclass(frozen=True)
+class _Place:
+    """Where a search can stand: hyperparameters, their fixed point, the curvature's correction and V's formula there, None where V has no certified value."""
 
-    def solve_state(trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
-        correction = curvature_correction(prior, trial.coefficients, point.cavity, point.curvature, working_bytes, tolerance, point.coupling)
-        state = _outer_state(prior, trial, point, correction, working_bytes, tolerance)
+    hyperparameters: MixtureHyperparameters
+    point: FixedPoint
+    correction: CurvatureCorrection
+    state: _State | None
+
+
+@dataclass(frozen=True)
+class _Anchor:
+    """The certified place that a release left, the gain its step predicted, and the inner gains there."""
+
+    place: _Place
+    predicted: float
+    inner_gains: list[float]
+
+
+def _unevaluated_step(hyperparameters: MixtureHyperparameters) -> HyperStep:
+    """The step of a fit that ended before any plan had one."""
+    return HyperStep(
+        hyperparameters=hyperparameters, evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0),
+        stationarity_gain=np.inf,
+    )
+
+
+def _finite_only_in(first: MixtureHyperparameters, second: MixtureHyperparameters) -> frozenset[int]:
+    """The blocks whose weight is finite in ``first`` and at an edge in ``second``."""
+    return frozenset(np.flatnonzero(np.isfinite(first.log_smoothing) & ~np.isfinite(second.log_smoothing)).tolist())
+
+
+class _Search:
+    """One model's ascent of V (``fit_hyperparameters``), one fixed point at a time: ``plan`` decides on a trial, ``asked`` says where it is, and
+    ``judge`` takes the fixed point found there and moves the search or not. ``fit`` is there once it has ended."""
+
+    def __init__(
+        self, model: int, prior: ScaleMixturePrior, start: MixtureHyperparameters, point: FixedPoint, course: Course, working_bytes: int, tolerance: float,
+    ) -> None:
+        self.model, self.prior, self.course, self.working_bytes, self.tolerance = model, prior, course, working_bytes, tolerance
+        self.names = [block.name for block in prior.smoothing_blocks]
+        try:
+            correction, state = self._solve_state(start, point)
+        except NoResponse as error:
+            raise FloatingPointError(f"a starting point's fixed point has no response: {error}") from error
+        self.at = _Place(start, point, correction, state)
+        self.fit: OuterFit | None = None
+        self.pending: _OuterTrial | None = None
+        # Whether the oracle's last solve was elsewhere than at ``at``.
+        self.displaced = False
+        self.iterations = self.halvings = self.unresolved = 0
+        # The remaining gain at every plan, and the last evaluated hyper step, which a fit that ends uncertified reports.
+        self.history: list[float] = []
+        self.last_step: HyperStep | None = None
+        # The highest V certified so far, less its error, in units that compare fixed points.
+        self.height = -np.inf
+        # The trials since the last certified rise of V (``EB_STALL_TRIALS``).
+        self.stalled = 0
+        # V at the polished place it last rose to for certain, its error, and the polished places planned from since (``_stuck``).
+        self.risen: tuple[float, float, int] = (-np.inf, 0.0, 0)
+        # What the last plan was made from (``_stuck``).
+        self.planned_at: tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None = None
+        # |G - pi| at the last whole joint trial, the local model's measured error, and whether that trial had no certified value.
+        self.remainder = np.inf
+        self.whole_uncertifiable = False
+        # The gain promised by refused moves of a weight from or to its edge that had no certified value to judge them by. Later plans hold
+        # those blocks, so theirs no longer contains it. A part can count twice, which can only refuse a certificate.
+        self.unjudged = 0.0
+        # The blocks that were freed, or moved to their edge, and refused at their own fixed point: later steps leave them as they are.
+        self.refused_releases: set[frozenset[int]] = set()
+        self.refused_edges: set[int] = set()
+        # A release in flight, and the certified place that a polish left for one without a value of V (``_judge_inner``).
+        self.anchor: _Anchor | None = None
+        self.departure: _Place | None = None
+        # The trust radius of x's inner steps, the gains of those accepted in a row, and where the last one ended with the highest E - P of its walk.
+        self.radius: float | None = None
+        self.inner_gains: list[float] = []
+        self.peak: tuple[MixtureHyperparameters | None, float] = (None, np.nan)
+        # What the weights are searched to and x's decrement is polished to: the fit's tolerance, until a decision needs less (``_decide``).
+        self.weight_tolerance = self.polish_tolerance = tolerance
+        # The weights at which a polish was last asked for the state's error, and that error (``_sharper``).
+        self.blurred: tuple[bytes, float] = (b"", np.inf)
+
+    # what the driver uses
+
+    def plan(self) -> None:
+        """Decides on the next trial, unless one waits or the search is over."""
+        state = self.at.state
+        if state is not None and np.isfinite(state.offset):
+            self.height = max(self.height, state.value + state.offset - state.error)
+        if self.fit is None and self.stalled >= EB_STALL_TRIALS:
+            self._stall()
+        allowance = _PASSES_LEFT.set([PLAN_PASSES])
+        try:
+            # A plan that only settled its place (x polished where it stood, a release judged) is made again at once: a fixed point solved
+            # again there moves the cavity, and the place's V and curvature would be another cavity's.
+            while self.fit is None and self.pending is None:
+                self.pending = self._plan()
+        except PlanTooLong as error:
+            self._end_walk(None, np.inf, str(error))
+        finally:
+            _PASSES_LEFT.reset(allowance)
+        if self.fit is not None:
+            self.pending = None
+        elif self.pending is not None and self.pending.newton is None:
+            self.pending = self._placed(self.pending)
+
+    @property
+    def asked(self) -> MixtureHyperparameters:
+        return self.at.hyperparameters if self.pending is None else self.pending.hyperparameters
+
+    def restore(self) -> None:
+        """Puts the oracle back at the search's place (``FixedPoint.restore``), so the next solve is warm from there."""
+        if self.at.point.restore is not None:
+            self.at.point.restore()
+
+    def judge(self, trial: MixtureHyperparameters, point: FixedPoint | None) -> None:
+        """Takes the fixed point of ``trial``, None where it has none, and moves there or not."""
+        entry, self.pending = self.pending, None
+        if entry is None:
+            # The search is over. An oracle that refuses refuses every model at once, and this one keeps its point then.
+            if point is not None:
+                self.at = replace(self.at, point=point)
+            self.displaced = False
+            return
+        self.displaced = True
+        self.stalled += 1
+        if entry.newton is not None:
+            self._judge_inner(entry, entry.newton, trial, point)
+        elif entry.enters:
+            self._judge_entering(entry, trial, point)
+        elif self.anchor is not None:
+            self._judge_release(entry, trial, point)
+        else:
+            self._judge_joint(entry, trial, point)
+
+    def result(self) -> OuterFit:
+        assert self.fit is not None
+        state = self.at.state
+        if state is None:
+            return self.fit
+        level = state.value + state.offset
+        fell = max(self.height - (level + state.error), 0.0) if np.isfinite(state.offset) else 0.0
+        return replace(self.fit, fell=fell, evidence=level, evidence_error=state.error)
+
+    # places
+
+    def _solve_state(self, trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
+        correction = curvature_correction(self.prior, trial.coefficients, point.cavity, point.curvature, self.working_bytes, self.tolerance, point.coupling)
+        state = _outer_state(self.prior, trial, point, correction, self.working_bytes, self.tolerance)
         if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
             state = None
+        pause()
         return correction, state
 
-    try:
-        solved = [solve_state(start, point) for start, point in zip(hyperparameters, points)]
-    except NoResponse as error:
-        raise FloatingPointError(f"a starting point's fixed point has no response: {error}") from error
-    corrections = [correction for correction, _state in solved]
-    states = [state for _correction, state in solved]
-    # The lists own the current states; the construction temporary must not keep the first corrections and their
-    # posteriors alive for the entire fit after those lists move to later fixed points.
-    del solved
-    fits: list[OuterFit | None] = [None] * count
-    pending: list[_OuterTrial | None] = [None] * count
-    radii: list[float | None] = [None] * count
-    # The last accepted inner step's state and the highest E - P its walk reached: it holds only while the state stands.
-    peaks: list[tuple[MixtureHyperparameters | None, float]] = [(None, np.nan)] * count
-    iterations, halvings, unresolved = [0] * count, [0] * count, [0] * count
-    # |G - pi| at the model's last whole joint trial: the local model's measured error (unknown before the first).
-    remainders = [np.inf] * count
-    # A release (the step frees an edge weight) is taken as its weights' move first, at x_k and its fixed point
-    # (the fixed point does not depend on the weights), and x then follows by inner steps at the freed weights; the
-    # joint step stands where x's certified V at the freed weights, once polished, is above the state's it left by
-    # more than the tolerance and both errors (``_rises``). ``anchors`` holds that state (and the step's predicted gain) until
-    # then, and ``refused_releases`` the blocks a model was returned from, which its next hyper steps hold at their
-    # edge (``hyper_step``'s ``held_edges``): the interior there was measured at its own fixed point and lost.
-    anchors: list[tuple[MixtureHyperparameters, FixedPoint, CurvatureCorrection, _State, float] | None] = [None] * count
-    # What each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
-    planned_at: list[tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None] = [None] * count
-    refused_releases: list[set[frozenset[int]]] = [set() for _model in range(count)]
-    # The blocks a model's hyper step moved to their edge and the joint trial refused at its own fixed point: its
-    # next hyper steps keep them finite (``hyper_step``'s ``held_finite``).
-    refused_edges: list[set[int]] = [set() for _model in range(count)]
-    # The gain promised by refused moves of a weight from or to its edge that had no certified value to judge them by.
-    # Later plans hold those blocks, so their gain no longer contains it, and nothing has shown that it is not there.
-    # A promise is for all its step moved, and a later plan may still gain a part of it elsewhere: the sum can then count
-    # that part twice, which can only refuse a certificate.
-    unjudged = [0.0] * count
-    # Each model's last evaluated hyper step: the certificate an uncertified return at the family's boundary reports.
-    last_steps: list[HyperStep | None] = [None] * count
-    # The realized gains of each model's consecutive accepted inner steps at its current weights (``_State.tail``).
-    inner_gains: list[list[float]] = [[] for _model in range(count)]
-    # A provisional release has its own polish; a refused release restores the anchor's gain history.
-    anchor_gains: list[list[float]] = [[] for _model in range(count)]
-    # Whether the model's last whole joint trial had no certified state: no fixed point, or none certified at it.
-    whole_uncertifiable: list[bool] = [False] * count
+    def _reached(self, trial: MixtureHyperparameters, point: FixedPoint | None) -> _Place | None:
+        """The trial's place; None without a fixed point, or with one that has no response, from which no step could be planned."""
+        if point is not None:
+            try:
+                return _Place(trial, point, *self._solve_state(trial, point))
+            except NoResponse:
+                pass
+        self.unresolved += 1
+        return None
 
-    def tail_of(model: int) -> float:
-        """The remaining gain the last two inner gains' contraction bounds: g r / (1 - r) with r their ratio, where
-        two gains are measured and the ratio is below one (the geometric tail of a profile approaching its
-        supremum along a ray); infinite where the gains do not contract, zero where none is measured yet."""
-        gains = inner_gains[model]
-        if len(gains) < 2:
+    def _step_to(self, place: _Place) -> None:
+        self.at, self.displaced = place, False
+        self.iterations += 1
+
+    def _jump_to(self, place: _Place) -> None:
+        """To a place at other weights: its polish starts from its own Cauchy radius, not one grown at the place it left."""
+        self._step_to(place)
+        self.radius, self.inner_gains = None, []
+
+    def _restate(self, **changes: Any) -> None:
+        assert self.at.state is not None
+        self.at = replace(self.at, state=replace(self.at.state, **changes))
+
+    def _progressed(self) -> None:
+        self.stalled, self.departure = 0, None
+
+    def _move(self, point: FixedPoint) -> float:
+        """How far q's mean goes from here to ``point`` in q's posterior metric. The certificate allows 1 / K = 2 ``tolerance``, KL(q || q') <= 1 / (2 K)."""
+        return float(np.max(_moves(self.at.point, point)))
+
+    # ends
+
+    def _end(self, step: HyperStep, decrement: float, remaining: float, move: float, certified: bool = True, refusal: str = "") -> None:
+        self.fit = OuterFit(
+            hyperparameters=self.at.hyperparameters, step=step, newton_decrement=decrement, remaining_gain=remaining, prediction_move=move,
+            prediction_tolerance=2.0 * self.tolerance, iterations=self.iterations, halvings=self.halvings, unresolved=self.unresolved,
+            history=tuple(self.history), certified=certified, refusal=refusal,
+        )
+
+    def _end_at(self, trial: MixtureHyperparameters, point: FixedPoint, step: HyperStep, decrement: float, remaining: float, move: float) -> None:
+        """Certified at ``trial``, where the oracle stands: the certificate covers V's remaining gain at the place before and q's move from it."""
+        self.at, self.displaced = replace(self.at, hyperparameters=trial, point=point), False
+        self._end(step, decrement, remaining, move)
+
+    def _uncertified(self, step: HyperStep, decrement: float, remaining: float, reason: str) -> None:
+        tail = ", ".join(f"{value:.4g}" for value in self.history[-8:])
+        log(
+            f"eb outer: model {self.model} returns uncertified ({reason}) after {self.iterations} accepted steps, {self.halvings} halvings, "
+            f"{self.unresolved} unresolved; remaining gain {remaining:.4g}, decrement {decrement:.4g}; plans' remaining gains [{tail}]"
+        )
+        self._end(step, decrement, remaining, np.inf, False, f"model {self.model}: its empirical Bayes ended ({reason}); it returns where it stood, uncertified")
+
+    def _back_to_certified(self) -> None:
+        """Back to the certified place that a release in flight or a walk left, if there is one."""
+        left = self.departure if self.anchor is None else self.anchor.place
+        if left is not None:
+            self.at, self.displaced = left, True
+        self.anchor = self.departure = None
+
+    def _end_walk(self, step: HyperStep | None, decrement: float, reason: str) -> None:
+        self._back_to_certified()
+        self._uncertified(step or self.last_step or _unevaluated_step(self.at.hyperparameters), decrement, np.inf, reason)
+
+    def _stall(self) -> None:
+        """The budget without progress is spent (``EB_STALL_TRIALS``)."""
+        self._back_to_certified()
+        state, planned = self.at.state, None if self.pending is None else self.pending.step
+        reason = f"no certified rise of V in {self.stalled} trials, its no-progress budget (``EB_STALL_TRIALS``)"
+        log(
+            f"eb outer: model {self.model} returns uncertified ({reason}) after {self.iterations} accepted steps, {self.halvings} halvings, "
+            f"{self.unresolved} unresolved"
+        )
+        self._end(
+            planned or self.last_step or _unevaluated_step(self.at.hyperparameters), np.inf if state is None else state.decrement, np.inf, np.inf, False,
+            f"model {self.model}: its empirical Bayes made {reason}; it returns where it stood, uncertified",
+        )
+
+    # plans
+
+    def _plan(self) -> _OuterTrial | None:
+        """The next trial from here, or None where the plan settled the place or ended the search."""
+        state, current, planned = self.at.state, self.at.hyperparameters, self.weight_tolerance
+        # A release is judged from a polished place, so every other plan holds every edge: its release trials would be thrown away.
+        held: frozenset[int] = frozenset().union(*self.refused_releases)
+        if state is None or not state.polished:
+            held = held | frozenset(np.flatnonzero(current.log_smoothing == np.inf).tolist())
+        try:
+            step = hyper_step(
+                self.prior, current, self.at.point.cavity, self.at.correction, self.working_bytes, planned, held_edges=held,
+                held_finite=frozenset(self.refused_edges), release_provisional=True,
+            )
+        except np.linalg.LinAlgError as error:
+            self._end_walk(None, np.inf, f"no quadratic model of the evidence at the weights: {error}")
+            return None
+        except FloatingPointError as error:
+            # V's model has no certified maximum here (a saddle): the weights wait, and x leaves it.
+            log(f"eb outer: model {self.model} plan without new weights: {error}")
+            self.history.append(np.inf)
+            return self._inner(None, np.inf, False)
+        self.last_step = step
+        self.course.tried.update(self.names[position] for position in step.tried)
+        if state is None:
+            self.history.append(np.inf)
+            return self._entering(step)
+        if not np.isfinite(self.remainder) and _same_point(step.hyperparameters, current):
+            # The joint trial of a step of length zero is the place itself, whose realized gain is 0: that measures the remainder without a
+            # trial. Zero to double precision's resolution, since the step's x comes back through its view's basis.
+            self.remainder = abs(step.evidence - state.value)
+        state, step, predicted, remaining = self._decide(state, step)
+        self.at = replace(self.at, state=state)
+        if remaining > self.tolerance and state.polished and not state.at_resolution and max(state.decrement, state.tail) > self.polish_tolerance:
+            # The decision can ask for more inner work at the same x. That comes before a repeated plan is called stuck.
+            reopened = self._inner(step, remaining, True)
+            if self.fit is not None:
+                return None
+            if reopened is not None:
+                self._restate(polished=False)
+                return reopened
+        self.history.append(float(remaining))
+        stuck = self._stuck(state, held)
+        if remaining > self.tolerance and stuck:
+            self._uncertified(step, state.decrement, remaining, stuck)
+            return None
+        released = _finite_only_in(step.hyperparameters, self.at.hyperparameters)
+        # A release's gain is never computed (``hyper_step``); elsewhere an infinite decrement is an indefinite curvature.
+        weights = f"a release of blocks {sorted(released)}" if released else (
+            f"decrement {step.stationarity_decrement:.3g}, fold {step.stationarity_fold:.3g}, exact-slope floor {step.stationarity_floor:.3g}"
+        )
+        log(
+            f"eb outer: model {self.model} plan {len(self.history)}: predicted gain {predicted:.4g}, remaining {remaining:.4g} "
+            f"(state error {state.error:.3g}, step error {step.evidence_error:.3g}, curvature's response {self.at.correction.resolution:.2g}, "
+            f"weights {step.stationarity_gain:.3g} ({weights})), {self.iterations} accepted steps, {self.halvings} halvings so far"
+        )
+        bounded = np.isfinite(self.remainder) and predicted + self.remainder <= state.error + self.tolerance
+        if remaining > self.tolerance and not state.polished and (bounded or (predicted <= state.error and not state.at_resolution)):
+            # A joint trial has to gain more than this place's own error (``_rises``), and none is expected to. Polishing x lowers that error,
+            # and a refused trial from here would lead to it anyway, one fixed point later.
+            log(
+                f"eb outer: model {self.model} polishes before its trial: predicted {predicted:.4g} + remainder {self.remainder:.3g} within the state's "
+                f"error {state.error:.3g}"
+            )
+            return self._inner(step, remaining, True)
+        entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= self.tolerance, predicted=predicted, weights_tolerance=planned)
+        if not released or entry.certifying:
+            return entry
+        assert not (released & frozenset().union(*self.refused_releases))
+        if not state.polished:
+            return self._inner(step, remaining, True)
+        # A release can't be tested as one move: x's part of it is the whole way from the edge's density to the interior's. It stands
+        # provisionally at its own fixed point, x is polished there, and V then decides between it and this place (``_settle_release``).
+        self.anchor = _Anchor(replace(self.at, state=state), predicted, self.inner_gains.copy())
+        return entry
+
+    def _entering(self, step: HyperStep) -> _OuterTrial:
+        """The joint trial from a place where V has no certified value (x outside every basin of its integrand, as at an arbitrary start)."""
+        start, trial = self.at.hyperparameters, step.hyperparameters
+        rise, response = _entering_gain(self.prior, start, trial, self.at.point.cavity, self.at.correction, self.working_bytes)
+        log(
+            f"eb outer: model {self.model} trial from a place without V: |x| {np.linalg.norm(start.coefficients):.4g} to {np.linalg.norm(trial.coefficients):.4g}, "
+            f"largest log scale {np.max(log_scale(self.prior, trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
+        )
+        return _OuterTrial(trial, step, np.inf, False, enters=True)
+
+    def _stuck(self, state: _State, held: frozenset[int]) -> str:
+        """Why further plans from here would go round in circles, or nothing: this one is the last one again, with the same blocks held, or V hasn't risen for
+        certain over ``EB_STALL_TRIALS`` polished places. An accepted step only shows that x's objective rose, so it doesn't count as a rise."""
+        current, last = self.at.hyperparameters, self.planned_at
+        self.planned_at = (
+            current.coefficients.copy(), np.array(current.log_smoothing, dtype=np.float64, copy=True), state.polished, held, frozenset(self.refused_edges),
+        )
+        repeated = (
+            last is not None and np.array_equal(last[0], self.planned_at[0]) and np.array_equal(last[1], self.planned_at[1]) and last[2:] == self.planned_at[2:]
+        )
+        without_rise = False
+        if state.polished and np.isfinite(state.offset):
+            level, (highest, known, rounds) = state.value + state.offset, self.risen
+            self.risen = (level, state.error, 0) if level - highest > state.error + known else (highest, known, rounds + 1)
+            without_rise = self.risen[2] >= EB_STALL_TRIALS
+        if repeated:
+            return "planned twice from one state"
+        return f"no certain rise of V over {EB_STALL_TRIALS} polished places" if without_rise else ""
+
+    def _decide(self, state: _State, step: HyperStep) -> tuple[_State, HyperStep, float, float]:
+        """The certificate here: (state, step, predicted, remaining), remaining = predicted + fixed + S, with S what more work can lower: the polish's
+        tail, both values' errors and the weights' gain. Where only S stops it, each piece is asked for its share, theta = (tolerance - predicted - fixed) / S."""
+        fixed = self.remainder + self.unjudged
+        predicted = step.evidence - state.value
+        if state.polished and self.tolerance < predicted < np.inf:
+            # A trial that realizes all of the prediction is accepted if the errors of both ends leave it more than the tolerance. No place is
+            # asked for more than a certificate asks of one of its four pieces.
+            state = self._sharper(state, max(0.5 * (predicted - self.tolerance), 0.25 * self.tolerance))
+            predicted = step.evidence - state.value
+        resolvable = float(sum((state.tail, state.error, step.evidence_error, step.stationarity_gain)))
+        remaining = _remaining_gain(predicted, fixed, state, step, self.tolerance)
+        if not (predicted + fixed < self.tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
+            return state, step, predicted, remaining
+        theta = (self.tolerance - predicted - fixed) / resolvable
+        if state.tail > 0.0:
+            self.polish_tolerance = min(self.polish_tolerance, theta * state.tail)
+        if state.decrement <= theta * state.error:
+            # Both values are taken with one C, whose own error is charged per free coefficient (``curvature_correction``). While x's decrement
+            # is over its share, x polishes first, and a finer C changes nothing.
+            finer = self.at.correction.tightened(theta * min(state.error, step.evidence_error) / self.prior.coefficient_size)
+            self.at = replace(self.at, correction=finer)
+        if state.error > 0.0:
+            state = self._sharper(state, theta * state.error)
+        if step.evidence_error > 0.0 and step.resolve is not None:
+            step = step.resolve(theta * step.evidence_error, self.at.correction) or step
+        if step.stationarity_gain > 0.0 and step.tighten is not None:
+            share = theta * step.stationarity_gain
+            step = step.tighten(share) or step
+            if step.stationarity_gain > share:
+                # No tighter bound at these weights: the next search moves them further.
+                self.weight_tolerance = min(self.weight_tolerance, share)
+        predicted = step.evidence - state.value
+        return state, step, predicted, _remaining_gain(predicted, fixed, state, step, self.tolerance)
+
+    def _sharper(self, state: _State, share: float) -> _State:
+        """``state`` with its error at ``share`` where certifying it again brings it there. What that leaves is x's distance from its maximum, which falls with
+        the decrement's square root, so a tighter polish is asked of x, unless the last one at these weights didn't lower the error: then it isn't x's."""
+        if state.error <= share:
+            return state
+        at = self.at
+        resolved = _outer_state(self.prior, at.hyperparameters, at.point, at.correction, self.working_bytes, share)
+        if resolved is not None:
+            # The same x: its polish stands. One opened again here would end below x's resolution again, and so on without end.
+            state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
+        weights = at.hyperparameters.log_smoothing.tobytes()
+        before = self.blurred[1] if self.blurred[0] == weights else np.inf
+        if share < state.error < before and state.decrement > 0.0:
+            self.blurred = weights, state.error
+            self.polish_tolerance = min(self.polish_tolerance, state.decrement * (share / state.error) ** 2)
+        return state
+
+    def _placed(self, entry: _OuterTrial) -> _OuterTrial:
+        """A joint trial, its x moved only as far as E - P is expected to rise at the trial's weights, each time half as far. The weights stay: their
+        maximum over x stands no lower than the x left, and x climbs to it."""
+        start, target = self.at.hyperparameters, entry.hyperparameters
+        allowed = _restricted_prior(self.prior, frozenset(np.flatnonzero(target.log_smoothing == np.inf).tolist()))[1]
+        left = allowed @ (allowed.T @ start.coefficients)
+        move, share, trial = target.coefficients - left, 1.0, target
+        resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(left))))
+        while share * float(np.linalg.norm(move)) > resolution and not _expected_rise(self.prior, start, self.at.point, trial) >= -self.tolerance:
+            share *= 0.5
+            trial = replace(target, coefficients=left + share * move)
+        if share == 1.0:
+            return entry
+        log(f"eb outer: model {self.model} trial's x moved {share:.3g} of its way, where the evidence is expected to rise")
+        return replace(entry, hyperparameters=trial, fraction=share * entry.fraction, certifying=False)
+
+    # x at fixed weights
+
+    def _newton(self) -> _NewtonB:
+        at = self.at.hyperparameters
+        return _newton_b(self.prior, at.log_smoothing, at.coefficients, self.at.point, self.at.correction, self.working_bytes)
+
+    def _rises_along(self, newton: _NewtonB) -> Callable[[F64Array], bool]:
+        # A fall that two solved points could not tell apart is none: the last steps before a maximum gain less than that.
+        least = -max(self.tolerance, newton.rounding)
+        return lambda proposal: _expected_rise(self.prior, self.at.hyperparameters, self.at.point, _trial(newton, proposal)) >= least
+
+    def _tail(self) -> float:
+        """What the last two inner gains leave to gain if the next ones go on contracting as they did, g r / (1 - r) with r their ratio: infinite where they
+        don't contract, zero before there are two."""
+        if len(self.inner_gains) < 2:
             return 0.0
-        previous, last = gains[-2], gains[-1]
+        previous, last = self.inner_gains[-2:]
         if last <= 0.0:
             return 0.0
         if previous <= 0.0:
             return np.inf
         rate = last / previous
         return last * rate / (1.0 - rate) if rate < 1.0 else np.inf
-    # The tolerance each model's weights are searched to: the fit's, until a decision finds their remaining gain is what
-    # stops the certificate and their bound cannot be tightened to the share the rest leaves (``decide``).
-    weight_tolerances = [tolerance] * count
-    # The decrement each model's x is polished to: the fit's tolerance, until a decision finds the state's own error
-    # (whose floor is x's decrement there) is what stops the certificate and no re-certification lowers it to the
-    # share the rest leaves (``decide``): x then polishes further, to that share.
-    polish_tolerances = [tolerance] * count
-    # Whether the oracle's last solve for the model was elsewhere than the point it returns.
-    displaced = [False] * count
-    histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
-    # no-progress budget (``EB_STALL_TRIALS``).
-    stalled = [0] * count
-    # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
-    # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
-    # not move at all, and a search that takes such a step after every refused trial would never use up its trials.
-    risen: list[tuple[float, float, int]] = [(-np.inf, 0.0, 0)] * count
-    # The certified state a polish left where x's decrement was within half its error. A walk that finds no basin
-    # again ends there, as a stalled release ends at its anchor, rather than returning the uncertified departure.
-    departures: list[tuple | None] = [None] * count
 
-    def progressed(model: int) -> None:
-        stalled[model] = 0
-        departures[model] = None
+    def _inner(self, step: HyperStep | None, remaining: float, polishes: bool) -> _OuterTrial | None:
+        """The next inner step of x at the place's weights, or None where x is at its maximum there or the search ended."""
+        try:
+            newton = self._newton()
+        except (FloatingPointError, np.linalg.LinAlgError) as error:
+            self._end_walk(step, np.inf, f"no quadratic model of the evidence at x: {error}")
+            return None
+        if not all(np.all(np.isfinite(value)) for value in (newton.gradient, newton.eigenvalues, newton.eigenvectors)):
+            self._end_walk(step, np.inf, "the quadratic model of the evidence at x is not finite")
+            return None
+        tail = self._tail()
+        if polishes and newton.definite and max(newton.decrement, tail) <= self.polish_tolerance and self.at.state is not None:
+            # A polish that ended only on a step below x's resolution would walk a flat ray to the family's boundary, where the density collapses.
+            self._restate(tail=tail)
+            if self.anchor is not None:
+                self._settle_release()
+            else:
+                self._restate(polished=True)
+            return None
+        if self.radius is None:
+            self.radius = _cauchy_radius(newton)
+        if not self.radius > 0.0:
+            self._end_walk(step, newton.decrement, f"trust radius {self.radius:.3g}, no inner step to take")
+            return None
+        self.radius, proposal = _inner_step(newton, self.radius, self._rises_along(newton))
+        trial = _trial(newton, proposal)
+        if not (np.all(np.isfinite(proposal)) and np.all(np.isfinite(trial.coefficients))):
+            self._end_walk(step, newton.decrement, f"the inner step at radius {self.radius:.3g} is not finite")
+            return None
+        return _OuterTrial(trial, step, remaining, False, newton=newton, proposal=proposal, radius=self.radius, polishes=polishes)
 
-    def segment_reach(model: int, segment: F64Array, fraction: float, gain: float) -> float:
-        """The largest gain any shorter fraction of a refused joint step can reach, under the quadratic model of the
-        gain along the segment through the state's slope (the B-model's gradient at rho_k along it) and the realized
-        gain at ``fraction``: infinite where the realized gain is unmeasured, the measured gain where the segment is
-        no ascent at the state or the model still rises at ``fraction``, and s^2 / (4 |c|) where the model has
-        peaked before it. A halving sequence whose gains are negative and rising toward zero as the fraction shrinks
-        halved thirty-one times from an unpolished state on ENSG00000285707.1 [real] (a fixed point and an outer
-        state each, 31 of its 75 s) before the fraction fell below x's resolution, and x polished only then. The
-        caller compares the reach less the state's own error with the tolerance: a trial's resolution is at least
-        that error, so below it no halving can be accepted."""
+    def _judge_inner(self, entry: _OuterTrial, newton: _NewtonB, trial: MixtureHyperparameters, point: FixedPoint | None) -> None:
+        """An inner step ascends E - P at these weights, not V, so its values at the fixed points decide where they differ by more than the tolerance, which
+        each is solved to. Between them, and where the oracle gives none, the trapezoid rule of the gradient's path integral does."""
+        proposal = entry.proposal
+        assert proposal is not None
+        if point is None:
+            self.unresolved += 1
+            self._shorten(entry, newton, np.nan, "unresolved trial")
+            return
+        if not self._resolves(newton, proposal):
+            self._shorten(entry, newton, np.nan, "below resolution")
+            return
+        weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+        gradient = _penalized_gradient(newton.view, weights, newton.origin + proposal, point.cavity, self.working_bytes)
+        if not np.all(np.isfinite(gradient)):
+            self._end_walk(entry.step, newton.decrement, "the inner trial's gradient is not finite")
+            return
+        here = _penalized_evidence(newton.view, weights, newton.origin, self.at.point, self.working_bytes)
+        there = _penalized_evidence(newton.view, weights, newton.origin + proposal, point, self.working_bytes)
+        walked, highest = self.peak
+        rise, peak = there - here, max(here, highest) if walked is self.at.hyperparameters else here
+        falls = there < peak - self.tolerance
+        if not np.any(gradient) and not falls:
+            # The data no longer see x: the density has collapsed onto a lattice node, where V has no Laplace value.
+            self._stand_outside(entry, newton, trial, point, "density collapsed to the family's boundary")
+            return
+        # Not by the decrement at the origin: a weak direction's g^2 / lambda is lowered by no step shorter than Newton's thousands of units.
+        mode_gain = 0.5 * float((newton.gradient + gradient) @ proposal)
+        if not (rise > self.tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))):
+            self._shorten(entry, newton, rise, "no ascent")
+            return
+        place = self._reached(trial, point)
+        if place is None:
+            self._shorten(entry, newton, rise, "unresolved trial")
+            return
+        before, after, gain = self.at.state, place.state, np.nan
+        if before is not None and after is not None:
+            gain = _path_gain(self.prior, before, after, trial.coefficients - self.at.hyperparameters.coefficients)[0]
+        # A step may leave the certified places only where x's decrement is a sliver of the state's error: no step of x moves the certificate
+        # there, and refusals would only halve. Elsewhere V has nothing to rise by out there, and the walk is blind.
+        departs = (
+            before is not None and after is None and np.isfinite(newton.decrement) and np.isfinite(before.decrement) and np.isfinite(before.error)
+            and before.decrement <= 0.5 * before.error
+        )
+        if before is not None and not departs and not np.isfinite(gain):
+            self._shorten(entry, newton, rise, "no certified value")
+            return
+        if before is None and after is None:
+            if self.last_step is not None and self._move(point) <= 2.0 * self.tolerance:
+                # The data don't see this move of x, and nothing that could be certified changes along the walk.
+                reason = "fixed point unmoved outside every basin"
+                if self.anchor is None and self.departure is not None:
+                    self._end_walk(entry.step, newton.decrement, reason)
+                else:
+                    self._stand_outside(entry, newton, trial, point, reason)
+                return
+            if self.anchor is not None:
+                # A release is judged by V at the freed weights, and this step measures none: shorter ones reach a basin or settle it.
+                self._shorten(entry, newton, rise, "no certified value")
+                return
+        # Whether the walk is the search for a first certified place: there the mode objective's gain is the only one to measure.
+        searching = before is None and self.anchor is None and self.departure is None
+        if departs:
+            self.departure = self.at
+        self.inner_gains = [*self.inner_gains, float(gain)] if before is not None and after is not None else []
+        log(
+            f"eb outer: model {self.model} inner step accepted: length {float(np.linalg.norm(proposal)):.3g} (radius {entry.radius:.3g}), decrement "
+            f"{newton.decrement:.3g} {'definite' if newton.definite else 'indefinite'}, evidence rose by {rise:.3g}, gain {gain:.4g}, state error "
+            f"{np.inf if after is None else after.error:.3g} (decrement {np.inf if after is None else after.decrement:.3g})"
+        )
+        self._step_to(place)
+        self.peak = (trial, max(peak, there))
+        if after is not None:
+            self._progressed()
+        # The radius grows only after a step that measured a gain: of V, or on the search for a first certified place.
+        self.radius = entry.radius
+        if np.isfinite(gain) or searching:
+            agreement = _inner_step_agreement(newton.gradient, gradient, proposal)
+            self.radius = _next_radius(newton, proposal, entry.radius, float(np.linalg.norm(proposal)), *agreement)
+        if entry.polishes:
+            self.pending = self._inner(entry.step, entry.remaining, True)
+
+    @staticmethod
+    def _resolves(newton: _NewtonB, proposal: F64Array) -> bool:
+        """Whether a step is long enough to tell its end from its start: below that the decrements of both are rounding, and a test is a coin toss."""
+        return float(np.linalg.norm(proposal)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
+
+    def _shorten(self, entry: _OuterTrial, newton: _NewtonB, rise: float, why: str) -> None:
+        """An inner step is refused: half of it is next, unless that ends at x's resolution."""
+        assert entry.proposal is not None
+        length = float(np.linalg.norm(entry.proposal))
+        self.halvings += 1
+        self.inner_gains = []
+        log(
+            f"eb outer: model {self.model} inner step refused: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g}, "
+            f"evidence rose by {rise:.3g}, {why}"
+        )
+        if self._resolves(newton, entry.proposal):
+            self.radius, shorter = _inner_step(newton, 0.5 * length, self._rises_along(newton))
+            self.pending = replace(entry, hyperparameters=_trial(newton, shorter), proposal=shorter, radius=self.radius, fraction=0.5 * entry.fraction)
+        elif self.departure is not None:
+            self._end_walk(entry.step, newton.decrement, "the inner step is below resolution outside every basin")
+        elif entry.polishes and self.anchor is not None:
+            self._settle_release()
+        elif entry.polishes and self.at.state is not None:
+            # x is at its maximum here to double precision: planned once more, and no tighter polish is asked for.
+            self._restate(polished=True, at_resolution=True)
+        elif newton.definite and entry.step is not None:
+            # What stops the certificate is not x.
+            self._uncertified(entry.step, newton.decrement, entry.remaining, "x at its maximum to double precision")
+        elif newton.definite and self.last_step is not None:
+            self._uncertified(self.last_step, newton.decrement, np.inf, "x at its maximum at a saddle of V's model, no certified hyper step")
+        else:
+            self._end_walk(
+                entry.step, newton.decrement, "the Newton-B step makes no certified progress at the fixed point "
+                + ("(the weights have no evaluated step)" if newton.definite else "(B + S is indefinite there)"),
+            )
+
+    def _stand_outside(self, entry: _OuterTrial, newton: _NewtonB, trial: MixtureHyperparameters, point: FixedPoint, reason: str) -> None:
+        """The search ends at a trial where V has no value and no step can find one. A release's polish that comes there is judged by the place it left."""
+        if self.anchor is not None:
+            self._settle_release()
+            return
+        self._step_to(replace(self.at, hyperparameters=trial, point=point, state=None))
+        if self.last_step is None:
+            self._end_walk(entry.step, newton.decrement, f"{reason} before any hyper step certified a value")
+        else:
+            self._uncertified(self.last_step, newton.decrement, np.inf, reason)
+
+    # joint trials
+
+    def _judge_entering(self, entry: _OuterTrial, trial: MixtureHyperparameters, point: FixedPoint | None) -> None:
+        """Accepted where the trial's place is certified and no lower than this one."""
+        place = None
+        if point is not None and _enters_lower(self.prior, self.at.hyperparameters, self.at.point, trial, point, self.working_bytes, self.tolerance):
+            log(f"eb outer: model {self.model} first step refused: the start stands higher at the trial's weights")
+        else:
+            place = self._reached(trial, point)
+        if place is not None and place.state is not None:
+            self._jump_to(place)
+            self._progressed()
+            return
+        self.halvings += 1
+        self.pending = self._inner(entry.step, entry.remaining, False)
+
+    def _judge_release(self, entry: _OuterTrial, trial: MixtureHyperparameters, point: FixedPoint | None) -> None:
+        place = self._reached(trial, point)
+        if place is None:
+            self._refuse_release(trial, entry.predicted)
+            return
+        self._jump_to(place)
+        self.pending = self._inner(entry.step, entry.remaining, True)
+
+    def _settle_release(self) -> None:
+        """x is polished at the freed weights: the release stands where V rose by it (``_rises``)."""
+        anchor, polished = self.anchor, self.at.state
+        assert anchor is not None and anchor.place.state is not None
+        left = anchor.place.state
+        self.departure = None
+        realized, resolution = -np.inf, np.inf
+        if polished is not None:
+            resolution = polished.error + left.error
+            if np.isfinite(polished.offset) and np.isfinite(left.offset):
+                realized = (polished.value + polished.offset) - (left.value + left.offset)
+            else:
+                realized = polished.value - left.value
+        self.remainder = abs(realized - anchor.predicted) if np.isfinite(realized) else np.inf
+        if polished is not None and _rises(realized, resolution, polished, self.tolerance):
+            self.anchor = None
+            self._restate(polished=True)
+            self._progressed()
+            return
+        self._refuse_release(self.at.hyperparameters, anchor.predicted if polished is None else 0.0)
+
+    def _refuse_release(self, freed: MixtureHyperparameters, promised: float) -> None:
+        """Back to the place the release left, whose blocks are not freed again; ``promised`` is the gain that nothing judged (``unjudged``)."""
+        anchor = self.anchor
+        assert anchor is not None
+        blocks = _finite_only_in(freed, anchor.place.hyperparameters)
+        self.refused_releases.add(blocks)
+        self.course.refused.update(self.names[position] for position in blocks)
+        self.unjudged += max(promised, 0.0)
+        self.at, self.anchor, self.radius, self.displaced = anchor.place, None, None, True
+        self.inner_gains = anchor.inner_gains
+
+    def _judge_joint(self, entry: _OuterTrial, trial: MixtureHyperparameters, point: FixedPoint | None) -> None:
+        """Accepted where V's realized gain is above the tolerance for certain (``_rises``), so there are at most (V* - V(rho_0)) / tolerance of them."""
+        state, step, whole = self.at.state, entry.step, entry.fraction == 1.0
+        assert state is not None and step is not None
+        if point is not None and entry.certifying and whole and (move := self._move(point)) <= 2.0 * self.tolerance:
+            self._end_at(trial, point, step, state.decrement, entry.remaining, move)
+            return
+        known = self.remainder
+        place = self._reached(trial, point)
+        end = None if place is None else place.state
+        if whole:
+            self.whole_uncertifiable = end is None
+        gain, resolution, outcome = -np.inf, np.nan, "no fixed point" if place is None else "no certified value"
+        if end is not None:
+            gain, resolution = _path_gain(self.prior, state, end, trial.coefficients - self.at.hyperparameters.coefficients)
+            if whole:
+                self.remainder = abs(gain - entry.predicted)
+            outcome = "accepted" if _rises(gain, resolution, end, self.tolerance) else "refused"
+        log(
+            f"eb outer: model {self.model} joint trial at fraction {entry.fraction:.4g} of a step{' (x and weights)' if entry.blended else ''} "
+            f"predicted {entry.predicted:.4g}: realized {gain:.4g} (resolution {resolution:.3g}), trial state error {np.inf if end is None else end.error:.3g}, "
+            f"decrement {np.inf if end is None else end.decrement:.3g}: {outcome}"
+        )
+        if place is not None and outcome == "accepted":
+            self.polish_tolerance = self.tolerance
+            self._jump_to(place)
+            self._progressed()
+        elif place is None or end is None or not self._certified_by(entry, step, state, place, gain, resolution):
+            self._halve(entry, step, state, gain, place is not None and end is None, known)
+
+    def _certified_by(self, entry: _OuterTrial, step: HyperStep, state: _State, place: _Place, gain: float, resolution: float) -> bool:
+        """Whether what a refused joint trial measured certifies the fit, which then ends."""
+        if entry.fraction == 1.0 and not entry.certifying:
+            # Only the model's remainder was unknown, and this trial measured it. It is also the trial that a certifying plan would take.
+            measured = float(_remaining_gain(entry.predicted, self.remainder + self.unjudged, state, step, self.tolerance))
+            if measured <= self.tolerance and (move := self._move(place.point)) <= 2.0 * self.tolerance:
+                self.history.append(measured)
+                self._end_at(place.hyperparameters, place.point, step, state.decrement, measured, move)
+                return True
+        if state.polished and self.whole_uncertifiable and not entry.blended:
+            # The whole step's end has no value, so its remainder can't be measured. What is left is then the most that a fraction up to this
+            # one reaches, or what the plan promises beyond it, which nothing has measured: V can be flat here and high there.
+            segment = step.hyperparameters.coefficients - self.at.hyperparameters.coefficients
+            remaining = (
+                max(self._segment_reach(segment, entry.fraction, gain), entry.predicted, 0.0)
+                + self.unjudged + resolution + state.tail + step.evidence_error + step.stationarity_gain
+            )
+            if remaining <= self.tolerance and (move := self._move(place.point)) <= 2.0 * self.tolerance:
+                self._end(step, state.decrement, remaining, move)
+                return True
+        return False
+
+    def _halve(self, entry: _OuterTrial, step: HyperStep, state: _State, gain: float, no_value: bool, known: float) -> None:
+        """After a refused joint trial: half of it, a new plan from what it measured, or a polish of x. ``known``: the remainder before it."""
+        self.halvings += 1
+        current, target = self.at.hyperparameters, step.hyperparameters
+        # A block that the step moved to its edge lost there at its own fixed point: the next steps keep it finite.
+        edged = _finite_only_in(current, target)
+        new_edge = bool(edged - self.refused_edges)
+        self.refused_edges |= edged
+        if new_edge and np.isneginf(gain):
+            self.unjudged += max(entry.predicted, 0.0)
+        if state.polished and self.remainder < known:
+            # The certificate is read again with the smaller remainder first: at most one plan per measured decrease.
+            return
+        segment, fraction, weights = target.coefficients - current.coefficients, 0.5 * entry.fraction, current.log_smoothing
+        # Halvings at the step's weights tend to this x at those weights, which need not have a value of V either. Once one had none, the finite
+        # weights move by the fraction too, so the halvings tend to this place.
+        finite = np.isfinite(weights) & np.isfinite(target.log_smoothing)
+        blended = entry.blended or (no_value and entry.fraction < 1.0 and bool(np.any(weights[finite] != target.log_smoothing[finite])))
+        longer = fraction * float(np.linalg.norm(segment)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(current.coefficients))))
+        same_edges = np.array_equal(target.log_smoothing == np.inf, weights == np.inf)
+        if same_edges and longer and self._worth_halving(entry, state, segment, gain, blended):
+            log_smoothing = np.array(target.log_smoothing, copy=True)
+            if blended:
+                log_smoothing[finite] = weights[finite] + fraction * (target.log_smoothing[finite] - weights[finite])
+            halved = MixtureHyperparameters(coefficients=current.coefficients + fraction * segment, log_smoothing=log_smoothing)
+            # The first blended halving is on a path of its own, so its gain is compared with none.
+            realized = max(gain, entry.realized) if blended == entry.blended else -np.inf
+            self.pending = replace(entry, hyperparameters=halved, certifying=False, fraction=fraction, blended=blended, realized=realized)
+        elif (state.polished and self.weight_tolerance < entry.weights_tolerance) or new_edge:
+            # Planned again, with the weights searched further or the edge refused.
+            return
+        elif not state.polished:
+            self.pending = self._inner(entry.step, entry.remaining, True)
+        else:
+            if not state.at_resolution and max(state.decrement, state.tail) > self.polish_tolerance:
+                # The decision asked for a smaller decrement than the polish reached.
+                self.pending = self._inner(entry.step, entry.remaining, True)
+                if self.pending is not None:
+                    self._restate(polished=False)
+            if self.pending is None and self.fit is None:
+                self._uncertified(step, state.decrement, entry.remaining, "polished state's joint trial refused")
+
+    def _worth_halving(self, entry: _OuterTrial, state: _State, segment: F64Array, gain: float, blended: bool) -> bool:
+        """Whether a shorter part of a refused joint step can still be accepted: the gains rise as it gets shorter, or have no value yet, and the most a
+        shorter one can reach is more than this place's error, which each has to clear."""
+        if not (np.isneginf(gain) or gain > (max(entry.realized, 0.0) if blended else entry.realized)):
+            return False
+        measured = state.polished or np.isfinite(gain)
+        # Blended halvings tend to the place itself, where the gain is 0, so their rise ends. From a polished place whose whole step has no value,
+        # the others tend to what ``_certified_by`` can close on.
+        if (blended and measured) or (not blended and state.polished and self.whole_uncertifiable):
+            return True
+        reach = self._segment_reach(segment, entry.fraction, gain) if measured else _halved_reach(self._slope_along(segment), entry.predicted, entry.fraction)
+        return reach - state.error > self.tolerance
+
+    def _slope_along(self, segment: F64Array) -> float:
+        newton = self._newton()
+        return float(newton.gradient @ (newton.allowed.T @ segment))
+
+    def _segment_reach(self, segment: F64Array, fraction: float, gain: float) -> float:
+        """The most any shorter part of a refused joint step gains, by the quadratic s f + c f^2 through the slope here and the ``gain`` at ``fraction``: its
+        peak s^2 / (4 |c|) where that lies before ``fraction``, else the gain itself. Without bound where the gain has no value."""
         if not np.isfinite(gain):
             return np.inf
-        newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
-        slope = float(newton.gradient @ (newton.allowed.T @ segment))
+        slope = self._slope_along(segment)
         if slope <= 0.0:
-            # No ascent at the state along the segment: a positive gain here is past what the model reads, so the
-            # bound is that gain itself (a shorter fraction climbs no higher on a segment that starts downhill).
             return max(gain, 0.0)
-        # gain = slope f + c f^2. With c >= 0 the model rises with f (a longer fraction was refused for another
-        # reason): the bound is the gain measured. With c < 0 it peaks at f* = slope / (2 |c|): a shorter fraction
-        # reaches at most the gain at f where f <= f*, else slope^2 / (4 |c|) (on ENSG00000254709.8's chunk of the
-        # 500-gene run [real] eight fits halved for two hours each with positive gains of 0.002 against a resolution
-        # of 0.014, which no fraction can exceed).
         curvature = (gain - slope * fraction) / (fraction * fraction)
         if curvature >= 0.0 or fraction <= slope / (2.0 * -curvature):
             return max(gain, 0.0)
         return slope * slope / (4.0 * -curvature)
 
-    def unmeasured_reach(model: int, segment: F64Array, fraction: float, predicted: float) -> float:
-        """``_halved_reach`` at the state's slope along the segment (``segment_reach``'s): where a refused joint trial
-        from an unpolished state has no measured gain (no fixed point, or no certified value at its end), the largest
-        gain its halvings can reach under the model's own quadratic, through that slope and the gain the model
-        predicted for the whole step. ``segment_reach`` reads an unmeasured gain as unbounded, so every such trial
-        halved; from an unpolished state a halving is refused unless its gain clears the state's error, x's decrement
-        there, of which a half step recovers only part. On LDL's whole-genome fit [real, aou-wl1 snv_indel] the whole
-        step from a state of error 3.75 (its decrement) predicted 4.964 and had no certified value; its half step
-        realized 3.684 and was refused on that error, 31 of the fit's minutes in one fixed point and its curvature,
-        after which x polished as it does here at once."""
-        newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
-        return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
-    def refuse_release(model: int, freed: MixtureHyperparameters, promised: float) -> None:
-        """The model returns to the state its release left, and these blocks are not freed again; ``promised`` is the
-        gain that nothing judged (``unjudged``)."""
-        anchor = anchors[model]
-        assert anchor is not None
-        blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing)))
-        refused_releases[model].add(blocks)
-        courses[model].refused.update(names[position] for position in blocks)
-        unjudged[model] += max(promised, 0.0)
-        hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
-        anchors[model], radii[model], displaced[model] = None, None, True
-        inner_gains[model] = anchor_gains[model]
+@_step_scoped
+def fit_hyperparameters(
+    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
+    courses: Sequence[Course] = (),
+) -> list[OuterFit]:
+    """Each model's empirical Bayes at its fixed point: the ascent of V(rho), the Laplace evidence of the penalty weights with its line-integral corrections,
+    with x its inner solve (``_Search``), until at most ``tolerance`` nats of the computed V may be left. That is a criterion of convergence, no bound on V's
+    error against the exact evidence (``_line_corrections``). ``courses``, one per model, take what the plans tried and what was taken back.
 
-    def settle_release(model: int) -> None:
-        """x polished at the freed weights: the release stands where its certified V is above the state's it left by
-        more than the tolerance and both errors (``_rises``; its realized gain measured against the step's prediction);
-        otherwise the model returns to that state and this release is not planned again."""
-        anchor = anchors[model]
-        assert anchor is not None
-        departures[model] = None
-        anchor_state, predicted = anchor[3:]
-        polished_state = states[model]
-        if polished_state is None:
-            realized, resolution = -np.inf, np.inf
-        elif np.isfinite(polished_state.offset) and np.isfinite(anchor_state.offset):
-            # E across the two fixed points (``FixedPoint.evidence_offset``).
-            realized = (polished_state.value + polished_state.offset) - (anchor_state.value + anchor_state.offset)
-            resolution = polished_state.error + anchor_state.error
-        else:
-            realized = polished_state.value - anchor_state.value
-            resolution = polished_state.error + anchor_state.error
-        remainders[model] = abs(realized - predicted) if np.isfinite(realized) else np.inf
-        if polished_state is not None and _rises(realized, resolution, polished_state, tolerance):
-            anchors[model], states[model] = None, replace(polished_state, polished=True)
-            progressed(model)
-            return
-        refuse_release(model, hyperparameters[model], predicted if polished_state is None else 0.0)
-
-    def end_walk(model: int, step: HyperStep | None, newton_decrement: float, reason: str) -> None:
-        """The model ends uncertified with its refusal, at the state a provisional walk left where it has one.
-        The oracle is restored there on return, as at the no-progress budget's ending."""
-        departure = departures[model]
-        if departure is not None:
-            hyperparameters[model], points[model], corrections[model], states[model], inner_gains[model] = departure
-            departures[model], displaced[model] = None, True
-        anchor = anchors[model]
-        if anchor is not None:
-            hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
-            anchors[model], displaced[model] = None, True
-        reported = step if step is not None else last_steps[model]
-        if reported is None:
-            reported = HyperStep(
-                hyperparameters=hyperparameters[model], evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),
-                stationarity_errors=np.zeros(0), stationarity_gain=np.inf,
-            )
-        uncertified(model, _OuterTrial(hyperparameters[model], reported, np.inf, False), reported, newton_decrement, reason)
-
-    def rises_along(model: int, newton: _NewtonB) -> Callable[[F64Array], bool]:
-        # A fall that two solved points could not tell apart is none: the last steps before a maximum gain less than that.
-        least = -max(tolerance, newton.rounding)
-        return lambda proposal: _expected_rise(prior, hyperparameters[model], points[model], _trial(newton, proposal)) >= least
-
-    def placed(model: int, entry: _OuterTrial) -> _OuterTrial:
-        """A plan's trial, its x moved from the one it leaves only as far as E - P is expected to rise at the trial's weights, each time half as far.
-        The weights stay: their maximum over x stands no lower than the x left, and x climbs to it."""
-        start, target = hyperparameters[model], entry.hyperparameters
-        allowed = _restricted_prior(prior, frozenset(np.flatnonzero(target.log_smoothing == np.inf).tolist()))[1]
-        left = allowed @ (allowed.T @ start.coefficients)
-        move, share, trial = target.coefficients - left, 1.0, target
-        resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(left))))
-        while share * float(np.linalg.norm(move)) > resolution and not _expected_rise(prior, start, points[model], trial) >= -tolerance:
-            share *= 0.5
-            trial = replace(target, coefficients=left + share * move)
-        if share == 1.0:
-            return entry
-        log(f"eb outer: model {model} trial's x moved {share:.3g} of its way, where the evidence is expected to rise")
-        return replace(entry, hyperparameters=trial, fraction=share * entry.fraction, certifying=False)
-
-    def inner(model: int, step: HyperStep | None, remaining: float, polishes: bool) -> _OuterTrial | None:
-        try:
-            newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
-        except (FloatingPointError, np.linalg.LinAlgError) as error:
-            end_walk(model, step, np.inf, f"no quadratic model of the evidence at x: {error}")
-            return None
-        if not all(np.all(np.isfinite(value)) for value in (newton.gradient, newton.eigenvalues, newton.eigenvectors)):
-            end_walk(model, step, np.inf, "the quadratic model of the evidence at x is not finite")
-            return None
-        tail = tail_of(model)
-        if polishes and newton.definite and max(newton.decrement, tail) <= polish_tolerances[model] and states[model] is not None:
-            # x is at its maximum at rho_k to the certificate's resolution: the model predicts less gain than the
-            # tolerance, and so does the inner steps' own contraction (``_State.tail``), so the state is planned
-            # once more (a release in flight is settled here). A polish that only ends on a step below x's own
-            # resolution walks a flat ray to the family's boundary: on gene 1 [real] the width -> 0 ray, 2.8 units
-            # a step with 1e-4 to 1e-7 nats each, until the density collapsed.
-            states[model] = replace(states[model], tail=tail)
-            if anchors[model] is not None:
-                settle_release(model)
-            else:
-                states[model] = replace(states[model], polished=True)
-            return None
-        radius = radii[model]
-        if radius is None:
-            radius = _cauchy_radius(newton)
-            radii[model] = radius
-        if not radius > 0.0:
-            # The Cauchy radius can vanish before the trust step divides by it [real, aou-wt6: ZeroDivisionError].
-            end_walk(model, step, newton.decrement, f"trust radius {radius:.3g}, no inner step to take")
-            return None
-        radius, proposal = _inner_step(newton, radius, rises_along(model, newton))
-        radii[model] = radius
-        trial = _trial(newton, proposal)
-        if not (np.all(np.isfinite(proposal)) and np.all(np.isfinite(trial.coefficients))):
-            end_walk(model, step, newton.decrement, f"the inner step at radius {radius:.3g} is not finite")
-            return None
-        return _OuterTrial(trial, step, remaining, False, newton=newton, proposal=proposal, radius=radius, polishes=polishes)
-
-    def decide(model: int, state: _State, step: HyperStep) -> tuple[_State, HyperStep, float, float]:
-        """The certificate at the state and its step: (state, step, predicted, remaining), each resolvable piece
-        tightened where they, not the decision's fixed part, stop it.
-
-        remaining = predicted + fixed + S, with fixed the model's measured remainder at its last whole joint trial
-        and the gain nothing judged (``unjudged``), and S the resolvable pieces: the polish's remaining tail, the state's
-        certified V error, the step's, and the weights' remaining gain. The tail can fall through more inner steps, so it is never treated as fixed. Where
-        predicted + fixed < tolerance < remaining, every piece is scaled by theta = M / S, M = tolerance - predicted -
-        fixed (no fixed shares): each V is re-certified to theta times its
-        error (``_outer_state`` and ``HyperStep.resolve``: more directions integrated exactly) and the weights' bound
-        is tightened to theta times their gain (``HyperStep.tighten``), and the certificate is read again. A piece
-        that cannot reach its share stays as measured, so a decision fails only on what no resolution removes.
-
-        Both values are taken with one C, solved to tolerance / D in relative error and charged d / D of half the
-        tolerance in each, d the free coefficients (``curvature_correction``). Held so, it alone took the whole
-        tolerance once every weight was free, and no such fit could certify. So it is solved to the smaller of the
-        two shares in the same way (``CurvatureCorrection.tightened``: nothing where it is that accurate already),
-        except where x's own decrement is over its share: x polishes first there, and a finer C changes nothing."""
-        fixed = remainders[model] + unjudged[model]
-        predicted = step.evidence - state.value
-        pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
-        resolvable = float(sum(pieces))
-        remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
-        if not (predicted + fixed < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
-            return state, step, predicted, remaining
-        theta = (tolerance - predicted - fixed) / resolvable
-        if state.tail > 0.0:
-            polish_tolerances[model] = min(polish_tolerances[model], theta * state.tail)
-        if state.decrement <= theta * state.error:
-            corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
-        if state.error > 0.0:
-            share = theta * state.error
-            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
-            if resolved_state is not None:
-                # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
-                # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
-                # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
-                # derived refstate arm, 177 cycles a minute for over an hour).
-                state = replace(resolved_state, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-            if state.error > share and state.decrement > share:
-                # The state's error cannot reach its share by re-certification alone: its floor is x's own decrement
-                # there (on ENSG00000254709.8 [real] a polished state's error 0.0029 was its decrement, and the
-                # certificate, needing it twice with the step's, stood at 0.0096 against the tolerance 0.0078).
-                # x polishes further, to the share (the refused-trial chain below re-opens the polish).
-                polish_tolerances[model] = min(polish_tolerances[model], share)
-        if step.evidence_error > 0.0 and step.resolve is not None:
-            resolved_step = step.resolve(theta * step.evidence_error, corrections[model])
-            if resolved_step is not None:
-                step = resolved_step
-        if step.stationarity_gain > 0.0 and step.tighten is not None:
-            share = theta * step.stationarity_gain
-            tightened = step.tighten(share)
-            if tightened is not None:
-                step = tightened
-            if step.stationarity_gain > share:
-                # The weights' bound cannot be tightened to their share at these weights: the next search moves them
-                # further, to the resolution their share asks (a continued search, warm from these weights).
-                weight_tolerances[model] = min(weight_tolerances[model], share)
-        predicted = step.evidence - state.value
-        return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
-
-    def plan(model: int) -> _OuterTrial | None:
-        state = states[model]
-        planned = weight_tolerances[model]
-        # Keep the polish's contraction history when planning again at the same state. A new
-        # accepted joint state or a provisional release starts a new history below.
-        # A release is judged from a polished state (below), so every other state's hyper step holds every edge: its
-        # release trials (three maximizations per block at the range's centre) would be discarded. That includes a
-        # state with no certified value yet (the fit's first plans, and every plan after a joint trial left the
-        # basin): on ENSG00000254709.8 [real] three such plans spent 60 of the fit's 206 s on trials whose one
-        # release was undone two states later.
-        held = frozenset().union(*refused_releases[model])
-        if state is None or not state.polished:
-            held = held | frozenset(int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf))
-        try:
-            step = hyper_step(
-                prior, hyperparameters[model], points[model].cavity, corrections[model], working_bytes, planned, held_edges=held,
-                held_finite=frozenset(refused_edges[model]), release_provisional=True,
-            )
-        except np.linalg.LinAlgError as error:
-            end_walk(model, None, np.inf, f"no quadratic model of the evidence at the weights: {error}")
-            return None
-        except FloatingPointError as error:
-            # V's model has no certified maximum here (an indefinite iterate): the weights wait, and x leaves the saddle.
-            log(f"eb outer: model {model} plan without new weights: {error}")
-            step = None
-        if step is None:
-            histories[model].append(np.inf)
-            return inner(model, step, np.inf, False)
-        last_steps[model] = step
-        courses[model].tried.update(names[position] for position in step.tried)
-        if state is None:
-            histories[model].append(np.inf)
-            start, trial = hyperparameters[model], step.hyperparameters
-            rise, response = _entering_gain(prior, start, trial, points[model].cavity, corrections[model], working_bytes)
-            log(
-                f"eb outer: model {model} trial from a place without V: |x| {np.linalg.norm(start.coefficients):.4g} to {np.linalg.norm(trial.coefficients):.4g}, "
-                f"largest log scale {np.max(log_scale(prior, trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
-            )
-            return _OuterTrial(trial, step, np.inf, False, enters=True)
-        current = hyperparameters[model]
-        if not np.isfinite(remainders[model]) and _same_point(step.hyperparameters, current):
-            # A zero-length step: its joint trial would be the state itself, whose realized gain is 0 by definition, so
-            # the model's remainder there is |0 - predicted| exactly, with no trial. Waiting for a trial to measure it
-            # left an annotated search started at its optimum with no measured remainder, and it returned uncertified
-            # ("planned twice from one state") where it had nothing left to gain (bench-sim chr22 000 [sim]). Zero to
-            # double precision's resolution of x and the weights, not bit for bit: the hyper step's x comes back
-            # through its view's basis (x = K K'x), which moves its last bits, so a search at its optimum never
-            # matched and paid a trial, a refusal and a polish for its remainder (bench-real, 8 h genes [real]).
-            remainders[model] = abs(step.evidence - state.value)
-        state, step, predicted, remaining = decide(model, state, step)
-        states[model] = state
-        if (
-            remaining > tolerance and state.polished and not state.at_resolution
-            and max(state.decrement, state.tail) > polish_tolerances[model]
-        ):
-            # Tightening can ask for more inner work at the same coefficients. Do that before
-            # the repeated-plan guard declares the state stuck; keep the convergence target unchanged.
-            reopened = inner(model, step, remaining, True)
-            if reopened is not None:
-                states[model] = replace(states[model], polished=False)
-                return reopened
-        previous = planned_at[model]
-        # With whether x was polished there: a polish before the trial (below) that finds x already at its maximum
-        # takes no step and marks the state polished, and the state is planned again with no trial between. That plan
-        # is a new one (a polished state's hyper step may free the edges an unpolished one holds, and no trial from it
-        # has been refused), not the repeated plan the guard below stops. So is one that holds other blocks, after a
-        # release or an edge was refused from here.
-        planned_at[model] = (
-            hyperparameters[model].coefficients.copy(), np.array(hyperparameters[model].log_smoothing, dtype=np.float64, copy=True), state.polished,
-            held, frozenset(refused_edges[model]),
-        )
-        if (
-            remaining > tolerance and previous is not None
-            and np.array_equal(previous[0], planned_at[model][0]) and np.array_equal(previous[1], planned_at[model][1])
-            and previous[2:] == planned_at[model][2:]
-        ):
-            # The plan is made from the very state its predecessor was made from: the trial it led to was refused
-            # and nothing moved, its pieces cannot be tightened further (``decide``: a piece that cannot reach its
-            # share stays as measured), and the next plan would be this one again. On ENSG00000113441.16 snv [real]
-            # the state's certified error stood at 0.015 against the tolerance 0.0078 whatever share it was
-            # re-certified to, each joint trial from it was refused, and the cycle of plan, trial and refusal
-            # (thirty seconds of line integrals each) ran for two hours in the 500-gene run. The fit returns
-            # uncertified with the remainder as measured.
-            histories[model].append(float(remaining))
-            uncertified(model, _OuterTrial(step.hyperparameters, step, remaining, False, predicted=predicted, weights_tolerance=planned), step, state.decrement,
-                        "planned twice from one state")
-            return None
-        if state.polished and np.isfinite(state.offset):
-            level, (highest, known, rounds) = state.value + state.offset, risen[model]
-            risen[model] = (level, state.error, 0) if level - highest > state.error + known else (highest, known, rounds + 1)
-            if remaining > tolerance and risen[model][2] >= EB_STALL_TRIALS:
-                histories[model].append(float(remaining))
-                uncertified(model, _OuterTrial(step.hyperparameters, step, remaining, False, predicted=predicted, weights_tolerance=planned), step, state.decrement,
-                            f"no certain rise of V over {EB_STALL_TRIALS} polished places")
-                return None
-        histories[model].append(float(remaining))
-        released = frozenset(
-            int(position) for position in np.flatnonzero(np.isfinite(step.hyperparameters.log_smoothing) & ~np.isfinite(hyperparameters[model].log_smoothing))
-        )
-        # The weights' gain is read by its parts: a release's is never computed (``hyper_step``), and otherwise an
-        # infinite decrement is an indefinite difference curvature, as against a fold or the slopes' error.
-        weights = (
-            f"weights {step.stationarity_gain:.3g} (a release of blocks {sorted(released)})" if released else
-            f"weights {step.stationarity_gain:.3g} (decrement {step.stationarity_decrement:.3g}, fold {step.stationarity_fold:.3g}, "
-            f"exact-slope floor {step.stationarity_floor:.3g})"
-        )
-        log(
-            f"eb outer: model {model} plan {len(histories[model])}: predicted gain {predicted:.4g}, remaining {remaining:.4g} "
-            f"(state error {state.error:.3g}, step error {step.evidence_error:.3g}, curvature's response {corrections[model].resolution:.2g}, {weights}), "
-            f"{iterations[model]} accepted steps, {halvings[model]} halvings so far"
-        )
-        bounded = np.isfinite(remainders[model]) and predicted + remainders[model] <= state.error + tolerance
-        if remaining > tolerance and not state.polished and (bounded or (predicted <= state.error and not state.at_resolution)):
-            # The joint trial cannot be accepted from here: its realized gain is at most the prediction plus the model's
-            # measured remainder, and acceptance needs it above the state's error and the tolerance (``_rises``), of
-            # which this state's error alone takes it all. x is polished first, which lowers that error, and the state is
-            # planned again from there (on bench-sim chr22 001 [sim] a trial predicted 2.25 realized 2.28 and was
-            # refused on its start's error, 4.28, its two fixed points spent). Where the model's prediction alone is
-            # within the state's error, x polishes first too, whatever the remainder: the trial is accepted then only
-            # where the model under-predicts the step by more than the tolerance, and a refused trial from an
-            # unpolished state polishes x anyway, after a fixed point at the trial and any halvings. An unmeasured
-            # remainder (the first plans of a fit) or one measured at an early, longer step could not tell such a
-            # trial from one that rises; on the repository's empirical-Bayes test problems (at their own tolerances and
-            # at 1/128) 51 of 60 such trials were refused, against 6 of 64 from unpolished states whose prediction
-            # cleared the state's error. A state whose polish already ended below x's resolution is not asked again.
-            log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
-            return inner(model, step, remaining, True)
-        entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= tolerance, predicted=predicted, weights_tolerance=planned)
-        if not released or entry.certifying:
-            return entry
-        assert not (released & frozenset().union(*refused_releases[model]))
-        if not state.polished:
-            # A release is judged against a polished state (x at its maximum at these weights, the model's own
-            # account of them reliable there), so x polishes here first; the hyper step from the polished state
-            # proposes the release again where it still holds.
-            return inner(model, step, remaining, True)
-        # The joint step to a freed edge cannot be tested as one move: its x-part is the whole distance from the
-        # edge's density to the interior's (|move| 43 on the mean-field test problem), where the path integral's
-        # end correction alone is 10 nats, and a halving cannot keep the weights at their edge. So the trial is
-        # taken at its own fixed point without a gain test, x is polished there by inner steps (accepted on the
-        # model as always), and the polished certified V against the state's here decides the release (``anchors``).
-        anchor_gains[model] = inner_gains[model].copy()
-        anchors[model] = (hyperparameters[model], points[model], corrections[model], state, predicted)
-        return entry
-
-    def uncertified(model: int, entry: _OuterTrial, step: HyperStep, newton_decrement: float, reason: str) -> None:
-        if fits[model] is not None:
-            pending[model] = None
-            return
-        tail = ", ".join(f"{value:.4g}" for value in histories[model][-8:])
-        log(
-            f"eb outer: model {model} returns uncertified ({reason}) after {iterations[model]} accepted steps, {halvings[model]} halvings, "
-            f"{unresolved[model]} unresolved; remaining gain {entry.remaining:.4g}, decrement {newton_decrement:.4g}; plans' remaining gains [{tail}]"
-        )
-        fits[model] = OuterFit(
-            hyperparameters=hyperparameters[model], step=step, newton_decrement=newton_decrement, remaining_gain=entry.remaining,
-            prediction_move=np.inf, prediction_tolerance=2.0 * tolerance, iterations=iterations[model], halvings=halvings[model],
-            unresolved=unresolved[model], history=tuple(histories[model]), certified=False,
-            refusal=f"model {model}: its empirical Bayes ended ({reason}); it returns where it stood, uncertified",
-        )
-        pending[model] = None
-
-    def stall(model: int) -> None:
-        """The model's empirical Bayes ends at its last certified state (where a release is in flight, the one it
-        left), uncertified, with its remaining gain unmeasured: its no-progress budget is spent."""
-        departure = departures[model]
-        if departure is not None:
-            hyperparameters[model], points[model], corrections[model], states[model], inner_gains[model] = departure
-            departures[model], displaced[model] = None, True
-        anchor = anchors[model]
-        if anchor is not None:
-            hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
-            anchors[model], displaced[model] = None, True
-        state = states[model]
-        entry = pending[model]
-        step = entry.step if entry is not None and entry.step is not None else last_steps[model]
-        if step is None:
-            step = HyperStep(
-                hyperparameters=hyperparameters[model], evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),
-                stationarity_errors=np.zeros(0), stationarity_gain=np.inf,
-            )
-        reason = (
-            f"no certified rise of V in {stalled[model]} trials, its no-progress budget (``EB_STALL_TRIALS``)"
-        )
-        log(
-            f"eb outer: model {model} returns uncertified ({reason}) after {iterations[model]} accepted steps, {halvings[model]} halvings, "
-            f"{unresolved[model]} unresolved"
-        )
-        fits[model] = OuterFit(
-            hyperparameters=hyperparameters[model], step=step, newton_decrement=state.decrement if state is not None else np.inf,
-            remaining_gain=np.inf, prediction_move=np.inf, prediction_tolerance=2.0 * tolerance, iterations=iterations[model],
-            halvings=halvings[model], unresolved=unresolved[model], history=tuple(histories[model]), certified=False,
-            refusal=f"model {model}: its empirical Bayes made {reason}; it returns where it stood, uncertified",
-        )
-        pending[model] = None
-
-    def reached(model: int, trial: MixtureHyperparameters, point: FixedPoint | None) -> tuple:
-        """The trial's fixed point with ``solve_state``'s two; no point where it has none, or one without responses, from
-        which no step could be planned: either way the trial is refused."""
-        if point is not None:
-            try:
-                return point, *solve_state(trial, point)
-            except NoResponse:
-                pass
-        unresolved[model] += 1
-        return None, None, None
-
-    def fell(model: int) -> float:
-        state = states[model]
-        return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
-
-    def warm_from_states() -> None:
-        """The oracle back at the states' points (``FixedPoint.restore``), so the next solve is warm from them."""
-        for point in points:
-            if point is not None and point.restore is not None:
-                point.restore()
-
+    The oracle is left at the returned fixed points."""
+    points = list(fixed_points(list(starts)))
+    if any(point is None for point in points):
+        raise FloatingPointError("a starting point has no certified fixed point")
+    searches = [
+        _Search(model, prior, start, point, course, working_bytes, tolerance)
+        for model, (start, point, course) in enumerate(zip(starts, points, courses or [Course() for _start in starts])) if point is not None
+    ]
+    # A search holds its fixed point only while it stands there.
+    del points
     while True:
-        for model, state in enumerate(states):
-            if state is not None and np.isfinite(state.offset):
-                heights[model] = max(heights[model], state.value + state.offset - state.error)
-        for model in range(count):
-            if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
-                stall(model)
-        for model in range(count):
-            # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
-            # point solved again there moves the cavity, and the state's V and curvature would be another cavity's.
-            allowance = _PASSES_LEFT.set([PLAN_PASSES])
-            try:
-                while fits[model] is None and pending[model] is None:
-                    pending[model] = plan(model)
-            except PlanTooLong as error:
-                end_walk(model, None, np.inf, str(error))
-            finally:
-                _PASSES_LEFT.reset(allowance)
-            if fits[model] is not None:
-                pending[model] = None
-        if all(fit is not None for fit in fits):
-            if any(displaced):
-                warm_from_states()
-                points = list(fixed_points(hyperparameters))
-            return [
-                replace(
-                    fit, fell=fell(model), evidence=np.nan if state is None else state.value + state.offset,
-                    evidence_error=np.nan if state is None else state.error,
-                )
-                for model, (fit, state) in enumerate(zip(fits, states)) if fit is not None
-            ]
-        for model, entry in enumerate(pending):
-            if entry is not None and entry.newton is None:
-                pending[model] = placed(model, entry)
-        trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
-        warm_from_states()
-        trial_points = list(fixed_points(trials))
-        for model, entry in enumerate(pending):
-            if entry is None:
-                # A model that has ended; an oracle that refuses refuses every model at once, and it keeps its point then.
-                if trial_points[model] is not None:
-                    points[model] = trial_points[model]
-                displaced[model] = False
-                continue
-            trial, trial_point = trials[model], trial_points[model]
-            displaced[model] = True
-            stalled[model] += 1
-            if entry.newton is None and entry.enters:
-                # The joint trial from a state outside every basin: accepted where the trial's state is certified and no lower.
-                assert entry.step is not None
-                trial_state = None
-                if trial_point is not None and _enters_lower(
-                    prior, hyperparameters[model], points[model], trial, trial_point, working_bytes, tolerance,
-                ):
-                    log(f"eb outer: model {model} first step refused: the start stands higher at the trial's weights")
-                else:
-                    trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
-                if trial_state is not None:
-                    # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
-                    hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
-                    displaced[model], pending[model], radii[model] = False, None, None
-                    inner_gains[model] = []
-                    iterations[model] += 1
-                    progressed(model)
-                    continue
-                halvings[model] += 1
-                pending[model] = inner(model, entry.step, entry.remaining, False)
-                continue
-            if entry.newton is None and anchors[model] is not None:
-                # A release in flight: the trial stands provisionally at its own fixed point, and x polishes there.
-                assert entry.step is not None
-                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
-                if trial_point is None:
-                    refuse_release(model, trial, entry.predicted)
-                    pending[model] = None
-                    continue
-                hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
-                displaced[model], radii[model] = False, None
-                inner_gains[model] = []
-                iterations[model] += 1
-                pending[model] = inner(model, entry.step, entry.remaining, True)
-                continue
-            if entry.newton is None:
-                # The joint trial.
-                state = states[model]
-                assert state is not None and entry.step is not None
-                if trial_point is not None and entry.certifying and entry.fraction == 1.0:
-                    current = points[model]
-                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                    allowed = np.full(moves.shape[0], 2.0 * tolerance)
-                    # Reported as the most-used share of a block's budget, in that block's units.
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        shares = np.where(allowed > 0.0, moves / allowed, np.where(moves > 0.0, np.inf, 0.0))
-                    worst = int(np.argmax(shares))
-                    if bool(np.all(moves <= allowed)):
-                        # The oracle's state is the trial's certified fixed point: the fit returns the trial, so its
-                        # hyperparameters and its fixed point are one model. The certificate covers
-                        # the move: V's remaining gain at the state, and q's mean moved by at most 1 / K in its metric.
-                        hyperparameters[model], points[model], displaced[model] = trial, trial_point, False
-                        fits[model] = OuterFit(
-                            hyperparameters=trial, step=entry.step, newton_decrement=state.decrement, remaining_gain=entry.remaining,
-                            prediction_move=float(moves[worst]), prediction_tolerance=float(allowed[worst]), iterations=iterations[model],
-                            halvings=halvings[model], unresolved=unresolved[model], history=tuple(histories[model]),
-                        )
-                        pending[model] = None
-                        continue
-                gain, no_value = -np.inf, False
-                previous_remainder = remainders[model]
-
-                def report(outcome: str, trial_state: _State | None = None, resolution: float = np.nan) -> None:
-                    log(
-                        f"eb outer: model {model} joint trial at fraction {entry.fraction:.4g} of a step{' (x and weights)' if entry.blended else ''} "
-                        f"predicted {entry.predicted:.4g}: realized {gain:.4g} "
-                        f"(resolution {resolution:.3g}), trial state error {trial_state.error if trial_state is not None else np.inf:.3g}, "
-                        f"decrement {trial_state.decrement if trial_state is not None else np.inf:.3g}: {outcome}"
-                    )
-
-                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
-                if trial_point is None:
-                    # No fixed point at the trial: refused, like a trial the test rejects, and counted. A whole step
-                    # without one has no certified value at its end either.
-                    if entry.fraction == 1.0:
-                        whole_uncertifiable[model] = True
-                    report("no fixed point")
-                else:
-                    if entry.fraction == 1.0:
-                        whole_uncertifiable[model] = trial_state is None
-                    if trial_state is None:
-                        no_value = True
-                        report("no certified value")
-                    if trial_state is not None:
-                        gain, resolution = _path_gain(prior, state, trial_state, trial.coefficients - hyperparameters[model].coefficients)
-                        if entry.fraction == 1.0:
-                            remainders[model] = abs(gain - entry.predicted)
-                        rises = _rises(gain, resolution, trial_state, tolerance)
-                        report("accepted" if rises else "refused", trial_state, resolution)
-                        if rises:
-                            # A new state: its polish starts from its own Cauchy radius (as at an entered trial).
-                            hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
-                            displaced[model], pending[model], radii[model] = False, None, None
-                            inner_gains[model] = []
-                            iterations[model] += 1
-                            progressed(model)
-                            continue
-                        measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
-                        if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
-                            # The plan could not certify only because the model's remainder was unmeasured, and this whole
-                            # trial measured it: with it the certificate holds at the state (the predicted gain, the
-                            # remainder and every error within the tolerance), and this trial is the one a certifying
-                            # plan would take. It is read here, at the trial's own fixed point, in place of a refusal
-                            # followed by a polish: from a state whose step predicted no gain, bench-real's refused
-                            # trials (realized 1e-7 against a resolution of 0.004) polished x along B + S's negative
-                            # curvature for hours [real, bench-finish loso runs, c4d92b29].
-                            current = points[model]
-                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                            allowed = np.full(moves.shape[0], 2.0 * tolerance)
-                            if bool(np.all(moves <= allowed)):
-                                worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, np.where(moves > 0.0, np.inf, 0.0))))
-                                histories[model].append(float(measured))
-                                hyperparameters[model], points[model], displaced[model] = trial, trial_point, False
-                                fits[model] = OuterFit(
-                                    hyperparameters=trial, step=entry.step, newton_decrement=state.decrement, remaining_gain=float(measured),
-                                    prediction_move=float(moves[worst]), prediction_tolerance=float(allowed[worst]), iterations=iterations[model],
-                                    halvings=halvings[model], unresolved=unresolved[model], history=tuple(histories[model]),
-                                )
-                                pending[model] = None
-                                continue
-                        # The remaining gain along the step: the most any fraction up to this one reaches
-                        # (``segment_reach``: the quadratic through the state's slope and this fraction's gain peaks before it
-                        # where the gain fell, and a measured fall never certifies by itself) or what the plan promises beyond,
-                        # which nothing has measured, with the fraction's resolution, the polish's tail, and the step's own
-                        # stationarity gain and evidence error (the whole-trial certificate's terms).
-                        fraction_remaining = (
-                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), entry.predicted, 0.0)
-                            + unjudged[model] + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
-                        )
-                        # (Not from a blended halving: its trial is off the segment at rho-hat that this bound reads.)
-                        if state.polished and whole_uncertifiable[model] and not entry.blended and fraction_remaining <= tolerance:
-                            # The whole step's end has no certified value (on gene 1 [real] it lies along the width
-                            # -> 0 ray where the curvature has saturated), so the plan's remainder cannot be measured. The
-                            # fit certifies where the plan promises nothing there either, this fraction reaches nothing, and
-                            # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
-                            # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
-                            # and a fit certified there missed a record that explains a fifth of the trait.
-                            current = points[model]
-                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                            allowed = np.full(moves.shape[0], 2.0 * tolerance)
-                            if bool(np.all(moves <= allowed)):
-                                worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, 0.0)))
-                                fits[model] = OuterFit(
-                                    hyperparameters=hyperparameters[model], step=entry.step, newton_decrement=state.decrement,
-                                    remaining_gain=fraction_remaining, prediction_move=float(moves[worst]),
-                                    prediction_tolerance=float(allowed[worst]), iterations=iterations[model], halvings=halvings[model],
-                                    unresolved=unresolved[model], history=tuple(histories[model]),
-                                )
-                                pending[model] = None
-                                continue
-                halvings[model] += 1
-                target = entry.step.hyperparameters
-                segment = target.coefficients - hyperparameters[model].coefficients
-                fraction = 0.5 * entry.fraction
-                same_edges = np.array_equal(target.log_smoothing == np.inf, hyperparameters[model].log_smoothing == np.inf)
-                # A block the step moved to its edge: the move lost at its own fixed point, so the next hyper step
-                # keeps it finite (``refused_edges``); a first such refusal replans from the state.
-                edged = {
-                    int(position) for position in np.flatnonzero(np.isfinite(hyperparameters[model].log_smoothing) & ~np.isfinite(target.log_smoothing))
-                }
-                newly_refused_edge = bool(edged - refused_edges[model])
-                refused_edges[model] |= edged
-                if newly_refused_edge and np.isneginf(gain):
-                    unjudged[model] += max(entry.predicted, 0.0)
-                longer = fraction * float(np.linalg.norm(segment)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(hyperparameters[model].coefficients))))
-                # A halving at rho-hat tends to (x_k, rho-hat) as the fraction falls, not to the certified state, so where
-                # one has no certified value no shorter one need have any: on the whole-genome fits [real, aou-ws6
-                # snv_indel and 9 more of 19 arms] a polished state's step predicting 764.5 had none at fractions 1 to
-                # 0.0625, 45 minutes a trial, and halved on until x's resolution. From there this step's halvings move
-                # its finite weights by the fraction too (``blended``), and tend to (x_k, rho_k).
-                weights = hyperparameters[model].log_smoothing
-                finite = np.isfinite(weights) & np.isfinite(target.log_smoothing)
-                blended = entry.blended or (
-                    no_value and entry.fraction < 1.0 and bool(np.any(weights[finite] != target.log_smoothing[finite]))
-                )
-                if state.polished and remainders[model] < previous_remainder:
-                    # This whole trial re-measured the model's remainder below the one the plan's certificate carried
-                    # (on the mean-field test problem the first whole trial, from the uncertified start, left 0.106
-                    # nats of remainder that the polished state's own zero-length trial measured at 1e-6; on gene 1
-                    # a 0.0247 the certifying trial measured at 2e-7): the certificate is read again with the fresh
-                    # remainder, before any halving. A remainder that did not fall leaves the certificate as it was,
-                    # so this replans at most once per measured decrease.
-                    pending[model] = None
-                elif same_edges and longer and (
-                    # A blended halving searches for a certified value (from an unpolished state only where the model's
-                    # own reach clears the state's error, as at rho-hat), then for a positive gain while it rises: its
-                    # trials tend to the state itself, where the gain is 0, so the rise ends.
-                    (np.isneginf(gain) or gain > max(entry.realized, 0.0)) and (
-                        state.polished or np.isfinite(gain)
-                        or unmeasured_reach(model, segment, entry.fraction, entry.predicted) - state.error > tolerance
-                    ) if blended
-                    else (np.isneginf(gain) or gain > entry.realized) and (
-                        # A polished state whose whole step has no certified end halves toward the fraction-certified
-                        # close above (the trial's error falls with the fraction); elsewhere the halving searches a gain,
-                        # and ends where the segment's quadratic model reaches none (an unmeasured gain from an unpolished
-                        # state: where the model's own reaches none, ``unmeasured_reach``).
-                        (state.polished and whole_uncertifiable[model]) or (
-                            segment_reach(model, segment, entry.fraction, gain) if state.polished or np.isfinite(gain)
-                            else unmeasured_reach(model, segment, entry.fraction, entry.predicted)
-                        ) - state.error > tolerance
-                    )
-                ):
-                    log_smoothing = np.array(target.log_smoothing, copy=True)
-                    if blended:
-                        log_smoothing[finite] = weights[finite] + fraction * (target.log_smoothing[finite] - weights[finite])
-                    halved = MixtureHyperparameters(coefficients=hyperparameters[model].coefficients + fraction * segment, log_smoothing=log_smoothing)
-                    # A blended halving's gains are along its own path: the first is compared with none.
-                    pending[model] = replace(
-                        entry, hyperparameters=halved, certifying=False, fraction=fraction, blended=blended,
-                        realized=max(gain, entry.realized) if blended == entry.blended else -np.inf,
-                    )
-                elif state.polished and weight_tolerances[model] < entry.weights_tolerance:
-                    # The decision tightened the weights' tolerance since this plan: the polished state is planned once
-                    # more, with the weights searched to what their share asks.
-                    pending[model] = None
-                elif newly_refused_edge:
-                    pending[model] = None
-                elif (
-                    state.polished and not state.at_resolution and max(state.decrement, state.tail) > polish_tolerances[model]
-                    and (reopened := inner(model, entry.step, entry.remaining, True)) is not None
-                ):
-                    # The decision asked a smaller decrement of x than the polish reached (``polish_tolerances``): the
-                    # polish continues to it, and the state is planned again from there (where the B-model's decrement
-                    # is already within it, ``inner`` proposes nothing and the state stands as measured).
-                    states[model] = replace(states[model], polished=False)
-                    pending[model] = reopened
-                elif state.polished:
-                    # x is at its maximum at rho_k to double precision and the joint step still resolves no gain.
-                    uncertified(model, entry, entry.step, state.decrement, "polished state's joint trial refused")
-                else:
-                    pending[model] = inner(model, entry.step, entry.remaining, True)
-                continue
-            # An inner step at the state's weights. A proposal below double precision's resolution of x cannot be told
-            # from the point it leaves: the decrements of both sit at their rounding, where the monotonicity test is a
-            # coin toss (a polish that accepted 3,000 such steps on the mean-field test problem), so it is never
-            # accepted, and x counts as at its maximum to double precision.
-            newton, proposal = entry.newton, entry.proposal
-            assert proposal is not None
-            length = float(np.linalg.norm(proposal))
-            resolved = length > _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
-            rise = there = peak = np.nan
-            if trial_point is None:
-                accepted = False
-                unresolved[model] += 1
-            elif not resolved:
-                accepted = False
-            else:
-                gradient = _penalized_gradient(
-                    newton.view, newton.log_smoothing[np.isfinite(newton.log_smoothing)], newton.origin + proposal, trial_point.cavity, working_bytes,
-                )
-                if not np.all(np.isfinite(gradient)):
-                    end_walk(model, entry.step, newton.decrement, "the inner trial's gradient is not finite")
-                    continue
-                weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
-                here = _penalized_evidence(newton.view, weights, newton.origin, points[model], working_bytes)
-                there = _penalized_evidence(newton.view, weights, newton.origin + proposal, trial_point, working_bytes)
-                walked, highest = peaks[model]
-                rise, peak = there - here, max(here, highest) if walked is hyperparameters[model] else here
-                falls = there < peak - tolerance
-                if not np.any(gradient) and not falls:
-                    # The data no longer see x at the trial: every derivative is at rounding, the density has collapsed
-                    # onto a lattice node (the mixing density's width -> 0 boundary: on gene 1 [real] with the
-                    # mean-field fixed point solved to its Newton decrement, V's supremum lies there, Newton's steps
-                    # along the ray being 2.8 units each with the gradient and the curvature falling by the same
-                    # factor). x is at its maximum to double precision from here on, and V has no Laplace value there
-                    # (the fixed-cavity curvature is singular), so the trial is the fit's state and the fit returns
-                    # uncertified with its last evaluated step; the boundary model is the open work.
-                    if anchors[model] is not None:
-                        # A release's polish that walked to the boundary: the release is judged against the certified
-                        # state it left (``settle_release``), never returned as the fit's answer in its place.
-                        settle_release(model)
-                        pending[model] = None
-                        continue
-                    hyperparameters[model], points[model], states[model] = trial, trial_point, None
-                    displaced[model] = False
-                    iterations[model] += 1
-                    last_step = last_steps[model]
-                    if last_step is None:
-                        end_walk(model, entry.step, newton.decrement, "density collapsed to the family's boundary before any hyper step certified a value")
-                        continue
-                    uncertified(model, replace(entry, remaining=np.inf), last_step, newton.decrement, "density collapsed to the family's boundary")
-                    continue
-                # Where the values leave it open, the step is an ascent if the trapezoid rule of the two fixed points'
-                # gradients along it is positive (the path integral of E's gradient to first order; past a maximum it
-                # can be positive over a fall, and a walk that trusts it goes round in circles). A decrement test in
-                # the origin's metric refused every step inside the radius on the mean-field test problem: with B +
-                # S's eigenvalues 2e-5 and 1e-2 the decrement is the weak direction's g^2 / lambda, which no step
-                # shorter than Newton's thousand units lowers, so the loop halved to x's resolution and read a maximum
-                # where the state's own error was 9.6 nats.
-                mode_gain = 0.5 * float((newton.gradient + gradient) @ proposal)
-                # The trust-region test (Nocedal and Wright, Algorithm 4.1): a step whose ratio of realized to predicted
-                # gain is undefined (either gain not finite, a prediction of no gain, or a quotient past double
-                # precision's range) is refused and shortened.
-                accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
-            left = False
-            # A walk from a state with no certified value and none to return to (no release in flight, no departed
-            # state): the model has never held a certified state, and the walk is the search for a first one.
-            searching = states[model] is None and anchors[model] is None and departures[model] is None
-            if accepted:
-                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
-                accepted = trial_point is not None
-            if accepted:
-                previous_state = states[model]
-                inner_gain = np.nan
-                if previous_state is not None and trial_state is not None:
-                    inner_gain, _resolution = _path_gain(prior, previous_state, trial_state, trial.coefficients - hyperparameters[model].coefficients)
-                # A step from a certified state to one outside every basin (no certified V at the trial), or to one
-                # whose path gain has no value, is refused and shortened as a descent is: V at the trial has no value
-                # to rise by, and the walk out there is blind. On the repository's grouped Gram fixture a polish from a
-                # state of error 1.36 (all of it x's decrement) took two such steps (101 and 217 units) and came back
-                # to a certified state of error 15.1 five fixed points later, sixteen in all to its maximum; shortened,
-                # its third step reached 0.056 and its fourth 0.0007. On LDL's whole-genome fit [real, aou-wl1
-                # snv_indel] a polish's first step (5.87 units from a state of error 3.75, all of it the decrement)
-                # left every basin, about 7.5 minutes a fixed point; whole-genome steps outside every basin were also
-                # accepted with gain nan and state error inf, then overflowed [real, aou-wh6 and aou-wh5]. A polish
-                # may still leave where its finite decrement is within half the state's finite error: where the
-                # decrement is a sliver of the error no step of x moves the certificate, and the refusals only halve
-                # (a release's polish on dbg_eb7 with six sparse records, decrement 0.002 of 7.94 nats, halved a
-                # 155-unit step eighteen times to a basin 6e-4 wide, 47 fixed points in the stage where 9 do without
-                # the refusal). A step that leaves a saddle may leave the same way. The state it left is kept (``departures``): a walk that ends uncertified from out
-                # there (its no-progress budget, an unmoved fixed point or a numeric fault) returns that state.
-                departs = bool(
-                    trial_state is None and previous_state is not None
-                    and np.isfinite(newton.decrement) and np.isfinite(previous_state.decrement) and np.isfinite(previous_state.error)
-                    and previous_state.decrement <= 0.5 * previous_state.error
-                )
-                left = not departs and previous_state is not None and (trial_state is None or not np.isfinite(inner_gain))
-                accepted = not left
-            if accepted:
-                if previous_state is None and trial_state is None and last_steps[model] is not None:
-                    current = points[model]
-                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                    if bool(np.all(moves <= 2.0 * tolerance)):
-                        # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
-                        # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing
-                        # the fit could certify changes along the walk. On ENSG00000135100.19 snv_sv [real] 782 such
-                        # steps were accepted on the gradients' trapezoid at |x| 1.3e5 with the ELBO fixed at
-                        # -611.7085 (a released block's weight at its range's lower end let the density collapse), until
-                        # the run was killed. x stands as its maximum to the data's resolution and the fit returns
-                        # uncertified with its last evaluated step, as at the boundary below; a walk that left a
-                        # certified state ends at that state.
-                        if anchors[model] is not None:
-                            # As at the boundary: a release's polish is judged against the state it left.
-                            settle_release(model)
-                            pending[model] = None
-                            continue
-                        if departures[model] is not None:
-                            end_walk(model, entry.step, newton.decrement, "fixed point unmoved outside every basin")
-                            continue
-                        hyperparameters[model], points[model] = trial, trial_point
-                        displaced[model] = False
-                        iterations[model] += 1
-                        uncertified(model, replace(entry, remaining=np.inf), last_steps[model], newton.decrement, "fixed point unmoved outside every basin")
-                        continue
-                if previous_state is None and trial_state is None and anchors[model] is not None:
-                    # A release's polish judges the release by x's certified V at the freed weights (``settle_release``),
-                    # and a step with no certified value at either end measures none: it is refused and shortened, as
-                    # a step that leaves a basin is, so the polish reaches a basin by shorter steps or the release is
-                    # settled against the state it left. On hyperlipidemia's whole-genome fit [real, aou-m3f-y1] a
-                    # release of blocks [4, 5, 7] stood at a fixed point with no certified value (x moved 472 units),
-                    # and its polish accepted six steps of "decrement inf indefinite, gain nan, state error inf" on the
-                    # mode objective's own ratio while the radius grew from 0.332 to 130, until a trial's dual solve
-                    # did not fit. A walk from a departed state, or the search for a first certified state, has no
-                    # release to judge: its steps stand on the mode objective's ratio (refused, the mean-field test
-                    # problem's walk from weights 2.0 departed a state of error 282 and ended outside every basin).
-                    accepted, left = False, True
-            if accepted:
-                if departs:
-                    departures[model] = (
-                        hyperparameters[model], points[model], corrections[model], previous_state, list(inner_gains[model]),
-                    )
-                if previous_state is not None and trial_state is not None:
-                    inner_gains[model].append(float(inner_gain))
-                else:
-                    inner_gains[model] = []
-                log(
-                    f"eb outer: model {model} inner step accepted: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g} "
-                    f"{'definite' if newton.definite else 'indefinite'}, evidence rose by {rise:.3g}, gain {inner_gain:.4g}, state error "
-                    f"{trial_state.error if trial_state is not None else np.inf:.3g} (decrement {trial_state.decrement if trial_state is not None else np.inf:.3g})"
-                )
-                hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
-                peaks[model] = (trial, max(peak, there))
-                displaced[model] = False
-                iterations[model] += 1
-                if trial_state is not None:
-                    # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
-                    progressed(model)
-                # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
-                # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
-                # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem
-                # moved its fixed point too little to tell from unmoved, and ended outside every basin). Every other
-                # step without a measured gain of V (a departure, a walk from one, a step into a basin) keeps it.
-                mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
-                grows = np.isfinite(inner_gain) or searching
-                radii[model] = _next_radius(newton, proposal, entry.radius, length, mode_gain, mode_rounding) if grows else entry.radius
-                # A polishing step continues at the same weights; one that left a saddle leads to a new plan.
-                pending[model] = inner(model, entry.step, entry.remaining, True) if entry.polishes else None
-                continue
-            halvings[model] += 1
-            inner_gains[model] = []
-            log(
-                f"eb outer: model {model} inner step refused: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g}, "
-                f"evidence rose by {rise:.3g}, {'unresolved trial' if trial_point is None else 'below resolution' if not resolved else 'no certified value' if left else 'no ascent'}"
-            )
-            if not resolved:
-                if departures[model] is not None:
-                    end_walk(model, entry.step, newton.decrement, "the inner step is below resolution outside every basin")
-                    continue
-                if entry.polishes and anchors[model] is not None:
-                    settle_release(model)
-                    pending[model] = None
-                    continue
-                if entry.polishes and states[model] is not None:
-                    # x is at its maximum at rho_k to double precision: the state is planned once more, and no
-                    # tighter polish is asked of it (``polish_tolerances``: the share the certificate wanted).
-                    states[model] = replace(states[model], polished=True, at_resolution=True)
-                    pending[model] = None
-                    continue
-                if newton.definite and entry.step is not None:
-                    # x is at its maximum to double precision (no trial can lower a decrement at its rounding) and what
-                    # stops the certificate is not x: the fit is returned uncertified with its measured remaining gain.
-                    uncertified(model, entry, entry.step, newton.decrement, "x at its maximum to double precision")
-                    continue
-                if newton.definite and last_steps[model] is not None:
-                    # The same, at a state whose own plan had no certified hyper step (a saddle of V's model): the
-                    # last evaluated step is the fit's, and the remaining gain is unmeasured. Raising here threw
-                    # away a 945 s fit whose x was at its maximum (ENSG00000124596.17 [real], snv_sv).
-                    uncertified(model, replace(entry, remaining=np.inf), last_steps[model], newton.decrement,
-                                "x at its maximum at a saddle of V's model, no certified hyper step")
-                    continue
-                end_walk(
-                    model, entry.step, newton.decrement, "the Newton-B step makes no certified progress at the fixed point "
-                    + ("(B + S is indefinite there)" if not newton.definite else "(the weights have no evaluated step)"),
-                )
-                continue
-            radius, shorter = _inner_step(newton, 0.5 * length, rises_along(model, newton))
-            radii[model] = radius
-            pending[model] = replace(entry, hyperparameters=_trial(newton, shorter), proposal=shorter, radius=radius, fraction=0.5 * entry.fraction)
+        for search in searches:
+            search.plan()
+        ended = all(search.fit is not None for search in searches)
+        if ended and not any(search.displaced for search in searches):
+            return [search.result() for search in searches]
+        # As they were asked for before a stop: another processor's last digits would belong to other fixed points.
+        trials = [search.asked for search in searches] if ended else once("trials", lambda: [search.asked for search in searches])
+        for search in searches:
+            search.restore()
+        if ended:
+            fixed_points(trials)
+            return [search.result() for search in searches]
+        for search, trial, point in zip(searches, trials, fixed_points(trials)):
+            search.judge(trial, point)

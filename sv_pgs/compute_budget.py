@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sv_pgs.data import InputError
-from sv_pgs.progress import log
+from sv_pgs.progress import log, process_bytes
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")
 """What cgroup v1 reports for "no limit": PAGE_COUNTER_MAX pages (LONG_MAX / PAGE_SIZE), in bytes
@@ -192,8 +192,8 @@ def _address_space_headroom_bytes(status_file: Path = Path("/proc/self/status"))
     raise RuntimeError(f"{status_file} has no VmSize line")
 
 
-def _usable_host_bytes() -> int:
-    """MemAvailable, capped by every limited memory cgroup the process sits in (its own included), by the address
+def usable_host_bytes() -> int:
+    """What this process can still take: MemAvailable, capped by every limited memory cgroup the process sits in (its own included), by the address
     space RLIMIT_AS leaves, and by the runner's per-task allotment when it sets one."""
     limits = [_detect_available_host_ram_bytes()]
     cgroup_headroom = _cgroup_memory_headroom_bytes()
@@ -206,7 +206,8 @@ def _usable_host_bytes() -> int:
     if allotment is not None:
         if not allotment.strip().isdigit() or int(allotment) <= 0:
             raise ValueError(f"{RUNQ_MEMORY_VARIABLE} must be a positive integer byte count, not {allotment!r}")
-        limits.append(int(allotment))
+        # All of the process is in it, also what it holds already. The other limits say what is left as they are.
+        limits.append(max(int(allotment) - process_bytes(), 0))
     return min(limits)
 
 
@@ -269,7 +270,7 @@ def detect_compute_budget() -> ComputeBudget:
         device_names=tuple(card[1] for card in cards),
         device_bytes=tuple(card[2] for card in cards),
         device_compute_capabilities=tuple(card[3] for card in cards),
-        host_bytes=_usable_host_bytes(),
+        host_bytes=usable_host_bytes(),
         cpu_threads=len(os.sched_getaffinity(0)),
     )
     log("  compute budget: " + budget.describe())

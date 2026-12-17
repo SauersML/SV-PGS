@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,7 @@ from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import TieGroups
@@ -147,6 +148,91 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
     assert max(most) == 3 and sorted(refused) == list(range(6))
 
 
+def test_who_is_refused_the_turn_it_stood_in_line_for_stands_there_no_longer() -> None:
+    """The second fit waits while the first has its turn, and once it is alone there is still no such room. Its next request is one that the others wait for."""
+    began, stood, left = threading.Event(), [], []
+
+    def fit(job: int, seat) -> None:
+        line = seat.meeting._in_line
+        if job == 0:
+            with seat.turn(300):
+                began.set()
+                until = time.monotonic() + 60.0
+                while not line and time.monotonic() < until:
+                    time.sleep(0.001)
+                stood.append(len(line))
+            return
+        assert began.wait(60.0)
+        with pytest.raises(MemoryError), seat.turn(1_001):
+            raise AssertionError("there is no such room")
+        left.append(len(line))
+
+    with memory_scope(cpu_budget(1_000)):
+        side_by_side(_Counted(), range(2), 2, fit)
+    assert stood == [1] and left == [0]
+
+
+def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_reads() -> None:
+    """Four fits and two turns. Who stands in line for one asks for nothing, so no read waits for it."""
+    source, inside, most, began = _Counted(), set(), [], time.monotonic()
+
+    def fit(job: int, seat) -> None:
+        with seat.turn(on_card=True), seat.in_step():
+            inside.add(job)
+            most.append(len(inside))
+            seat.meeting._read_seconds = 60.0
+            for _step in range(3):
+                _times(seat, np.ones((30, 1)))
+            inside.discard(job)
+
+    side_by_side(source, range(4), 4, fit, 2)
+    assert max(most) == 2 and source.reads[:3] == [2, 2, 2] and sum(source.reads) == 12
+    assert time.monotonic() - began < 30.0
+
+
+def _with_room_for(most: int, begun: list[int], beside: list[int], ended: dict[int, int]):
+    """A fit that finds no room where more than ``most`` are inside after its first read; ``beside``: how many are when one ends."""
+    lock, inside = threading.Lock(), set()
+
+    def run(job: int, seat) -> None:
+        with lock:
+            begun.append(job)
+            inside.add(job)
+        for step in range(3 + job):
+            _times(seat, np.ones((30, 1)))
+            with lock:
+                if len(inside) > most:
+                    inside.discard(job)
+                    raise MemoryError(f"no room for {most + 1}")
+        with lock:
+            beside.append(len(inside))
+            inside.discard(job)
+            ended[job] = step
+
+    return run
+
+
+def test_who_finds_no_room_beside_the_others_is_run_again_with_fewer_of_them() -> None:
+    """Four seats on a machine that holds two fits: two give theirs up, and all six fits end."""
+    begun, beside, ended = [], [], {}
+    side_by_side(_Counted(), range(6), 4, _with_room_for(2, begun, beside, ended))
+    assert ended == {job: 2 + job for job in range(6)} and len(begun) == 8 and max(beside) == 2
+
+
+def test_who_finds_no_room_alone_has_none() -> None:
+    begun = []
+    with pytest.raises(MemoryError, match="no room for 1"):
+        side_by_side(_Counted(), range(3), 2, _with_room_for(0, begun, [], {}))
+    assert 2 <= len(begun) <= 4 and begun[-1] in begun[:-1]
+
+
+def test_a_seat_takes_no_further_fit_where_not_all_have_room_any_more() -> None:
+    """Three begin, and from the first end on there is room for two."""
+    begun, beside, ended = [], [], {}
+    side_by_side(_Counted(), range(6), 3, _with_room_for(3, begun, beside, ended), room=lambda models: models <= 2)
+    assert sorted(ended) == sorted(begun) == list(range(6)) and beside[0] == 3 and max(beside[1:]) == 2
+
+
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     ended = []
 
@@ -224,6 +310,27 @@ def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leave
         np.testing.assert_allclose(answer, source.together(*asked[job]), rtol=1e-12, atol=1e-12)
 
 
+def test_the_curvatures_products_are_the_dense_ones_beside_others_as_alone() -> None:
+    """Two fits with weights of their own begin their solves in one read and make a step in the next."""
+    source, answers = _Counted(), {}
+    generator, dense = np.random.default_rng(5), _times(_Counted(), np.eye(30))
+    first = [
+        (generator.normal(size=(30, 3)), generator.uniform(size=30), generator.normal(size=(3, width)), np.array(strong, dtype=np.int64), np.full(len(strong), 0.5))
+        for width, strong in ((3, [0, 13, 29]), (2, []))
+    ]
+    steps = [(entry[1], generator.normal(size=(40, 4 - job))) for job, entry in enumerate(first)]
+
+    def run(job: int, seat) -> None:
+        answers[job] = seat.together(_weighed_columns, first[job]), seat.together(_back_and_there, steps[job])
+
+    side_by_side(source, range(2), 2, run)
+    assert len(source.reads) == 2
+    for job, (right, weights, turn, strong, sizes) in enumerate(first):
+        begun, stepped = answers[job]
+        np.testing.assert_allclose(begun, np.hstack([dense @ (weights[:, None] * right @ turn), dense[:, strong] * sizes]), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(stepped, dense @ (weights[:, None] * (dense.T @ steps[job][1])), rtol=1e-12, atol=1e-12)
+
+
 def test_a_job_that_raises_stops_those_that_wait() -> None:
     begun = threading.Event()
 
@@ -257,7 +364,8 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     ties, laws = TieGroups(np.arange(records), np.arange(records), generator.choice([-1.0, 1.0], records)), [
         ProductMixtureDraws(
             class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
-            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([0.4, 0.6]), key=(1, seed), draw_count=draws,
+            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([[0.4], [0.6]]),
+            place=np.zeros(records, dtype=np.int64), key=(1, seed), draw_count=draws,
         ) for seed, draws in enumerate((4, 7))
     ]
     wanted = {

@@ -225,6 +225,21 @@ class ProductMixtureDraws:
                 negative[local] += weight * np.sum(terms.responsibility * probability_negative, axis=1)
         return variance, positive, negative
 
+    def means(self, start: int, stop: int) -> F64Array:
+        """E[beta] of the law itself."""
+        from sv_pgs.tilted_laws import _components
+
+        rows = np.arange(start, stop, dtype=np.int64)
+        mean, classes, grid = np.zeros(rows.size), np.asarray(self.class_index)[rows], np.asarray(self.log_variance_grid)
+        for component, own in enumerate(sum(share * np.asarray(self.weights)[:, place[rows]] for share, place in self.priors())):
+            scales, density = self.prior_of(component)
+            for cls in np.unique(classes[own > 0.0]):
+                local = np.flatnonzero((classes == cls) & (own > 0.0))
+                shift, omega = self._law(component, rows[local])
+                terms = _components(density[cls], scales[rows[local]], grid, omega, shift)
+                mean[local] += own[local] * shift * np.sum(terms.responsibility * terms.conditional_variance, axis=1)
+        return mean
+
     def tile(self, start: int, stop: int) -> F64Array:
         """Rows start..stop-1 of every draw: per place, component present among its draws and class present in its rows,
         the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its

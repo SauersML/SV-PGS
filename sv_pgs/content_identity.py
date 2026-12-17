@@ -204,5 +204,6 @@ def named_digest(parts: Mapping[str, Any]) -> str:
             continue
         array = np.ascontiguousarray(value)
         hasher.update(f"{array.dtype.str}{array.shape}".encode())
-        hasher.update(array.tobytes())
+        # The array's own bytes, not a copy of them: a design can be a gigabyte.
+        hasher.update(array.reshape(-1).view(np.uint8))
     return hasher.hexdigest()

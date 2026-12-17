@@ -6,9 +6,9 @@ import argparse
 import sys
 
 from all_of_us import mirror
-from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.pipeline import PART, memory_report, run_pipeline
-from all_of_us.run import STEP_NAMES
+from all_of_us.run import STEP_NAMES, read_config
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
 
@@ -86,7 +86,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
         summaries = run_pipeline(
-            WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
+            read_config(args.config, remote), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
             fit_arms=args.fit_arm, fit_first=args.fit_first or (), refit=args.refit, mirror=remote, bases=bases,
         )
         for step in summaries:
@@ -94,11 +94,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0 if (args.through or STEP_NAMES[-1]) in {name.rpartition("/")[2] for name in summaries} else PART
 
     if args.command == "memory":
-        print(memory_report(WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget()))
+        print(memory_report(read_config(args.config), workspace_bindings(), detect_compute_budget()))
         return 0
 
     remote, bases = mirror.mirrors(args.mirror, args.base or ())
-    mirror.push(WorkspaceConfig.read(args.config).run_directory, remote, bases=bases, arms=args.fit_arm)
+    mirror.push(read_config(args.config, remote).run_directory, remote, bases=bases, arms=args.fit_arm)
     return 0
 
 

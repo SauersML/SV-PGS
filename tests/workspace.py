@@ -308,6 +308,7 @@ def _write_inputs(root: Path) -> _Synthetic:
         "codec": "zstd",
         "export": ["accuracy.tsv", "comparison.tsv", "effects_by_class.tsv", "genetic_variance.tsv"],
         "direct_sv": None,
+        "disease_likelihood": "bernoulli",
         "fit_memory_gb": {"host": 3.0, "card": 0.5},
     }
     gatksv_calls = _write_gatksv(root, persons, genotypes, rng)

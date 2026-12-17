@@ -7,8 +7,8 @@
 
 ``cohort`` simulates people and traits, the even ones with few cases, each beside a common one: its relative, or a trait that shares nothing with it. ``fits`` fits
 COUNT traits from number FIRST on, each by itself, and scores everybody. ``second``, once all are fitted, adds up the people's data of all traits for each of
-them, by the relations that the finished scores show, and fits the sums (``prior_study.real_relations``). ``join`` learns from the training people alone who is related to whom, and
-adds the finished scores up with weights (``prior_study.related_diseases``). r2 and slope are about the true genetic value of new people
+them, by the relations that the finished scores show, and fits the sums (``prior_study.reported_relations``). ``join`` learns from the training people alone who is related to whom, and
+adds the finished scores up with weights, as the package does (``sv_pgs.related_traits``). r2 and slope are about the true genetic value of new people
 beyond the covariates, on the liability scale.
 """
 from __future__ import annotations
@@ -28,9 +28,11 @@ from scipy.special import expit
 from benchmarks.compare_commits import git
 from benchmarks.contest import processor
 from benchmarks.prior_study.known_ways import added_associations, of_the_sum, positive
-from benchmarks.prior_study.related_diseases import Pairs, combined, correlations, odds_per_liability, pairs
+from benchmarks.prior_study.related_diseases import correlations
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, table_text
+from sv_pgs import related_traits
+from sv_pgs.related_traits import Pairs, combined, odds_per_liability
 
 PEOPLE, TEST, RECORDS, MEGABASES = 5_000, 5_000, 20_000, 7.0
 HERITABILITY = 0.4
@@ -43,10 +45,6 @@ PER_CELL = 4
 UNRELATED = 14
 TOGETHER = (0.3, 0.8)
 """The part of the rest of the liability that a pair has in common: it occurs together with or without shared genes."""
-NORMAL_MEDIAN = 0.4549
-"""The median of a standard normal value's square."""
-ORDERS = 4
-"""The random orders in each fit's search for other solutions. The package's own number is 64."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +110,7 @@ def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool
         store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=tuple(map(str, people["covariate_names"])),
         covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=np.where(training[:, None], targets, np.nan), training=np.repeat(training[:, None], count, axis=1),
         model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.BINARY if binary else TraitType.QUANTITATIVE,) * count,
-        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder, seed=1, mode_orders=ORDERS,
+        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder, seed=1,
     ))
     seconds, fitted = time.perf_counter() - started, [name not in model.failed for name in model.model_names]
     scores = np.zeros((training.size, count))
@@ -126,8 +124,10 @@ def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool
 
 
 def fits(work: Path, first: int, count: int) -> None:
-    """The first round: every trait by itself, its score on the log odds."""
-    _scored(work, "scores", first, np.load(work / "traits_related.npz")["labels"][:, first : first + count], True, np.ones(count))
+    """The first round: every trait by itself, its score on the log odds. Fitted together they would learn from each other (``sv_pgs.related_traits``)."""
+    labels = np.load(work / "traits_related.npz")["labels"]
+    for trait in range(first, first + count):
+        _scored(work, "scores", trait, labels[:, [trait]], True, np.ones(1))
 
 
 def finished(work: Path, name: str) -> tuple[np.ndarray, np.ndarray, list[dict[str, object]]]:
@@ -191,26 +191,14 @@ def seen(labels: np.ndarray, scores: np.ndarray, design: np.ndarray, corrected: 
     """What the training people say about every pair of traits, from their labels and finished ``scores`` [people, traits].
 
     A trait's data beyond its own score are the residuals of its labels: a score of e that goes with the residuals of d knows something about d that d's own does not. The
-    residuals of the two also go together because the same people have both, and e was fitted on them: ``pairs`` takes that off, unless ``corrected`` is False."""
+    residuals of the two also go together because the same people have both, and e was fitted on them: the package takes that off, and with ``corrected`` False it stays."""
     chance, slope = without_covariates(labels, scores, design), odds_per_liability(labels.mean(axis=0))
     residual, curvature = labels - chance, np.mean(chance * (1.0 - chance), axis=0)
-    errors = residual.T @ residual / len(labels)
-    # The squares are the model's, not the residuals': that is what the curvature is.
-    np.fill_diagonal(errors, curvature)
-    beyond = (scores - design @ np.linalg.lstsq(design, scores, rcond=None)[0]) / slope
-    covariance = beyond.T @ beyond
-    cross = beyond.T @ residual / slope + covariance * curvature
-    errors, own = errors if corrected else np.diag(curvature), np.diag(covariance)
-    # Scores of traits that share nothing also go together by chance, for there are not that many independent records. How much, the pairs
-    # themselves say: what is measured has the median that noise would give it, whatever a minority of relatives does.
-    alone = pairs(covariance, cross, np.zeros(len(own)), errors, slope)
-    square = (np.square(alone.met) / own[:, None])[~np.eye(len(own), dtype=bool)]
-    noise = np.broadcast_to(1.0 / alone.information, alone.met.shape)[~np.eye(len(own), dtype=bool)]
-    low, high = 0.0, float(np.max(square)) / NORMAL_MEDIAN
-    for _halving in range(60):
-        middle = 0.5 * (low + high)
-        low, high = (middle, high) if np.median(square / (noise + middle)) > NORMAL_MEDIAN else (low, middle)
-    return pairs(covariance, cross, high * own, errors, slope)
+    covariance, residual = related_traits.beyond_covariates(scores, residual, design, np.ones((labels.shape[1], design.shape[1]), dtype=bool), np.ones(labels.shape, dtype=bool))
+    known = related_traits.seen(scores, residual, covariance, curvature, slope)
+    if corrected:
+        return known
+    return Pairs(known.covariance, (scores / slope).T @ residual / slope / curvature + known.covariance, known.information)
 
 
 def join(works: Sequence[Path], commit: str) -> list[dict[str, object]]:
@@ -223,9 +211,9 @@ def join(works: Sequence[Path], commit: str) -> list[dict[str, object]]:
         training, design = people["training"], np.column_stack([np.ones(people["training"].size), people["covariates"]])
         labels, slope = table["labels"], odds_per_liability(table["labels"][training].mean(axis=0))
         started = time.perf_counter()
-        weights, chances = combined(seen(labels[training], scores[training], design[training]), len(relative))
+        weights, chances = combined(seen(labels[training], scores[training], design[training]))
         seconds = time.perf_counter() - started
-        plain = combined(seen(labels[training], scores[training], design[training], corrected=False), len(relative))[0]
+        plain = combined(seen(labels[training], scores[training], design[training], corrected=False))[0]
 
         def beyond(values: np.ndarray) -> np.ndarray:
             return values - design[~training] @ np.linalg.lstsq(design[~training], values, rcond=None)[0]

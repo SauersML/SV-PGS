@@ -12,14 +12,18 @@ at least 0.01.
 - **Beside them:** 21 traits on which the same version had a score, so that a repair which only makes noise larger is seen. For each silent trait it is the lowest seed of the same kind that isn't
   taken yet and where a ridge regression has an `r2` of at least 0.01; where there is none, the lowest seed with a score. The rule was written before the traits were looked up.
 
-`stored.tsv` follows with the next commit; until then the command below stops for want of it. It has both fits of each trait: SV-PGS `0c139f4c`, and ridge regression, for yes/no traits the logistic one. `r2` is taken with the true genetic value beyond the covariates.
+`stored.tsv` has both fits of each trait: SV-PGS `0c139f4c`, and ridge regression, for yes/no traits the logistic one. `r2` is taken with the true genetic value beyond the covariates.
 A score is empty if it varies less than a hundredth as much as the true genetic value.
+
+**On 13 of the 21 silent traits ridge regression's own score is empty too.** `r2` doesn't see a score's size, so a score of practically no size can have an `r2` of 0.07. The fault proper is
+therefore smaller than the count of 21 says: on 8 traits (three refused, five empty) SV-PGS gave nothing where the stored ridge regression gave a score.
 
 ## Passed
 
-Written before any version but `0c139f4c` was fitted to them. All four, in both groups where they apply:
+Written before the result of any version but `0c139f4c` was read. The first condition asked for a score on all 42 traits until 11:45 (US Central) on 17 December 2026, when the paragraph above was
+found; it would have asked for scores that ridge regression doesn't give either. All four, in both groups where they apply:
 
-1. No trait is without a fit or with an empty score.
+1. No trait on which ridge regression has a score is without a fit or with an empty score.
 2. The silent traits' mean `r2` reaches at least 90% of ridge regression's.
 3. The mean `r2` of the traits beside them falls by at most 0.005.
 4. No more scores than ridge regression's predict people worse than no score at all: log loss for yes/no traits, a slope below one half for measured ones.

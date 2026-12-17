@@ -39,7 +39,7 @@ def sweep_problem(
     """Codes, members and three models' metrics, priors and starting residuals; the tiles on ``xp``'s devices
     (``devices`` per block) and each model's dense projected design (host) for the reference. ``collinear`` (if not
     0) makes the second covariate the first block's first column to within that fraction of its scale. ``everybody``: all
-    samples have weight 1 in the first two models."""
+    samples have weight 1 in the first two models, and the constant is the only covariate."""
     rng = np.random.default_rng(seed)
     tiles, bounds, member_blocks, groups, signs, dense_columns = [], [], [], [], [], []
     start = member = 0
@@ -69,7 +69,7 @@ def sweep_problem(
     design = np.concatenate(dense_columns, axis=1)[:, group] * sign
     members = group.shape[0]
     classes = rng.integers(0, 2, members).astype(np.int64)
-    covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 2))])
+    covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 0 if everybody else 2))])
     if collinear:
         covariates[:, 1] = dense_columns[0][:, 0] + collinear * rng.normal(size=samples)
     training = rng.random((samples, 2)) < (1.0 if everybody else 0.85)

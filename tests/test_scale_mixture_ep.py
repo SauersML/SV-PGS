@@ -2055,7 +2055,7 @@ def test_a_line_keeps_its_formed_rows_only_where_the_next_find_room(monkeypatch)
 
 
 def _reference_variant_derivatives(prior, coefficients, cavity):
-    """The derivatives of ``_variant_derivatives``' docstring from the dense components, two-pass centred."""
+    """The derivatives of ``_derivative_pieces``' docstring from the dense components, two-pass centred."""
     from sv_pgs.scale_mixture import class_log_density, log_scale
     from sv_pgs.tilted_laws import _KernelRows
 
@@ -2092,20 +2092,43 @@ def _reference_variant_derivatives(prior, coefficients, cavity):
     return out, by_mean, by_second
 
 
-def test_the_fused_variant_derivatives_are_the_dense_components_moments():
-    """``_variant_derivatives``' fused host pass (``_derivative_rows``) against the moments formed densely from the
-    components, with an annotation scale design."""
-    from sv_pgs.prior_curvature import _variant_derivatives
+def test_a_prior_on_another_lattice_shares_its_records() -> None:
+    from sv_pgs.scale_mixture import halved_lattice, prior_over, prior_records
+
+    prior, _cavity = _problem(variant_count=60, seed=51, node_count=12)
+    moved, _start = halved_lattice(prior, _hyperparameters(prior, 52, log_smoothing=1.0))
+    assert moved.grid_size == 2 * prior.grid_size and np.shares_memory(moved.scale_design, prior.scale_design) and moved.class_rows is prior.class_rows
+    generator = np.random.default_rng(2)
+    classes, design = np.repeat([1, 0, 1], 20), generator.standard_normal((60, 2))
+    records = prior_records(classes, design)
+    np.testing.assert_allclose(np.stack([records.design[classes == label].mean(axis=0) for label in (0, 1)]), 0.0, atol=1e-15)
+    given = dict(annotation_groups=(), floor=prior.kernel_floor, top=prior.kernel_top, nodes=prior.log_variance_grid)
+    with pytest.raises(ValueError, match="cover every design column"):
+        prior_over(records, log_variance_offset=np.zeros(60), **given)
+    for offset in np.zeros(60), generator.standard_normal(60):
+        assert prior_over(prior_records(classes, design[:, :0]), log_variance_offset=offset, **given).class_index.dtype == np.int64
+
+
+@pytest.mark.parametrize("together", [1, 7])
+def test_the_fused_variant_derivatives_are_the_dense_components_moments(monkeypatch: pytest.MonkeyPatch, together: int) -> None:
+    """``_derivative_pieces``' fused host pass (``_derivative_rows``) against the moments formed densely from the
+    components, with an annotation scale design, in pieces of ``together`` records."""
+    from sv_pgs import tilted_laws
+    from sv_pgs.prior_curvature import _DERIVATIVE_FIELDS, _derivative_pieces
 
     prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
-    got = _variant_derivatives(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
+    monkeypatch.setattr(tilted_laws, "piece_rows", lambda *_arguments: 1)
+    fields, got = np.empty((60, len(_DERIVATIVE_FIELDS))), np.empty((2, 60, prior.grid_size))
+    for position, rows, of_rows, *by_node in _derivative_pieces(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, together):
+        assert rows.size == together or rows[-1] == prior.class_rows[position][-1] and rows.size <= together
+        fields[rows], got[0, rows], got[1, rows] = of_rows, *by_node
     expected, by_mean, by_second = _reference_variant_derivatives(prior, hyperparameters.coefficients, cavity)
     for name, values in expected.items():
         scale = float(np.max(np.abs(values)))
-        np.testing.assert_allclose(getattr(got, name), values, rtol=1e-10, atol=1e-10 * scale, err_msg=name)
-    np.testing.assert_allclose(got.mean_by_density, by_mean, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(by_mean))))
-    np.testing.assert_allclose(got.second_by_density, by_second, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(by_second))))
+        np.testing.assert_allclose(fields[:, _DERIVATIVE_FIELDS.index(name)], values, rtol=1e-10, atol=1e-10 * scale, err_msg=name)
+    for values, expected_values in zip(got, (by_mean, by_second), strict=True):
+        np.testing.assert_allclose(values, expected_values, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected_values))))
 
 
 def test_the_trust_radius_follows_the_models_measured_agreement():
@@ -2472,26 +2495,40 @@ def test_the_moves_of_the_moments_are_the_same_in_blocks_of_any_size(monkeypatch
 
     generator = np.random.default_rng(6)
     by_density, design = generator.standard_normal((2, 12, 5)), generator.standard_normal((12, 3))
-    fields = {name: generator.standard_normal(12) for name in prior_curvature._DERIVATIVE_FIELDS}
-    derivatives = prior_curvature._VariantDerivatives(mean_by_density=by_density[0], second_by_density=by_density[1], **fields)
+    values = generator.standard_normal((12, len(prior_curvature._DERIVATIVE_FIELDS)))
+    fields = dict(zip(prior_curvature._DERIVATIVE_FIELDS, values.T, strict=True))
     prior = SimpleNamespace(
         class_rows=tuple(np.flatnonzero(classes == label) for label in (0, 1)), class_count=2, grid_size=5, density_size=10, scale_size=3, scale_design=design,
     )
     directions, combinations = generator.standard_normal((13, 4)), generator.standard_normal((4, 2))
     of_class = directions[:10].reshape(2, 5, 4)[classes]
     means, seconds = (
-        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ directions[10:])
-        for values, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
+        np.einsum("jk,jks->js", by_node, of_class) + fields[name][:, None] * (design @ directions[10:])
+        for by_node, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
     )
     variances = seconds - 2.0 * fields["mean"][:, None] * means
     weight, by_mean, by_variance = generator.standard_normal((3, 12))
     patch_engine(monkeypatch, "_block_side", lambda: span)
-    moves = prior_curvature._DensityMoves(lambda: derivatives, prior, directions)
-    square, pull = moves.sums(weight, by_mean, by_variance)
+    monkeypatch.setattr(prior_curvature, "HOST_PIECE_BYTES", 1)
+
+    def pieces(together: int):
+        """A card's pieces have several parts, as many as there is room for."""
+        for position, of_class in enumerate(prior.class_rows):
+            for start in range(0, of_class.size, parts * together):
+                rows = of_class[start : start + parts * together]
+                yield position, rows, values[rows], by_density[0][rows], by_density[1][rows]
+
+    parts, answers = 1, []
+    moves = prior_curvature._DensityMoves(pieces, prior, directions)
+    for parts in (1, 2, 5):
+        answers.append(moves.sums(weight, by_mean, by_variance))
+    for again in answers[1:]:
+        assert all(np.array_equal(one, other) for one, other in zip(answers[0], again, strict=True))
+    square, pull = answers[0]
     np.testing.assert_allclose(square, means.T @ (weight[:, None] * means), atol=1e-12)
     np.testing.assert_allclose(pull, by_mean @ means + by_variance @ variances, atol=1e-12)
-    columns = np.full((12, 3), 7.0)
-    moves.columns(combinations, weight, columns)
+    columns = moves.columns(combinations, weight, 1)
+    columns[:, 2] = 7.0
     np.testing.assert_allclose(columns[:, :2], weight[:, None] * (means @ combinations), atol=1e-13)
     np.testing.assert_array_equal(columns[:, 2], 7.0)
 
@@ -3210,6 +3247,48 @@ def test_a_plan_is_solved_only_where_the_evidence_is_expected_to_rise(monkeypatc
     np.testing.assert_allclose(freed, 12.5 if ends < 100.0 else 100.0)
     np.testing.assert_allclose(fit.hyperparameters.coefficients, start.coefficients, atol=1e-9)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
+
+
+def test_a_place_is_made_exact_enough_for_the_trial_that_leaves_it(monkeypatch):
+    """E - P falls from its maximum with half the squared distance of x, and a place's error with the distance itself. x starts so close that it counts as
+    polished, but its place is known to ten tolerances only, and new weights promise five. The trial gains them, and could not be told from a
+    fall: the search ended there."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    tolerance = _EVIDENCE_TOLERANCE
+    start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    size, better = start.coefficients.size, start.log_smoothing + 1.0
+    tops = {start.log_smoothing.tobytes(): start.coefficients + np.sqrt(1.8 * tolerance / size), better.tobytes(): start.coefficients + 3.0}
+
+    def left(weights, coefficients):
+        return 0.5 * float(np.sum(np.square(tops[weights.tobytes()] - coefficients)))
+
+    def height(weights):
+        return 5.0 * tolerance * np.array_equal(weights, better)
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        decrement = left(hyperparameters.log_smoothing, hyperparameters.coefficients)
+        return _stub_state(
+            size, value=height(hyperparameters.log_smoothing) - decrement, error=decrement + 9.1 * np.sqrt(tolerance * decrement / 0.9), decrement=decrement, offset=0.0,
+        )
+
+    def planned(_prior, _hyperparameters, *arguments, **options):
+        return _stub_step(MixtureHyperparameters(coefficients=tops[better.tobytes()], log_smoothing=better), 5.0 * tolerance)
+
+    def newton(view, weights, coefficients, *arguments):
+        return _stub_newton(view, weights, coefficients, tops[weights.tobytes()] - coefficients, left(weights, coefficients))
+
+    def fixed_points(hyperparameters):
+        return [_stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=0.0) for _asked in hyperparameters]
+
+    first = outer_state(prior, start)
+    assert first.decrement <= tolerance and first.error > 9.9 * tolerance
+    _stub_engine(
+        monkeypatch, outer_state=outer_state, hyper_step=planned, newton=newton,
+        gradient=lambda _prior, weights, coefficients, *arguments: tops[weights.tobytes()] - coefficients,
+    )
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, tolerance)
+    np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, better)
+    assert fit.certified, fit.refusal
 
 
 def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):

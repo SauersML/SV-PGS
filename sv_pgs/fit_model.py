@@ -1,8 +1,8 @@
 """The public entry point: a dosage store and a cohort in, a fitted model out.
 
 A model is one trait on one training set (a fold's training rows, or all of a trait's observed rows): one column of
-``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same training rows,
-covariates and likelihood are fitted as one group (``stage2_wiring.fit_models``).
+``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same
+likelihood are fitted as one group, which reads the genotypes once for all of them (``stage2_wiring.model_groups``).
 
 ``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
 
@@ -35,9 +35,10 @@ from sv_pgs.fit_memory import FitSize, peak_bytes
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.phase_timer import GB
+from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log
 from sv_pgs import stage2_wiring
-from sv_pgs.stage2_wiring import fit_models, model_groups, request_size, store_log_reliability
+from sv_pgs.stage2_wiring import fit_models, held_out, model_groups, request_size, store_log_reliability
 from sv_pgs.units import remove_tree
 from sv_pgs.warm_seeds import Seed
 
@@ -242,42 +243,46 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     return identity
 
 
-def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
-    """What decides the memory of ``request``'s fits, and the orders of each one's mode search."""
-    groups = model_groups(request.covariate_columns, request.targets, request.training, request.trait_types)
+def _memory(request: FitRequest) -> tuple[FitSize | None, int, int]:
+    """What decides the memory of ``request``'s fits, the orders of each one's mode search, and the most whose solutions one of them has to have room for."""
+    groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
-    size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
-    return size, MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
+    size = request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
+    orders = MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
+    return size, orders, stage2_wiring.kept_orders(orders, TraitType.BINARY in request.trait_types)
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
-    size, orders = _memory(request)
-    stage2_wiring.require_memory(size, orders, request.budget)
+    size, _orders, kept = _memory(request)
+    stage2_wiring.require_memory(size, kept, request.budget)
 
 
 def memory_report(request: FitRequest, free: int) -> str:
-    """How much memory ``request``'s fits take on the processors, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
-    size, orders = _memory(request)
+    """How much of the host's memory ``request``'s fits take, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
+    size, orders, kept = _memory(request)
     if size is None:
         return "no record of the store can be fitted"
+    on_card = request.budget.device_kind == "cuda"
     return "\n".join([
         f"{size.people:,} people, {size.records:,} records, {request.model_count} traits, {orders} orders each; genotypes {size.genotypes / GB:.1f} GB",
-        f"one trait after the other, however many: {peak_bytes(size, orders) / GB:.1f} GB",
+        f"one trait after the other, however many: {peak_bytes(size, kept, on_card=on_card) / GB:.1f} GB{' beside the graphics card' if on_card else ''}",
         f"free here: {free / GB:.1f} GB. With more memory than that, more runs side by side, which is faster.",
     ])
 
 
 def fit(request: FitRequest) -> FittedModel | None:
-    """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later."""
+    """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
+    people learn from each other (``related_traits``)."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
+    covariates = np.column_stack([np.ones(row_count), request.covariates])
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
-        covariates=np.column_stack([np.ones(row_count), request.covariates]),
+        covariates=covariates,
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), request.covariate_columns]),
         targets=request.targets,
         training=request.training,
@@ -302,7 +307,7 @@ def fit(request: FitRequest) -> FittedModel | None:
         model_names=request.model_names,
         covariate_names=request.covariate_names,
         covariate_columns=request.covariate_columns,
-        scoring=tuple(fitted.scoring),
+        scoring=tuple(with_relatives(fitted, covariates, request.covariate_columns, request.targets, request.work_dir)),
         noise_variance=np.asarray(fitted.noise_variance, dtype=np.float64),
         hyperparameters=tuple(fitted.hyperparameters),
         certificate=parts.terms,
