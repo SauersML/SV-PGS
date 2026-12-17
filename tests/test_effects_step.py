@@ -272,9 +272,9 @@ def test_a_model_with_no_genetic_column_has_no_line_in_any_table() -> None:
 def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_export_check(tmp_path: Path) -> None:
     generator = np.random.default_rng(31)
     # 3,000 SNVs at minor allele frequencies 1-50%; 600 deletions of 50-499 bp at 2-50% and 12 at 0.3%, a cell of 1 to
-    # 20 records; 15 copy numbers, which the frequency tables leave out, hidden as a class with the 30 insertions. Store
-    # order mixes the classes.
-    frequency = np.r_[generator.uniform(0.01, 0.5, 3000), generator.uniform(0.02, 0.5, 600), np.full(12, 0.003), generator.uniform(0.05, 0.5, 30),
+    # 20 records; 15 copy numbers, which the frequency tables leave out, hidden as a class with the 30 insertions, whose one
+    # bin would show their count. Store order mixes the classes.
+    frequency = np.r_[generator.uniform(0.01, 0.5, 3000), generator.uniform(0.02, 0.5, 600), np.full(12, 0.003), generator.uniform(0.21, 0.5, 30),
                       np.full(15, 0.2)]
     classes = np.array(["snv"] * 3000 + ["deletion"] * 612 + ["insertion"] * 30 + ["copy_number"] * 15, dtype=object)
     lengths = np.r_[np.ones(3000), generator.uniform(60.0, 400.0, 642), np.full(15, 5000.0)]
@@ -293,7 +293,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     assert by_bin["deletion", "0.002-0.005"]["variants"] == "1-20 (suppressed)" and by_bin["deletion", "0.002-0.005"]["heterozygosity"] == ""
     assert by_bin["deletion", "0.02-0.05"]["variants"] == "suppressed"
     assert not any(name == "copy_number" for name, _level in by_bin)
-    assert all(row["heterozygosity"] == "" and not isinstance(row["variants"], int) for (name, _level), row in by_bin.items() if name == "insertion")
+    assert [(level, row["variants"], row["heterozygosity"]) for (name, level), row in by_bin.items() if name == "insertion"] == [("0.2-0.5", "suppressed", "")]
     snv = classes == "snv"
     top = snv & (np.minimum(frequency, 1.0 - frequency) > 0.2)
     assert by_bin["snv", "0.2-0.5"]["variants"] == int(top.sum())
