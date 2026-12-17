@@ -32,12 +32,10 @@ def reduced_block_layout(
     """Per LD block of one Stage 0 pass: its store rows, its reduced columns, and their means and
     scales. Each reduced column is its tie group's representative, whose store row, mean and scale
     Stage 0 recorded."""
-    kept = np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)
-    boundaries = statistics.ld.block_boundaries
     block_rows, block_indices, means, scales = [], [], [], []
-    for block_index in range(statistics.ld.block_count):
-        reduced = np.arange(int(boundaries[block_index]), int(boundaries[block_index + 1]), dtype=np.int64)
-        representatives = kept[reduced]
+    for block in statistics.blocks():
+        reduced = np.arange(block.start, block.stop, dtype=np.int64)
+        representatives = statistics.ties.kept[reduced]
         block_rows.append(statistics.active_rows[representatives])
         block_indices.append(reduced)
         means.append(statistics.means[representatives])

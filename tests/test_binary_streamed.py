@@ -43,7 +43,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool =
         covariate = (rarest - rarest.mean()) / rarest.std() + apart * covariate
     mask = np.arange(SAMPLES) < TRAINING
     sites = BernoulliSites.start(labels, mask)
-    statistics = training_statistics(store, covariate, sites.response, tmp_path / "ld")
+    statistics = training_statistics(store, covariate, sites.response)
     member_count = statistics.active_rows.shape[0]
     start_noise = 1.0 / sites.weights[0]
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, np.zeros(member_count), 0.5 / DRAWS)
@@ -244,6 +244,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         before = reads()
         columns = oracle._group_columns(0, first)
         assert reads() == before + 1
+        assert columns[1] is None, "the host holds no record's regressions on the covariates"
         single = DualModels(first.weights[:, None], np.zeros((gaussian.source.variant_count, 1)), gaussian.covariates, np)
         np.testing.assert_array_equal(columns[0], column_squares(gaussian.source, single, gaussian.count)[:, 0])
         before = reads()
@@ -271,7 +272,7 @@ def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_
     """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the main fixed point, against dense algebra,
     copies of a variant and negated ones among the records and draws of several modes; and at the average's means, its ``alpha``."""
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
-    assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
+    assert statistics.ties.kept.shape[0] < statistics.active_rows.shape[0]
 
     def fitted(component, effects: np.ndarray) -> np.ndarray:
         weighted = component.weights[:, None] * covariates

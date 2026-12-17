@@ -305,7 +305,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # scores are the untied route's in every respect the test above checks.
     problem = trait_problem(tmp_path, 7, tied=True)
     member_count = problem.prior.variant_count
-    assert int(np.asarray(problem.statistics.tie_map.kept_indices).shape[0]) < member_count
+    assert int(np.asarray(problem.statistics.ties.kept).shape[0]) < member_count
     fit = problem.fit()
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
@@ -318,6 +318,11 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
     assert certificate.remaining_gain[0] <= 0.5 / DRAWS
+    # Each draw's covariate coefficients are the least squares of what its effects leave, ties and their signs included.
+    effects = np.column_stack([fit.member_mean[:, 0], scoring[0].posterior_draws.tile(0, member_count)])
+    left = problem.targets[:TRAINING, None] - problem.standardized()[:TRAINING] @ effects
+    expected = np.linalg.lstsq(problem.covariates[:TRAINING], left, rcond=None)[0]
+    np.testing.assert_allclose(np.column_stack([scoring[0].alpha, scoring[0].covariate_draws]), expected, rtol=1e-8, atol=1e-10)
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
@@ -332,7 +337,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(SAMPLES)])
     twins = [] if twin is None else [covariate + twin * generator.standard_normal(SAMPLES)]
     store_covariates = np.column_stack([np.ones(SAMPLES), covariate, *twins])
-    statistics = training_statistics(store, store_covariates[:, 1:], traits, tmp_path / "ld")
+    statistics = training_statistics(store, store_covariates[:, 1:], traits)
     member_count = statistics.active_rows.shape[0]
     mask = np.zeros((SAMPLES, 2))
     mask[:TRAINING] = 1.0
@@ -407,6 +412,17 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
             point.restore()
         assert parted[0] <= 0.03 * parted[1] + 1e-6
     assert falls > 0
+
+
+def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sv_pgs.piece_sweeps import PieceSweeps
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    looked, found = PieceSweeps.onward, []
+    monkeypatch.setattr(PieceSweeps, "onward", lambda sweeps, *asked: (found.append(looked(sweeps, *asked)), found[-1])[1])
+    oracle = oracle_of([0, 1])
+    assert None not in oracle(starts)
+    assert sum(rise <= 0.5 / DRAWS for rise in found) == 2, "each trait's solve ends with one look that finds nothing"
 
 
 def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
@@ -1103,3 +1119,25 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
     with pytest.raises(NoResponse):
         point.curvature(moves, 1, 1e-3)
     assert oracle.best[0] is first and first[1] is starts[0]
+
+
+def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
+    """Against the standardized training codes X and least squares: ||Xp d||^2 from the residuals a solve starts and ends with,
+    and the covariates' coefficients of y - X m from Stage 0's X'C."""
+    from sv_pgs.dosage_store import DosageStore
+
+    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0, 1])
+    store = DosageStore.open(tmp_path / "store")
+    signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :TRAINING].astype(np.float64) - 127.0
+    codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
+    covariates, targets = (np.asarray(values)[:TRAINING] for values in (oracle.gaussian.covariates, oracle.gaussian.targets))
+    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
+    assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
+    for model in range(2):
+        dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
+        assert dense > 1.0
+        image = oracle._in_metric(oracle._predictor(oracle.residual[model], model)[:, None], [model])
+        np.testing.assert_allclose(np.sum(np.square(image)), dense, rtol=1e-6)
+        alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
+        np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)

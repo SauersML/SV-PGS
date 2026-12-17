@@ -93,7 +93,7 @@ def test_the_forms_are_the_dense_ones() -> None:
     none = [((np.arange(part.shape[1]) == 0) * np.full(part.shape, 1e-9)).astype(np.float32) for part in loadings]
     for solves in (prepared, CardSolves(cupy, prepared.genotypes, prepared.covariates, none, middles)):
         solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
-        forms = solves.forms(cupy.asarray(right), owner, np.full(DISEASES, 1e-7))
+        forms = solves.forms([right[owner == disease].T for disease in range(DISEASES)], np.full(DISEASES, 1e-7))
         found.append(max(form.products for form in forms))
         for disease, form in enumerate(forms):
             total, own = np.diag(precision[:, disease]) + grams[disease], right[owner == disease]
@@ -126,18 +126,22 @@ def test_each_request_is_answered_as_the_host_answers_it(monkeypatch: pytest.Mon
             assert found.error < 1e-4 and found.rank == own.columns.shape[1]
 
 
-def test_columns_solved_in_portions_give_the_same_forms_to_their_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    solves, state, _grams, precision, squares, noise, _loadings, _middles, _weights = _problem()
-    owner = np.array([0, 0, 1, 1, 1, 2, 2])
-    right = cupy.asarray(np.random.default_rng(3).standard_normal((owner.size, BLOCKS * WIDTH)))
+@pytest.mark.parametrize("together", [1, 3])
+def test_columns_solved_in_portions_give_the_same_forms_to_their_errors(monkeypatch: pytest.MonkeyPatch, together: int) -> None:
+    """Also with a negative direction, and where a portion has the end of one disease and the beginning of the next."""
+    solves, state, grams, precision, squares, noise, _loadings, _middles, _weights = _problem()
+    widths = (2, 3, 2)
+    wanted = [np.random.default_rng(3 + width).standard_normal((BLOCKS * WIDTH, width)) for width in widths]
     solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
-    whole = solves.forms(right, owner, np.full(DISEASES, 1e-7))
-    monkeypatch.setattr(card_solves, "grantable", lambda _cupy, nbytes, evicting: 3 * nbytes // owner.size)
-    for one, other in zip(whole, solves.forms(right, owner, np.full(DISEASES, 1e-7)), strict=True):
+    whole = solves.forms(wanted, np.full(DISEASES, 1e-7))
+    monkeypatch.setattr(card_solves, "grantable", lambda _cupy, nbytes, evicting: together * nbytes // sum(widths))
+    for disease, (one, other) in enumerate(zip(whole, solves.forms(wanted, np.full(DISEASES, 1e-7)), strict=True)):
         # In the metric that the errors are in: the form's own, with the sizes of its eigenvalues.
         values, axes = np.linalg.eigh(one.form)
         turned = axes / np.sqrt(np.abs(values))
         assert np.linalg.norm(turned.T @ (other.form - one.form) @ turned, 2) <= one.error + other.error < 1e-5
+        dense = wanted[disease].T @ np.linalg.solve(np.diag(precision[:, disease]) + grams[disease], wanted[disease])
+        assert np.linalg.norm(turned.T @ (other.form - dense) @ turned, 2) < 1e-5
 
 
 def test_a_singular_precision_ends_and_says_how_far_it_came() -> None:
@@ -147,5 +151,5 @@ def test_a_singular_precision_ends_and_says_how_far_it_came() -> None:
     precision = np.repeat(-np.array(lengths)[None], BLOCKS * WIDTH, axis=0)
     solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
     axis = np.linalg.eigh(grams[0])[1][:, -1]
-    found = solves.forms(cupy.asarray(axis[None]), np.array([0]), np.full(DISEASES, 1e-10))[0]
+    found = solves.forms([axis[:, None], *[np.zeros((axis.size, 0))] * (DISEASES - 1)], np.full(DISEASES, 1e-10))[0]
     assert found.error > 1e-10 and np.isfinite(found.form).all()

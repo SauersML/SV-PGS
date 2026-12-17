@@ -1,16 +1,17 @@
-"""Stage 0 from products alone (``sv_pgs.product_statistics``) against Stage 0 from Grams and against dense algebra."""
+"""Stage 0 from products alone (``sv_pgs.product_statistics``) against dense algebra."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from sv_pgs import product_statistics
+from sv_pgs import full_data_fit, product_statistics
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.product_statistics import PROBES, _borders, _copies, compute_product_statistics
+from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import bubble_groups, mosaic_codes
@@ -21,7 +22,8 @@ SAMPLES, TRAINING, WORKSPACE = 500, 400, 1 << 28
 
 def _problem(root: Path, seed: int):
     """Two chromosomes, with exact copies of both signs in each and one record far from the record it copies, and a third whose only
-    record is constant."""
+    record is constant. In the second, record 160 has the smallest variance there is, 161 three carriers, and 162 varies among the other
+    people only."""
     rng = np.random.default_rng(seed)
     halves = {}
     for name, records in (("chr20", 1), ("chr21", 300), ("chr22", 170)):
@@ -29,46 +31,103 @@ def _problem(root: Path, seed: int):
         codes[1::10] = codes[0::10][: codes[1::10].shape[0]]
         codes[6::10] = 254 - codes[5::10][: codes[6::10].shape[0]]
         codes[150:151] = codes[3:4]
+        codes[160:163] = 0
         halves[name] = np.rint(codes / 127.0 * 1000.0).astype(np.int64)
-    write_store(root, [halves])
     training = np.sort(rng.choice(SAMPLES, TRAINING, replace=False))
+    halves["chr21"][160, training[0]] = 8  # one code step, the smallest variance there is
+    halves["chr21"][161, training[:3]] = 1000
+    halves["chr21"][162, np.setdiff1d(np.arange(SAMPLES), training)] = 1000
+    write_store(root, [halves])
     covariates = np.column_stack([np.ones(TRAINING), rng.standard_normal((TRAINING, 3))])
     return DosageStore.open(root), training, covariates, rng.standard_normal((TRAINING, 2))
 
 
-def test_products_give_the_statistics_of_the_grams(tmp_path: Path) -> None:
-    store, training, covariates, targets = _problem(tmp_path / "store", 5)
-    rows = np.arange(store.n_variants)
-    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "products", 1, cpu_budget(), WORKSPACE)
-    # one block a chromosome in both, so that both look for copies among the same records
-    expected = compute_genotype_statistics(DosageStoreTileSource(store, rows), training, covariates, targets, cpu_budget(), 320, tmp_path / "grams")
-    assert found.ld.block_count == expected.ld.block_count == 3
-    for name in ("active_rows", "means", "scales", "block_of_reduced"):
-        np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
-    for name in ("kept_indices", "original_to_reduced", "signs"):
-        np.testing.assert_array_equal(getattr(found.tie_map, name), getattr(expected.tie_map, name))
-    copies = found.tie_map.original_to_reduced.shape[0] - found.tie_map.kept_indices.shape[0]
-    assert copies > 80 and np.any(found.tie_map.signs < 0.0)
-    np.testing.assert_allclose(found.ld.ld_diagonal(), expected.ld.ld_diagonal(), rtol=1e-6)  # the Grams' is float32
-    for index in range(3):
-        mine, theirs = found.ld.block(index), expected.ld.block(index)
-        assert mine.projected_gram is None and not found.ld.has_adjacent(index)
-        np.testing.assert_allclose(mine.projected_score, theirs.projected_score, atol=1e-9)
-        np.testing.assert_allclose(mine.covariate_cross, theirs.covariate_cross, atol=1e-9)
+def _dense(store: DosageStore, training: np.ndarray, covariates: np.ndarray, targets: np.ndarray) -> SimpleNamespace:
+    """Stage 0 by dense algebra on the codes, in whole numbers as far as they go: N = n S - u u' of every pair of records, a record's
+    representative the first of its chromosome with N_jk^2 = N_jj N_kk."""
     signed = store.read_codes(0, store.n_variants)[:, training].astype(np.int64) - 127
+    sums = signed.sum(axis=1)
+    pairs = TRAINING * (signed @ signed.T) - np.outer(sums, sums)
+    active = np.flatnonzero(np.diag(pairs) > 0)
+    pairs = pairs[np.ix_(active, active)]
+    variances = np.diag(pairs)
+    chromosome = np.searchsorted(store.chromosome_starts, active, side="right") - 1
+    copies = (np.square(pairs) == np.outer(variances, variances)) & (chromosome[:, None] == chromosome)
+    first = np.argmax(copies, axis=1)
+    kept, reduced = np.unique(first, return_inverse=True)
+    means, scales = sums[active] / TRAINING, np.sqrt(variances.astype(np.float64)) / TRAINING
+    design = ((signed[active[kept]] - means[kept, None]) / scales[kept, None]).T
+    basis = np.linalg.qr(covariates)[0]
+    projected, outcome = (values - basis @ (basis.T @ values) for values in (design, targets))
+    return SimpleNamespace(
+        active_rows=active, means=means, scales=scales, chromosome_starts=np.searchsorted(chromosome[kept], np.arange(3)), kept=kept,
+        group=reduced, sign=np.sign(pairs[np.arange(active.shape[0]), first]), cross=design.T @ covariates,
+        gram=projected.T @ projected, score=projected.T @ outcome, target_square=np.sum(np.square(outcome), axis=0),
+    )
+
+
+def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, training, covariates, targets = _problem(tmp_path / "store", 5)
+    codes = TrainingCodes(store, np.arange(store.n_variants), training)
+    found = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    expected = _dense(store, training, covariates, targets)
+    assert np.isin([161, 162, 163], expected.active_rows).tolist() == [True, True, False]  # after chr20's one record
+    assert len(found.blocks()) == 3  # one a chromosome, so copies are looked for in all of it
+    for name in ("active_rows", "means", "scales", "chromosome_starts"):
+        np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
+    for name in ("kept", "group", "sign"):
+        np.testing.assert_array_equal(getattr(found.ties, name), getattr(expected, name))
+    assert expected.active_rows.shape[0] - expected.kept.shape[0] > 80 and np.any(expected.sign < 0)
+    np.testing.assert_allclose(found.diagonal, np.diag(expected.gram) / TRAINING, rtol=1e-10)
+    np.testing.assert_array_equal(found.block_boundaries, [*expected.chromosome_starts, expected.kept.shape[0]])
+    np.testing.assert_allclose(found.score, expected.score, atol=1e-9)
+    np.testing.assert_allclose(found.covariate_cross, expected.cross, atol=1e-9)
 
     # E (G w)_j^2 = ||G e_j||^2 over all records, and the sum over the probes varies by 2 tr G^4
-    chosen = found.tie_map.kept_indices
-    design = (signed[found.active_rows[chosen]] - found.means[chosen, None]) / found.scales[chosen, None]
-    gram = design @ (np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)) @ design.T
-    sizes = np.concatenate([found.ld.square_columns(index) for index in range(3)])
-    square = gram @ gram
-    assert abs(sizes.sum() - np.trace(square)) < 4.0 * np.sqrt(2.0 * np.sum(square * square) / PROBES)
-    assert sum(found.ld.square_sum(index) for index in range(3)) == pytest.approx(sizes.sum())
+    sizes = found.square_columns
+    square = expected.gram @ expected.gram
+    spread = np.sqrt(2.0 * np.sum(square * square) / PROBES)
+    assert abs(sizes.sum() - np.trace(square)) < 4.0 * spread
     # each record's own estimate is its size times a chi-square of PROBES degrees over PROBES
     ratio = sizes / np.diag(square)
     assert 0.2 < ratio.min() and ratio.max() < 3.0
+
+    # what the empirical Bayes starts from: a copy's prior variance goes to its representative, and only the squares are estimates
+    offset = np.random.default_rng(32).normal(scale=0.5, size=expected.active_rows.shape[0])
+    weights = np.bincount(expected.group, np.exp(offset))
+    weighted = expected.gram @ (weights[:, None] * expected.gram)
+    weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
+    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
+    starts = full_data_fit.moment_starts(found, SimpleNamespace(log_variance_offset=offset))
+    assert len(starts) == targets.shape[1]
+    for moments, target_square, score in zip(starts, expected.target_square, expected.score.T):
+        assert abs(moments.pop("gram_square") - np.trace(square)) < 4.0 * spread
+        assert abs(moments.pop("weighted_square") - np.trace(weighted)) < 4.0 * weighted_spread
+        assert moments == pytest.approx(dict(
+            target_square=target_square, residual_dimension=TRAINING - 4, score_square=score @ score, gram_trace=np.trace(expected.gram),
+            weighted_diagonal=weights @ np.diag(expected.gram),
+        ), rel=1e-6)
     store.close()
+
+
+def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Records in three blocks, all unrelated, so that what a record shares with those of other blocks is most of its column's size."""
+    rng, people, records, share = np.random.default_rng(41), 400, 300, 0.5
+    design, weights = rng.standard_normal((people, records)), rng.uniform(0.5, 1.5, records)
+    gram = design.T @ design
+    statistics = SimpleNamespace(
+        ties=TieGroups(np.arange(records), np.arange(records), np.ones(records)), covariate_rank=1,
+        covariate_target=np.zeros((1, 1)), covariate_gram_pseudo_inverse=np.eye(1), target_gram=np.eye(1), score=np.zeros((records, 1)), sample_count=people,
+        diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
+    )
+    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
+    found, = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=np.log(weights)), np.array([int(share * people)]))
+    sizes = np.zeros(records)
+    for _ in range(40):
+        kept = design[rng.permutation(people)[: int(share * people)]]
+        sizes += np.sum(np.square(kept.T @ kept), axis=0) / 40
+    assert found["gram_square"] == pytest.approx(sizes.sum(), rel=0.03)  # a block's own records alone would give a fifth less
+    assert found["weighted_square"] == pytest.approx(weights @ sizes, rel=0.03)
 
 
 def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Path) -> None:
@@ -83,32 +142,42 @@ def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Pa
     year = rng.integers(1930, 2000, TRAINING).astype(np.float64)
     covariates, targets = np.column_stack([np.ones(TRAINING), group, year, year**2]), rng.standard_normal((TRAINING, 2))
     store, training = DosageStore.open(tmp_path / "store"), np.arange(TRAINING)
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(60), training), covariates, targets, tmp_path / "ld", 1, cpu_budget(), WORKSPACE)
+    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(60), training), covariates, targets, 1, cpu_budget(), WORKSPACE)
     np.testing.assert_array_equal(statistics.active_rows, np.setdiff1d(np.flatnonzero(np.ptp(codes, axis=1)), [30, 32]))
-    assert statistics.covariate_rank == 4 and statistics.ld.ld_diagonal().min() > 1e-4
+    assert statistics.covariate_rank == 4 and statistics.diagonal.min() > 1e-4
     store.close()
 
 
 def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 7)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    whole = compute_product_statistics(store, codes, covariates, targets, tmp_path / "whole", 1, cpu_budget(), WORKSPACE)
+    whole = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 32)
-    cut = compute_product_statistics(store, codes, covariates, targets, tmp_path / "cut", 1, cpu_budget(), WORKSPACE)
-    assert cut.ld.block_count == 1 + 10 + 6 and max(cut.ld.block_width(index) for index in range(17)) <= 32
-    assert [index for index in range(17) if cut.ld.starts_chromosome(index)] == [0, 1, 11]
+    cut = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    assert len(cut.blocks()) == 1 + 10 + 6 and np.diff(cut.block_boundaries).max() <= 32
+    np.testing.assert_array_equal(cut.chromosome_starts, cut.block_boundaries[[0, 1, 11]])
     for name in ("active_rows", "means", "scales"):
         np.testing.assert_array_equal(getattr(cut, name), getattr(whole, name))
     # a record and its far copy lie in two blocks now, so the cut pass keeps both
-    first, second = whole.tie_map.kept_indices, cut.tie_map.kept_indices
+    first, second = whole.ties.kept, cut.ties.kept
     assert first.shape[0] < second.shape[0] and np.isin(first, second).all()
-    scores, crosses = (
-        [np.concatenate([getattr(found.ld.block(index), name) for index in range(found.ld.block_count)]) for found in (whole, cut)]
-        for name in ("projected_score", "covariate_cross")
-    )
     shared = np.searchsorted(second, first)
-    np.testing.assert_allclose(scores[1][shared], scores[0], atol=1e-9)
-    np.testing.assert_allclose(crosses[1][shared], crosses[0], atol=1e-9)
+    np.testing.assert_allclose(cut.score[shared], whole.score, atol=1e-9)
+    np.testing.assert_allclose(cut.covariate_cross[shared], whole.covariate_cross, atol=1e-9)
+    store.close()
+
+
+def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column_space(tmp_path: Path) -> None:
+    """As a disease of one sex does to the covariates every trait shares: its indicator of the sex is the constant, and what goes with the
+    other sex is zero."""
+    store, training, covariates, targets = _problem(tmp_path / "store", 5)
+    codes = TrainingCodes(store, np.arange(store.n_variants), training)
+    basis = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    restricted = np.column_stack([covariates, np.ones(TRAINING), np.zeros(TRAINING)])
+    found = compute_product_statistics(store, codes, restricted, targets, 1, cpu_budget(), WORKSPACE)
+    assert found.covariate_rank == basis.covariate_rank == 4
+    np.testing.assert_allclose(found.score, basis.score, atol=1e-9)
+    np.testing.assert_allclose(found.diagonal, basis.diagonal, rtol=1e-10)
     store.close()
 
 
@@ -116,12 +185,29 @@ def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 6)
     first, second = (
         compute_product_statistics(
-            store, TrainingCodes(store, np.arange(7, store.n_variants, 2), training), covariates, targets, tmp_path / name, 3, cpu_budget(), WORKSPACE)
-        for name in ("once", "again")
+            store, TrainingCodes(store, np.arange(7, store.n_variants, 2), training), covariates, targets, 3, cpu_budget(), WORKSPACE)
+        for _run in range(2)
     )
-    for index in range(first.ld.block_count):
-        np.testing.assert_array_equal(first.ld.square_columns(index), second.ld.square_columns(index))
-        np.testing.assert_array_equal(first.ld.block(index).projected_score, second.ld.block(index).projected_score)
+    np.testing.assert_array_equal(first.square_columns, second.square_columns)
+    np.testing.assert_array_equal(first.score, second.score)
+    store.close()
+
+
+def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(tmp_path: Path) -> None:
+    store, training, covariates, _targets = _problem(tmp_path / "store", 6)
+    targets = np.random.default_rng(7).standard_normal((TRAINING, 5))
+
+    def statistics(own: list[int]):
+        return compute_product_statistics(store, TrainingCodes(store, np.arange(store.n_variants), training), covariates, targets[:, own], 3, cpu_budget(), WORKSPACE)
+
+    together, turned = statistics([0, 1, 2, 3, 4]), statistics([4, 2, 0])
+    for beside, places in ((together, range(5)), (turned, (4, 2, 0))):
+        for place, target in enumerate(places):
+            alone = statistics([target])
+            np.testing.assert_array_equal(beside.score[:, [place]], alone.score)
+            np.testing.assert_array_equal(beside.covariate_target[:, [place]], alone.covariate_target)
+            assert beside.target_gram[place, place] == alone.target_gram[0, 0]
+            np.testing.assert_array_equal(beside.square_columns, alone.square_columns)
     store.close()
 
 
@@ -144,6 +230,14 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
     np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6))[0], representative)
+
+
+def test_only_candidates_of_one_group_and_chromosome_share_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 2)
+    store = SimpleNamespace(n_variants=12, chromosome_starts=np.array([0, 2, 2, 12]), variant_table=SimpleNamespace(group_first=np.array([0, 1, 2, 3, 3, 3, 6, 7, 7, 9, 10, 11])))
+    borders = block_borders(store, np.array([0, 1, 2, 3, 5, 6, 7, 8, 11]))
+    # rows 3 and 5 stay together, and 7 and 8; the chromosome without records has no block
+    assert [cuts.tolist() for cuts in borders] == [[0, 2], [2, 3, 5, 6, 8, 9]]
 
 
 def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:

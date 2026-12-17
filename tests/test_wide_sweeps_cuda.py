@@ -3,7 +3,6 @@ joins nor on where the genotypes wait."""
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,11 +11,11 @@ from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.card_solves import Precision
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.dual_solve import one_read
+from sv_pgs.dual_solve import DualModels, column_squares, one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.tie_members import MemberSplit
-from sv_pgs.wide_sweeps import WideSweeps, card_forms
+from sv_pgs.wide_sweeps import WideSweeps, card_forms, card_spreads, card_squares
 from tests.stores import TRAINING
 from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
 
@@ -45,8 +44,33 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
     np.testing.assert_allclose(device.elbo, host.elbo, atol=1e-3)
     # A noise that is off by the part d of itself costs (n - k) d^2 / 4 nats, and either solve may leave .5 / draw_count of them.
     np.testing.assert_allclose(device.noise, host.noise, rtol=4.0 * np.sqrt(0.5 / host.draw_count / host.residual_dimension.min()))
-    for name in ("variance", "fourth"):
-        np.testing.assert_allclose(getattr(device, name), getattr(host, name), rtol=0.05, err_msg=name)
+    np.testing.assert_allclose(device.variance, host.variance, rtol=0.05)
+
+
+def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_path: Path) -> None:
+    """At any weights, for two traits at once, from the sweeps' own genotypes on the card in single precision."""
+    budget, rng = _cuda_budget(1), np.random.default_rng(4)
+    with memory_scope(budget):
+        oracle_of, _starts = _store_oracles(tmp_path, budget)
+        host, device = oracle_of("host").gaussian, oracle_of("cuda")
+        source, codes = device.gaussian.source, device.card_codes(device.gaussian.source)
+        weights = device.training * rng.uniform(0.02, 0.25, device.training.shape) * (rng.random(device.training.shape) > 0.1)
+        count, traits = source.variant_count, weights.shape[1]
+        models = DualModels(weights, np.zeros((count, traits)), host.covariates, np)
+        across, variances = np.empty((count, traits, host.covariates.shape[1])), rng.gamma(0.1, 0.01, count)
+        squares = column_squares(host.source, models, host.count, across)
+        own = [(codes, weights[:, trait], models.covariate_factor[trait]) for trait in range(traits)]
+        of_card = one_read(source, [(card_squares, own)])[0]
+        spreads = one_read(source, [(card_spreads, [(*given, variances, across[:, trait]) for trait, given in enumerate(own)])])[0]
+        for trait, (found, regressions) in enumerate(of_card):
+            np.testing.assert_allclose(found, squares[:, trait], rtol=1e-4)
+            assert np.linalg.norm(regressions - across[:, trait]) <= 1e-2 * np.linalg.norm(across[:, trait])
+            basis, rows = host.covariates @ models.covariate_factor[trait], weights[:, trait] > 0.0
+            plain, image, _mean = host.source.together(full_data_fit._variance_sums, (variances, across[:, trait], np.zeros(count)))
+            moment = np.eye(basis.shape[1]) + (across[:, trait].T * variances) @ across[:, trait]
+            wanted = plain + np.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+            np.testing.assert_allclose(spreads[trait][rows], wanted[rows], rtol=1e-3)
+            assert not spreads[trait][~rows].any()
 
 
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
@@ -56,7 +80,7 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
         host, device = oracle_of("host"), oracle_of("cuda")
         assert all(point is not None for point in host(list(starts)))
         source = device.gaussian.source
-        host.directions = device.directions = full_data_fit.fitted_directions(host.gaussian.source, host.gaussian.covariates, SimpleNamespace(ld=host._ld), 3)
+        host.directions = device.directions = full_data_fit.fitted_directions(host.gaussian.source, host.gaussian.covariates, host.statistics, 3)
         wanted, exact, forms = [], [], []
         for model in (0, 1):
             omega, tau, _live = host._sites(model)
