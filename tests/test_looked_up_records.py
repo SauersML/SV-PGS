@@ -5,7 +5,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import scale_mixture_ep as engine
+from sv_pgs import looked_up_records, scale_mixture_ep as engine
 from sv_pgs.looked_up_records import LookedUpRecords
 from tests.oracles import INDEPENDENT_EFFECTS
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _objective_from_components, _problem
@@ -40,6 +40,11 @@ def _table(prior, cavity, coefficients, tolerance):
     )
 
 
+def _value(table, log_density, theta):
+    (value,), (error,) = table.values(log_density[None], theta[None])
+    return value, error
+
+
 def _place(prior, coefficients):
     return engine.class_log_density(prior, coefficients), (prior.coefficient_map @ coefficients)[prior.density_size :]
 
@@ -66,7 +71,7 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
     for theta in (np.zeros(3), np.array([1.0, -1.0, 1.0]), np.array([1000.0, 0.0, 0.0])):
         for log_density in _densities(grid):
             exact = _log_normalizers(log_density, grid, log_scale + design @ theta, precision, shift)
-            value, error = table.value(log_density[None], theta)
+            value, error = _value(table, log_density[None], theta)
             assert table.bound <= error <= 100 * table.bound
             # beside it the rounding of the points' values and weights: each a few operations a node or a degree
             rounding = 64 * _EPSILON * float(np.abs(exact).sum() + count)
@@ -79,9 +84,10 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
     start = _hyperparameters(prior, 5).coefficients
     table = _table(prior, cavity, start, 1e-10)
     for coefficients in (start, _moved(prior, start, 0.2, 1), _moved(prior, start, 3.0, 2)):
-        every = engine._data_objective(prior, coefficients, cavity, _WORKING_BYTES, np)
+        every = _objective_from_components(prior, coefficients, cavity)
+        rounding = (prior.grid_size + 1 + prior.variant_count) * _EPSILON * every.magnitude
         value, error, magnitude, gradient, hessian = table.objective(*_place(prior, coefficients))
-        assert abs(value - every.value) <= error + every.rounding
+        assert abs(value - every.value) <= error + rounding
         assert magnitude >= abs(value)
         found = engine._Objective(value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=0.0)
         engine._balance(prior, coefficients, found)
@@ -89,9 +95,9 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
         np.testing.assert_allclose(gradient, every.gradient, atol=1e-8 * np.abs(every.gradient).max(), rtol=0.0)
         np.testing.assert_allclose(hessian, every.hessian, atol=1e-6 * np.abs(every.hessian).max(), rtol=0.0)
         alone = table.objective(*_place(prior, coefficients), hessian_too=False)
-        assert abs(alone[0] - value) <= every.rounding and not alone[4].any()
+        assert abs(alone[0] - value) <= rounding and not alone[4].any()
         np.testing.assert_allclose(table.objective(*_place(prior, coefficients))[3], alone[3], atol=1e-9 * np.abs(gradient).max(), rtol=0.0)
-        assert abs(table.value(*_place(prior, coefficients))[0] - value) <= every.rounding
+        assert abs(_value(table, *_place(prior, coefficients))[0] - value) <= rounding
 
 
 def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
@@ -110,19 +116,26 @@ def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
 
 
 @pytest.mark.parametrize("annotated", [True, False])
-def test_the_trace_gradient_is_the_records_own(annotated):
+def test_the_curvature_trace_gradient_is_that_of_the_records_own_sum(annotated):
+    """Against differences of the trace over every record's components, where the scales were laid out and away from there."""
     prior, cavity = _problem(variant_count=2000, seed=4)
     if not annotated:
         prior = engine.without_annotations(prior)
     start = _hyperparameters(prior, 6).coefficients
-    table = _table(prior, cavity, start, 1e-11)
     root = np.random.default_rng(9).standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
-    weight = root @ root.T
-    covariance = prior.coefficient_map @ weight @ prior.coefficient_map.T
-    for coefficients in (start, _moved(prior, start, 0.5, 1)) if annotated else (start,):
-        every = engine._curvature_trace_gradient(prior, coefficients, cavity, weight, _WORKING_BYTES)
-        ours = -prior.coefficient_map.T @ table.trace_gradient(*_place(prior, coefficients), covariance)
-        np.testing.assert_allclose(ours, every, atol=1e-5 * np.abs(every).max(), rtol=0.0)
+    weight, mapping, step = root @ root.T, prior.coefficient_map, 1e-5
+
+    def trace_at(point):
+        return -float(np.sum(weight * (mapping.T @ _objective_from_components(prior, point, cavity).hessian @ mapping)))
+
+    @engine._step_scoped
+    def ours(places):
+        return [engine._curvature_trace_gradient(prior, place, cavity, weight, _WORKING_BYTES) for place in places]
+
+    places = [start, _moved(prior, start, 0.5, 1)] if annotated else [start]
+    for place, found in zip(places, ours(places), strict=True):
+        numerical = [(trace_at(place + step * unit) - trace_at(place - step * unit)) / (2.0 * step) for unit in np.eye(start.shape[0])]
+        np.testing.assert_allclose(found, numerical, atol=1e-6 * np.abs(numerical).max(), rtol=1e-6)
 
 
 def test_the_result_does_not_depend_on_the_threads():
@@ -173,21 +186,17 @@ def test_precisions_that_no_column_has_are_refused(precision):
         LookedUpRecords((np.arange(2),), np.zeros(2), np.zeros((2, 0)), np.zeros(0), np.linspace(-3.0, 0.0, 5), np.array(precision), np.ones(2), 1e-8)
 
 
-def test_values_along_a_line_are_the_values_at_its_steps():
+def test_many_places_at_once_give_each_place_its_own_value(monkeypatch):
+    """Near and far, some with the same annotation effects at different densities, and more than one pass takes."""
+    monkeypatch.setattr(looked_up_records, "_PLACES", 3)
     prior, cavity = _problem(variant_count=3000, seed=3)
     start = _hyperparameters(prior, 5).coefficients
     table = _table(prior, cavity, start, 1e-10)
-    moving, still = np.random.default_rng(4).standard_normal((2, prior.coefficient_size))
-    still = still - np.linalg.pinv(prior.coefficient_map[prior.density_size :]) @ (prior.coefficient_map @ still)[prior.density_size :]
-    steps = np.array([0.0, 0.5, -2.0, 30.0])
-    for direction in (moving, still):
-        densities = np.stack([_place(prior, start + step * direction)[0] for step in steps])
-        slope = np.where(np.abs((prior.coefficient_map @ direction)[prior.density_size :]) < 1e-12, 0.0, (prior.coefficient_map @ direction)[prior.density_size :])
-        theta = _place(prior, start)[1]
-        values, errors = table.along(densities, theta, slope, steps)
-        for step, density, value, error in zip(steps, densities, values, errors):
-            here, bound = table.value(density, theta + step * slope)
-            assert abs(value - here) <= error + bound + 1e-9 * abs(here)
+    places = [_place(prior, _moved(prior, start, size, seed)) for seed, size in enumerate((0.0, 0.5, 40.0, 2.0, 1.0))]
+    places += [(density, places[1][1]) for density, _theta in places[2:4]]
+    values, errors = table.values(np.stack([density for density, _theta in places]), np.stack([theta for _density, theta in places]))
+    for place, value, error in zip(places, values, errors):
+        assert (value, error) == _value(_table(prior, cavity, start, 1e-10), *place)
 
 
 def _plain_problem(count=20000):
@@ -203,28 +212,13 @@ def test_the_objective_of_a_plain_prior_is_the_pass_over_every_record():
     direct = _objective_from_components(prior, x, cavity)
     for working_bytes in (_WORKING_BYTES, 1 << 14):
         few = engine._data_objective(prior, x, cavity, working_bytes)
-        assert abs(few.value - direct.value) <= 2.0 * few.rounding
-        assert abs(engine._data_value(prior, x, cavity, working_bytes) - direct.value) <= 2.0 * few.rounding
+        assert abs(few.value - direct.value) <= few.looked_up + 2.0 * few.rounding
+        assert abs(engine._data_value(prior, x, cavity, working_bytes) - direct.value) <= few.looked_up + 2.0 * few.rounding
         np.testing.assert_allclose(few.gradient, direct.gradient, rtol=0.0, atol=1e-11 * np.max(np.abs(np.diag(direct.hessian))))
         np.testing.assert_allclose(few.hessian, direct.hessian, rtol=0.0, atol=1e-11 * np.max(np.abs(direct.hessian)))
     gradient_alone = engine._data_objective(prior, x, cavity, _WORKING_BYTES, hessian_too=False)
     np.testing.assert_array_equal(gradient_alone.gradient, engine._data_objective(prior, x, cavity, _WORKING_BYTES).gradient)
     assert not np.any(gradient_alone.hessian)
-
-
-def test_the_curvature_trace_gradient_of_a_plain_prior_is_the_sum_over_every_record():
-    prior, cavity, hyperparameters = _plain_problem()
-    x, mapping = hyperparameters.coefficients, prior.coefficient_map
-    root = np.random.default_rng(63).standard_normal((prior.coefficient_size, prior.coefficient_size))
-    weight = root @ root.T / prior.coefficient_size
-    step = 1e-5
-
-    def trace_at(point):
-        return -float(np.sum(weight * (mapping.T @ _objective_from_components(prior, point, cavity).hessian @ mapping)))
-
-    numerical = np.array([(trace_at(x + step * unit) - trace_at(x - step * unit)) / (2.0 * step) for unit in np.eye(x.shape[0])])
-    analytic = engine._curvature_trace_gradient(prior, x, cavity, weight, _WORKING_BYTES)
-    np.testing.assert_allclose(analytic, numerical, rtol=1e-6, atol=1e-6 * np.max(np.abs(numerical)))
 
 
 def test_the_lines_of_a_plain_prior_are_the_passes_over_every_record():

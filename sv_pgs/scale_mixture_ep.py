@@ -1276,9 +1276,15 @@ def _kernel_chunks(
             yield from pieces_of(class_position, rows, form)
 
 
+# The most that a record's log Z may be off in the table, in nats: 2e-5 in all at ten million records. The second derivative in s of a
+# polynomial through n points is up to n^4 / 3 times the polynomial on [-1, 1] (Markov), eps^-1/4 at the cells' 12 or so points, so the
+# Hessian too keeps half of float64's digits.
+_LOOKED_UP = _EPSILON**0.75
+
+
 def _looked_up(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> LookedUpRecords:
-    """The records of ``prior`` at ``cavity`` in a table (``looked_up_records``), each one's log Z kept to the rounding of a sum over the nodes,
-    K + 1 eps, at every x. Held in the open cache while the records are the ones it was made for: views of one prior share their arrays."""
+    """The records of ``prior`` at ``cavity`` in a table (``looked_up_records``), each one's log Z within ``_LOOKED_UP`` nats at every x.
+    Held in the open cache while the records are the ones it was made for: views of one prior share their arrays."""
     cache = _STEP_CACHE.get()
     held = None if cache is None else cache.get("looked up")
     given = (prior.class_rows, prior.scale_design, prior.log_variance_offset, prior.log_variance_grid, cavity.precision, cavity.shift)
@@ -1286,7 +1292,7 @@ def _looked_up(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity)
         return held[1]
     table = LookedUpRecords(
         prior.class_rows, log_scale(prior, coefficients), prior.scale_design, _density_and_scale(prior, coefficients)[1], prior.log_variance_grid,
-        cavity.precision, cavity.shift, (prior.grid_size + 1) * _EPSILON,
+        cavity.precision, cavity.shift, _LOOKED_UP,
     )
     if cache is not None:
         cache["looked up"] = given, table
@@ -1350,13 +1356,18 @@ class _Objective:
     """sum_j log Z_j at fixed cavities, its gradient and Hessian in z, the sum of |log Z_j| (its scale), and ``rounding``,
     a bound on |value - sum_j log Z_j| in double precision: each term's own (``_Components.rounding``) plus the
     recursive summation's, at most (p - 1) eps of the terms' sizes (Higham, Accuracy and Stability of Numerical
-    Algorithms, 2nd ed., Lemma 3.1)."""
+    Algorithms, 2nd ed., Lemma 3.1).
+
+    ``looked_up`` bounds what the records' table adds to it (``_looked_up``). The gradient and the Hessian are the exact derivatives of the
+    table's own sum, so a search climbs that function and compares its values at ``rounding``; its maximum is within ``looked_up`` of the
+    records' own, which V's error takes once."""
 
     value: float
     gradient: F64Array
     hessian: F64Array
     magnitude: float
     rounding: float
+    looked_up: float = 0.0
 
 
 @compiled(error_model="numpy", inline="always")
@@ -1432,7 +1443,7 @@ def _data_objective(
         )
         found = _Objective(
             value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
-            rounding=error + (prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
+            rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude, looked_up=error,
         )
     _balance(prior, coefficients, found)
     return found
@@ -1472,7 +1483,7 @@ def _data_value(
         total, flag = to_host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
         engine_kernels._raise_if_improper(np.array([flag]))
         return float(total)
-    return _looked_up(prior, coefficients, cavity).value(log_density, _density_and_scale(prior, coefficients)[1])[0]
+    return float(_looked_up(prior, coefficients, cavity).values(log_density[None], _density_and_scale(prior, coefficients)[1][None])[0][0])
 
 
 def _penalty_matrix(prior: ScaleMixturePrior, log_smoothing: F64Array) -> F64Array:
@@ -2333,7 +2344,7 @@ def _lines(
     steps t: every call one pass over the variants for all the directions' steps it is given.
 
     z = M x is affine in t, so every step's class log densities and log scales follow from those of x and b, and P
-    is exactly quadratic in t. On the host a step reads the records' table (``_looked_up``). On a device a variant whose log scale does not move along b keeps its kernel row L_jk, so its
+    is exactly quadratic in t. On the host the steps are places in the records' table (``_looked_up``). On a device a variant whose log scale does not move along b keeps its kernel row L_jk, so its
     log Z_j(t) = LSE_k(L_jk + log pi_ck(t)) is one product of exp(L - max) with exp(log pi(t) - max) over the nodes
     for all its steps (a GEMM of positive terms: exact to K eps in relative terms), with the rows whose product
     falls to where subnormal terms could matter taken exactly. Those rows' kernels depend on the origin, not the
@@ -2364,12 +2375,14 @@ def _lines(
         table = _looked_up(prior, origin, cavity)
 
         def looked_up(requests: dict[int, F64Array]) -> dict[int, F64Array]:
-            found = {}
+            log_densities, places = [], []
             for column, steps in requests.items():
                 density_step, scale_step = _density_and_scale(prior, directions[:, column])
-                log_densities = _log_normalized(density[None] + steps[:, None, None] * density_step[None], axis=2)
-                found[column] = table.along(log_densities, scale_origin, scale_step, steps)[0] - penalties(column, steps)
-            return found
+                log_densities.append(_log_normalized(density[None] + steps[:, None, None] * density_step[None], axis=2))
+                places.append(scale_origin[None] + steps[:, None] * scale_step[None])
+            values = table.values(np.concatenate(log_densities), np.concatenate(places))[0]
+            ends = np.cumsum([steps.shape[0] for steps in requests.values()])
+            return {column: own - penalties(column, requests[column]) for column, own in zip(requests, np.split(values, ends[:-1]))}
 
         return looked_up
     density_steps, scale_slopes = [], []
@@ -3192,8 +3205,8 @@ def _evidence_once(
     return _Evidence(
         value=evidence_value,
         laplace_value=evidence_value,
-        # The inner maximizer, the determinant's rounding, and B's response at the residual its solve reached.
-        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
+        # The inner maximizer, the records' table, the determinant's rounding, and B's response at the residual its solve reached.
+        error=inner_error + objective.looked_up + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
         gradient=evidence_gradient,
         coefficients=coefficients,
         responses=responses,
