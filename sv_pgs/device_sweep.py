@@ -596,7 +596,7 @@ class SweepLayout:
 @dataclass
 class _DeviceState:
     """One device's arrays of M models' sweeps, its members in ``_DeviceLayout``'s order: the moments (members x M, those of
-    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and regressions on the covariates, the models'
+    ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale, square and coupling F (x_j'M^2 C F)' to the covariates, the models'
     masks (M x n) and covariate factors, class densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what
     one launch leaves the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
     and the piece's node terms."""
@@ -609,7 +609,7 @@ class _DeviceState:
     pieces: Any
     log_scale: Any
     squares: Any
-    regressions: Any
+    couplings: Any
     masks: Any
     factors: Any
     log_density: Any
@@ -703,11 +703,14 @@ class PanelSweeps:
                 shape = (members.shape[0], models)
                 threads = kernels.threads(samples)
                 blocks = -(-samples // threads)
+                factors = xp.stack([moved(xp, factor, device.device_id) for factor in covariate_factors])
+                couplings = xp.empty((*shape, covariates))
+                for model, own in enumerate(regressions):  # a product a model: its rounding is the same whichever models share the sweeps
+                    couplings[:, model] = put(own[layout.group[members]] * layout.sign[members, None]) @ factors[model].T
                 self._states.append(_DeviceState(
                     mean=put(mean[members]), variance=xp.empty(shape), shift=xp.empty(shape), third=xp.empty(shape), fourth=xp.empty(shape),
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
-                    regressions=put(np.stack([own[layout.group[members]] * layout.sign[members, None] for own in regressions], axis=1)),
-                    factors=xp.stack([moved(xp, factor, device.device_id) for factor in covariate_factors]),
+                    couplings=couplings, factors=factors,
                     log_density=put(log_density), grid=put(grid), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
                     counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
@@ -719,36 +722,44 @@ class PanelSweeps:
         return len(self._names)
 
     @traced
-    def sweep(self, tiles: Iterator[tuple[int, int, Any, int]], noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """One sweep of each model at its ``noise`` sigma^2: (the residuals (M, n), the ELBO pieces' totals (M,
-        PIECE_COLUMNS)), on the host. ``tiles`` yields (start, stop, tile, device) per block in order
-        (``device_plan.native_blocks``), each tile a ``code_products.CodeBlockTile`` on its device. Each block's work runs
-        on its device's current stream, the residuals handed from one block's device to the next (``moved``). The
-        first sweep checks the kernels' products (``_shift_errors``) in ``every_panel``, and there the moments of each
+    def begin(self, noise: np.ndarray) -> None:
+        """One sweep of each model at its ``noise`` sigma^2 begins: ``step`` with every block in order, then ``end``.
+
+        The first sweep checks the kernels' products (``_shift_errors``) in ``every_panel``, and there the moments of each
         block's first (``_moment_errors``), or else the products of each block's first, which tells of kernels that are
         wrong at this number of models and were right at that of the fit's first sweep: RuntimeError where one is off by
         more than half the digits."""
-        xp, layout = self._xp, self._layout
-        most, self._checking = self._checking, 0
-        errors: list[Any] = []
-        for device, state in zip(layout.devices, self._states):
-            with _cupy_device_context(xp, device.device_id):
-                state.noise = xp.asarray(np.ascontiguousarray(noise))
+        self._checked, self._checking = self._checking, 0
+        self._errors, self._ahead = [], iter(self._layout.blocks)
+        for device, state in zip(self._layout.devices, self._states):
+            with _cupy_device_context(self._xp, device.device_id):
+                state.noise = self._xp.asarray(np.ascontiguousarray(noise))
                 state.counter.fill(0)
                 state.arrived = 0
-        for block, (start, _stop, tile, device_id) in zip(layout.blocks, tiles, strict=True):
-            device = layout.devices[block.device]
-            if int(device_id) != device.device_id or int(start) != block.start:
-                raise ValueError("a block's tile is not where the sweep's layout places it")
-            with _cupy_device_context(xp, device.device_id):
-                self._residual = moved(xp, self._residual, device.device_id)
-                count = block.members[:most].shape[0]
-                residuals, means = (self._residual.copy(), self._states[block.device].mean[block.offset:block.offset + count].copy()) if count else (None, None)
-                self._sweep_block(block, tile)
-                if count:
-                    errors.append(self._shift_errors(block, tile, residuals, means))
+
+    @traced
+    def step(self, start: int, tile: Any) -> None:
+        """The next block of the sweep, whose first variant is ``start``: ``tile``, a ``code_products.CodeBlockTile``, lies on the
+        current device, on whose current stream the block's work runs. The residuals are handed from one block's device to the
+        next (``moved``)."""
+        block = next(self._ahead, None)
+        if block is None or int(start) != block.start:
+            raise ValueError("a block's tile is not where the sweep's layout places it")
+        self._residual = moved(self._xp, self._residual, self._layout.devices[block.device].device_id)
+        count = block.members[:self._checked].shape[0]
+        residuals, means = (self._residual.copy(), self._states[block.device].mean[block.offset:block.offset + count].copy()) if count else (None, None)
+        self._sweep_block(block, tile)
+        if count:
+            self._errors.append(self._shift_errors(block, tile, residuals, means))
+
+    @traced
+    def end(self) -> tuple[np.ndarray, np.ndarray]:
+        """After the sweep's last block: (the residuals (M, n), the ELBO pieces' totals (M, PIECE_COLUMNS)), on the host."""
+        xp, errors = self._xp, self._errors
+        if next(self._ahead, None) is not None:
+            raise ValueError("a sweep ends before its last block")
         checks = [("products are not those of its codes", np.max([to_host(values) for values in errors], axis=0))] if errors else []
-        if most is None:
+        if self._checked is None:
             checks.append(("moments are not those of its shifts", self._moment_errors()))
         for wrong, worst in checks:
             for name, error in zip(self._names, worst):
@@ -758,8 +769,8 @@ class PanelSweeps:
                         f"model {name}: the device sweep's {wrong} (off by {error:.3g} of their size). "
                         "Its kernels or the card are at fault: run tests/test_sweep_models_cuda.py there"
                     )
-        totals = np.zeros((noise.shape[0], PIECE_COLUMNS))
-        for device, state in zip(layout.devices, self._states):
+        totals = np.zeros((self.model_count, PIECE_COLUMNS))
+        for device, state in zip(self._layout.devices, self._states):
             with _cupy_device_context(xp, device.device_id):
                 for model in range(totals.shape[0]):
                     # Each model's own column summed alone, in one order whichever models share the sweep.
@@ -868,7 +879,7 @@ class PanelSweeps:
             for row, grams in zip(missing, built, strict=True):
                 found[row] = grams
                 self._grams[row].keep(pool, (self._names[row], members), grams)
-        return xp.ascontiguousarray(xp.stack(found, axis=1)), xp.ascontiguousarray(xp.matmul(state.factors, _by_panel(xp, state.regressions[positions])))
+        return xp.ascontiguousarray(xp.stack(found, axis=1)), xp.ascontiguousarray(_by_panel(xp, state.couplings[positions]))
 
     def residuals(self, models: slice = slice(None)) -> np.ndarray:
         """Each of ``models``' residual after the last sweep, (M, n) on the host."""
