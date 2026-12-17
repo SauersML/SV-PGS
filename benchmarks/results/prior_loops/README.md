@@ -66,7 +66,8 @@ The weak and yes/no traits that were fitted again. The rewritten search ran over
 - Main (`8d4c36ac`, 16 processors) tried the same release and ended its second search after 7,827 s without it, uncertified, at V -139,981.0 (error .04). Its last plan
   promised 1,829 nats, and none of eight trials gave a certified rise. So main left a true annotation closed, about 10 nats lower. This is a fault of main's search. It was
   repaired in several places after this version, and whether today's main releases `in_exon` here isn't known yet.
-- The processors differ in number, so the seconds are no comparison of speed.
+- The seconds are no comparison of speed: the processors differ in number, and this main has two speedups that the rewritten version lacks (`a3e7abe5`, `0c052506`).
+  In the table above neither version has them; both rest on the same main, `abbf7fb2`.
 
 ## How it was judged
 
