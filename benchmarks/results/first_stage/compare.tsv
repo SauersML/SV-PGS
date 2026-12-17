@@ -1,7 +1,0 @@
-first	second	measure	per
-stage_second_start	no_stage	r2	
-stage	no_stage	r2	
-stage_second_start	stage	r2	
-stage_goes_on	stage_second_start	r2	
-ridge	stage_second_start	r2	
-ridge	no_stage	r2	

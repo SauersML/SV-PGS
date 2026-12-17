@@ -1,11 +1,6 @@
-"""Whether imputed SVs raise the held-out accuracy of standard PGS methods: the paired tests of two arms, each method fitted
-on the snv_indel records and on every kept record by aou_fastpgs.py. Aggregates only, every count of people as sv_gain_meta's
-``shown`` writes it.
-
-aou_fastpgs.py is at the tag poster-ashg2026, with its R script and test. Before it is run again: it takes a record for constant only
-if nothing at all is left of it beside the covariates, and rounding always leaves something. A record that is the same in every
-training person can so get an effect in the millions, which counts for held-out people who differ. ``methods.Marginal`` had the same
-fault until 99c22057. A run whose frequency floor keeps such records out is not affected.
+"""Whether imputed SVs raise the held-out accuracy of standard PGS methods: the paired tests of aou_fastpgs.py's two arms, each method
+fitted on the snv_indel records and on every kept record. Aggregates only, every count of people as sv_gain_meta's ``shown``
+writes it.
 
 Per method, trait and ancestry group (``group_rows``): both arms' partial r^2, their paired difference with its family bootstrap interval,
 one-sided p and one-sided upper 95% bound, and for a disease the AUCs of the scores residualized on the covariates. Then sv_gain_meta's
@@ -32,7 +27,6 @@ from benchmarks.bench_real.sv_gain_meta import (
 from sv_pgs.held_out_comparison import auc_components, cluster_bootstrap_counts, paired_delta_auc, residualized
 
 GROUPS = ("all", "eur", "afr")
-METHODS = ("ldpred2_auto", "lassosum2", "ct")
 ARMS = ("snv_indel", "with_sv")
 SCREEN_CASES = 100
 """The screen's power threshold for a disease: at least this many held-out cases and as many held-out controls."""
@@ -210,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=OPS, help="The ops bucket's svpgs directory as this machine mounts it.")
     parser.add_argument("--resamples", type=int, default=RESAMPLES)
     parser.add_argument("--permutations", type=int, default=PERMUTATIONS)
-    parser.add_argument("--screen", choices=METHODS, help="Run the wide screen's analysis for this method only.")
+    parser.add_argument("--screen", choices=("ldpred2_auto", "lassosum2", "ct"), help="Run the wide screen's analysis for this method only.")
     parser.add_argument("--exclude", help="A file of research ids to drop from every trait's held-out people (sv_gain_meta --exclude).")
     parser.add_argument("--preliminary", action="store_true", help="Report without --exclude, every line marked PRELIMINARY (not with --screen).")
     args = parser.parse_args(argv)

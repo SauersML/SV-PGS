@@ -3,12 +3,10 @@
     uv run --with msprime==1.4.5 python -m benchmarks.time_law cohort WORK
     uv run python -m benchmarks.time_law fits WORK people > rows.tsv
     uv run python -m benchmarks.time_law row LOG
-    uv run python -m benchmarks.time_law tables benchmarks/results/time_law
 
 ``cohort`` simulates the people and draws the traits. ``fits`` fits every value of one knob, or the ``both`` sizes at once, for
 each seed, one fit after the other: upwards for an even seed and downwards for an odd one, so that a machine that gets slower
-doesn't look like a law. ``row`` reads the parts from the log of any fit. ``tables`` writes the laws, their check and the spread
-of the repeated factors (``benchmarks.factor_spread``) beside the rows they are made of.
+doesn't look like a law. ``row`` reads the parts from the log of any fit.
 
 A smaller size is the cohort's first people and first records, with a store of its own. A trait has the same causal records at
 every number of people. Its heritability is ``HERITABILITY`` for each record, so one causal record explains as much at every size.
@@ -20,13 +18,10 @@ import json
 import os
 import platform
 import re
-import resource
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
-from statistics import median
 from typing import NamedTuple
 
 import numpy as np
@@ -34,7 +29,6 @@ import numpy as np
 from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
 from benchmarks.contest import processor
-from benchmarks.factor_spread import busy_seconds
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, read_table, table_text
 
@@ -65,12 +59,11 @@ PARTS = (
     "seconds_reading", "seconds_factor", "seconds_band_solves", "seconds_products", "seconds_means", "seconds_around_means", "seconds_prior", "seconds_other_solutions",
     "seconds_rest",
 )
-COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb", "others_share")
+COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb")
 OWN = ("knob", "width", "share", "traits", *PARTS, *COUNTS, "remaining_gain", "issues")
 """The seconds of the parts add up to those of the fit. ``seconds_around_means`` is what the rounds' calls for the means took beside
 the solves. ``products`` is how often the genotypes and the band's factor were applied for the curvature, ``product_columns`` the same
-times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor. ``others_share`` is the share of
-the fit's processors that other programs took meanwhile: seconds with a large one say little."""
+times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor."""
 
 
 def covered(phases: list[profile_log.Phase]) -> float:
@@ -200,7 +193,6 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
         "variants": "all", "method": "SV-PGS", "scored": "all", "cores": knobs.cores, "commit": git("rev-parse", "HEAD"), "python": platform.python_version(), "processor": processor(),
         "knob": knob, "width": knobs.width, "share": knobs.share, "traits": knobs.traits,
     }
-    began, busy, own = time.perf_counter(), busy_seconds(processors), resource.getrusage(resource.RUSAGE_CHILDREN)
     try:
         spent, text = measured(command, folder / "fit.log", REPOSITORY, environment, 60.0 * minutes)
         row |= spent | json.loads((folder / "found.json").read_text())
@@ -208,9 +200,6 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
         text, row["note"] = (folder / "fit.log").read_text(), f"stopped after {minutes:.0f} minutes"
     except RuntimeError as error:
         text, row["note"] = (folder / "fit.log").read_text(), "failed: " + re.sub(r"\s+", " ", str(error).splitlines()[-1])[:120]
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    taken = busy_seconds(processors) - busy - (after.ru_utime - own.ru_utime + after.ru_stime - own.ru_stime)
-    row["others_share"] = taken / (time.perf_counter() - began) / len(processors)
     shutil.rmtree(folder / "work", ignore_errors=True)
     row |= parts(text)
     if "seconds" in row:
@@ -227,7 +216,6 @@ OPERATIONS = {
     "rounds": (("rounds",), ()), "forms": (("forms",), ()), "products a form": (("products",), ("forms",)), "sweeps a solve": (("sweeps", "other_sweeps"), ("solves", "other_solves")),
 }
 """What is fitted: the sum of the first columns over the sum of the second, or over 1."""
-ARMS_OF = ("processor", "commit", "busy", "arm", "factors", "least", "median", "most", "over_twice_the_least", "seconds_spotrf_median", "queued_seconds_median", "others_seconds_median")
 FITTED = 20_000
 """The laws are from fits with at most this many people and records and one knob moved."""
 
@@ -258,23 +246,8 @@ def law(rows: list[dict[str, str]], operation: str) -> tuple[np.ndarray, np.ndar
     return found, errors, float(spread)
 
 
-def factor_arms(rows: list[dict[str, str]]) -> list[dict[str, object]]:
-    """Each setting of ``benchmarks.factor_spread`` on each machine: the spread of one factor's seconds, and who had the processors."""
-    groups: dict[tuple[str, ...], list[dict[str, str]]] = {}
-    for row in rows:
-        groups.setdefault(tuple(row[name] for name in ("processor", "commit", "busy", "arm")), []).append(row)
-    made = []
-    for (kind, commit, busy, arm), some in groups.items():
-        seconds = [float(row["seconds"]) for row in some]
-        made.append({"processor": kind, "commit": commit, "busy": busy, "arm": arm, "factors": len(some), "least": min(seconds), "median": median(seconds), "most": max(seconds),
-                     "over_twice_the_least": sum(value > 2.0 * min(seconds) for value in seconds),
-                     **{f"{name}_median": median(float(row[name] or "nan") for row in some) for name in ("seconds_spotrf", "queued_seconds", "others_seconds")}})
-    return made
-
-
 def tables(folder: Path) -> dict[str, str]:
-    """``law.tsv``: each operation's cost at the middle size and its exponents. ``check.tsv``: the sizes the laws were not fitted to.
-    ``factor_arms.tsv``: ``factor_arms``."""
+    """``law.tsv``: each operation's cost at the middle size and its exponents. ``check.tsv``: the sizes the laws were not fitted to."""
     rows = [row for row in read_table(folder / "fits.tsv", (*FITS, *OWN)) if row["seconds"]]
     small = [row for row in rows if row["knob"] in VALUES and max(int(row["people"]), int(row["records"])) <= FITTED]
     laws, checks = [], []
@@ -293,7 +266,6 @@ def tables(folder: Path) -> dict[str, str]:
     return {
         "law.tsv": table_text(("operation", "fits", "at_the_middle", *VALUES, "spread", *(f"{knob}_se" for knob in VALUES)), laws),
         "check.tsv": table_text(("operation", "people", "records", "fits", "predicted", "observed", "ratio", "holds"), checks),
-        "factor_arms.tsv": table_text(ARMS_OF, factor_arms(read_table(folder / "factor.tsv", ("arm", "busy", "seconds", "seconds_spotrf", "queued_seconds", "others_seconds")))),
     }
 
 
@@ -308,7 +280,6 @@ def main() -> None:
     fits.add_argument("--most", type=float, help="leave out the values above this one")
     fits.add_argument("--minutes", type=float, default=40, help="one fit's time limit")
     commands.add_parser("row").add_argument("log", type=Path)
-    commands.add_parser("tables").add_argument("folder", type=Path)
     cutting, single = commands.add_parser("cut"), commands.add_parser("one")
     for name, kind in (("work", Path), ("people", int), ("records", int)):
         cutting.add_argument(name, type=kind)
@@ -317,9 +288,6 @@ def main() -> None:
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.work)
-    elif given.command == "tables":
-        for name, made in tables(given.folder).items():
-            (given.folder / name).write_text(made, encoding="utf-8")
     elif given.command == "cut":
         cut(given.work, given.people, given.records)
     elif given.command == "one":

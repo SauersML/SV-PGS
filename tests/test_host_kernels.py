@@ -8,7 +8,7 @@ import pytest
 
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
-from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
+from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_rows
 
 
 def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch):
@@ -70,10 +70,14 @@ def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
     assert row_kernel(_moving_line_rows, rows * steps.size * grid.size, *args, actual) == bad
     np.testing.assert_array_equal(actual, expected)
 
-    density -= np.logaddexp.reduce(density, axis=1)[:, None]
-    args = (1, density, np.exp(density), grid, np.arange(rows), scales, precision, shift, rng.normal(size=(rows, 3)), True)
-    numbers = _objective_sums(*args)
-    for actual, expected in zip(row_kernel(_objective_sums, rows * grid.size, *args), numbers, strict=True):
+    def outputs():
+        return (np.empty((rows, grid.size + 1)), np.empty((rows, grid.size + 1)), np.empty(rows), np.empty(rows))
+
+    expected_outputs, actual_outputs = outputs(), outputs()
+    args = (density[0], np.exp(density[0]), grid, scales, precision, shift)
+    bad = _objective_rows(*args, *expected_outputs)
+    assert row_kernel(_objective_rows, rows * grid.size, *args, *actual_outputs) == bad
+    for actual, expected in zip(actual_outputs, expected_outputs):
         np.testing.assert_array_equal(actual, expected)
 
 

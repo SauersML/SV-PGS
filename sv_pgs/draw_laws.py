@@ -1,14 +1,26 @@
 """The law a scoring model's K posterior draws come from, read a tile of rows at a time.
 
-A model's draws would be its largest array as a rows x K matrix, and the scorer needs one block's rows at a time. So they
-are held as the law itself (``ProductMixtureDraws``): a mixture sum_c w_c prod_j q_cj, q_cj the prior's scale mixture tilted by
-the pseudo-likelihood (omega_cj, h_cj), and a tile's draws are generated when asked. Draw k takes a component from w, then
-every member's lattice node by its responsibilities and N(h c_node, c_node), c_node the node's conditional variance.
+A fitted model carries K draws beta^(k) of its effects (``fast_scoring``: each is one more weight column of the
+score). Held as a rows x K matrix they are the scoring route's largest array at biobank scale (518k members x 64 draws
+is 265 MB per model, and a mixture of components held one such matrix per component), and nothing needs them all at
+once: the scorer reads the store a block of rows at a time and needs only that block's rows of every draw. So a model's
+draws are the fitted law itself (``ProductMixtureDraws``): the mixture q = sum_c w_c q_c of products q_c = prod_j q_cj,
+each member's q_cj the prior's scale mixture tilted by its pseudo-likelihood (omega_cj, h_cj). Its parameters are O(C p),
+and a tile's draws are generated when asked.
 
-Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011), a fixed function of the model's seed and the
-counter (row, draw, stream), so draw k of row j is the same number whatever tile, device or thread count produced it. A
-component's counter is (0, 0, k, COMPONENT_STREAM), a member's (j mod 2^32, j div 2^32, k, MEMBER_STREAM), two words of output
-for the node and two for the normal by its inverse CDF."""
+Sampling. Draw k is one sample of the mixture: its component c_k ~ Categorical(w) (an
+honest draw from the weights; the draws' components are independent, so the share of draws from component c is
+Binomial(K, w_c), unbiased for w_c at every K), then every member independently from q_(c_k) j: its lattice node from
+the node responsibilities at (omega, h) by inverse CDF, then N(h c_node, c_node) with c_node the node's conditional
+variance (``scale_mixture_ep._components``).
+
+Reproducibility. Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011, "Parallel random numbers:
+as easy as 1, 2, 3"), a counter-based generator: the 128-bit output is a fixed function of the key (the model's seed)
+and the counter (row, draw, stream), so draw k of row j is the same number whatever tile, tile order, device or thread
+count produced it. The component of draw k uses the counter (0, 0, k, COMPONENT_STREAM); member j's node and normal
+use the counter (j mod 2^32, j div 2^32, k, MEMBER_STREAM), the first two output words for the node's uniform and the
+last two for the normal's (by the inverse normal CDF, so one counter gives one normal).
+"""
 
 from __future__ import annotations
 
@@ -16,10 +28,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
+import numba
 from scipy.special import ndtri
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.compiled import compiled
 
 _FLOAT64_BYTES = np.dtype(np.float64).itemsize
 
@@ -43,7 +55,7 @@ COMPONENT_STREAM = 1
 WEIGHT_STREAM = 2
 
 
-@compiled(nogil=True)
+@numba.njit(cache=True, nogil=True)
 def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
     """Two uniforms per (id, draw) of a stream, from Philox4x32-10's output words 0 and 1, on [0, 1), and 2 and 3, on
     (0, 1): shifted by half their spacing, and below 1 where the largest midpoint rounds up to it (ndtri(1) is infinite).
@@ -80,7 +92,9 @@ def seed_key(*keys: int) -> tuple[int, int]:
     return int(words[0]), int(words[1])
 
 
-# The draw-wide arrays of 8-byte values that live at once in ``ProductMixtureDraws.tile``.
+# A tile row's draw-wide arrays live at once in ``ProductMixtureDraws.tile`` (8-byte values each): Philox's four
+# counter words and two products, the node uniforms, the normals, the nodes, their conditional variances and the
+# component's values before they are placed.
 _DRAW_INTERMEDIATES = ("word0", "word1", "word2", "word3", "product0", "product1", "node_uniform", "normal", "node", "conditional", "values")
 
 
@@ -143,7 +157,12 @@ class ProductMixtureDraws:
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
 
     def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-        """E[(beta - center)^2], P(beta > 0) and P(beta < 0) of the law itself, over every component and node."""
+        """Analytic E[(beta-center)^2], P(beta>0) and P(beta<0) of the represented mixture.
+
+        Integrates every mixture component and lattice node, including components too
+        rare to appear among K draws. This is exact for the represented approximate law,
+        not a claim that the law is the true joint posterior.
+        """
         from scipy.special import ndtr
         from sv_pgs.scale_mixture_ep import _components
 

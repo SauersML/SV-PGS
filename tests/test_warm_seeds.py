@@ -16,7 +16,7 @@ from all_of_us.fit import _mode_seeds, _request_people
 from sv_pgs import content_identity, fit_model, full_data_fit, warm_seeds
 from sv_pgs.artifact import load_model, save_model
 from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory, write_column
+from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _FullDataMeanField
@@ -176,9 +176,10 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     structural = np.arange(sum(count for _name, count in _CHROMOSOMES)) % 8 == 3
     start = 0
     for chromosome, count in _CHROMOSOMES:
-        directory = variant_column_directory(root / "store", chromosome, "variant_class")
-        stored, attributes = open_column(directory)
-        write_column(directory, np.where(structural[start : start + count], VARIANT_CLASSES.index(VariantClass.DELETION), stored).astype(stored.dtype), attributes)
+        values, _attributes = open_column(variant_column_directory(root / "store", chromosome, "variant_class"), writable=True)
+        values[structural[start : start + count]] = VARIANT_CLASSES.index(VariantClass.DELETION)
+        values.flush()
+        del values
         start += count
     store = DosageStore.open(root / "store")
     assert np.array_equal(np.asarray(store.variant_table.variant_class) != 0, structural)

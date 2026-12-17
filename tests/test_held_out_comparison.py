@@ -507,7 +507,7 @@ def test_frozen_probabilities_include_single_class_folds_without_refitting_calib
     assert float(metrics['auc']['value']) == pytest.approx(
         np.mean([auc_components(labels[fold == index], linear[fold == index]).auc for index in (1, 2)]), rel=1e-5
     )
-    # the genetic score's partial r^2 on the trait's covariates, the LDpred2 baseline's measure (aou_rivals.py)
+    # the genetic score's partial r^2 on the trait's covariates, the LDpred2 baseline's measure (aou_ldpred2.py)
     assert float(metrics['pgs_partial_r2']['value']) == pytest.approx(
         np.mean([np.corrcoef(labels[fold == index], linear[fold == index])[0, 1] ** 2 for index in (1, 2)]), rel=1e-5
     )

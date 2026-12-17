@@ -9,7 +9,7 @@ Two measures, each the share of the SV's variance beyond ancestry, always in peo
   records and from those that the cohort kept. The panel is far smaller than a real training set, so rare SVs come out
   too low; in the cohort, whose people are mosaics of the panel's few haplotypes, they come out too high.
 
-    python -m benchmarks.prior_study.tagging --cohort <cohort> --vcf <phased panel> --ped <pedigree> --out <tagging>
+    python -m benchmarks.prior_study.tagging --cohort <cohort/chr22> --vcf <phased panel> --ped <pedigree> --out <tagging>
 
 Writes ``tagging.tsv``, a line per SV, and ``tagging.npz``: ``row`` (the SVs' records), ``others``, ``weights`` and ``weights_european`` [SVs, others] per
 ALT allele, ``predicted`` and ``predicted_european`` [SVs, held-out people] as dosages, and the table's columns.

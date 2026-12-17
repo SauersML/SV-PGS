@@ -2,7 +2,7 @@
 
 A model is one trait on one training set (a fold's training rows, or all of a trait's observed rows): one column of
 ``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same training rows,
-covariates and likelihood are fitted as one group (``stage2_wiring.fit_models``).
+covariates and likelihood share their passes over the store (``stage2_wiring.fit_models``).
 
 ``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
 

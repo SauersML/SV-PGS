@@ -33,7 +33,7 @@ from sv_pgs.cli import main
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
-from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
+from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
@@ -363,10 +363,9 @@ def _rewrite(root: Path, **columns: list[int]) -> None:
     """Give the store's first records these values, and its manifest the checksum of the sites they make."""
     directory = root / "variants" / "chr22"
     for name, values in columns.items():
-        stored, attributes = open_column(directory / name)
-        column = np.array(stored)
+        column, _attributes = open_column(directory / name, writable=True)
         column[: len(values)] = values
-        write_column(directory / name, column, attributes)
+        column.flush()
     manifest = json.loads((root / MANIFEST_FILE).read_text())
     manifest["sites_md5"]["chr22"] = sites_md5(*(open_column(directory / name)[0] for name in ("pos", "ref_len", "alt_len")))
     (root / MANIFEST_FILE).write_text(json.dumps(manifest))
@@ -458,25 +457,6 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
-
-
-def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
-    model = _model(np.random.default_rng(9), store_root)
-    failed, scored = model.model_names
-    samples, covariates = np.arange(5), np.zeros((5, _COVARIATES))
-    np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
-    for name, met, refusals, status in (
-        ("one", [False, True], ("model 0: the fit failed: no start",), 0), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
-    ):
-        broken = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
-        save_model(tmp_path / name, broken)
-        assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
-    (refused,) = [line for line in capsys.readouterr().err.splitlines() if "Model cannot be scored: " in line]
-    assert f"{failed} FAILED: " in caplog.text and "no start" in refused
-    with np.load(tmp_path / "one.scores.npz") as scores:
-        assert scores["model_names"].tolist() == [scored]
-        expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
-        np.testing.assert_allclose(scores["genetic_mean"][:, 0], expected.genetic.means[:, 1], rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
 
 
 def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_scores(store_root: Path, caplog) -> None:

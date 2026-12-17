@@ -5,12 +5,3 @@ gain from the indels in repeats, mean over genes (fitted for some genes only)	0.
 share of the genes that gain more than 0.01 from SVs	0.05	0.03	0.07
 slope of the gain on the SV part that the other records do not predict	1		
 slope of the gain on the SV part that they predict	0		
-the other 177 genes: variance explained without SVs, mean over genes	0.11	0.09	0.13
-the other 177 genes: gain from SVs, mean over genes	0.0015	0	0.004
-the other 177 genes: gain from SVs, median over genes	0	-0.0002	0.0002
-the other 177 genes: genes with a sure gain	0	0	2
-the other 177 genes: genes with a sure loss	0	0	1
-the other 177 genes: share of the genes that gain more than 0.01 from SVs	0.04	0.01	0.07
-the other 177 genes: share of the genes that lose more than 0.01 from SVs	0.02	0	0.04
-the other 177 genes: genes whose SV part that the other records do not predict passes 0.01	2	0	5
-the other 177 genes: slope of the gain on the SV part that the other records do not predict	0.8	0.4	1.1

@@ -27,7 +27,7 @@ about the places:
 - ``all_diseases``: the disease's own data count among the others', a mistake that is easily made.
 - ``records``: in ``same_records``, the true q and which records they are.
 
-    python -m benchmarks.prior_study.shared_places --cohort <cohort> --seeds 0 --out <fits.tsv>
+    python -m benchmarks.prior_study.shared_places --cohort <cohort/chr22> --seeds 0 --out <fits.tsv>
 """
 
 from __future__ import annotations
