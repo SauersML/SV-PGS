@@ -48,7 +48,8 @@ CAUSES = {"bare30000": ("mixed, no components", "all"), "hidden30000": ("mixed",
 """What ``trained`` and ``variants`` say of the cohorts of ``causes``."""
 ACTING = {"sparse": 0.005, "infinitesimal": 1.0}
 """The share of the records with an effect. Its variance is one for every allele."""
-ALIKE = {"same": 1.0, "differ": 0.7}
+ALIKE = {"same": 1.0, "differ": 0.7, "near": 0.95}
+"""The correlation of a variant's effects between two unmixed populations: none differs, the strong end of what real traits show, and the usual."""
 HERITABILITIES = (0.05, 0.008)
 CASES = 0.05
 COMPONENT_ERROR = 0.01

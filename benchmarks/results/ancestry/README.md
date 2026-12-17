@@ -13,6 +13,8 @@
   between two unmixed populations, and a mixed person's effect lies between those of their ancestries, by their proportions. Estimates from
   real traits reach from 0.98 (Hu et al. 2025, Africans and Europeans in one country) down to about this value, so it is the strong end. Every
   ancestry also has a level of its own in every trait, 5% of the variance in all, which the fits' ancestry components can explain.
+  Added on 17 December after the first numbers of the other two, which it leaves as they were: `near`, where effects correlate by 0.95, as in most real traits. It decides whether a
+  repair is worth having, not whether one works.
 - **Covariates of every fit:** sex, age and four ancestry components, each person's genome-wide proportions with an error of 0.01.
 - **Seeds:** 0 to 9. Seeds from 100 on are kept for the test of a repair.
 - **Measure:** `r2` of the score with the true genetic value within each population, beyond the covariates. `raw_r2` over everybody with the covariates left in is given once,
