@@ -281,7 +281,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
 
     problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
     statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
-    moments = moment_starts(statistics, prior)
+    moments = moment_starts(statistics, prior.log_variance_offset)
     mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
     covariates = problem.covariates[:TRAINING]
     projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
@@ -352,7 +352,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
-    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior.log_variance_offset)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
@@ -447,7 +447,7 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
     for place in np.arange(lattice[0], lattice[-1] + 0.25 * spacing, 0.5 * spacing):
         assert None not in scan([log_normal_hyperparameters(prior, float(place), spacing)] * 2)
         evidence.append(scan.elbo.copy())
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)])
     for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
         oracle = oracle_of([0, 1])
         found = fit_place(prior, start, oracle, 1 << 22, tolerance)
@@ -477,7 +477,7 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             asked.append((at, *(yield at)))
 
     patch_engine(monkeypatch, "_uphill", three_places)
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
         prior_search.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
@@ -627,7 +627,7 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
             """The trait's at the best place for ``shift``, with the shift's own prior."""
             measure = offsets + shift * column
             shifted = replace(prior, log_variance_offset=measure - measure.max())
-            moment, = moment_starts(view, shifted)
+            moment, = moment_starts(view, shifted.log_variance_offset)
             oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, 13, np.array([moment.noise]))
             fit_place(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
             return float(oracle.elbo[0]) - 0.5 * (shift / spread) ** 2
@@ -1106,6 +1106,21 @@ def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkey
     with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
         fit_hyperparameters(prior, starts[:2], oracle, 1 << 26, 0.5 / DRAWS)
     assert len(places) == place and not oracle.refusals
+
+
+def test_a_curvature_s_solve_answers_by_member(tmp_path: Path) -> None:
+    """R^-1 c by member, tied ones too, against the form that holds T'R^-1 c, for more directions than are asked for."""
+    from sv_pgs.tie_members import MemberSplit
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0, 1])
+    oracle(list(starts[:2]))
+    for model in (0, 1):
+        omega, tau, _live = oracle._sites(model)
+        right = np.random.default_rng(model).standard_normal((omega.size, 8)) / np.sqrt(oracle.variance[:, [model]])
+        form, _error, answers = oracle._inverse_form(right.copy(), MemberSplit(oracle.ties, tau), omega, float(oracle.noise[model]), model, (oracle.models, oracle.root), 1e-8, answers=2)
+        assert answers.shape == (omega.size, 2)
+        np.testing.assert_allclose(right.T @ answers, form[:, 6:], atol=1e-6 * np.abs(np.diagonal(form)).max())
 
 
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

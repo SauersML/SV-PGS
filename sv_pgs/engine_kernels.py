@@ -166,7 +166,7 @@ extern "C" __global__ void objective_rows(
 """
 
 _SOURCE += r"""
-// One effect's tilted-moment derivatives (prior_curvature._variant_derivatives), in three passes over its nodes: the
+// One effect's tilted-moment derivatives (prior_curvature._derivative_pieces), in three passes over its nodes: the
 // running log-sum-exp; the weighted means; the centred moments and the per-node outputs. Given node k the tilted law is
 // N(mu, c) with mu = h c, raw = c + mu^2, ell = -raw / 2 and f = d log Z_k / d log u. ``fields`` per row: m, s2, s2 - m^2,
 // v_h, m_P, s2_P - 2 m m_P, m_logu, s2_logu; ``by_mean`` and ``by_second`` (rows x K): w (mu - m) and w (raw - s2).
@@ -260,7 +260,7 @@ def variant_derivatives(
     *, node_variance: Any | None = None,
 ) -> tuple[Any, Any, Any, Any]:
     """(fields (rows x 8), w (mu - m) and w (raw - s2) (rows x K), improper flag) on the device for rows of one class
-    (``log_density`` its K log pi), as ``prior_curvature._variant_derivatives`` defines them; the caller sizes the
+    (``log_density`` its K log pi), as ``prior_curvature._derivative_pieces`` defines them; the caller sizes the
     rows from its device budget (``derivative_row_bytes``). ``node_variance`` is exp(grid), shared by all chunks of
     a pass when supplied; the same device exponential is used when the kernel is called on its own."""
     rows = int(log_scale_rows.shape[0])

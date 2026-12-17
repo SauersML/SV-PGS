@@ -19,8 +19,6 @@ CONSTANTS: dict[str, list[dict[str, int]]] = {
     "codes": [{}],
     "direct": [dict(COLUMNS=1, COVARIATES=1), dict(COLUMNS=8, COVARIATES=40)],
     "genotypes": [dict(COVARIATES=1), dict(COVARIATES=40)],
-    "small": [{}],
-    "solves": [dict(WIDE=256), dict(WIDE=512)],
     "spread": [dict(COVARIATES=1), dict(COVARIATES=40)],
 }
 

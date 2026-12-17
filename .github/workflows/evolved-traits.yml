@@ -19,6 +19,7 @@ permissions:
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
   fits:
@@ -26,7 +27,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 2
       matrix:
         traits:
           - "strong_7:few middle_19:many"
@@ -60,10 +61,11 @@ jobs:
         id: kept
         with:
           path: genomes
-          key: evolved-1-${{ steps.named.outputs.regions }}-${{ hashFiles('benchmarks/evolve.slim') }}
+          key: evolved-1-${{ steps.named.outputs.regions }}
+          restore-keys: evolved-1-${{ steps.named.outputs.regions }}-
 
       - name: Evolve the regions
-        if: steps.kept.outputs.cache-hit != 'true'
+        if: hashFiles('genomes/*/sites.npz') == ''
         env:
           TRAITS: ${{ matrix.traits }}
         run: |

@@ -5,7 +5,7 @@
 // One generation here stands for SPAN real ones (evolve.py says why). The files hold real costs and rates; the two places that read them scale.
 //
 // Mutations that touch a working unit (a gene's exons, or a regulatory element) damage part of it. The damage times what losing the unit costs is the
-// mutation's harm; times what losing it does to a trait, its effect on that trait. A harmful mutation (m1 small, m5 structural) carries its harm as
+// mutation's harm; to the power ON_SHARE and times what losing it does to a trait, its effect on that trait. A harmful mutation (m1 small, m5 structural) carries its harm as
 // its selection coefficient. Its effects on the traits are twins at the same place (m2, m3, m4), because SLiM adds them up fast.
 // Each trait is under stabilizing selection around its mean: the rest of the genome, which isn't here, keeps the mean where it is best.
 initialize() {
@@ -43,7 +43,7 @@ initialize() {
 function (void)damaged(object<Mutation>$ new, integer units, float damage) {
 	harm = min(SPAN * sum(abs(damage) * HARM[units]), 0.5);
 	new.setSelectionCoeff(-2 * harm);
-	effects = c(matrixMult(matrix(damage, nrow=1), EFFECT[units, ]));
+	effects = c(matrixMult(matrix(ifelse(damage < 0.0, -1.0, 1.0) * abs(damage) ^ ON_SHARE, nrow=1), EFFECT[units, ]));
 	new.setValue("effects", effects);
 	new.setValue("acts", any(effects != 0.0));
 }

@@ -126,11 +126,11 @@ def trait_store(root: Path, seed: int, tied: bool = False, counts: tuple[int, in
 
 def trait_request(store: DosageStore, covariate: np.ndarray, target: np.ndarray, training: np.ndarray, work_dir: Path, **changes: Any) -> FitRequest:
     """``fit_model.fit``'s request for one quantitative trait on the samples ``training``, adjusted for one covariate, in the folder
-    ``work_dir``, which is made; the other samples' values are left out of it. ``changes`` replace its fields."""
+    ``work_dir``, which is made; the other samples are held out, and their values are left out of it. ``changes`` replace its fields."""
     work_dir.mkdir(parents=True, exist_ok=True)
     fields: dict[str, Any] = dict(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
-        covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, target, np.nan)[:, None], training=training[:, None],
+        covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, target, 0.0)[:, None], training=training[:, None],
         model_names=("trait/fold0",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(store.n_samples)),
         log_variance_offset=None, budget=cpu_budget(), work_dir=work_dir, seed=3,
     )

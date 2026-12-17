@@ -152,8 +152,8 @@ def _stretches(place: F64Array, signal: F64Array, own: _Stretch, tolerance: floa
 @compiled(_nrt=False, error_model="numpy", fastmath={"reassoc", "contract"})
 def _add_products(work, own, columns, stop, full, out, row, start):
     """out[row, start + e] += sum_i work[own, i] columns[e, i] for e below ``stop``, ``_ROWS`` columns at a time. Here and below arrays are
-    indexed whole: a view of a row is counted by Numba, which takes longer than the row's own sum. And what is called for every few records
-    counts no references at all (``_nrt``): all threads would write to the counters of the arrays they share."""
+    indexed whole and nothing that is called for every few records counts references (``_nrt``): Numba would count each view of a row, in counters
+    that all threads share."""
     for first in range(0, stop, _ROWS):
         q = r = s = t = u = v = w = x = 0.0
         for i in range(full):
@@ -514,7 +514,7 @@ def _one_by_one(
 @compiled(parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
 def _totals(
     slots, density_of, slot_class, slot_rows, slot_wide, begin, log_densities, tops, masses, even, rows, given, slot_stretch, slot_records, in_scale, in_signal,
-    kept, transforms,
+    kept, transforms, transform_at,
 ):
     """For each of ``slots`` with its density: the sum over the cell's records, and the most that the coefficients which are not kept could add. ``given``
     are the records' sums against the kept polynomials, which meet F's coefficients; or, where no cell has a stretch, the points' weights."""
@@ -545,17 +545,17 @@ def _totals(
             continue
         own = slot_stretch[slot]
         n, m = in_scale[own], in_signal[own]
-        half_way = np.empty(m)
+        in_s, in_a, half_way = transform_at[n], transform_at[m], np.empty(m)
         for i in range(n):
             half_way[:] = 0.0
             for j in range(n):
-                factor = transforms[n, i, j]
+                factor = transforms[in_s + i * n + j]
                 for k in range(m):
                     half_way[k] += factor * values[j * m + k]
             for l in range(m):
                 coefficient = 0.0
                 for k in range(m):
-                    coefficient += transforms[m, l, k] * half_way[k]
+                    coefficient += transforms[in_a + l * m + k] * half_way[k]
                 if i < kept[own, l]:
                     total += coefficient * given[start + i * m + l, 0]
                 else:
@@ -578,12 +578,13 @@ def _beyond(coefficients, kept, slot_stretch, slot_records, begin, in_scale, in_
 
 
 @compiled(parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _through(transforms, transposed, slot_stretch, begin, in_scale, in_signal, given, out):
+def _through(transforms, transform_at, transposed, slot_stretch, begin, in_scale, in_signal, given, out):
     """Per cell the Chebyshev coefficients, in s and in a, of functions given at its points; ``transposed``, the points' weights from the
     records' sums against the Chebyshev polynomials."""
     each = given.shape[1]
     for slot in numba.prange(slot_stretch.shape[0]):
         n, m, start = in_scale[slot_stretch[slot]], in_signal[slot_stretch[slot]], begin[slot]
+        in_s, in_a = transform_at[n], transform_at[m]
         # all functions at all points of one s are one row
         inside, half_way = np.empty((n, m * each)), np.zeros((n, m * each))
         for j in range(n):
@@ -592,7 +593,7 @@ def _through(transforms, transposed, slot_stretch, begin, in_scale, in_signal, g
                     inside[j, l * each + e] = given[start + j * m + l, e]
         for i in range(n):
             for j in range(n):
-                factor = transforms[n, j, i] if transposed else transforms[n, i, j]
+                factor = transforms[in_s + j * n + i] if transposed else transforms[in_s + i * n + j]
                 for w in range(m * each):
                     half_way[i, w] += factor * inside[j, w]
         for i in range(n):
@@ -600,7 +601,7 @@ def _through(transforms, transposed, slot_stretch, begin, in_scale, in_signal, g
                 inside[i, w] = 0.0
             for l in range(m):
                 for j in range(m):
-                    factor = transforms[m, j, l] if transposed else transforms[m, l, j]
+                    factor = transforms[in_a + j * m + l] if transposed else transforms[in_a + l * m + j]
                     for e in range(each):
                         inside[i, l * each + e] += factor * half_way[i, j * each + e]
             for l in range(m):
@@ -884,12 +885,14 @@ class LookedUpRecords:
             for piece in _stretches(place, signal, _stretch(place, signal, rows, tolerance, grid.shape[0], self.columns), tolerance, grid.shape[0], self.columns)
         ]
         stretches = [piece for _position, piece in found]
-        most = max(int(piece.orders.max()) for piece in stretches)
-        self.transforms = np.zeros((most + 1, most, most))
-        for n in np.unique(np.concatenate([piece.orders.ravel() for piece in stretches])):
-            degrees = np.arange(n)
-            self.transforms[n, :n, :n] = np.cos(np.pi * degrees[:, None] * (degrees[None, :] + 0.5) / n) * (2.0 / n)
-            self.transforms[n, 0] *= 0.5
+        # The matrix from values at n points to n coefficients, for each n that a stretch has, one after another; and where each begins. n can be hundreds.
+        numbers = np.unique(np.concatenate([piece.orders.ravel() for piece in stretches]))
+        self.transforms, self.transform_at = np.empty(int(np.sum(numbers**2))), np.zeros(int(numbers[-1]) + 1, dtype=np.int64)
+        self.transform_at[numbers] = np.cumsum(numbers**2) - numbers**2
+        for n in numbers:
+            degrees, matrix = np.arange(n), self._transform(n)
+            matrix[:] = np.cos(np.pi * degrees[:, None] * (degrees[None, :] + 0.5) / n) * (2.0 / n)
+            matrix[0] *= 0.5
         self.at: _Points | None = None
         if not self.columns:
             self.at = self._still(found, place, signal)
@@ -927,6 +930,9 @@ class LookedUpRecords:
         self.most, self.held = max(_HELD, self.design.size), 0
         self.keys, self.begins = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
 
+    def _transform(self, n: int) -> F64Array:
+        return self.transforms[self.transform_at[n] :][: n * n].reshape(n, n)
+
     def _apart(self, s, a) -> BoolArray:
         """Whether the terms of F at equal masses are so far apart that a product with a mass could fall below float64's least number and still count."""
         number = np.finfo(np.float64)
@@ -962,7 +968,7 @@ class LookedUpRecords:
                     these = own[first : first + _NEAR]
                     inside = 2.0 / width * at_s[these] - 2.0 * cell - 1.0
                     sums += np.polynomial.chebyshev.chebvander(inside, n - 1).T @ np.polynomial.chebyshev.chebvander(level[these], m - 1)
-                weight = self.transforms[n, :n, :n].T @ sums @ self.transforms[m, :m, :m]
+                weight = self._transform(n).T @ sums @ self._transform(m)
                 points = _lattice(np.array([cell]), np.array([width]), np.array([0.5 * (low + high)]), np.array([half_range]), np.array([n]), np.array([m]), np.array([0]))
                 add(position, points[0][: n * m], points[1][: n * m], weight.ravel())
         classes, sizes, full, wide = (np.array(part) for part in zip(*cells))
@@ -1085,7 +1091,7 @@ class LookedUpRecords:
 
     def _through(self, at: _Places, given: F64Array, transposed: bool) -> F64Array:
         out = np.empty_like(given)
-        launch(_through, self.transforms, transposed, at.slot_stretch, at.begin, at.in_scale, at.in_signal, given, out)
+        launch(_through, self.transforms, self.transform_at, transposed, at.slot_stretch, at.begin, at.in_scale, at.in_signal, given, out)
         return out
 
     def _derived(self, at: _Places, wanted: int, coefficients: F64Array, covariance: F64Array) -> tuple[F64Array, F64Array, F64Array]:
@@ -1131,7 +1137,7 @@ class LookedUpRecords:
             totals = np.empty((every.shape[0], 2))
             totals[order] = launch(
                 _totals, every[order], density_of[order], at.slot_class, rows, at.slot_wide, at.begin, log_densities, *masses, self.even, self.rows, given, *tables,
-                self.transforms,
+                self.transforms, self.transform_at,
             )
             for column in range(found.shape[1]):
                 found[:, column] += np.bincount(density_of, totals[:, column], found.shape[0])

@@ -205,15 +205,15 @@ def annotation_design(
 
 def smooth_shift_record(
     scale_design: F64Array, groups: Sequence[AnnotationGroup], theta: F64Array, name: str, class_index: I64Array, lengths: F64Array,
-    class_labels: Sequence[str],
+    class_labels: Sequence[str], places: I64Array | slice = slice(None),
 ) -> str:
-    """For the fit's log: how the smooth of group ``name`` shifts each class's log prior variance, averaged over its members
+    """For the fit's log, over the records at ``places`` of the design's: how the smooth of group ``name`` shifts each class's log prior variance, averaged over its members
     in each decade [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach two decades. Empty where the prior has
     no such group. A class's shifts average to zero, since its density carries the level."""
     columns = next((group.columns for group in groups if group.name == name), None)
     if columns is None:
         return ""
-    shift = scale_design[:, columns] @ np.asarray(theta, dtype=np.float64)[columns]
+    shift = (scale_design[:, columns] @ np.asarray(theta, dtype=np.float64)[columns])[places]
     values = np.asarray(lengths, dtype=np.float64)
     observed = np.isfinite(values)
     decade = np.zeros(values.shape[0], dtype=np.int64)

@@ -21,7 +21,7 @@ from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.scale_mixture import class_log_density, log_scale
 from sv_pgs.tilted_laws import Cavity, _components, _data_objective, _kernel_terms, tilted_moments
-from tests.engine_support import patch_engine
+from tests.engine_support import patch_engine, whole_derivatives
 from tests.budgets import cuda_budget
 from tests.test_scale_mixture_ep import (
     _WORKING_BYTES,
@@ -422,26 +422,23 @@ def test_the_line_values_stay_inside_a_tight_device_ledger(monkeypatch):
 
 
 def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger():
-    """``_variant_derivatives`` on the device (``engine_kernels.variant_derivatives``), chunked from a ledger that leaves
+    """``_derivative_pieces`` on the device (``engine_kernels.variant_derivatives``), chunked from a ledger that leaves
     32 MiB on the device with a 16 GiB host budget, against its host twin."""
     from sv_pgs.memory_broker import memory_scope
-    from sv_pgs.prior_curvature import _variant_derivatives
     from sv_pgs.tilted_laws import device_scope
 
     prior, cavity = _problem(variant_count=20000, seed=51, node_count=40)
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
-    expected = _variant_derivatives(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
+    expected = whole_derivatives(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
     held = int(pool.total_bytes())
     budget = cuda_budget(held + (32 << 20))
     with memory_scope(budget), device_scope(cupy):
-        got = _variant_derivatives(prior, hyperparameters.coefficients, cavity, 1 << 34)
-    for name in ("mean", "second", "variance", "variance_by_shift", "mean_by_precision", "variance_by_precision", "mean_by_log_scale",
-                 "second_by_log_scale", "mean_by_density", "second_by_density"):
-        values = getattr(expected, name)
-        scale = float(np.max(np.abs(values)))
-        np.testing.assert_allclose(getattr(got, name), values, rtol=1e-10, atol=1e-10 * scale, err_msg=name)
+        got = whole_derivatives(prior, hyperparameters.coefficients, cavity, 1 << 34)
+    pairs = {name: (got[0][name], values) for name, values in expected[0].items()} | {"m_eta": (got[1], expected[1]), "s2_eta": (got[2], expected[2])}
+    for name, (values, wanted) in pairs.items():
+        np.testing.assert_allclose(values, wanted, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(wanted))), err_msg=name)
 
 
 @pytest.mark.parametrize("layout", ["single", "contiguous", "interleaved"])
@@ -491,14 +488,14 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
             held = None
             for _ in range(3):
                 calls.clear()
-                got = prior_curvature._variant_derivatives(prior, coefficients, cavity, 1 << 16)
+                fields, mean_by_density, second_by_density = whole_derivatives(prior, coefficients, cavity, 1 << 16)
                 assert len(calls) > prior.class_count
                 assert sum(rows for rows, _ in calls) == count
                 assert len({pointer for _, pointer in calls}) == 1
-                np.testing.assert_array_equal(got.mean_by_density, expected_mean)
-                np.testing.assert_array_equal(got.second_by_density, expected_second)
+                np.testing.assert_array_equal(mean_by_density, expected_mean)
+                np.testing.assert_array_equal(second_by_density, expected_second)
                 for position, name in enumerate(prior_curvature._DERIVATIVE_FIELDS):
-                    np.testing.assert_array_equal(getattr(got, name), expected_fields[:, position])
+                    np.testing.assert_array_equal(fields[name], expected_fields[:, position])
                 used = int(pool.used_bytes())
                 if held is not None:
                     assert used == held
@@ -508,6 +505,6 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
             precision = cavity.precision.copy()
             precision[-1] = -np.exp(-nodes[-1]) * 2.0
             with pytest.raises(FloatingPointError, match="improper"):
-                prior_curvature._variant_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
+                whole_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
     finally:
         tilted_laws._STEP_CACHE.reset(token)

@@ -110,7 +110,7 @@ def _store_oracles(tmp_path: Path, budget):
         class_index=np.zeros(members, dtype=np.int64), log_variance_offset=np.zeros(members), annotation_design=np.zeros((members, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior.log_variance_offset)]
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
     sources = {
         "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, cpu_budget(), WORKSPACE_BYTES)),

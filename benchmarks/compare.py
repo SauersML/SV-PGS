@@ -88,13 +88,14 @@ LEVELS = {
 # The fits.
 
 
-def strong(seed: int) -> list[dict[str, object]]:
+def strong(seed: int, limit: int) -> list[dict[str, object]]:
     """The fit of a study with one strong record, as ``hunt.engine`` gives those of the others."""
     import sv_pgs
 
     if Path(sv_pgs.__file__).resolve().parents[1] != Path.cwd().resolve():
         raise SystemExit("this isn't the package of the working directory")
-    row = one_strong_record.fit(seed)
+    with drivers.at_most(limit):
+        row = one_strong_record.fit(seed)
     return [{"r2": 0.0} | row | ({"why": row["note"]} if row["outcome"] == "crash" else {})]
 
 
@@ -103,17 +104,19 @@ def one(study: Study, trees: Mapping[str, str], limit: int) -> dict[str, object]
     (setting, seed), traits = study, 1
     line: dict[str, object] = {"setting": setting, "seed": seed, "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        command, most = ["-m", "benchmarks.compare", "strong", str(seed)], limit
+        command, most = ["-m", "benchmarks.compare", "strong", str(seed), str(limit)], 10 * limit  # each fit stops by itself and says where it was
         if setting != STRONG:
             made = hunt.simulate(hunt.MIDDLE | (SMALL | hunt.SETTINGS)[setting], seed)
             traits = made.traits.shape[1]
             line["genetic_variance"], path = made.genetic.var(axis=0).tolist(), Path(folder) / "study"
             path.write_bytes(pickle.dumps(made))
-            command, most = ["-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit)], 10 * limit  # it stops each trait by itself
+            command = ["-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit)]
         for commit, tree in trees.items():
             try:
                 ended = subprocess.run([sys.executable, *command], cwd=tree, capture_output=True, text=True, timeout=most)
                 line["engines"][commit] = json.loads(ended.stdout.splitlines()[-1]) if ended.returncode == 0 else [{"r2": 0.0, "why": " ".join(ended.stderr.split())[-300:]}] * traits
+                if not all(map(hunt.scored, line["engines"][commit])):
+                    print(ended.stderr, file=sys.stderr)
             except subprocess.TimeoutExpired:
                 line["engines"][commit] = [{"r2": 0.0, "why": f"at the limit of {most} s"}] * traits
     return line
@@ -334,7 +337,7 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
 
 def main() -> None:
     if sys.argv[1:2] == ["strong"]:
-        print(json.dumps(strong(int(sys.argv[2]))))
+        print(json.dumps(strong(*map(int, sys.argv[2:]))))
         return
     if sys.argv[1:2] == ["one"]:
         study, trees, limit = json.loads(sys.argv[2])

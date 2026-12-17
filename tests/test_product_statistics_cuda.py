@@ -15,16 +15,17 @@ from tests.test_product_statistics import WORKSPACE, _problem
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("width", [32, 8192])
-def test_a_card_finds_the_processors_records_scores_and_sizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
-    """One chromosome's only record is constant, so one block has no tile. The card gives back every place it held codes in."""
+@pytest.mark.parametrize(("width", "share"), [(32, 1.0), (8192, 1.0), (32, 0.6)])
+def test_a_card_finds_the_processors_records_scores_and_sizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int, share: float) -> None:
+    """One chromosome's only record is constant, so one block has no tile. The card gives back every place it held codes in. With a
+    ``share`` below 1 the statistics are those of some of the people whom the codes hold."""
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", width)
-    codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    host = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    codes, counted = TrainingCodes(store, np.arange(store.n_variants), training), np.random.default_rng(8).random(training.size) < share
+    host = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE, counted)
     budget = cuda_budget(1 << 33, host_bytes=1 << 31)
     with memory_scope(budget) as broker:
-        card = compute_product_statistics(store, codes, covariates, targets, 1, budget, WORKSPACE)
+        card = compute_product_statistics(store, codes, covariates, targets, 1, budget, WORKSPACE, counted)
         assert not [lease for lease in broker.leases if lease.cache]
     for name in ("active_rows", "means", "scales", "block_boundaries", "chromosome_starts"):
         np.testing.assert_array_equal(getattr(card, name), getattr(host, name))

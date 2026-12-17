@@ -49,11 +49,17 @@ So one power is too simple for small variants at `middle` and `strong`: up to a 
 beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
 187 causal SVs a strength; about their curvature it says nothing.
 
-**Part of this is built in.** A place's squared effect on a trait grows in proportion to what losing it costs. Where selection decides, the variance per allele
-then falls about as 1 / h. In people it falls more slowly: above a frequency of 5% the power is -.35 (.02) (Schoech et al. 2019), and by the classes of `shape.tsv`
-it is about -.9 to -1.2 here. So common variants have too small effects in these regions. In a further set, `root`, the squared effect grows with
-the square root of the cost, and nothing else differs from `middle`. If the simulation is right, its relation should then be close to
-(h + t)^-a with a near .5 and t near .012, which Schoech's paper has; only the first of these is put in. This was written before any of its regions existed.
+**Much of this is built in, and it is steeper than in people.** A new letter takes away a share of a place's work. Its harm is that share times what losing
+the place costs, but its squared effect on a trait goes with the square of the share and only in proportion to the cost. The share varies far more than the
+cost, so across new letters the squared effect goes with the harm to the power 1.9 (calculated from the settings, not fitted). In the notation of Schoech et al. (2019)
+that is a tau of .94, and by their rule the power of h for common variants is then about -.94. By the classes of `shape.tsv` it is -.9 to -1.2 above a frequency of
+5% in the first three sets, and fitted to single variants above 3% it is -.87 (.20) in `weak`, -.96 (.17) in `middle`, -.94 (.32) in `strong` and -1.84 (.48) in `harsh`. In people it is -.35 (.02). So common variants have too small effects in all four sets. An SV that takes out an exon or a whole place has a share of 1, so its squared effect goes with its harm
+to the power 1. A difference between SVs and small variants in these sets therefore comes in part from this choice and is no evidence about people.
+
+In a fifth set, `tempered`, the squared effect goes with the harm to the power .8 for every kind of variant (tau .4, as in Schoech's own simulations), the costs
+are those of `strong`, whose mean harm of .0009 is close to their .001, and nothing else differs from `strong`. Expected, written before any of
+its regions existed: a power of -.3 to -.4 above 5%, against -1.1 in `strong`, and over all frequencies close to (h + t)^-a with a near .5 and t near .012. If it is again
+near -1, the reason given here is wrong.
 
 ### Predicted before it was measured
 
@@ -179,7 +185,7 @@ Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation
 ### What came out
 
 **All three versions were fitted before the repair of V**, the prior's evidence, which can be far too high in each of them. 71 of the 72 traits have every score; five scores of the last one are still to come
-(`fits.tsv`).
+(`scores.tsv`).
 
 | Score | few | some | many | all |
 |---|---|---|---|---|
@@ -231,6 +237,28 @@ place is there. Whether the search misses it or the evidence rates it lower isn'
 
 The workflow `evolved-traits.yml` fits 29 of these traits with any two commits and prints them side by side. Twelve weren't taken for a failure, and those
 decide; the other 17 were, so a gain there alone proves little. `python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
+
+**What was learned** (285 traits, two more than above; learned and true prior as above).
+
+*The shape is the loss.* In 77 fits the law expects before the data what it finds after them, to within a factor of 1.5: one width for all effects, or nothing at all. They lose .068 (.009) each
+and carry 78% of the loss; the other 208 lose .007 (.003). All six of the worst are among the 77. The groups are made from the fits' own outcome, so this says where the loss is and not what causes it.
+
+*Frequency and type were not learned.* In 264 of the 285 fits the factors for frequency and for structural variants are exactly 0, where the true relation has a power of -.56 and gives
+an SV about 19 times the squared effect of a small variant. In 252 fits the search ended with 8 or 15 penalty weights never tried. Among the 38 with 15 untried, 35 are in the group
+of the 77; but `strong` 18 `few` and `middle` 9 `some` had tried every weight and are in it too.
+
+*For prediction, frequency is worth nothing here.* The exact posterior mean under the true relation is not better than under the same relation without frequency: -.0022 (.0016), in `harsh` +.0019 (.0021).
+
+*What the prior expects can't be read as effect sizes.* The learned law expects 82 times the true variance in the median fit, and more than 50,000 times in a quarter, because a tiny share of it
+lies at huge effects; the true relation gives 1.8. After the data the sums over all traits are too small but usable:
+
+| Share of the true variance | Learned | True relation |
+|---|---|---|
+| Single letters | .70 | .92 |
+| Indels | .66 | .85 |
+| Deletions | .57 | .67 |
+
+For insertions and duplications the errors are as large as the numbers.
 
 ## The test set on six versions
 

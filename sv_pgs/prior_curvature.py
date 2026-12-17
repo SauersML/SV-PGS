@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import functools
 import time
-from dataclasses import dataclass, replace
-from typing import Callable, Iterator, NamedTuple, Protocol
+from dataclasses import replace
+from typing import Any, Callable, Iterator, NamedTuple, Protocol
 
 import numba
 import numpy as np
@@ -14,9 +14,11 @@ import numpy as np
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
+from sv_pgs.fit_journal import named, tell
 from sv_pgs.host_kernels import _block_side, _launch_blas, product as dense_product, row_kernel, workers_for
 from sv_pgs.looked_up_moves import LookedUpMoves, Moved
-from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
+from sv_pgs.shared_arrays import shared
+from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, to_host
 from sv_pgs.phase_timer import part
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import _EPSILON, _TINY, ScaleMixturePrior, _Anchor, _density_and_scale, class_log_density, log_scale
@@ -33,8 +35,8 @@ class CavityMoves(Protocol):
     def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
         """Y' diag(weight) Y (r x r), and Y' by_mean + W' by_variance (r)."""
 
-    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
-        """diag(weight) Y T for the ``combinations`` T (r x s), into the leading s columns of ``out``."""
+    def columns(self, combinations: F64Array, weight: F64Array, beside: int) -> F64Array:
+        """diag(weight) Y T for the ``combinations`` T (r x s), and ``beside`` columns more for the caller to fill."""
 
 
 CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
@@ -95,6 +97,7 @@ class CurvatureCorrection:
         self._relative_tolerance = relative_tolerance
         # The directions Q it was formed on (x coordinates, orthonormal), Q'M'B_z M Q and the relative error that reached.
         self._solved: tuple[F64Array, F64Array, float] | None = None
+        named(self)
 
     @property
     def resolution(self) -> float:
@@ -126,7 +129,10 @@ class CurvatureCorrection:
 
     def _solve(self, directions: F64Array) -> None:
         assert self._mapping is not None and self._form is not None
-        self._solved = directions, *self._form(self._mapping @ directions, self._relative_tolerance)
+        tell(self, "_hold", directions, *self._form(self._mapping @ directions, self._relative_tolerance))
+
+    def _hold(self, directions: F64Array, solved: F64Array, reached: float) -> None:
+        self._solved = directions, solved, reached
 
     def on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])
@@ -409,9 +415,8 @@ def curvature_correction(
 
     def form(directions: F64Array, relative_tolerance: float) -> tuple[F64Array, float]:
         started = time.perf_counter()
-        # Two numbers per variant and node, formed when the solve first asks and gone with it: they take a hundredth of its time, and kept
-        # with every correction that a fit holds they were most of its memory.
-        moves = _DensityMoves(lambda: _variant_derivatives(prior, coefficients, cavity, working_bytes), prior, directions)
+        # Two numbers per variant and node, formed piece by piece each time they are asked for: all together they were most of a fit's memory.
+        moves = _DensityMoves(functools.partial(_derivative_pieces, prior, coefficients, cavity, working_bytes), prior, directions)
         response, reached = curvature(moves, directions.shape[1], relative_tolerance)
         total = directions.T @ fixed @ directions + response
         log(
@@ -427,73 +432,65 @@ def curvature_correction(
     )
 
 
-@dataclass(frozen=True)
-class _VariantDerivatives:
-    """Per variant at its cavity: the tilted mean m, variance v and second moment s2, their derivatives in the
-    cavity shift (v_h) and precision (m_P, v_P), and in z: per node of the class density (m_eta, s2_eta, p x K)
-    and in log u (m_logu, s2_logu), which the scale-design row carries to the scale coefficients."""
-
-    mean: F64Array
-    variance: F64Array
-    second: F64Array
-    variance_by_shift: F64Array
-    mean_by_precision: F64Array
-    variance_by_precision: F64Array
-    mean_by_density: F64Array
-    second_by_density: F64Array
-    mean_by_log_scale: F64Array
-    second_by_log_scale: F64Array
+_DERIVATIVE_FIELDS = ("mean", "second", "variance", "variance_by_shift", "mean_by_precision", "variance_by_precision", "mean_by_log_scale", "second_by_log_scale")
+_MEAN, _MEAN_BY_LOG_SCALE, _SECOND_BY_LOG_SCALE = (_DERIVATIVE_FIELDS.index(name) for name in ("mean", "mean_by_log_scale", "second_by_log_scale"))
 
 
 class _DensityMoves:
-    """``CavityMoves`` along the directions ``along`` (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's."""
+    """``CavityMoves`` along the directions ``along`` (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's.
+    ``pieces``: ``_derivative_pieces`` for pieces of whole parts, the number of records it is given."""
 
-    def __init__(self, derivatives: Callable[[], _VariantDerivatives], prior: ScaleMixturePrior, along: F64Array) -> None:
-        self._derivatives, self._prior, self._along = functools.cache(derivatives), prior, along
+    stays_here = True  # with what the pieces are made of (``own_process``)
 
-    def _classes(self, directions: F64Array) -> Iterator[tuple[I64Array, F64Array, F64Array]]:
-        """Each class's rows and the directions' part on its own nodes, and that on the scale coefficients."""
-        prior = self._prior
+    def __init__(self, pieces: Callable[[int], Iterator[tuple[int, I64Array, Any, Any, Any]]], prior: ScaleMixturePrior, along: F64Array) -> None:
+        self._pieces, self._prior, self._along = pieces, prior, along
+
+    def _parts(self, directions: F64Array) -> Iterator[tuple[I64Array, F64Array, F64Array, F64Array, F64Array, F64Array]]:
+        """The rows of one part after the other, their ``_DERIVATIVE_FIELDS``, m_eta and s2_eta, and the directions' part on their class's nodes and that on
+        the scale coefficients. Where a class is cut never hangs on the memory that is free, so neither do the last digits of a sum over the parts."""
+        prior, span = self._prior, _block_side()
         nodes = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
-        for rows, density in zip(prior.class_rows, nodes):
-            if rows.size:
-                yield rows, np.ascontiguousarray(density), np.ascontiguousarray(directions[prior.density_size :])
+        size = max(HOST_PIECE_BYTES // (2 * prior.grid_size * directions.itemsize) // span, 1) * span
+        scale = np.ascontiguousarray(directions[prior.density_size :])
+        for position, rows, *piece in self._pieces(size):
+            density = np.ascontiguousarray(nodes[position])
+            for start in range(0, rows.size, size):
+                fields, by_mean, by_second = (np.ascontiguousarray(to_host(values[start : start + size])) for values in piece)
+                yield rows[start : start + size], fields, by_mean, by_second, density, scale
+            del piece  # before the next is asked for
 
     @part("moves")
     def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
-        held, count = self._derivatives(), self._along.shape[1]
+        count = self._along.shape[1]
         square, pull = np.zeros((count, count)), np.zeros(count)
         design, span = np.ascontiguousarray(self._prior.scale_design), _block_side()
-        for rows, density, scale in self._classes(self._along):
-            # Each task has a sum of its own: no more of them than are together as large as the derivatives.
-            tasks = min(max(rows.size * density.shape[0] // max(count * count, 1), 1), -(-rows.size // span))
+        for rows, fields, means, seconds, density, scale in self._parts(self._along):
+            # Each task has a sum of its own: no more of them than are together as large as Y.
+            tasks = -(-rows.size // max(span, count))
             squares, pulls = np.empty((tasks, count, count)), np.empty((tasks, count))
             with workers_for(rows.size * count * (density.shape[0] + count)):
-                _launch_blas(
-                    _moved_sums, rows, held.mean_by_density, held.second_by_density, held.mean_by_log_scale, held.second_by_log_scale, held.mean, design, density, scale,
-                    weight, by_mean, by_variance, span, squares, pulls,
-                )
+                _launch_blas(_moved_sums, rows, fields, means, seconds, design, density, scale, weight, by_mean, by_variance, span, squares, pulls)
             square += squares.sum(axis=0)
             pull += pulls.sum(axis=0)
         return square, pull
 
     @part("moves")
-    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
+    def columns(self, combinations: F64Array, weight: F64Array, beside: int) -> F64Array:
+        # A fit's largest array, and another process may solve with it.
+        out = shared((self._prior.scale_design.shape[0], combinations.shape[1] + beside))
         if not combinations.shape[1]:  # BLAS takes no operand without columns
-            return
-        held, design, span = self._derivatives(), np.ascontiguousarray(self._prior.scale_design), _block_side()
-        for rows, density, scale in self._classes(self._along @ combinations):
+            return out
+        design, span = np.ascontiguousarray(self._prior.scale_design), _block_side()
+        for rows, fields, means, _seconds, density, scale in self._parts(self._along @ combinations):
             with workers_for(rows.size * density.size):
-                _launch_blas(_moved_columns, rows, held.mean_by_density, held.mean_by_log_scale, design, density, scale, weight, span, out)
+                _launch_blas(_moved_columns, rows, fields, means, design, density, scale, weight, span, out)
+        return out
 
 
 @compiled(nogil=True)
-def _moved(rows, by_density, by_log_scale, design, density, scale, nodes, records, along, out):
-    """out = the change of a moment of the variants ``rows`` along each direction; ``nodes``, ``records`` and ``along`` are room for it."""
-    for i in range(rows.shape[0]):
-        for k in range(density.shape[0]):
-            nodes[i, k] = by_density[rows[i], k]
-    np.dot(nodes, density, out)
+def _moved(rows, by_density, by_log_scale, design, density, scale, records, along, out):
+    """out = the change of a moment of the variants ``rows`` along each direction; ``records`` and ``along`` are room for it."""
+    np.dot(by_density, density, out)
     if scale.shape[0]:
         for i in range(rows.shape[0]):
             for k in range(scale.shape[0]):
@@ -501,52 +498,49 @@ def _moved(rows, by_density, by_log_scale, design, density, scale, nodes, record
         np.dot(records, scale, along)
         for i in range(rows.shape[0]):
             for s in range(scale.shape[1]):
-                out[i, s] += by_log_scale[rows[i]] * along[i, s]
+                out[i, s] += by_log_scale[i] * along[i, s]
 
 
 @compiled(parallel=True, nogil=True)
-def _moved_sums(
-    rows, mean_by_density, second_by_density, mean_by_log_scale, second_by_log_scale, mean, design, density, scale, weight, by_mean, by_variance, span, squares, pulls,
-):
+def _moved_sums(rows, fields, mean_by_density, second_by_density, design, density, scale, weight, by_mean, by_variance, span, squares, pulls):
     """For each task's variants Y' diag(weight) Y, and Y' by_mean + W' by_variance."""
-    (nodes, count), width, tasks = density.shape, scale.shape[0], squares.shape[0]
+    count, width, tasks = density.shape[1], scale.shape[0], squares.shape[0]
     for task in numba.prange(tasks):
         squares[task] = 0.0
         pulls[task] = 0.0
-        room, records, along = np.empty((span, nodes)), np.empty((span, width)), np.empty((span, count))
+        records, along = np.empty((span, width)), np.empty((span, count))
         means, seconds, square = np.empty((span, count)), np.empty((span, count)), np.empty((count, count))
         for start in range(rows.shape[0] * task // tasks, rows.shape[0] * (task + 1) // tasks, span):
-            own = rows[start : min(start + span, rows.shape[0] * (task + 1) // tasks)]
-            size = own.shape[0]
-            _moved(own, mean_by_density, mean_by_log_scale, design, density, scale, room[:size], records[:size], along[:size], means[:size])
-            _moved(own, second_by_density, second_by_log_scale, design, density, scale, room[:size], records[:size], along[:size], seconds[:size])
+            stop = min(start + span, rows.shape[0] * (task + 1) // tasks)
+            own, size = rows[start:stop], stop - start
+            _moved(own, mean_by_density[start:stop], fields[start:stop, _MEAN_BY_LOG_SCALE], design, density, scale, records[:size], along[:size], means[:size])
+            _moved(own, second_by_density[start:stop], fields[start:stop, _SECOND_BY_LOG_SCALE], design, density, scale, records[:size], along[:size], seconds[:size])
             for i in range(size):
                 row = own[i]
                 for s in range(count):
-                    pulls[task, s] += by_mean[row] * means[i, s] + by_variance[row] * (seconds[i, s] - 2.0 * mean[row] * means[i, s])
+                    pulls[task, s] += by_mean[row] * means[i, s] + by_variance[row] * (seconds[i, s] - 2.0 * fields[start + i, _MEAN] * means[i, s])
                     seconds[i, s] = weight[row] * means[i, s]
             np.dot(means[:size].T, seconds[:size], square)
             squares[task] += square
 
 
 @compiled(parallel=True, nogil=True)
-def _moved_columns(rows, mean_by_density, mean_by_log_scale, design, density, scale, weight, span, out):
+def _moved_columns(rows, fields, mean_by_density, design, density, scale, weight, span, out):
     """The leading columns of ``out`` = diag(weight) Y at the variants ``rows``."""
-    (nodes, count), width = density.shape, scale.shape[0]
+    count, width = density.shape[1], scale.shape[0]
     for task in numba.prange(-(-rows.shape[0] // span)):
-        own = rows[np.int64(task) * span : min((np.int64(task) + 1) * span, rows.shape[0])]
-        size = own.shape[0]
+        start = np.int64(task) * span
+        stop = min(start + span, rows.shape[0])
+        own, size = rows[start:stop], stop - start
         means = np.empty((size, count))
-        _moved(own, mean_by_density, mean_by_log_scale, design, density, scale, np.empty((size, nodes)), np.empty((size, width)), np.empty((size, count)), means)
+        _moved(own, mean_by_density[start:stop], fields[start:stop, _MEAN_BY_LOG_SCALE], design, density, scale, np.empty((size, width)), np.empty((size, count)), means)
         for i in range(size):
             for s in range(count):
                 out[own[i], s] = weight[own[i]] * means[i, s]
 
 
 def _contiguous_rows(rows: I64Array) -> slice | I64Array:
-    """A slice where the class's ordered rows are consecutive, their gather otherwise. Class rows are sorted by
-    construction; slicing keeps a one-class p x K derivative as a view and lets a device download write straight
-    into its host output. An interleaved class still gathers in its original row order."""
+    """A slice where the class's ordered rows are consecutive, and the rows themselves, sorted by construction, otherwise."""
     if not rows.size:
         return slice(0, 0)
     if int(rows[-1]) - int(rows[0]) + 1 == rows.size:
@@ -663,9 +657,6 @@ def _derivative_rows(log_density, grid, log_scale_rows, precision, shift, with_s
     return improper
 
 
-_DERIVATIVE_FIELDS = ("mean", "second", "variance", "variance_by_shift", "mean_by_precision", "variance_by_precision", "mean_by_log_scale", "second_by_log_scale")
-
-
 _KEPT_FIELDS = [_DERIVATIVE_FIELDS.index(name) for name in ("mean", "variance", "mean_by_log_scale")]
 
 
@@ -695,17 +686,27 @@ def _derivative_chunk(working_bytes: int, grid_size: int, largest_class: int) ->
 
 
 def _derivative_pieces(
-    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int
-) -> Iterator[tuple[int, I64Array, F64Array, F64Array, F64Array]]:
-    """(class, rows, ``_DERIVATIVE_FIELDS``, m_eta, s2_eta) of ``_variant_derivatives`` for one piece of the records after the other, on the fit's device.
+    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, together: int = 1
+) -> Iterator[tuple[int, I64Array, Any, Any, Any]]:
+    """(class, rows, ``_DERIVATIVE_FIELDS``, m_eta, s2_eta) for one piece of the records after the other, on the fit's device: per variant at its cavity
+    the tilted mean m, second moment s2 and variance v, their derivatives in the cavity's shift (v_h) and precision (m_P, v_P), in log u (m_logu,
+    s2_logu), which the scale-design row carries to the scale coefficients, and per node of the class density (m_eta, s2_eta, rows x K).
 
-    Device chunks are sized from the ledger's reclaimable bytes with a mandatory device-wide floor (``_derivative_chunk``); a piece must be
-    let go before the next is asked for. Shared inputs are uploaded once for the pass."""
+    Given node k the tilted law is N(mu_k, c_k) with mu_k = h c_k; with weights w and ell_k = -(c_k + mu_k^2)/2
+    (d log Z_k / dP), f_k = d log Z_k / d eta and dc_k / d eta = c_k r_k (r_k = 1/(1 + v_k P)):
+        v_h = E[(mu - m)^3] + 3 E[c (mu - m)],   m_P = Cov(ell, mu) - E[mu c],   s2_P = Cov(ell, c + mu^2) - E[c^2 + 2 mu^2 c],
+        m_eta = w (mu - m),   s2_eta = w (c + mu^2 - s2),
+        m_logu = Cov(f, mu) + E[mu r],   s2_logu = Cov(f, c + mu^2) + E[(c + 2 mu^2) r]
+    (the eta derivatives are the same in normalized and unnormalized coordinates, since sum_k w_k (mu_k - m) = 0). One fused pass per row
+    (``_derivative_rows`` on the host, ``engine_kernels.derivative_rows`` on the device).
+
+    Each piece but a class's last has a multiple of ``together`` records. Device chunks are sized from the ledger's reclaimable bytes with a mandatory
+    device-wide floor (``_derivative_chunk``); a piece must be let go before the next is asked for. Shared inputs are uploaded once for the pass."""
     scales, log_density, with_scale = log_scale(prior, coefficients), class_log_density(prior, coefficients), bool(prior.scale_size)
     xp = _DEVICE.get()
     if xp is np:
         for class_position, class_rows in enumerate(prior.class_rows):
-            for rows in _row_chunks(class_rows, prior.grid_size, working_bytes):
+            for rows in _row_chunks(class_rows, prior.grid_size, working_bytes, together):
                 fields, (by_mean, by_second) = np.empty((rows.shape[0], len(_DERIVATIVE_FIELDS))), np.empty((2, rows.shape[0], prior.grid_size))
                 if row_kernel(_derivative_rows, rows.shape[0] * prior.grid_size, log_density[class_position], prior.log_variance_grid, scales[rows],
                               cavity.precision[rows], cavity.shift[rows], with_scale, fields, by_mean, by_second):
@@ -721,6 +722,7 @@ def _derivative_pieces(
     density, grid = xp.asarray(log_density), xp.asarray(prior.log_variance_grid)
     node_variance = xp.exp(grid)
     chunk, budget = _derivative_chunk(working_bytes, prior.grid_size, max(rows.size for rows in prior.class_rows))
+    chunk = max(chunk // together, 1) * together
     chunks = sum((rows.size + chunk - 1) // chunk for rows in prior.class_rows)
     log(f"eb curvature chunks: {chunks} chunks, {chunk} rows per chunk, sized from {budget} device bytes")
     for class_position, class_rows in enumerate(prior.class_rows):
@@ -734,35 +736,6 @@ def _derivative_pieces(
             yield class_position, rows, fields, by_mean, by_second
             engine_kernels._raise_if_improper(to_host(improper))
             del fields, by_mean, by_second, improper
-
-
-def _variant_derivatives(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> _VariantDerivatives:
-    """Given node k the tilted law is N(mu_k, c_k) with mu_k = h c_k; with weights w and ell_k = -(c_k + mu_k^2)/2
-    (d log Z_k / dP), f_k = d log Z_k / d eta and dc_k / d eta = c_k r_k (r_k = 1/(1 + v_k P)):
-        v_h = E[(mu - m)^3] + 3 E[c (mu - m)],   m_P = Cov(ell, mu) - E[mu c],   s2_P = Cov(ell, c + mu^2) - E[c^2 + 2 mu^2 c],
-        m_eta = w (mu - m),   s2_eta = w (c + mu^2 - s2),
-        m_logu = Cov(f, mu) + E[mu r],   s2_logu = Cov(f, c + mu^2) + E[(c + 2 mu^2) r]
-    (the eta derivatives are the same in normalized and unnormalized coordinates, since sum_k w_k (mu_k - m) = 0).
-
-    One fused pass per row (``_derivative_rows`` on the host, ``engine_kernels.derivative_rows`` on the device):
-    three passes over its nodes, the covariances centred, and no rows x K temporaries but the two outputs
-    (``_derivative_pieces``)."""
-    fields = np.empty((prior.variant_count, len(_DERIVATIVE_FIELDS)))
-    mean_by_density, second_by_density = np.empty((prior.variant_count, prior.grid_size)), np.empty((prior.variant_count, prior.grid_size))
-    for _class, rows, *piece in _derivative_pieces(prior, coefficients, cavity, working_bytes):
-        place = _contiguous_rows(rows)
-        for output, values in zip((fields, mean_by_density, second_by_density), piece, strict=True):
-            if isinstance(place, slice) and not isinstance(values, np.ndarray):
-                # These slices are C-contiguous, so the copies are queued on the kernel's stream; the improper flag's blocking read
-                # completes them before the buffers die.
-                values.get(out=output[place], blocking=False)
-            else:
-                output[place] = to_host(values)
-        del piece, values
-    return _VariantDerivatives(
-        mean_by_density=mean_by_density, second_by_density=second_by_density,
-        **{name: np.ascontiguousarray(fields[:, position]) for position, name in enumerate(_DERIVATIVE_FIELDS)},
-    )
 
 
 def _trace_gradient(

@@ -4,7 +4,7 @@ What grows with the people or the records is counted from the names of the array
 what a process takes for itself, and the most that a curvature's solve has held. The peak comes in the search for the priors, where one model at a time
 has a curvature, or in the mode search, where every model has all its solutions and its orders side by side. ``benchmarks.held_memory`` measures it.
 
-``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its derivatives and columns
+``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its columns
 (``full_data_fit.turn_bytes``)."""
 
 from __future__ import annotations
@@ -17,46 +17,58 @@ import numpy as np
 
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
-from sv_pgs.full_data_fit import _SOLVING_BLOCKS, fit_bytes, order_bytes, turn_bytes
+from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_sweeps import table_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS
-from sv_pgs.thin_factors import direction_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
 
+OWN_PROCESS_BYTES = 1 << 28
+"""What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
+
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
+
+CURVATURE_STRONG = 242
+"""The most records that one of 1,336 curvatures solved for by themselves, each with a column over the people beside the others. They were solved over the records; how many a long
+fit has where the solve is over the people isn't known yet."""
 
 CURVATURE_PRODUCTS = 12
 """The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
 counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""
 
-_RIGHT_SIDES = ("the members'", "their groups'")
-"""What a curvature holds in blocks of its columns over the records."""
-
-NODES = 300
-"""The most nodes that a prior's lattice is taken to have, before Stage 0 says how many it begins with: fits began with up to 138, and a check can halve
-their spacing once."""
-
-_NODES_BESIDE = 2
-"""The curvature holds the derivatives of each record's mean and variance at every node of the lattice."""
-
-_RECORD_ARRAYS = (
-    "candidates", "active rows", "scales", "means", "member of its group", "its sign", "class", "offset", "genotype variance", "reliability", "codes per unit",
-    "the packed row", "its base", "its exceptions", "its sum", "its square sum", "order of the classes",
-    "first of its group", "what the covariates leave of it", "the size of its Gram column",
+_STAGE0_ARRAYS = (
+    "active rows", "scales", "means", "member of its group", "its sign", "first of its group", "what the covariates leave of it", "the size of its Gram column",
 )
-"""What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table and a score for each trait."""
+_RECORD_ARRAYS = (
+    *_STAGE0_ARRAYS, "candidates", "reliability", "the packed row", "its base", "its exceptions", "its sum", "its square sum",
+    "its class",
+)
+"""What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table."""
+
+_OWN_ARRAYS = (
+    *_STAGE0_ARRAYS, "place among the group's", "class", "offset", "genotype variance", "whether structural", "length", "reliability",
+    "codes per unit", "its scale beside the group's", "class among the group's", "order of the group's classes",
+)
+"""What the models of one set of people and covariates hold a record of its Stage 0 and of what their priors are built on, beside a score for each of
+its traits and the annotations."""
+_DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
+"""What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
+_PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
+"""What a trait's priors hold once a record; the classes and annotations are those of its set."""
+_POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
+"""The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
+
+
 
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
-    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``nodes``,
-    ``columns`` and ``products`` are known only once a fit has run."""
+    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
+    the models have, and ``traits`` the most models of one set. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -65,9 +77,10 @@ class FitSize(NamedTuple):
     annotations: int
     chromosomes: tuple[int, ...]
     threads: int
+    sets: int = 1
     traits: int = 1
-    nodes: int = NODES
     columns: int = CURVATURE_COLUMNS
+    strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
 
     @property
@@ -83,13 +96,22 @@ def table_size(table: VariantTable) -> int:
 
 def unasked_bytes(size: FitSize) -> int:
     """What all fits of the group share and no part of the package asks the ledger for."""
-    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * (len(_RECORD_ARRAYS) + size.annotations + size.traits) * size.records
+    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * len(_RECORD_ARRAYS) * size.records
+
+
+def set_bytes(size: FitSize) -> int:
+    """What the models of one set of people and covariates share (``_OWN_ARRAYS``)."""
+    return _FLOAT_BYTES * (len(_OWN_ARRAYS) + size.traits + size.annotations) * size.records
+
+
+def design_bytes(size: FitSize) -> int:
+    """What a set's annotations take while they are made. A group's only set is made before its first fit."""
+    return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
 
 
 def once_bytes(size: FitSize, on_card: bool = False) -> int:
     """What all fits of the group share."""
-    own = direction_bytes(size.people, size.chromosomes, BLOCK_RECORDS) if on_card else table_bytes(size.records)
-    return unasked_bytes(size) + size.genotypes + own
+    return unasked_bytes(size) + size.genotypes + (0 if on_card else table_bytes(size.records))
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -99,22 +121,20 @@ def _covariates(size: FitSize, on_card: bool) -> int:
 
 def search_bytes(size: FitSize, on_card: bool = False) -> int:
     """What a model holds while its prior is searched."""
-    return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * size.annotations * size.records
+    return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * (len(_PRIOR_ARRAYS) + len(_POINTS)) * size.records
 
 
 def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
-        return turn_bytes(size.records, size.nodes, RANK + size.annotations + 1)
-    return _FLOAT_BYTES * (
-        size.records * (len(_RIGHT_SIDES) * size.columns + _NODES_BESIDE * size.nodes) + size.people * size.columns * (len(_SOLVING_BLOCKS) + size.products)
-    )
+        return turn_bytes(size.records, RANK + size.annotations + 1)
+    return _FLOAT_BYTES * size.columns * size.records + solve_bytes(size.people, size.columns + size.strong, size.products)
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
     """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
     return (
-        fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + _FLOAT_BYTES * size.annotations * size.records
+        fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
         + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
     )
 
@@ -122,8 +142,11 @@ def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = Fal
 def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_card: bool = False) -> int:
     """The most that fits hold at once, ``seats`` of them side by side with ``beside`` orders each at a time. How many come after each other doesn't
     matter: a finished one stays in its file (``saved_fit``)."""
+    # Beside others on the processors each has a process, for as long as the group runs.
+    processes = seats if seats > 1 and not on_card else 0
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
-    return once_bytes(size, on_card) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    # A set's models come after each other, so no more sets are held than there are fits side by side.
+    return once_bytes(size, on_card) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
