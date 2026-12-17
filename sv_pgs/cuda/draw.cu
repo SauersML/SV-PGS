@@ -307,15 +307,15 @@ extern "C" __global__ void draw(
     }
 }
 
-// Every set's sums with the laws of its columns, one column after the other: so the sums have the same bits every time. One block of 256 threads for so many
-// records and one of the SUMS.
+// Every set's sums with the laws of its columns, one column after the other: so the sums have the same bits every time. ``seats`` are the records' places among
+// the ``records`` that have sums here, -1 for none. One block of 256 threads for so many records and one of the SUMS.
 extern "C" __global__ void add_up(
-    const float* const laws, const int* const members, const int* const sets, float* const sums, const long long records, const int group, const int columns,
+    const float* const laws, const int* const seats, const int* const sets, float* const sums, const long long records, const int group, const int columns,
     const int set_count)
 {
     const int record = blockIdx.x * 256 + threadIdx.x, which = blockIdx.y;
-    if (record >= group) return;
-    float* const own = sums + (which * records + members[record]) * set_count;
+    if (record >= group || seats[record] < 0) return;
+    float* const own = sums + (which * records + seats[record]) * set_count;
     float sum = 0.0f;
     int set = sets[0];
     for (int column = 0; column < columns; ++column) {

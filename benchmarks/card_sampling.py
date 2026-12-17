@@ -21,7 +21,7 @@ import numpy as np
 from benchmarks.card_sweeps import CLASSES, NODES, Room, clocked, simulated
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
+from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.card_shares import Share, Shares
 from sv_pgs.compute_budget import _cupy
 from sv_pgs.packed_genotypes import PackedGenotypes
@@ -63,9 +63,9 @@ def main() -> None:
         means, scales, classes = made.means[order], made.scales[order], cupy.asarray(np.random.default_rng(3).integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = [
-                Layout(cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, 1, first, beside, share) for first in (PIECE, PIECE // 2)
-            ]
+            layouts = two_layouts(
+                cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, max(given.traits) * given.chains, beside, share,
+            )
             stream.synchronize()
             laid = time.perf_counter() - began
             for traits, passes in itertools.product(given.traits, given.passes):
@@ -78,8 +78,6 @@ def main() -> None:
                 row("layouts", 1, laid)
                 owner = np.repeat(np.arange(traits), given.chains)
                 state = People(cupy, [adjusting] * traits, share.placed(cupy, made.weights[:traits]), share.placed(cupy, (np.sqrt(made.weights) * made.residuals)[owner]), owner, share)
-                for layout in layouts:
-                    layout.genotypes.widen(columns)
                 prior = Prior(
                     squares(cupy, layouts[0], state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
                     cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32),

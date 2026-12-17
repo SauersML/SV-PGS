@@ -45,7 +45,7 @@ from sv_pgs.column_space import covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
-from sv_pgs.card_sampler import LaidOut
+from sv_pgs.card_sampler import LaidOut, laid_out
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
 from sv_pgs.draw_laws import DrawLaw, ProductMixtureDraws, SampledDraws, seed_key
@@ -1391,11 +1391,12 @@ class _FullDataMeanField:
         return self._card_covariates
 
     def laid_out(self, columns: int) -> LaidOut:
-        """The members' pieces for the samplers of all models on the cards of the genotypes, each of so many ``columns``."""
+        """The members' pieces for the samplers of all models on the cards of the genotypes, each of so many ``columns``. What the sweeps have there makes room, and comes again with
+        the next one."""
         if self._laid_out is None:
-            self._laid_out = LaidOut(
-                self.gaussian.array_module, self.gaussian.source.held_records(), self.ties.group, self.sign, np.asarray(to_host(self.gaussian.covariates), dtype=np.float64), columns,
-            )
+            self._fetch_moments()
+            self._ended = self._codes = None
+            self._laid_out = laid_out(self.gaussian.source, self.ties.group, self.sign, np.asarray(to_host(self.gaussian.covariates), dtype=np.float64), columns)
         return self._laid_out
 
     def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:

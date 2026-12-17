@@ -201,7 +201,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('band_solve.py', 'RANK'): ('derived', frozenset({150}), 'measured: so many independent directions had the 700 coefficients of a class density; it decides how many traits go side by side and nothing else'),
     ('card_genotypes.py', 'PEOPLE_A_BLOCK'): ('derived', frozenset({5_000}), 'the 20,000 people of that measurement over its four blocks: what unrelated records correlate by chance goes with records over people'),
     ('card_sampler.py', '_ADDED'): ('derived', frozenset({0.003}), 'the variance of people\'s scores that pieces drawn at once may add: of four of 976 pieces, calculated and in the test of the closed form; it decides how many are drawn at once'),
-    ('card_sampler.py', 'laid_out_bytes'): ('definitional', frozenset({5}), 'the arrays with one int32 a record: its place in its packed piece, its row, its way into the tile, its number and where its partners begin'),
+    ('card_sampler.py', 'laid_out_bytes'): ('definitional', frozenset({6}), 'the arrays with one int32 a record: its place in its packed piece, its row, its way into the tile, its number, its place among the sums and where its partners begin'),
     ('card_sampler.py', 'sampler_bytes'): ('definitional', frozenset({3}), "a trait's weights, start and target by person, and what a column's sums hold beside the covariates"),
     ('card_sampler.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
     ('card_sweep.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),

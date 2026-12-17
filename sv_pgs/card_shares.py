@@ -88,11 +88,12 @@ class Shares:
         self._cupy, self._devices = cupy, list(devices)[:chunks]
         count = len(self._devices)
         borders = [min(people, CHUNK * (number * chunks // count)) for number in range(count + 1)]
-        self._barrier, self._given = threading.Barrier(count), [None] * count
+        self._barrier, self._given, self._one = threading.Barrier(count), [None] * count, threading.Lock()
         self.cards = [Share(number, borders, *([functools.partial(self._swap, number)] if count > 1 else [])) for number in range(count)]
 
     def run(self, work: Callable[[Share], T]) -> list[T]:
-        """``work`` (share) on every card at once, and what each returns. Where one fails the others stop at their next exchange, and its error is raised."""
+        """``work`` (share) on every card at once, and what each returns. Where one fails the others stop at their next exchange, and its error is raised. Fits that have these
+        cards together come one after the other."""
 
         def on_card(share: Share) -> T:
             with _cupy_device_context(self._cupy, self._devices[share.number]):
@@ -104,9 +105,9 @@ class Shares:
                     self._barrier.abort()
                     raise
 
-        self._barrier.reset()
         # A thread runs in a copy of this one's context, or it would have no ledger (``memory_broker``).
-        with ThreadPoolExecutor(len(self.cards), thread_name_prefix="card") as threads:
+        with self._one, ThreadPoolExecutor(len(self.cards), thread_name_prefix="card") as threads:
+            self._barrier.reset()
             running = [threads.submit(contextvars.copy_context().run, on_card, share) for share in self.cards]
         failed = [error for one in running if (error := one.exception()) is not None]
         if failed:

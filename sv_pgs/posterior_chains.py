@@ -119,10 +119,10 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     ``main``'s are a group's."""
     broker, prior = current_broker(), size_prior(main.prior, hyperparameters.coefficients, own)
     if main.gaussian.array_module is not np:
-        main._fetch_moments()
-        laid = main.laid_out(CHAINS)
-        found = laid.shares.run(lambda share: _moved(main, model, *_on_card(main, laid, share, model, hyperparameters, seed), prior, draws, seed, keeps=share.number == 0))
-        return _posterior(main, model, found[0], draws)
+        with main.gaussian.source.turn(on_card=True):
+            laid = main.laid_out(CHAINS)
+            found = laid.shares.run(lambda share: _moved(main, model, *_on_card(main, laid, share, model, hyperparameters, seed), prior, draws, seed, keeps=share.number == 0))
+        return _posterior(main, model, found[0]._replace(averages=laid.together([reads.averages for reads in found])), draws)
     part = main._part({model: hyperparameters})
     nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():

@@ -8,7 +8,7 @@ import pytest
 
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Prior, laid_out_bytes, sampler_bytes, squares
+from sv_pgs.card_sampler import CardSampler, Layout, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.piece_chains import SUMS
@@ -66,9 +66,7 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
     share = share or alone(codes.shape[1])
     records, owner = group.size, np.repeat(np.arange(TRAITS), chains)
     packed, adjusting, targets = packed_genotypes(cupy, codes, people=share.people), Covariates(cupy, share.placed(cupy, covariates)), share.placed(cupy, np.sqrt(weights) * residuals)
-    layouts = [
-        Layout(cupy, len(share.people), packed, means, scales, group, sign, adjusting, owner.size, first, beside, share) for first in (card_sampler.PIECE, card_sampler.PIECE // 2)
-    ]
+    layouts = two_layouts(cupy, len(share.people), packed, means, scales, group, sign, adjusting, owner.size, beside, share)
     state = People(cupy, [adjusting] * TRAITS, share.placed(cupy, weights), targets[owner], owner, share)
     prior = Prior(
         squares(cupy, layouts[1], state), cupy.asarray(np.tile(log_scale[:, None], TRAITS), dtype=np.float32), cupy.arange(records, dtype=np.int32) % len(density),
@@ -120,9 +118,9 @@ def _off(each: np.ndarray, exact: np.ndarray) -> np.ndarray:
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(card_sampler, "PIECE", 256)
-    codes, group, sign, means, scales, covariates, _weights, _residuals, (own, _other) = _problem(600, 4)
+    codes, group, sign, means, scales, covariates, _weights, _residuals, (own, _own) = _problem(600, 4)
     adjusting = Covariates(cupy, cupy.asarray(np.pad(covariates, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32))
-    layout = Layout(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 128, 2)
+    _other, layout = two_layouts(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 2)
     unit = own / np.linalg.norm(own, axis=1)[:, None]
     raw = np.corrcoef(sign[:, None] * codes[group])
     assert np.array_equal(np.sort(np.concatenate(layout.numbers)), np.arange(600))
@@ -266,20 +264,23 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
                 sampler.resize(factors, targets)
         sampler.read(noise * noises[0] / noises[0].mean(), sampler.rounds(2)[1])
         assert _drift(problem, sampler) <= 1e-5
-        return sampler.states(), noises, sampler.averages(), np.concatenate(tables), sampler.state.residuals[:, : len(share.people)].get()
+        averages = np.zeros((TRAITS * 4 // 2, len(SUMS), 1_100))
+        averages[..., sampler.kept] = sampler.averages()
+        return sampler.states(), noises, averages, np.concatenate(tables), sampler.state.residuals[:, : len(share.people)].get(), sampler.kept
 
     one, shares = work(alone(MANY)), Shares(cupy, devices, MANY)
     found = shares.run(work)
     assert [len(share.people) for share in shares.cards] == ([CHUNK, CHUNK + 3_900] if len(devices) == 2 else [CHUNK, CHUNK, 3_900])
     for of_card in found[1:]:
-        for values, first in zip(of_card[:3], found[0][:3], strict=True):
+        for values, first in zip(of_card[:2], found[0][:2], strict=True):
             np.testing.assert_array_equal(values, first)
     tables = np.stack([of_card[3] for of_card in found])
     assert np.all(np.count_nonzero(tables.any(axis=(2, 3)), axis=0) == 1) and tables.any(axis=(1, 2, 3)).all()  # each on one card alone, and every card draws
-    residuals = np.concatenate([of_card[4] for of_card in found], axis=1)
+    assert np.array_equal(np.sort(np.concatenate([of_card[5] for of_card in found])), np.arange(1_100)) and all(of_card[5].size for of_card in found)  # and so are its sums
+    averages, residuals = sum(of_card[2] for of_card in found), np.concatenate([of_card[4] for of_card in found], axis=1)
     apart = np.abs(found[0][0] - one[0]).max(axis=1) / one[0].std(axis=1)
     print("devices", devices, "dosages", dosages, "largest difference of an effect over their spread, by chain", apart)
-    for name, values, expected in zip(("tables", "states", "noises", "averages", "residuals"), (tables.sum(axis=0), *found[0][:3], residuals), (one[3], *one[:3], one[4]), strict=True):
+    for name, values, expected in zip(("tables", "states", "noises", "averages", "residuals"), (tables.sum(axis=0), *found[0][:2], averages, residuals), (one[3], *one[:3], one[4]), strict=True):
         np.testing.assert_array_equal(values, expected, err_msg=name)
 
 

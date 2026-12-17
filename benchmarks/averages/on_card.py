@@ -30,11 +30,10 @@ from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
+from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_chains import SUMS
-from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.scale_mixture import class_log_density, log_scale
 
 PARTS = 4
@@ -73,9 +72,7 @@ class OnCard:
         self.noise = np.square(left).sum(axis=1) / self._dimension
         (owner, chain), records = np.divmod(np.arange(self.count * chains), chains), main.ties.member_count
         adjusting, self.targets = Covariates(cupy, self._placed(np.sqrt(people) * basis.T)), self._placed(left)
-        self.layouts = [
-            Layout(cupy, people, store.packed, store.means, store.scales, main.ties.group, main.sign, adjusting, owner.size, first, beside) for first in (PIECE, PIECE // 2)
-        ]
+        self.layouts = two_layouts(cupy, people, store.packed, store.means, store.scales, main.ties.group, main.sign, adjusting, owner.size, beside)
         state = People(cupy, [adjusting] * self.count, self._placed(np.ones((self.count, people))), self.targets[cupy.asarray(owner)], owner)
         self.squares, self.classes = squares(cupy, self.layouts[0], state), cupy.asarray(main.class_index, dtype=np.int32)
         self.sampler = CardSampler(
