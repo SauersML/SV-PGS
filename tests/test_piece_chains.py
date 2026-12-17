@@ -248,7 +248,7 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
     h = pull * np.sqrt(omega)
     _top, mean, variance = piece_sweeps._law(h, omega, scratch)
     terms = np.empty((1, len(piece_chains._TERMS), 72), dtype=np.float32)
-    piece_chains._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms)
+    piece_chains._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
     weights, powers = np.empty(72, dtype=np.float32), np.empty(72, dtype=np.float32)
     _total, middle, spread = piece_chains._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
     np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
@@ -257,6 +257,20 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
     within = 1e-5 + 1e-7 * pull * pull
     assert abs(h / omega * middle - mean) <= within * (abs(mean) + np.sqrt(variance))
     assert abs((middle + pull * pull * spread) / omega - variance) <= within * variance
+
+
+@pytest.mark.parametrize("half", [0.0, 1e6, 1e10, 1e14])
+def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
+    """Its x'x is 0 and its x'r what rounding leaves, so h^2 / (2 omega) can be anything. The slopes are those of the law alone: the mean of its rates."""
+    grid, density, rates = np.linspace(-24.0, 2.0, 64), np.random.default_rng(7).dirichlet(np.ones(64)), np.linspace(-1.0, 3.0, 64)
+    terms, least = np.empty((1, len(piece_chains._TERMS), 64), dtype=np.float32), np.empty(1)
+    piece_chains._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
+    weights, seen = np.empty(64, dtype=np.float32), np.zeros((2, 64), dtype=np.float32)
+    total, middle, _spread = piece_chains._weigh(np.float32(half), *terms[0], weights, np.empty(64, dtype=np.float32))
+    np.testing.assert_allclose(weights / total, density, atol=1e-6)
+    np.testing.assert_allclose(middle / piece_chains._LEAST, density @ np.exp(grid), rtol=1e-5)
+    piece_chains._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
+    np.testing.assert_allclose(piece_chains._slope(rates, np.ones(64), least[0], terms[0, 1], terms[0, 2], seen), density @ rates, rtol=1e-5, atol=1e-5)
 
 
 def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
