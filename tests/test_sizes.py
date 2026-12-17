@@ -6,7 +6,7 @@ import pytest
 
 from benchmarks import sizes
 
-COLUMNS = ["people", "heritability", "scenario", "seed", "method", "r2", "slope", "expected_slope", "log_loss_saved", "converged", "seconds", "peak_gb", "commit"]
+COLUMNS = ["people", "heritability", "scenario", "seed", "method", "r2", "slope", "expected_slope", "log_loss_saved", "score_size", "converged", "seconds", "peak_gb", "commit"]
 KINDS = "sparse", "sparse_binary_5"
 
 
@@ -19,7 +19,8 @@ def fits(tmp_path, change=lambda row: row):
                     continue
                 noise = 0.001 * (seed % 3) * (method == "svpgs")
                 rows.append(change({"people": 10000, "heritability": "0.05", "scenario": kind, "seed": seed, "method": method, "r2": r2 + noise, "slope": 1.02, "expected_slope": 0.98,
-                                    "log_loss_saved": 0.01 if "binary" in kind else "", "converged": "yes", "seconds": seconds, "peak_gb": 1.0, "commit": "a" * 40}))
+                                    "log_loss_saved": 0.01 if "binary" in kind else "", "score_size": 0.5, "converged": "yes", "seconds": seconds, "peak_gb": 1.0, "commit": "a" * 40}))
+    (tmp_path / "named.tsv").write_text("scenario\theritability\tmethod\nsparse\t0.05\tridge\nsparse_binary_5\t0.05\tlogistic_ridge\n")
     with (tmp_path / "fits.tsv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, COLUMNS, delimiter="\t")
         writer.writeheader()
@@ -46,10 +47,17 @@ def test_a_fit_without_a_result_counts_as_nothing_for_everybody(tmp_path, method
     assert line["lost"] == "1" and float(line["r2"]) == pytest.approx(5 / 6 * (0.301 if method == "svpgs" else 0.28), abs=1e-3)
 
 
-@pytest.mark.parametrize("column, value, condition", [("expected_slope", 1.2, "3"), ("r2", 0.0, "4"), ("seconds", 80, "5"), ("peak_gb", 1.5, "5"), ("r2", 0.27, "2")])
+@pytest.mark.parametrize("column, value, condition", [("expected_slope", 1.2, "3"), ("r2", 0.0, "4"), ("score_size", 1e-6, "4"), ("seconds", 80, "5"), ("peak_gb", 1.5, "5"), ("r2", 0.27, "2")])
 def test_each_condition_is_missed_by_itself(tmp_path, column, value, condition):
     made = fits(tmp_path, lambda row: row | {column: value + 1e-4 * (row["seed"] % 3) * (value == 0.27)} if row["method"] == "svpgs" and row["scenario"] == "sparse_binary_5" else row)
     assert verdicts(made)[condition] == "missed"
+
+
+def test_the_tool_named_beforehand_and_the_best_picked_afterwards_have_rows_of_their_own(tmp_path):
+    made = fits(tmp_path, lambda row: row | {"r2": 0.4} if (row["method"], row["scenario"], row["seed"]) == ("ridge", "sparse", 330) else row)
+    gaps = {(row["scenario"], row["other"]): float(row["svpgs_less_other"]) for row in made["gaps.tsv"]}
+    assert gaps["sparse", sizes.NAMED] == gaps["sparse", "ridge"] and gaps["sparse_binary_5", sizes.NAMED] == gaps["sparse_binary_5", "logistic_ridge"]
+    assert gaps["sparse", sizes.AFTERWARDS] == pytest.approx(0.301 - (0.4 + 5 * 0.28) / 6, abs=1e-3) and gaps["sparse", sizes.AFTERWARDS] < gaps["sparse", "bayesr"]
 
 
 def test_a_size_whose_fits_are_not_all_there_has_no_verdict(tmp_path):
