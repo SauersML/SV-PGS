@@ -736,7 +736,9 @@ def test_untreated_occasions_take_precedence_and_treated_ones_are_corrected(monk
     assert summary["n_persons_by_source"] == {"untreated": 31, "treated_corrected": 1}
     assert summary["n_persons_without_retained_occasion"] == 1
     assert summary["excluded_row_counts"]["nonpositive"] == 2
-    assert occasions.values.shape[0] == sum(row["occasion_count"] for row in training_rows)
+    counts = [row["occasion_count"] for row in training_rows]
+    assert occasions.values.shape[0] == sum(counts)
+    assert summary["occasions_per_person_quartiles"] == np.percentile(counts, [25, 50, 75]).tolist()
 
 
 @pytest.mark.parametrize(
@@ -778,6 +780,11 @@ def test_treated_occasions_for_a_trait_without_a_medication_rule_raise():
         measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]))
 
 
+def test_a_trait_nobody_has_a_reading_of_is_refused_by_name():
+    with pytest.raises(ValueError, match="height: no person has a retained measurement occasion"):
+        measurement_targets(trait_named("height"), _person_rows(1, excluded={"nonpositive": 2}))
+
+
 def test_person_occasions_gives_each_occasion_its_age_and_treatment():
     rows = _person_rows(1, [(50.0, 1.0), (51.0, 2.0)], excluded={"censored": 2}, unrecognized_unit_labels=["percent", "no unit"])
     rows += _person_rows(2, [(40.0, 3.0)], treated_occasions=[(41.0, 4.0), (42.0, 5.0)], sex_at_birth_concept_id=45880669)
@@ -794,15 +801,15 @@ def test_person_occasions_gives_each_occasion_its_age_and_treatment():
 
 
 def test_occasion_design_models_age_by_sex_and_drops_columns_that_add_no_rank():
-    ages = np.array([40.0, 50.0, 60.0, 70.0, 45.0, 55.0])
-    female = np.array([1.0, 0.0, 1.0, 0.0, 0.0, 1.0])
-    levels = ["45880669" if value == 0.0 else "45878463" for value in female]
+    ages = np.array([40.0, 50.0, 60.0, 70.0, 45.0, 55.0, 65.0, 35.0])
+    female, missing = np.array([1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), np.array([0.0] * 7 + [1.0])
+    levels = ["missing" if gone else "45878463" if value else "45880669" for value, gone in zip(female, missing)]
     design = _occasion_design(ages, female, levels)
-    centered = ages - ages.mean()
-    np.testing.assert_array_equal(design[:, -1], centered * female)
-    assert design.shape == (6, 5)
+    centered, squares = ages - ages.mean(), np.square(ages)
+    # The male level, the most common one, has no indicator.
+    np.testing.assert_array_equal(design, np.column_stack([np.ones(8), centered, squares - squares.mean(), female, missing, centered * female]))
     # One sex only: no sex indicator and no interaction column.
-    assert _occasion_design(ages, np.zeros(6), ["45880669"] * 6).shape == (6, 3)
+    assert _occasion_design(ages, np.zeros(8), ["45880669"] * 8).shape == (8, 3)
     # Four occasions cannot carry five columns: the last, the interaction, adds no rank.
     assert _occasion_design(ages[:4], female[:4], levels[:4]).shape == (4, 4)
 

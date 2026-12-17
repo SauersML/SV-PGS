@@ -2188,8 +2188,6 @@ def measurement_targets(
 def _untreated_equivalent(values: np.ndarray, slopes: np.ndarray, treatment: TreatmentRule) -> tuple[np.ndarray, np.ndarray]:
     """Each treated occasion's untreated equivalent on the linear scale, value / amount or value + amount, and its
     derivative in the recorded value (the reading's, divided by the amount or not)."""
-    if treatment.amount is None:
-        raise ValueError(f"{treatment.medication.name}: no treatment correction to apply")
     if treatment.correction is TreatmentCorrection.ADD:
         return values + treatment.amount, slopes
     return values / treatment.amount, slopes / treatment.amount

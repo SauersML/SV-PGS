@@ -11,6 +11,7 @@ from typing import Sequence
 
 import numpy as np
 
+from all_of_us.phenotypes import reportable_count
 from sv_pgs._typing import I64Array
 from sv_pgs.dosage_store import HalfSamples
 from sv_pgs.sample_ids import ResearchId
@@ -86,5 +87,5 @@ def store_research_ids(store_half: HalfSamples, crosswalk: SampleCrosswalk) -> t
     research_of_sequencing = dict(zip(crosswalk.sequencing_ids, crosswalk.research_ids))
     unmapped = [sequencing_id for sequencing_id in half_sequencing_ids if sequencing_id not in research_of_sequencing]
     if unmapped:
-        raise ValueError(f"{len(unmapped)} store samples have no crosswalk row.")
+        raise ValueError(f"{reportable_count(len(unmapped))} store samples have no crosswalk row.")
     return tuple(ResearchId(research_of_sequencing[sequencing_id]) for sequencing_id in half_sequencing_ids)
