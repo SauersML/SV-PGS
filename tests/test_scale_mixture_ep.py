@@ -718,6 +718,24 @@ def test_v_is_never_above_what_the_data_can_gain(open_weights):
     assert state is None or state.value <= 0.5 * float(linear @ np.linalg.solve(likelihood, linear)) + state.error + _EVIDENCE_TOLERANCE
 
 
+@pytest.mark.parametrize("measured", ([6.0, 2.0], [3.0, 3.5, 9.0, 9.0], [-0.5]))
+def test_a_plan_searches_again_only_with_a_higher_coupling_and_ends_where_the_measured_v_holds(monkeypatch, measured):
+    """V at a search's end is 10 less the coupling there. A search is repeated only where the measured coupling lowers its V, and always with the measured one."""
+    searched = []
+
+    def search(_prior, _hyperparameters, _cavity, correction, *_rest):
+        searched.append(correction.ratio)
+        ratio = measured[len(searched) - 1]
+        return SimpleNamespace(evidence=10.0 - correction.ratio, measured=lambda: (ratio, SimpleNamespace(evidence=10.0 - ratio)))
+
+    monkeypatch.setattr(engine, "_searched_step", search)
+    correction = CurvatureCorrection(coefficient_map=np.eye(1), matrix=np.zeros((1, 1)), coupling=lambda _means: 0.0)
+    step = engine.hyper_step(None, None, None, correction, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    raised = [0.0, *(ratio for before, ratio in zip([0.0, *measured], measured) if ratio > before)]
+    assert searched == raised[: len(searched)] and searched == sorted(searched)
+    assert step.evidence == 10.0 - measured[len(searched) - 1] >= 10.0 - searched[-1] - _EVIDENCE_TOLERANCE
+
+
 def test_the_kronrod_rule_is_quadpacks():
     # The embedded Gauss rule is the 7-point Gauss-Legendre rule, and the 15-point Kronrod rule integrates every
     # polynomial of degree 22 exactly (3 n + 1 for n = 7).
@@ -3408,9 +3426,7 @@ def _response_by_hand(prior, cavity, center, matrix, place, ratio):
     (_at, means_k, variances_k), (_there, means, variances) = _moments_by_hand(prior, cavity, center), _moments_by_hand(prior, cavity, prior.coefficient_map @ place)
     first_moves, against_start, against_own = np.sum(first**2 / variances_k), np.sum((means - means_k) ** 2 / variances_k), np.sum((means - means_k) ** 2 / variances)
     explained = max(1.0 - float(np.sum((means - means_k - first) ** 2 / variances_k)) / first_moves, 0.0) ** 2
-    known = 0.5 * response
-    if response > 0.0:
-        known *= against_start / (max(first_moves - response, 0.0) + response * against_start / against_own)
+    known = 0.5 * response * against_start / (first_moves if response <= 0.0 else max(first_moves - response, 0.0) + response * against_start / against_own)
     coupled = ratio * float(cavity.precision @ (means - means_k) ** 2)
     return explained * known + (1.0 - explained) * 0.5 * (coupled if coupled < 0.0 else coupled / (1.0 + coupled / against_own))
 
@@ -3470,6 +3486,16 @@ def test_the_response_s_gradient_and_its_share_s_are_their_differences(annotated
             for gradient, read in ((here.gradient, lambda end: end.value), (here.share_gradient, lambda end: float(engine._loss(end.moves, ratio, end.rounding).share))):
                 numerical = np.array([(read(up) - read(down)) / (2.0 * step) for up, down in ends])
                 np.testing.assert_allclose(gradient, numerical, rtol=1e-5, atol=1e-6 * (1.0 + np.max(np.abs(numerical))))
+
+
+def test_the_response_s_term_has_no_jump_where_it_turns_from_a_gain_into_a_loss():
+    generator = np.random.default_rng(3)
+    for _ in range(50):
+        first, against_start, against_own, alone = generator.uniform(0.2, 3.0, 4)
+        along_first = generator.uniform(0.5, 1.0) * np.sqrt(first * against_start)
+        gain, loss = (engine._loss(engine._Moves(side * 1e-9, first, against_start, against_own, along_first, alone), 0.7, 0.0) for side in (-1.0, 1.0))
+        for name in ("value", "slopes", "share", "metrics"):
+            np.testing.assert_allclose(getattr(gain, name), getattr(loss, name), rtol=1e-7, atol=1e-7, err_msg=name)
 
 
 @pytest.mark.parametrize("annotated", [False, True])

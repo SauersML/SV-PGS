@@ -2312,10 +2312,11 @@ def _loss(moves: _Moves, ratio: float, rounding: float) -> _Loss:
         room = first - c > 0.0
         inverse = 1.0 / (np.maximum(first - c, 0.0) + c * part)
         cut = (c > 0.0) & (first > rounding) & (explained > 0.0) & np.isfinite(inverse)
-        share = np.where(cut, against_start * inverse, 1.0)
+        # A gain, and a loss without a bound of its own: C's response for as many moves as are made.
+        share = np.where(cut, against_start * inverse, np.where(slope > 0.0, against_start * slope, 1.0))
         share_slopes = np.where(cut, np.stack([
             share * inverse * (room - part), -share * inverse * room, inverse * (1.0 - c * part * inverse), np.square(share) * c / np.square(against_own), nothing, nothing,
-        ]), 0.0)
+        ]), np.stack([nothing, -against_start * np.square(slope), slope, nothing, nothing, nothing]))
         # The moves' own coupling o, and what is lost to it where they give way.
         coupled = ratio * alone
         kept = np.where(coupled > 0.0, 1.0 / (1.0 + coupled / against_own), 1.0)
@@ -2363,7 +2364,8 @@ def _response(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, 
     precision of q's data off its diagonal, L is w K + (1 - w) G:
 
         w = max(1 - |D - D_1|^2 / a_1, 0)^2 in the norm of 1 / v_k, how much of D the first-order moves explain: 1 to second order at x_k;
-        K = 1/2 c where c <= 0, a gain, and 1/2 c a_k / (a_1 - c + c a_k / a_x) where it is a loss: C's coupling per move, c / (a_1 - c), at the moves made;
+        K = 1/2 c a_k / a_1 where c <= 0, a gain, and 1/2 c a_k / (a_1 - c + c a_k / a_x) where it is a loss: C's coupling per move at the moves made. Where c
+        is 0 both have one value, slope and share of C, so V has no jump there; w > 0 only where a_k < 4 a_1, so w a_k / a_1 is below 1.41;
         G = 1/2 o a_x / (a_x + o), or 1/2 o where o < 0: the ELBO at the moved means is F_k - 1/2 o, and where o > 0 the best share of the moves loses this. E
         is F_k - G at least.
 
@@ -4764,22 +4766,22 @@ def hyper_step(
     ``correction`` was solved (``_Anchor``): x_rho maximizes F - P less the response's term (``_response``), whose curvature
     A + s C + S is the one V's determinant takes, so V is the Laplace evidence of one integrand.
 
-    How the effects act together is measured where the search ends (``HyperStep.measured``), and where that changes V there the search is
-    repeated with it, for as long as the measured V rises: the step is the best place that was measured.
+    How the effects act together is measured where the search ends (``HyperStep.measured``). Where that lowers V there, the search starts again
+    from x_k with it. The term only grows with that coupling and is 0 at x_k whatever it is, so the step is a place where the measured V is no
+    lower than the search had it, and so no lower than where the search began, to ``tolerance``.
     """
-    best: HyperStep | None = None
     try:
         while True:
             step = _searched_step(prior, hyperparameters, cavity, correction, working_bytes, tolerance, held_edges, held_finite, release_provisional)
             assert step.measured is not None
             found = step.measured()
-            ratio, judged = (correction.ratio, step) if found is None else found
-            if best is not None and not judged.evidence > best.evidence + tolerance:
-                return best
-            if abs(judged.evidence - step.evidence) <= tolerance:
+            if found is None:
+                return step
+            ratio, judged = found
+            if not judged.evidence < step.evidence - tolerance:
                 return judged
             log(f"eb hyper step: the moves' coupling is {ratio:.4g}, not {correction.ratio:.4g}: V {judged.evidence:.6g}, not {step.evidence:.6g}; searched again with it")
-            best, correction = judged, correction.coupled(ratio)
+            correction = correction.coupled(ratio)
     finally:
         # A number per variant and node, formed anew where the step is asked for more.
         if correction.start is not None:

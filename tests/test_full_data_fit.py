@@ -396,7 +396,8 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
         parted = []
         for length in (0.03, 0.3, 30.0):
             moved = replace(starts[0], coefficients=starts[0].coefficients + length * way / np.linalg.norm(way))
-            expected = point.rise(moved)
+            expected, passes = point.rise(moved), oracle.passes
+            assert point.rise(moved) == expected and oracle.passes == passes  # the same place costs no second product
             np.testing.assert_allclose(expected, _expected(prior, starts[0], moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-6, atol=1e-6)
             point.restore()
             assert None not in oracle([moved])
