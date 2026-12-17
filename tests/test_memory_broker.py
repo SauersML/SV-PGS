@@ -442,12 +442,45 @@ def test_a_fit_scope_keeps_a_freed_block_above_the_mmap_cap_for_its_next_allocat
     assert outside > 0 and inside == 0
 
 
+_GIVEN_BACK = """
+import sys
+import threading
+import numpy as np
+from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.memory_broker import HOST, memory_scope
+from sv_pgs.progress import process_bytes
+
+block, before = 2**28, process_bytes()
+
+def freed() -> None:
+    np.empty(block // 8).fill(1.0)
+
+with memory_scope(ComputeBudget("cpu", (), (), (), (), int(sys.argv[1]) * block, 1)) as broker:
+    freed()
+    thread = threading.Thread(target=freed)
+    thread.start()
+    thread.join()
+    kept = process_bytes() - before
+    with broker.reserve(HOST, block, "the next array"):
+        print(kept / block, (process_bytes() - before) / block)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the host allocator setting is Linux/glibc only")
+def test_freed_blocks_go_back_where_the_next_lease_has_no_room_beside_them():
+    """Two threads have each freed a block. A host of eight blocks keeps what they left through the next lease of one; one of a block and no more gives it back."""
+    for blocks, left in ((8, True), (1, False)):
+        ran = subprocess.run([sys.executable, "-c", _GIVEN_BACK, str(blocks)], capture_output=True, text=True, check=True, cwd=Path(__file__).resolve().parents[1])
+        kept, after = map(float, ran.stdout.split())
+        assert kept > 0.9 and (after > 0.9) == left and (left or after < 0.2), (blocks, kept, after)
+
+
 def test_the_host_allocator_setting_does_nothing_off_glibc(monkeypatch):
     from sv_pgs import memory_broker
 
     monkeypatch.setattr(memory_broker.sys, "platform", "darwin")
-    with memory_broker._retain_freed_host_memory() as set_:
-        assert set_ is False
+    with memory_broker._retain_freed_host_memory(1) as freed:
+        assert freed is None
 
 
 def test_a_main_thread_settle_first_runs_every_devices_queued_work():

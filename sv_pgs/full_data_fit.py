@@ -1382,6 +1382,8 @@ class _FullDataMeanField:
             self._fetch_moments()  # here, not beside the others: it can ask for a read
         for model in models:
             self._exact.pop(model, None)
+        if self._broker is not None:
+            self._broker.give_back()
         squares, totals, self.single_rounding[models] = once("sweep", lambda: self.gaussian.source.together(_sweep_each, (self, requests)))
         self._ended = None
         # From here on the moments are the sweeps', wherever a stopped fit had put these models before.
