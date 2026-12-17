@@ -35,12 +35,16 @@ does (four traits: 34 ms for 4,096 records at 30,000 people, 64 to 66 at 100,000
 **When a run doesn't count:**
 
 - The two sides end with r2 that differ by more than the 1e-5 that the tests ask of a card.
-- A slow worker held it up. Every sweep is timed. If the sweeps that take more than twice the median of their kind cost, beyond that median, more
-  than 5% of the whole fit, the run is made again. The first sweep of each kind is left out, since it also compiles.
+- Slow workers held it up. Every sweep is timed, and the run is made again in either of two cases:
+  - Its median sweep of all traits together on processors takes more than twice what it took elsewhere. For the 100,000 records that is 1.7 s for four
+    traits and 8.3 s for 32 with 30,000 people, and 3.2 s for four with 100,000. These limits are scaled up from sweeps of 4,096 records on 15 threads of an
+    EPYC 9534 (34 to 35, 169, and 64 to 66 ms).
+  - The sweeps that take more than twice the fastest tenth of their kind cost, beyond that tenth, more than 5% of the whole fit. The first sweep of each
+    kind is left out, since it also compiles.
 
-*The rule changed three times on 16 December 2026 (US Central time), always before the first result. At first the code would also have stayed if a fit
+*The rule changed four times on 16 December 2026 (US Central time), always before the first result. At first the code would also have stayed if a fit
 was twice as fast at any price, or cost a third less. From 18:56 only the cost counted, at list prices and with the best of three machines (2.3 times). At
-18:59 the fits with 100,000 people were added. At 19:02 the study's own prices replaced the list prices, and the limit for slow workers was added.*
+18:59 the fits with 100,000 people were added. At 19:02 the study's own prices replaced the list prices, and a limit for slow workers was added. At 19:06 that limit got its reference from outside the run.*
 
 ## The prices
 
