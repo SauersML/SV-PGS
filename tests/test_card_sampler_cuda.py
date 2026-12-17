@@ -199,6 +199,7 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     sampler.read(noise)
     before = sampler.effect.get()
     np.testing.assert_array_equal(sampler.states(), before.T)
+    np.testing.assert_array_equal(sampler.above(), np.count_nonzero(before > 0.0, axis=1))
     sampler.resize(factors, targets)
     np.testing.assert_allclose(sampler.effect.get(), before * factors, rtol=1e-6)
     np.testing.assert_allclose(sampler.sizes, SIZE + 2.0 * np.log(factors))

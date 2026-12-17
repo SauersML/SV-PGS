@@ -17,6 +17,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from sv_pgs.card_genotypes import CardGenotypes, Covariates, Group, People, far_apart
+from sv_pgs.card_sampler import Layout
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
@@ -83,6 +84,13 @@ class CardCodes:
         """The genotypes, and people with each model's ``covariates`` and ``weights`` [model][person], and no residuals."""
         genotypes, on_card = self._held(source).genotypes, self.on_card(weights)
         return genotypes, People(self.cupy, covariates, on_card, on_card[:0], np.arange(0))
+
+    def layouts(self, source: Any, covariates: Covariates, columns: int) -> list[Layout]:
+        """The members for a sampler's ``columns``, in pieces of its own beside these ``covariates``, and once more with the borders in the middle of those."""
+        store = source.source
+        return [
+            Layout(self.cupy, self.people, store.packed, store.means, store.scales, self._group, self._sign, covariates, columns, first, _beside(self.people)) for first in (PIECE, PIECE // 2)
+        ]
 
     def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
