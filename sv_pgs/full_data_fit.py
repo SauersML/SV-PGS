@@ -77,8 +77,6 @@ from sv_pgs.scale_mixture_ep import (
     scale_mixture_prior,
     AnnotationGroup,
     FREQUENCY_SLOPE,
-    _data_objective,
-    class_log_density,
     without_annotations,
     log_scale,
     moment_start,
@@ -1694,41 +1692,6 @@ def frequency_slopes(
         oracle._panel_grams.clear()
 
 
-_watched: list = []
-
-
-def _log_slope_left(oracle: Any, bases: Sequence[ScaleMixturePrior], starts: Sequence[MixtureHyperparameters], working_bytes: int) -> None:
-    """What the slope over frequency still promises at each model's first stage, the effects' summed variance and the width held: its derivative squared over twice
-    its curvature, at fixed cavities and with the slope's own prior."""
-    if not _watched:
-        return
-    annotation, slopes = _watched[-1]
-    for model, (base, start, point, slope) in enumerate(zip(bases, starts, oracle(list(starts)), slopes, strict=True)):
-        if point is None:
-            log(f"eb slope left: model {model}: no fixed point at its own start")
-            continue
-        lattice = base.log_variance_grid
-        one = scale_mixture_prior(
-            class_index=np.zeros(annotation.shape[0], dtype=np.int64), log_variance_offset=base.log_variance_offset, annotation_design=annotation[:, None],
-            annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=lattice, floor=base.kernel_floor, top=base.kernel_top,
-        )
-        density = class_log_density(base, start.coefficients)[0]
-        square, linear, _constant = np.polyfit(lattice, density, 2, w=np.exp(0.5 * (density - density.max())))
-        pooled = one.coefficient_map[:, : one.pooled_size]
-        coefficients = np.zeros(one.coefficient_size)
-        coefficients[: one.pooled_size] = pooled[: one.grid_size].T @ (density - density.mean())
-        share = np.exp(base.log_variance_offset - base.log_variance_offset.max())
-        move = (2.0 * square * lattice + linear) * float(share @ annotation) / float(share.sum())
-        direction = pooled @ (pooled[: one.grid_size].T @ (move - move.mean()))
-        direction[-1] = 1.0
-        objective = _data_objective(one, coefficients, point.cavity, working_bytes)
-        tight = FREQUENCY_SLOPE[1] ** -2
-        gain = float(objective.gradient @ direction) - (float(slope) - FREQUENCY_SLOPE[0]) * tight
-        curvature = tight - float(direction @ objective.hessian @ direction)
-        log(f"eb slope left: model {model}: slope {float(slope):.3f}, width {(-2.0 * square) ** -0.5:.4g}, derivative {gain:.4g}, curvature {curvature:.4g}, "
-            f"promises {0.5 * gain * gain / max(curvature, tight):.4g} nats and a move of {gain / max(curvature, tight):.4g}")
-
-
 def fit_full_data(**problem: Any) -> FullDataFit:
     """``fit_empirical_bayes`` and every model's mode search."""
     return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
@@ -1889,8 +1852,6 @@ def fit_empirical_bayes(
             fixed_points, fits = solve(bases, starts, noise, None, model_sites)
         else:
             fixed_points, starts = one_log_normal(bases)
-            with device_scope(device):
-                _log_slope_left(fixed_points, bases, starts, working_bytes)
             fixed_points, fits = solve(bases, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
         if annotated:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
