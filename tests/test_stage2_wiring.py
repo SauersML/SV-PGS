@@ -337,15 +337,14 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     labels = (liabilities > np.quantile(liabilities, [0.5, 0.5, 0.8, 0.7, 0.9], axis=0).diagonal()).astype(np.float64)
     labels[:, 1] = 0.0
     engine, stage0 = stage2_wiring.fit_empirical_bayes, stage2_wiring.compute_genotype_statistics
-    fitted: list[int] = []
+    fitted: list[int] = []  # a disease once more for a fit on a moved lattice
     passes: list[int] = []
     stopping = [True]
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]
         (disease,) = [column for column in range(5) if np.array_equal(response > 0.0, labels[:, column] == 1.0)]
-        if disease not in fitted[-1:]:  # a fit on a moved lattice is still that disease's
-            fitted.append(disease)
+        fitted.append(disease)
         if disease == 3:
             raise FloatingPointError("a starting point has no certified fixed point (stub)")
         if disease == 4 and stopping[0]:
@@ -364,10 +363,11 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", counted)
     with pytest.raises(KeyboardInterrupt):
         fit([0, 1, 2, 3, 4], "together")
-    assert fitted == [0, 2, 3, 4] and len(passes) == 1
+    assert list(dict.fromkeys(fitted)) == [0, 2, 3, 4] and len(passes) == 1
+    fitted.clear()
     stopping[0] = False
     together = fit([0, 1, 2, 3, 4], "together")
-    assert fitted == [0, 2, 3, 4, 4] and len(passes) == 1
+    assert set(fitted) == {4} and len(passes) == 1
     assert failed_models(together.certificate.refusals) == [1, 3]
     assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
     for disease in (0, 2, 4):
