@@ -21,9 +21,8 @@ def _records(count: int, seed: int) -> np.ndarray:
 
 
 def _tile(columns: np.ndarray) -> SimpleNamespace:
-    count = columns.shape[1]
     return SimpleNamespace(
-        codes_of=lambda local: columns[:, np.asarray(local)].T, means=np.zeros(count), scales=np.ones(count), rmatmat=lambda left: columns.T @ left,
+        columns=lambda local: columns[:, np.asarray(local)], rmatmat=lambda left: columns.T @ left,
         weighted_column_squares=lambda weights: (columns * columns).T @ weights,
     )
 

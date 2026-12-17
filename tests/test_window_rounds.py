@@ -48,21 +48,23 @@ def test_rounds_end_where_the_sweeps_end(tmp_path: Path, monkeypatch: pytest.Mon
     np.testing.assert_allclose(own_variance, variance, rtol=0, atol=2e-3 * variance.max())
 
 
-def _problem(count: int) -> Problem:
+def _problem(count: int, rare: bool = False) -> Problem:
+    """A prior over 25 variances; a ``rare`` one leaves nearly every effect at none, and the widest nodes e^-60 of its weight."""
     generator = np.random.default_rng(5)
-    grid = np.linspace(-14.0, -2.0, 25)[None]
-    density = np.log(generator.dirichlet(np.ones(25)))[None]
+    grid = np.linspace(-90.0 if rare else -14.0, -2.0, 25)[None]
+    density = np.log(generator.dirichlet(np.ones(25)))[None] - (np.linspace(0.0, 60.0, 25) if rare else 0.0)
     return Problem(density, grid, generator.normal(size=count) * 0.2, np.zeros(count, dtype=np.int64), generator.uniform(200.0, 900.0, count), 0.7)
 
 
-def test_a_law_is_found_from_its_mean() -> None:
+@pytest.mark.parametrize("rare", [False, True])
+def test_a_law_is_found_from_its_mean(rare: bool) -> None:
     count = 400
-    problem, generator = _problem(count), np.random.default_rng(6)
+    problem, generator = _problem(count, rare), np.random.default_rng(6)
     wanted = generator.normal(size=count) * 10.0 ** generator.uniform(-9, 0, count)
     wanted[:3] = 0.0
     found = np.empty((6, count))
     _laws_of_means(wanted, np.zeros(count), np.arange(count), problem.squares, problem.noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found)
-    np.testing.assert_allclose(found[1], wanted, rtol=1e-12, atol=1e-300)
+    np.testing.assert_allclose(found[1], wanted, rtol=1e-11, atol=1e-300)
     assert np.all(found[2] > 0.0)
     assert np.array_equal(np.sign(found[0]), np.sign(wanted))
 

@@ -1178,7 +1178,7 @@ class _FullDataMeanField:
         self.passes += 1
         self.model_passes[models] += 1
         timing(
-            "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside,
+            "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside, steps_s=time.perf_counter() - read,
             visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares),
         )
         return found
