@@ -342,7 +342,8 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
 
     A mean is its shift h times the average of the nodes' variances at h, which rises with |h| from its value at 0 to the widest node's: so h lies
     between target / widest and target / (the average at 0), on the target's side of 0. Between these bounds, as far as they have closed in, Newton's
-    steps go at the rate of the law's variance, and where one leaves them the next is their geometric mean: the upper bound can be many orders too far."""
+    steps go at the rate of the law's variance. Where one leaves them, or is more than half as long as the one before the last, the next place is their geometric mean instead: the
+    upper bound can be many orders too far, and between two modes Newton's steps can go to and fro."""
     nodes = grid.shape[1]
     for task in numba.prange(target.shape[0]):
         member = np.int64(task)
@@ -357,16 +358,19 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
         if wanted > 0.0:
             low, high = wanted / conditional.max(), wanted / variance
             h = side * guess[member] if low <= side * guess[member] <= high else low
+            before = last = high - low
             for _step in range(_STEPS):
                 normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
                 if mean < wanted:
                     low = max(low, h)
                 else:
                     high = min(high, h)
-                new = h + (wanted - mean) / variance
-                if not low <= new <= high:
+                move = (wanted - mean) / variance
+                new = h + move
+                if not low <= new <= high or 2.0 * abs(move) > before:
                     new = np.sqrt(low) * np.sqrt(high)
-                if mean == wanted or abs(new - h) <= 2.0 * _EPSILON * h:
+                before, last = last, abs(new - h)
+                if mean == wanted or last <= 2.0 * _EPSILON * h:
                     break
                 h = new
             h, mean, third = side * h, side * mean, side * third
@@ -475,19 +479,25 @@ def shortened(
         return (share * straight - 0.5 * share * share * bend - 0.5 * weighted) / problem.noise - apart
 
     first = _laws_at(problem, members, begin.mean, begin.shift)
-    least = value(0.0, first)
-    if slope(1.0, end) >= -_SETTLED * tolerance and value(1.0, end) >= least - _ROUNDING * divergence(problem, first, record)[2]:
+    least, last = value(0.0, first), slope(1.0, end)
+    raised = value(1.0, end) >= least - _ROUNDING * divergence(problem, first, record)[2]
+    if raised and last >= -_SETTLED * tolerance:
         return 1.0, end
-    low, high, best = 0.0, 1.0, first
-    for _halving in range(_SWEEPS):
-        share = 0.5 * (low + high)
+    begun = slope(0.0, first)
+    if begun < -tolerance:
+        raise FloatingPointError(f"a round's move leads down from where it began: {begun:.3g} nats at the start's slope")
+    low, high, rising, falling, best = 0.0, 1.0, begun, last if raised else np.nan, first
+    for _step in range(_SWEEPS):
+        part = rising / (rising - falling) if rising > 0.0 > falling else 0.5  # where a straight slope between the two ends would be 0
+        share = low + (high - low) * min(max(part, _SETTLED), 1.0 - _SETTLED)
         laws = _laws_at(problem, members, begin.mean + share * step, best.shift)
-        if value(share, laws) < least or slope(share, laws) <= 0.0:
-            high = share
+        turn, raised = slope(share, laws), value(share, laws) >= least
+        if raised and abs(turn) <= _SETTLED * begun:
+            return share, laws
+        if raised and turn > 0.0:
+            low, rising, best = share, turn, laws
         else:
-            low, best = share, laws
+            high, falling = share, turn if raised else np.nan
         if high - low <= _SETTLED * low:  # the bound is flat at its top: this costs less than its square of the gain
             break
-    if not low > 0.0 and slope(0.0, first) < -tolerance:
-        raise FloatingPointError(f"a round's move leads down from where it began: {slope(0.0, first):.3g} nats at the start's slope")
     return low, best
