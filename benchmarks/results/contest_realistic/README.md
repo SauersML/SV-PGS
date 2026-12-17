@@ -34,6 +34,15 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   was repaired later the same day, and every table says so. The bar is judged on the second: the first later commit of `main` that is released for fits of this size and fits yes/no traits. Its hash follows
   here before its first fit. What the second gains over the first shows what the changes between them are worth. Until 12:58 (US Central) on 17 December 2026 this page planned one commit; it was changed
   before any fit of SV-PGS on these traits.
+- **SV-PGS with sampled means and a law learned from the samples**, both inside the package's `fit`, is the next version on `real_most_polygenic` and `real_measured`, seeds 2000000 to 2000005. Written about
+  17:00 on 17 December 2026, before that version was on `main`; its hash follows here before its first fit. It doesn't fit yes/no traits that way yet, so it is a row of its own and the bar isn't judged on it, whatever it gives.
+  - **One trait first:** `real_most_polygenic`, seed 2000002, where `ddc6839d` shrank its scores most (slope against the true value 1.45; 1.16 and 1.36 on the other two it had fitted). The other eleven follow if
+    this fit ends by itself, names no fault ("not converged" is one), and has a slope closer to 1 than 1.32, the mean of `ddc6839d` on the three: from 0.68 to 1.32. Its `r2` decides nothing here.
+  - **If it doesn't pass,** the version is repaired and the next one starts with the same trait. Every try is listed here with its numbers. From the second try on this trait has helped to build the version, so the table
+    is then shown with it and without it.
+  - **What this choice does to the table:** a trait picked because `ddc6839d` did badly there flatters whatever comes after it. The gain over `ddc6839d` is therefore also shown on the other five seeds alone.
+  - **Half versions** (sampled means under the law learned as before, or the new version with its means averaged as before) get at most three of these traits, and only if the new version is more than 0.01 in `r2` behind
+    the best other tool on one of the two kinds, counted on the seeds it finished. They show which half is at fault and are no part of the bar.
 - **The sampling method** is a third row: posterior means by sampling, under a law learned from the samples. It is a program of its own at first, `benchmarks/averages/learn_law.py`, and not the package's
   `fit`: it works from the table of all pairs of records, which suits the 40,000 records here but not millions, and gives scores without an interval. It fits seeds 2000000 to 2000005, first
   `real_most_polygenic`, then `real_measured`, on the same type of processor as the other rows. Its hash follows here before its first fit. If it is changed after these seeds were read, they are no test of it any more, and a verdict needs seeds nobody has read.
