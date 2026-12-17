@@ -11,6 +11,7 @@ import argparse
 import json
 import multiprocessing
 import os
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -132,6 +133,18 @@ def one(task: tuple) -> list[dict]:
     return rows
 
 
+MISSED = {
+    "strong_ld_0.05_causal_h0.2_cases_0.3": (2, 3, 8, 9, 10, 12, 14, 19),
+    "strong_ld_1_causal_h0.05": (14,),
+    "strong_ld_0.05_causal_h0.2": (2, 4, 11, 14, 15, 16, 18),
+    "strong_ld_1_causal_h0.2": (1, 3, 4, 10, 15, 17),
+    "strong_ld_1_causal_h0.2_cases_0.3": (9, 10, 12),
+    "strong_ld_0.05_causal_h0.05": (3,),
+}
+"""Of the 240 traits with seeds 0 to 19, the 26 where the package with 8 orders had an r2 more than .002 below the one with 64. They were picked by that
+difference, so there 8 orders look worse than they are and 64 look better: a table of them stands beside the one of all others, never alone."""
+
+
 def against_cohort(rows: list[dict]) -> bool:
     return any(row["setting"] not in correctness.SETTINGS for row in rows)
 
@@ -143,8 +156,12 @@ def printed(rows: list[dict], against: str = "package") -> None:
     ended = {(row["setting"], row["seed"]) for row in failed}
     rows = [row for row in rows if (row["setting"], row["seed"]) not in ended]
     groups = {} if against_cohort(rows) else {"strong LD": lambda name: name.startswith("strong") and "cases" not in name, "no LD": lambda name: name.startswith("none"), "strong LD, yes/no": lambda name: "cases" in name}
-    for title, own in [*groups.items(), *((name, name.__eq__) for name in dict.fromkeys(row["setting"] for row in rows))]:
-        mine = [row for row in rows if own(row["setting"])]
+    sets = [(title, [row for row in rows if own(row["setting"])]) for title, own in groups.items()]
+    if groups:
+        missed = [row["seed"] in MISSED.get(row["setting"], ()) for row in rows]
+        sets += [(title, [row for row, one in zip(rows, missed) if one == which]) for title, which in (("where 8 orders missed, picked for it", True), ("all others", False))]
+    sets += [(name, [row for row in rows if row["setting"] == name]) for name in dict.fromkeys(row["setting"] for row in rows)]
+    for title, mine in sets:
         if not mine:
             continue
         table: dict[str, dict] = {}
@@ -192,6 +209,8 @@ def main() -> None:
             if count % 24 == 0:
                 print(f"{count} of {len(tasks)} traits", flush=True)
     printed(rows)
+    if failed := sum(row["way"] == "failed" for row in rows):
+        sys.exit(f"{failed} of {len(tasks)} traits failed")
 
 
 if __name__ == "__main__":

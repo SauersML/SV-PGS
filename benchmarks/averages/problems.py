@@ -22,7 +22,7 @@ def _watched(held: dict):
     def searched(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options):
         held["first"] = {"mean": main.mean[:, 0].copy(), "shift": main.shift[:, 0].copy(), "noise": float(main.noise[0]), "elbo": float(main.elbo[0])}
         result = search(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options)
-        held |= {"main": main, "prior": prior, "hyperparameters": hyperparameters[0], "mixture": result}
+        held.update(main=main, prior=prior, hyperparameters=hyperparameters[0], mixture=result)
         return result
 
     def scored(*arguments, **options):
