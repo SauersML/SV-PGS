@@ -78,11 +78,10 @@ def measured_ends(engine, outer, frequency: dict, ends: list):
         if np.isfinite(getattr(fits[0], "evidence", np.nan)):
             end |= {"V": float(fits[0].evidence), "V error": float(fits[0].evidence_error)}
         elif (point := oracle([place])[0]) is not None:
-            correction = engine.curvature_correction(prior, place.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
+            correction = engine.curvature_correction(prior, place.coefficients, point.cavity, point.curvature, working_bytes, tolerance)
             state = engine._outer_state(prior, place, point, correction, working_bytes, tolerance)
             if state is not None:
                 end |= {"V": float(state.value + state.offset), "V error": float(state.error)}
-        oracle._solve_starts.close()  # as the package leaves them
         ends.append(end)
         return fits
 

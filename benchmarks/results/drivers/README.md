@@ -28,7 +28,8 @@ In each study every trait gets four scores, judged in 3,000 other people against
 - **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from. Two samplers find it. Where
   their r2 differ by more than .01 they run again, four and then sixteen times as long.
 
-A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and where its time went ([the columns](../README.md)).
+A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, whether it found
+no genetic variance it can measure, and where its time went ([the columns](../README.md)).
 Traits fitted together share one time. A fit that isn't done after half an hour is stopped: it counts as not settled and as half an hour, and
 has no scores.
 

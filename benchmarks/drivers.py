@@ -320,7 +320,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import FitRequest, fit
-    from sv_pgs.model_acceptance import ending_notes, subset_refusals
+    from sv_pgs.model_acceptance import ending_notes, found_nothing, subset_refusals
 
     people, count = study.traits.shape
     training, binary = np.arange(people) < study.training, np.unique(study.traits).size == 2
@@ -353,6 +353,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
         **verdicts[trait], "seconds": seconds, "peak_gb": peak,
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
+        "found_nothing": "yes" if found_nothing(terms)[trait] else "no",
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
         "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]),
     } for trait in range(count)]

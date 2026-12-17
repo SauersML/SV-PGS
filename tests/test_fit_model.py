@@ -377,7 +377,7 @@ def test_a_trait_without_a_fit_is_named_failed_and_ends_the_command_with_its_own
     _save_cohort(tmp_path / "cohort.npz", cohort)
     assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == FAILED_FITS != 0
     name = cohort.model_names[1]
-    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no genetic effects: no start"
+    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no effects: no start"
     assert load_model(tmp_path / "model").failed == {name: "no start"}
     assert any(record.getMessage().startswith(f"{name} FAILED: ") for record in caplog.records)
 
