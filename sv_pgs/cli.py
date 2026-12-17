@@ -76,6 +76,10 @@ def _resolve_version_info() -> tuple[str, str]:
     return pkg_ver, git_sha
 
 
+FAILED_FITS = 3
+"""``sv-pgs fit``'s exit status where the model is saved but some of its traits have no fit."""
+
+
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -90,8 +94,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
             elif args.command == "fit":
-                write_model(args.store, args.cohort, args.model, detect_compute_budget())
+                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
+                for name, reason in failed.items():
+                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no genetic effects: {reason}\n")
+                return FAILED_FITS if failed else 0
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))
