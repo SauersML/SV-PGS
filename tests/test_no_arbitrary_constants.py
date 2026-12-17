@@ -115,6 +115,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('posterior_sweeps.py', 'TOTAL_SPREAD'): ('definitional', frozenset({0.1}), 'the stated prior of the ratio of genetic variance to noise: 95 percent between .002 and 5'),
     ('posterior_sweeps.py', '_PEOPLE_AT_ONCE'): ('derived', frozenset({2048}), "the samples of a matrix product's part, 4 MB: it orders the terms of a sum and changes nothing else"),
     ('posterior_sweeps.py', 'Sweeps._matrix'): ('derived', frozenset({4}), 'parts a thread, so that no thread waits long for the last: it orders the terms of a sum'),
+    ('posterior_sweeps.py', '_traits_at_once'): ('definitional', frozenset({3, 4, 8, 16}), 'bytes of a single and a double, and of an effect with its node; three arrays beside the predictors'),
     ('posterior_sweeps.py', 'Sweeps._piece'): ('derived', frozenset({3, 4}), 'the ends searched, a half to three quarters of a piece: it changes the time and not the law'),
     ('draw_laws.py', '_PHILOX_MULTIPLIERS'): ('spec', frozenset({0xD2511F53, 0xCD9E8D57}), 'Philox4x32 round multipliers (Salmon, Moraes, Dror and Shaw 2011; Random123 philox.h)'),
     ('draw_laws.py', '_PHILOX_WEYL'): ('spec', frozenset({0x9E3779B9, 0xBB67AE85}), 'Philox4x32 Weyl key increments (Salmon et al. 2011; Random123 philox.h)'),

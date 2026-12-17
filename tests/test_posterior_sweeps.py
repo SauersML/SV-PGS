@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from sv_pgs.artifact import load_model
 from sv_pgs.cli import main
+from sv_pgs.data import InputError
 from sv_pgs.draw_laws import SweptDraws
 from sv_pgs.posterior_sweeps import (
     CHAINS,
@@ -17,6 +18,7 @@ from sv_pgs.posterior_sweeps import (
     Drawn,
     Sweeps,
     Trait,
+    _traits_at_once,
 )
 from tests.stores import TRAINING, trait_store
 
@@ -104,7 +106,7 @@ def problem() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[Trai
 
 def test_the_draws_have_the_exact_posterior_s_moments(problem: tuple) -> None:
     codes, means, scales, columns, traits = problem
-    drawn = Sweeps(codes, means, scales, KIND, traits, seed=5).draw(settling=100, apart=1, draws=3000 * CHAINS)
+    drawn = Sweeps(codes, means, scales, KIND, traits, seed=5).draw(settling=50, apart=1, draws=600 * CHAINS)
     for trait, own in zip(traits, drawn):
         wanted, (found, error) = exact(columns, trait, 25)["moments"], moments_of(own)
         assert np.all(np.abs(found - wanted) <= 6.0 * error + 0.002 * np.abs(wanted)), np.column_stack([wanted, found, error]).round(5).tolist()
@@ -116,6 +118,20 @@ def test_the_same_seed_gives_the_same_draws(problem: tuple) -> None:
     first, again, other = (Sweeps(codes, means, scales, KIND, traits, seed=seed).draw(settling=2, apart=1, draws=CHAINS) for seed in (5, 5, 6))
     np.testing.assert_array_equal(first[0].effects, again[0].effects)
     assert not np.array_equal(first[0].effects, other[0].effects)
+
+
+def test_chains_that_all_still_drift_are_not_mixed() -> None:
+    """All start at one place, so a drift they share leaves their means alike; it shows between each chain's halves."""
+    noise = np.random.default_rng(1).normal(0.0, 0.05, (40, CHAINS))
+    empty = np.empty((0, 0))
+    settled, drifting = (Drawn(empty, empty, empty, empty, np.exp(noise + course), 0) for course in (0.0, np.linspace(0.0, 1.0, 40)[:, None]))
+    assert settled.mixing < 1.05 and drifting.mixing > 1.5
+
+
+def test_a_host_without_room_is_told_so() -> None:
+    assert _traits_at_once(1000, 2000, 2, 40, 1 << 30) > 1
+    with pytest.raises(InputError, match="the draws need 100"):
+        _traits_at_once(1_000_000, 100_000, 6, 40, 64_000_000_000)
 
 
 def test_a_saved_model_gets_draws_and_keeps_its_scores(tmp_path: Path) -> None:

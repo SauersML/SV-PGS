@@ -227,7 +227,8 @@ def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path,
     monkeypatch.setattr(_FullDataMeanField, "factor_band", lambda self, band: SimpleNamespace(release=lambda: events.append("released")))
     monkeypatch.setattr(full_data_fit, "_mode_mixture", lambda *arguments, **options: events.append("search") or search(*arguments, **options))
     trait_problem(tmp_path, 7).fit(solver_band=object(), mode_orders=1)
-    assert events == ["released", "search"]
+    # The stage of one variance has a factor of its own, for the slope of ELBO + C, and gives it back before the search takes the next.
+    assert events == ["released", "released", "search"]
 
 
 def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:

@@ -47,6 +47,7 @@ from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import COHORT_ARRAYS, cohort_seed
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.host_kernels import HostCodes, _launch_blas, launch
+from sv_pgs.phase_timer import GB
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -284,9 +285,12 @@ class Drawn:
 
     @cached_property
     def mixing(self) -> float:
-        """The potential scale reduction of the log genetic variance over the second half of the reads (Gelman and Rubin 1992): 1 where
-        the chains, all of them, have forgotten where they started."""
-        course = np.log(self.genetic[self.settled:])
+        """The potential scale reduction of the log genetic variance over the reads after settling, each chain's two halves apart (Gelman et
+        al. 2013, section 11.4): 1 where the chains agree and none still drifts. All start at one place, so a drift they share shows
+        between the halves alone."""
+        course = np.log(self.genetic[self.settled :])
+        half = course.shape[0] // 2
+        course = np.concatenate([course[:half], course[-half:]], axis=1)
         within, between = course.var(axis=0, ddof=1).mean(), course.mean(axis=0).var(ddof=1)
         return float(np.sqrt((course.shape[0] - 1) / course.shape[0] + between / within))
 
@@ -516,6 +520,19 @@ def record_kinds(table: VariantTable) -> I64Array:
     return np.where(~np.isin(classes, whole) & (lengths < COMMUNITY_SV_MINIMUM_LENGTH), len(VARIANT_CLASS_LEGEND), classes)
 
 
+def _traits_at_once(records: int, people: int, kinds: int, nodes: int, host_bytes: int) -> int:
+    """How many traits the host has room for beside every person's code of every record: each has the predictors of its chains by type, their
+    residual and the products' own two, its pieces' matrices, and each record's prior, effects and nodes."""
+    codes = records * people
+    trait = 8 * CHAINS * people * (kinds + 3) + records * (4 * WIDTH + 16 * (nodes + CHAINS))
+    if codes + trait > host_bytes:
+        raise InputError(
+            f"the draws need {(codes + trait) / GB:.1f} GB for {records} records of {people} people, one byte a genotype of it for the codes, and the host has "
+            f"{host_bytes / GB:.1f} GB."
+        )
+    return (host_bytes - codes) // trait
+
+
 def write_draws(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs draws``: the model ``model_path``, which ``sv-pgs fit`` made from this store and cohort file, with draws of all its effects
     together, as the new model ``output_path``. Its scores are the same; what is drawn for is their variances and all that is said
@@ -539,14 +556,18 @@ def write_draws(store_path: str | Path, cohort_path: str | Path, model_path: str
         rows = model.scoring[models[0]].store_rows
         if not rows.size:
             continue
+        _names, kind = np.unique(kinds[rows], return_inverse=True)
+        nodes = model.scoring[models[0]].posterior_draws.log_variance_grid.shape[0]
+        together = _traits_at_once(rows.size, order.size, int(kind.max()) + 1, nodes, budget.host_bytes)
         codes = np.empty((rows.size, order.size), dtype=np.int8)
         finish(reader.start(rows, codes.view(np.uint8), SIGNED_CODE_OFFSET))
-        _names, kind = np.unique(kinds[rows], return_inverse=True)
-        found, courses = swept_scoring(
-            [model.scoring[index] for index in models], model.noise_variance[models], codes, covariates, np.asarray(arrays["targets"], dtype=np.float64)[order][:, models],
-            training[order][:, models], kind, seed, budget.host_bytes,
-        )
-        for index, scoring, course in zip(models, found, courses):
-            log(f"draws: {model.model_names[index]}: {course.effects.shape[1]} draws of {rows.size} effects, the chains' spread over one's own {course.mixing:.3f}")
-            swept[index] = scoring
+        for first in range(0, len(models), together):
+            part = models[first : first + together]
+            found, courses = swept_scoring(
+                [model.scoring[index] for index in part], model.noise_variance[part], codes, covariates, np.asarray(arrays["targets"], dtype=np.float64)[order][:, part],
+                training[order][:, part], kind, seed, budget.host_bytes,
+            )
+            for index, scoring, course in zip(part, found, courses):
+                log(f"draws: {model.model_names[index]}: {course.effects.shape[1]} draws of {rows.size} effects, the chains' spread over one's own {course.mixing:.3f}")
+                swept[index] = scoring
     save_model(target, replace(model, scoring=tuple(swept)))
