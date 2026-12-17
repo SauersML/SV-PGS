@@ -11,6 +11,7 @@ import pytest
 
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
+from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_rows
 
 
@@ -120,18 +121,21 @@ def _nearest(values, places):
 
 def _block(rng, variants, samples):
     """Rare and common variants of both orientations, and rows at the ends of int8: every code, constant rows of either
-    homozygote, one carrier among them, and codes alternating between the two ends. They lie scattered among other rows, in a
-    wider array whose rows start at no whole word."""
+    homozygote, one carrier among them, codes alternating between the two ends, and calls with some fractions. They lie scattered
+    among other records, taken from wider rows."""
     frequency = np.exp(rng.uniform(np.log(0.002), np.log(0.998), size=(variants, 1)))
     alleles = (rng.random((variants, samples)) < frequency).astype(np.int16) + (rng.random((variants, samples)) < frequency)
     codes = (127 * alleles - 127).astype(np.int8)
-    ends = [rng.integers(-127, 128, samples), np.full(samples, 127), np.full(samples, -127), np.where(np.arange(samples) == samples // 2, -127, 127), np.where(np.arange(samples) % 2, 127, -127)]
+    ends = [rng.integers(-127, 128, samples), np.full(samples, 127), np.full(samples, -127), np.where(np.arange(samples) == samples // 2, -127, 127), np.where(np.arange(samples) % 2, 127, -127),
+            np.where(rng.random(samples) < 0.05, rng.integers(-127, 128, samples), 127 * rng.binomial(2, 0.4, samples) - 127)]
     for row, values in zip(range(variants), ends):
         codes[row] = values
     scales, place = codes.std(axis=1), rng.permutation(variants + 3)[:variants]
     held = rng.integers(-127, 128, (variants + 3, samples + 5), dtype=np.int8)
     held[place, :samples] = codes
-    return HostCodes(held, samples, codes.mean(axis=1), np.where(scales > 0, scales, 1.0), place)
+    packed = PackedCodes(variants + 3, samples)
+    packed.put(0, held.view(np.uint8) + np.uint8(127), np.arange(samples))
+    return HostCodes(packed, place, codes.mean(axis=1), np.where(scales > 0, scales, 1.0))
 
 
 def _operand(rng, rows, columns):
@@ -157,7 +161,7 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
     rng = np.random.default_rng([columns, *shape])
     variants, samples = shape
     block = _block(rng, variants, samples)
-    held = block.codes[block.place, :samples]
+    held = block.packed.signed(block.place)
     codes, means, scales = held.astype(object), _exact(block.means), block.scales
     unit = np.finfo(np.float64).eps / 2
     # u and |mean| are at most 254 and 127 a sample; each sum rounds once a term, and a few operations surround it

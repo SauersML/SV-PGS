@@ -48,14 +48,12 @@ from typing import Any
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import promoted_product, row_kernel
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.store_rows import StoreRowReader
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -195,7 +193,7 @@ class GramBand:
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
         self.read_bytes = 0
-        # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
+        # Chance's own 1/n per pair.
         self.far_scale = 1.0
 
     # blocks
@@ -466,7 +464,7 @@ class GramBand:
     def far_variances(self, second_moments: F64Array) -> F64Array:
         """phi_b = (kappa / n') sum_{k beyond b's band} ||x_k||^2 E beta_k^2 per block: the variance the LD beyond the
         band adds to each field of block b per unit of its ||x_j||^2, at E beta_g^2 per group. A pair beyond the band
-        has mean r^2 kappa / n' (``far_field_scale``: kappa measured on the store, 1 for chance alone), so the fields'
+        has mean r^2 kappa / n' (kappa is 1 for chance alone), so the fields'
         far terms sum_k G_jk E beta_k have that variance."""
         load = self.squares * np.asarray(second_moments, dtype=np.float64) * float(self.far_scale) / self.residual_dimension
         per_block = np.array([float(np.sum(load[self.span(block)])) for block in range(self.block_count)])
@@ -683,7 +681,7 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     ones, so the band holds the LD the data show and 2 p w float32 entries in place of Stage 0's sum of squared block
     widths. An extent is never capped: a region whose LD reaches far (admixture's local-ancestry tracts, an inversion)
     keeps its wide parts, and each block's extent is logged. ``null_scale`` is kappa, the unlinked pairs' measured
-    mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
+    mean r^2 n: each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
     over ancestries kappa exceeds 1, and extents read against 1 / n would reach every block's edge.
 
     The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
@@ -760,56 +758,3 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
         log(f"summary band: block {entry['block']}: {entry['width']} columns, LD extent {entry['extent']}, {entry['parts']} parts")
     timing("summary_band", time.perf_counter() - started, blocks=len(extents), parts=len(widths), gb=stored / GB)
     return band
-
-
-def far_field_scale(
-    store: Any, training_columns: I64Array, covariates: F64Array, statistics: Any, starts: I64Array, linked: np.ndarray, draw_count: int, seed: int,
-    codes: Any = None,
-) -> tuple[float, float, int]:
-    """kappa, the mean r^2 n' of the pairs beyond the band (chance alone: 1), with its standard error and the pairs it
-    is taken over, measured on the store: m reduced columns drawn at random, read on the training samples, standardized
-    and projected on the covariates as Stage 0 projects its Grams, and their pairwise r^2 over the pairs no block reaches
-    (``starts`` the blocks' first columns and ``linked[b]`` whether blocks b and b + 1 are neighbours: pairs in other
-    blocks than a column's own and its linked neighbours'). Stage 0's blocks serve before the band is cut: the extent
-    test reads its excess against this kappa (``summary_band``). Structure that the covariates leave, as in a cohort pooled
-    over ancestries, puts kappa above 1. m is the least count whose chance standard error,
-    2 / m for m (m - 1) / 2 pairs of chi-square(1) r^2 n', is within the fit's resolution 1 / (2K) of the scale: 4K
-    columns, one read of each, never a pass over the store; none at all where ``codes``, the training codes Stage 0's pass
-    kept (``training_codes.TrainingCodes``), hold them, which give the store's own codes."""
-    started = time.perf_counter()
-    generator = np.random.default_rng(seed)
-    starts = np.asarray(starts, dtype=np.int64)
-    group_count = int(starts[-1])
-    count = min(group_count, 4 * int(draw_count))
-    chosen = np.sort(generator.choice(group_count, size=count, replace=False))
-    ties = statistics.tie_map
-    kept = np.asarray(ties.kept_indices, dtype=np.int64)
-    rows = np.asarray(statistics.active_rows, dtype=np.int64)[kept[chosen]]
-    columns = np.asarray(training_columns, dtype=np.int64)
-    read = codes.unsigned(rows) if codes is not None and codes.serves(columns) else None
-    if read is None:
-        read = StoreRowReader(store, columns).read(rows)
-    values = np.array(read.T, dtype=np.float64, order="C")
-    design = np.asarray(covariates, dtype=np.float64)
-    basis = column_space(design)[0]
-    values -= basis @ (basis.T @ values)
-    norms = np.linalg.norm(values, axis=0)
-    values = values[:, norms > 0.0] / norms[norms > 0.0]
-    chosen = chosen[norms > 0.0]
-    residual = float(columns.shape[0] - basis.shape[1])
-    part = np.searchsorted(starts, chosen, side="right") - 1
-    near = np.abs(part[:, None] - part[None, :]) <= 1
-    step = part[:, None] - part[None, :]
-    # Neighbouring parts reach each other only where a Gram links them (none across a chromosome's end).
-    lower = np.minimum(part[:, None], part[None, :])
-    links = np.concatenate([np.asarray(linked, dtype=bool), [False]])
-    near &= (step == 0) | links[np.clip(lower, 0, links.shape[0] - 1)]
-    upper = np.triu(~near, 1)
-    squares = (values.T @ values)[upper] ** 2 * residual
-    pairs = int(squares.shape[0])
-    timing("far_field", time.perf_counter() - started, columns=count)
-    if pairs < 2:
-        return 1.0, 0.0, pairs
-    return float(np.mean(squares)), float(np.std(squares) / np.sqrt(pairs)), pairs
-
-

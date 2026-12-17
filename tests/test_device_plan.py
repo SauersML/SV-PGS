@@ -233,20 +233,21 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
     from sv_pgs.full_data_fit import fit_full_data
+    from sv_pgs.training_codes import TrainingCodes
     from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, trait_problem
 
     problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))
     store, statistics, training = problem.store, problem.statistics, np.arange(TRAINING, dtype=np.int64)
-    host = _budget(())
+    codes, host = TrainingCodes(store, np.arange(store.n_variants), training), _budget(())
     host_source = store_block_source.StoreGenotypeBlockSource
 
-    def host_shard(store, block_rows, block_indices, means, scales, _device_budget, workspace_bytes, sample_indices=None, code_cache=None, codes=None):
-        return host_source(store, block_rows, block_indices, means, scales, host, workspace_bytes, sample_indices, code_cache, codes)
+    def host_shard(codes, block_rows, block_indices, means, scales, _device_budget, workspace_bytes):
+        return host_source(codes, block_rows, block_indices, means, scales, host, workspace_bytes)
 
     monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: np)
     monkeypatch.setattr(store_block_source, "StoreGenotypeBlockSource", host_shard)
-    streamed = stage2_wiring.stage2_source(store, statistics, host, WORKSPACE_BYTES, training)
-    sharded = stage2_wiring.stage2_source(store, statistics, _budget((0, 1)), WORKSPACE_BYTES, training)
+    streamed = stage2_wiring.stage2_source(codes, statistics, host, WORKSPACE_BYTES)
+    sharded = stage2_wiring.stage2_source(codes, statistics, _budget((0, 1)), WORKSPACE_BYTES)
     assert isinstance(sharded, ShardedDualSource) and isinstance(streamed, dual_solve.StreamedDualSource)
     assert sharded.sample_count == streamed.sample_count == TRAINING and sharded.variant_count == streamed.variant_count
     assert len(set(sharded.plan.block_devices.tolist())) == 2 and sharded.block_bounds == streamed.block_bounds

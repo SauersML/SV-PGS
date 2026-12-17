@@ -8,6 +8,7 @@ import pytest
 
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.host_kernels import _block_side
+from sv_pgs.packed_codes import PackedCodes
 from tests.memory_budget import run_within_budget
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/status")
@@ -29,11 +30,9 @@ def test_an_untouched_reservation_past_the_plan_fails() -> None:
         run_within_budget(untouched_reservation, count, working_bytes=_BUDGET)
 
 
-def tile_rmatmat(aligned: np.ndarray, means: np.ndarray, scales: np.ndarray, left: np.ndarray) -> np.ndarray:
-    """X_b.T @ left from a CPU CodeBlockTile over codes the caller already holds aligned (no copy)."""
-    variant_count, sample_count = aligned.shape
-    tile = CodeBlockTile.from_aligned(aligned, variant_count, sample_count, means, scales, float(scales.max() / scales.min()), np, 1)
-    return tile.rmatmat(left)
+def tile_rmatmat(codes: PackedCodes, means: np.ndarray, scales: np.ndarray, left: np.ndarray) -> np.ndarray:
+    """X_b.T @ left from a CPU CodeBlockTile over packed codes the caller already holds (no copy)."""
+    return CodeBlockTile.from_rows(codes, np.arange(means.shape[0]), means, scales).rmatmat(left)
 
 
 @pytest.mark.parametrize("columns", [2, 16])
@@ -47,11 +46,11 @@ def test_a_code_tile_product_holds_a_few_cache_sized_blocks(columns: int) -> Non
     scales = aligned.std(axis=1)
     left = np.asfortranarray(rng.standard_normal((samples, columns)))
     side = _block_side()
-    # the operand's C-ordered copy; the result, its column sums and a task's running sums; its block and its carriers
-    working_bytes = _FLOAT64_BYTES * (samples * columns + 4 * variants * columns + side * side + 2 * (side + 1))
-    warmup = (aligned[:, :side], means, scales, left[:side])
+    # the operand's C-ordered copy; the result, its column sums and a task's running sums; its block, its carriers and a record's unpacked codes
+    working_bytes = _FLOAT64_BYTES * (samples * columns + 4 * variants * columns + side * side + 2 * (side + 1)) + 2 * side
+    warmup = (PackedCodes.of(aligned[:, :side]), means, scales, left[:side])
 
-    product = run_within_budget(tile_rmatmat, aligned, means, scales, left, working_bytes=working_bytes, warmup=warmup)
+    product = run_within_budget(tile_rmatmat, PackedCodes.of(aligned), means, scales, left, working_bytes=working_bytes, warmup=warmup)
 
     # The product's accuracy is test_host_kernels' concern; here it only has to complete within the plan.
     assert product.shape == (variants, columns) and np.all(np.isfinite(product))
