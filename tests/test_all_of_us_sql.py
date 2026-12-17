@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime
 import math
+from types import SimpleNamespace
 
 import duckdb
 import numpy as np
@@ -26,8 +27,11 @@ from all_of_us.phenotypes import (
     MeasurementDefinition,
     PersonOccasions,
     cases_and_controls,
+    check_diagnosis_codes,
     criterion_parameters,
+    diagnosis_codes_sql,
     disease_named,
+    disease_of,
     disease_parameters,
     disease_sql,
     lab_criterion_evidence,
@@ -1070,6 +1074,28 @@ def test_a_code_counts_in_its_own_vocabulary_only_and_a_disease_code_where_it_is
     np.testing.assert_array_equal(cdr.measurement_people(trait_named("hba1c"))["1"].values, [5.5])
 
 
+def test_a_disease_the_config_defines_finds_its_cases_and_a_code_that_would_find_none_is_named(cdr: _Cdr):
+    """A code counts as known exactly where the disease's own query would find a concept by it: not a retired one, nor another vocabulary's."""
+    cdr.insert("concept", [
+        (3 * 10**9, "Retired", "Condition", "SNOMED", "Clinical Finding", None, "1001"),
+        (3 * 10**9 + 1, "Foreign", "Condition", "Nebraska Lexicon", "Clinical Finding", "S", "1002"),
+    ])
+    client = SimpleNamespace(query=lambda sql, job_config: SimpleNamespace(result=lambda: cdr._all_rows(
+        sql, {parameter.name: (parameter.array_type, parameter.values) for parameter in job_config.query_parameters})))
+    pain = disease_of({"name": "any_pain", "snomed_codes": ["22253000"]})
+    check_diagnosis_codes(pain, client)
+    for person in (1, 2):
+        _observed_with_early_ehr(cdr, person, 1950, FEMALE)
+    for date in ("2015-01-01", "2016-01-01"):
+        cdr.condition(1, 320128, date)
+    hypertension = disease_of({"name": "high_pressure", "snomed_codes": ["38341003"], "sex": "female"})
+    people, _counts = cases_and_controls(hypertension, list(cdr.disease_rows(hypertension).values()), [])
+    assert {row["person_id"]: row["target"] for row in people} == {"1": 1, "2": 0}
+
+    with pytest.raises(ValueError, match="no standard SNOMED concept with the code 1001, 1002, 1003$"):
+        check_diagnosis_codes(disease_of({"name": "any_pain", "snomed_codes": ["1001", "22253000", "1002", "1003"]}), client)
+
+
 def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     """BigQuery refuses a subquery that reads an outer query's table unless it can turn it into a join ("Correlated
     subqueries that reference other tables are not supported"); DuckDB, which runs these tests, takes it, so every
@@ -1078,6 +1104,7 @@ def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     queries = {
         "measurement": measurement_sql(),
+        "diagnosis codes": diagnosis_codes_sql(),
         **{definition.canonical_name: disease_sql() for definition in DISEASE_DEFINITIONS},
     }
     correlated = {

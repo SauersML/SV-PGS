@@ -91,7 +91,7 @@ best. Four reasons are known so far, the largest first.
   fits returned a state that their search had already left, without proof that it was the best. Where the end of the
   search was kept, 0.534 remained, a gain of 0.020 that isn't certain (95% interval -0.002 to 0.042). A fit that learns
   the size over frequency before anything else does find it: 0.585. But these traits are the extreme case. At the size
-  that real traits have on average the gain was 0.008 (0.003 to 0.014), and outside strong LD there was none.
+  that real traits have on average the gain was 0.008 (0.003 to 0.014), and outside strong LD it isn't settled.
 2. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior, given in log odds as the fit
   needs it, r2 is 0.31 instead of 0.25 at 20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five
   fits with 5% cases ran away: they learned thousands of times the true variance. Their bound on the evidence is higher
@@ -108,9 +108,9 @@ best. Four reasons are known so far, the largest first.
   standardized genotype, 25 of them were at -0.38 on average (Schoech et al. 2019). That the loss is nearly all the
   prior is shown on 28 traits with an earlier version. The yes/no part is a hint, from five traits of each kind, and so
   is the SVs' missing prior until [`medium_svs`](../benchmarks/results/medium_svs) is done.
-- **What follows:** learning the size of effects over frequency first stays out of the package for now. On 68 traits
-  outside strong LD it changed r2 by -0.003 (95% interval -0.009 to 0.003), and yes/no traits with 5% cases did worse
-  ([`prior_slope`](../benchmarks/results/prior_slope)). It is measured once more when the search over the prior is
+- **What follows:** learning the size of effects over frequency first is not in the package yet. On 68 traits outside
+  strong LD it changed r2 by -0.003 (95% interval -0.009 to 0.003), too few to show a small gain or a small loss
+  ([`prior_slope`](../benchmarks/results/prior_slope)). It is decided on new traits when the search over the prior is
   repaired. Trying every part before a fit may end goes into the package only if it also helps SVs and harms no other kind of trait
   ([`prior_untried`](../benchmarks/results/prior_untried)). A prior for SVs alone is being tested too
   ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). With a few hundred cases, compare with ridge regression
