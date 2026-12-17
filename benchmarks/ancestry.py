@@ -1,6 +1,7 @@
 """How accurate are scores within each population of a study with several populations and mixed people?
 
     uv run python -m benchmarks.ancestry people FOLDER
+    uv run python -m benchmarks.ancestry causes FOLDER
     uv run python -m benchmarks.ancestry traits FOLDER --seeds 0 1 2
     uv run python -m benchmarks.contest fit --cohort FOLDER/mixed30000 --out RESULTS --methods svpgs ridge --traits '*' --limit 14400
     uv run python -m benchmarks.ancestry exact --cohort FOLDER/mixed30000 --out RESULTS --seeds 0 1 2
@@ -8,7 +9,9 @@
 
 ``people`` makes mosaics of the public haplotypes (``prior_study.cohort``, the records of ``wide``) in five populations of unequal size, two of
 them mixed, and from the same people three cohorts for ``contest``: ``mixed30000``, ``mixed100000`` and ``europeans30000``, whose training people
-are all Europeans. The same people of every population are held out in all three. ``traits`` draws their traits. ``exact`` is the best possible
+are all Europeans. The same people of every population are held out in all three. ``causes`` makes two more from ``mixed30000``, each with one thing taken
+away: the ancestry components (``bare30000``), or a third of the records, those that act among them (``hidden30000``), whose effects a score then gets only through LD.
+``traits`` draws the traits of every cohort that is there. ``exact`` is the best possible
 score of a trait on which every record acts: the posterior mean under the prior and the variances that drew it, with the same effects in
 everybody (``exact_same``) and with effects that change with a person's ancestry (``exact_differ``). ``rows`` gives one row for each fit and population.
 
@@ -41,6 +44,8 @@ TESTED = 3_000
 """People held out of each population: as many of a small one as of a large one, so that r2 is known equally well in all."""
 COHORTS = {"mixed30000": (30_000, None), "mixed100000": (TRAINED, None), "europeans30000": (30_000, "EUR")}
 """How many of the training people, and of which population if not of all."""
+CAUSES = {"bare30000": ("mixed, no components", "all"), "hidden30000": ("mixed", "two thirds")}
+"""What ``trained`` and ``variants`` say of the cohorts of ``causes``."""
 ACTING = {"sparse": 0.005, "infinitesimal": 1.0}
 """The share of the records with an effect. Its variance is one for every allele."""
 ALIKE = {"same": 1.0, "differ": 0.7}
@@ -90,6 +95,21 @@ def people(folder: Path, workers: int) -> None:
     print(f"{frequency.size} records, {dict(zip(('SNV', 'indel', 'repeat', 'SV'), np.bincount(records['cls'], minlength=4).tolist()))}", flush=True)
 
 
+def causes(folder: Path) -> None:
+    source, bare = folder / "mixed30000", folder / "bare30000"
+    known, records = dict(np.load(source / "people.npz")), dict(np.load(source / "records.npz"))
+    own = np.array([not str(name).startswith("pc") for name in known["covariate_names"]])
+    bare.mkdir()
+    for name in ("codes.npy", "records.npz", "populations.npz"):
+        (bare / name).symlink_to(Path("..") / source.name / name)
+    save(bare / "people.npz", **known | {"covariates": known["covariates"][:, own], "covariate_names": known["covariate_names"][own]})
+    codes, count = np.load(source / "codes.npy", mmap_mode="r"), records["position"].size
+    shown = np.sort(np.random.default_rng([SEED, 1]).choice(count, size=round(2 * count / 3), replace=False))
+    contest.write_cohort(folder / "hidden30000", lambda rows: np.asarray(codes[rows]), shown, records, np.zeros(count, dtype=np.int64), known["covariates"],
+                         known["covariate_names"].tolist(), int(known["training"].sum()), {}, [""])
+    (folder / "hidden30000" / "populations.npz").symlink_to(Path("..") / source.name / "populations.npz")
+
+
 def effect_variance(scenario: str, heritability: float, variance: np.ndarray) -> float:
     """Of an acting allele: the records then explain ``heritability`` of a trait's variance within the populations, on average over the draws."""
     return heritability / (ACTING[scenario] * float(variance.sum()))
@@ -125,7 +145,7 @@ def traits(folder: Path, seeds: list[int]) -> None:
             name, disease = (f"{scenario}_{kind}{what}_h{heritability}_s{seed}" for what in ("", f"_binary_{round(100 * CASES)}"))
             made |= {name: liability, f"genetic_{name}": genetic, disease: (liability > threshold).astype(np.float64), f"genetic_{disease}": genetic,
                      f"genetic_risk_{disease}": norm.cdf((rest + genetic - threshold) / np.sqrt(1 - heritability))}
-    for name in COHORTS:
+    for name in (name for name in (*COHORTS, *CAUSES) if (folder / name).exists()):
         person = np.load(folder / name / "populations.npz")["person"]
         save(folder / name / "traits.npz", **{trait: every[person] for trait, every in made.items()})
         print(f"{name}: {sum(not trait.startswith('genetic') for trait in made)} traits of {person.size} people", flush=True)
@@ -183,6 +203,9 @@ def rows(cohorts: list[Path], out: Path) -> list[dict]:
         groups, known, traits = np.load(cohort / "populations.npz"), np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
         test, records = ~known["training"], np.load(cohort / "codes.npy", mmap_mode="r").shape[0]
         group, covariates = groups["group"][test], known["covariates"][test]
+        if cohort.name in CAUSES:  # judged as the cohort they come from: the same people, beyond the same covariates
+            covariates = np.load(cohort.with_name("mixed30000") / "people.npz")["covariates"][test]
+        trained, variants = CAUSES.get(cohort.name) or (COHORTS[cohort.name][1] or "mixed", "all")
         for path in sorted((out / cohort.name).glob("*/*.json")):
             trait, run = path.parent.name, json.loads(path.read_text())
             if trait not in traits:
@@ -191,7 +214,7 @@ def rows(cohorts: list[Path], out: Path) -> list[dict]:
             heritability, _, seed = rest.partition("_s")
             reason = run.get("failed", "").strip()
             row = {name: run.get(name) for name in COLUMNS} | {
-                "scenario": scenario, "heritability": heritability, "seed": seed, "trained": COHORTS[cohort.name][1] or "mixed", "people": int((~test).sum()), "records": records, "variants": "all",
+                "scenario": scenario, "heritability": heritability, "seed": seed, "trained": trained, "people": int((~test).sum()), "records": records, "variants": variants,
                 "method": path.stem, "converged": {True: "yes", False: "no"}.get(run.get("converged")), "tool": contest.TOOLS.get(path.stem, "this repository"),
                 "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
             score = None if reason else np.load(path.with_suffix(".npz"))["genetic_mean"]
@@ -208,7 +231,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
-    for name in ("people", "traits"):
+    for name in ("people", "causes", "traits"):
         steps.add_parser(name).add_argument("folder", type=Path)
     steps.choices["people"].add_argument("--workers", type=int, default=8)
     for name in ("exact", "rows"):
@@ -220,6 +243,8 @@ def main() -> None:
     arguments = parser.parse_args()
     if arguments.step == "people":
         people(arguments.folder, arguments.workers)
+    elif arguments.step == "causes":
+        causes(arguments.folder)
     elif arguments.step == "traits":
         traits(arguments.folder, arguments.seeds)
     elif arguments.step == "exact":
