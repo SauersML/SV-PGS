@@ -11,6 +11,7 @@ from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Own, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
+from sv_pgs.card_tables import WORD
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.piece_chains import LINKED, SUMS, PieceChains, chains_of
@@ -409,10 +410,12 @@ def test_a_fit_s_chains_move_and_are_kept_by_themselves(monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize("devices", [(0, 0), (0, 0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
 @pytest.mark.parametrize("dosages", (False, True))
-def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytest.MonkeyPatch, dosages: bool, devices: tuple[int, ...]) -> None:
-    """The same bits, with copies, a trait of unequal weights, and pieces drawn side by side. A record at the border of two cards' stretches is drawn by both in turn."""
+@pytest.mark.parametrize("lacked", (False, True))
+def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytest.MonkeyPatch, lacked: bool, dosages: bool, devices: tuple[int, ...]) -> None:
+    """The same bits, with copies, a trait of unequal weights or two that some people lack, and pieces drawn side by side. A record at the border of two cards' stretches is drawn by both in turn."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
-    problem, noise, factors = _problem(1_100, 6, MANY, dosages), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.8, 1.2, 8)
+    problem = _problem(1_100, 6, MANY, dosages)
+    problem, noise, factors = _lacked(problem) if lacked else problem, np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.8, 1.2, 8)
 
     def work(share: Share) -> tuple[np.ndarray, ...]:
         sampler, targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100), 4, 2, 2, share=share)
@@ -433,7 +436,17 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
         averages[..., sampler.kept] = sampler.averages()
         return sampler.states(), noises, averages, np.concatenate(tables), sampler.state.residuals[:, : len(share.people)].get(), sampler.kept
 
+    tables_of = CardSampler._tables_of
+
+    def written_over(sampler: CardSampler, layout: Layout, number: int, moving: np.ndarray) -> tuple:
+        """The tables, after which memory of their size is taken and filled, as an exchange may do: what was given back too early is lost."""
+        found, pieces = tables_of(sampler, layout, number, moving), layout.own[number].stop - layout.own[number].start
+        for wide, kind in ((256, np.int16), (256 // WORD, np.uint32)):
+            cupy.empty((TRAITS, pieces, 256, wide), dtype=kind)[...] = 1
+        return found
+
     one, shares = work(alone(MANY)), Shares(cupy, devices, MANY)
+    monkeypatch.setattr(CardSampler, "_tables_of", written_over)
     found = shares.run(work)
     assert [len(share.people) for share in shares.cards] == ([CHUNK, CHUNK + 3_900] if len(devices) == 2 else [CHUNK, CHUNK, 3_900])
     for of_card in found[1:]:
