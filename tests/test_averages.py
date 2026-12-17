@@ -92,23 +92,23 @@ def test_slopes_integrate_to_the_evidence_of_normal_laws():
 
 
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
-    rng = np.random.default_rng(8)
-    regions, count = [], 400
-    useful, noise = (rng.random(16 * count) < 0.2 for _column in range(2))
+    rng, count, people = np.random.default_rng(8), 6000, 100_000
+    useful, noise = (rng.random(count) < 0.2 for _column in range(2))
     odds = np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2)
-    link = 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count))
-    root = np.linalg.cholesky(link)
-    for number in range(16):
-        rows = np.arange(number * count, (number + 1) * count)
-        effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-odds[rows]))) * rng.normal(0.0, 0.02, count)
-        gram = 1e5 * link
-        products = gram @ effect + np.sqrt(1e5) * root @ rng.standard_normal(count)
-        pairs = np.argwhere(np.triu(link > 0.3, 1))
-        regions.append(law_slopes.Region(rows, np.ascontiguousarray(gram, np.float32), products, np.diag(gram).copy(), pairs, np.zeros((count, 1), np.float32)))
+    effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-odds))) * rng.normal(0.0, 0.02, count)
+    gram = people * 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count)).astype(np.float32)
+    left = rng.standard_normal(count)
+    for record in range(1, count):
+        left[record] = 0.6 * left[record - 1] + 0.8 * left[record]
+    scores = gram @ effect + np.sqrt(people) * left
+    square = people + 2.0 * effect @ scores - effect @ (gram @ effect)
+    products = learn_law.Products.of(gram, scores, square, people, 1)
     columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
     with ThreadPoolExecutor(4) as pool:
         for name in ("few", "main"):
-            told = learn_law.told(learn_law.learn(regions, columns, name, 40, 40, pool, 3), ["useful", "noise"])
+            found = learn_law.learn(products, columns, name, 40, 40, pool, 3)
+            told = learn_law.told(found, ["useful", "noise"])
             assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
             assert told["useful"]["factor"][1] > 1.5, told
             assert 1 / 1.5 < told["noise"]["factor"][0] < 1.5, told
+            assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
