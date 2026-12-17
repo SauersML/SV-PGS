@@ -284,7 +284,8 @@ class FullDataFit:
 class EmpiricalBayesFit:
     """Each model's fitted hyperparameters and the fixed point they were certified at, before its modes are searched:
     the noise variances, the members' means and cavities (precision and shift; members x models), its ``bound`` on the log
-    evidence, and whether its last stage's outer criterion is met. ``courses`` say what each model has been through, in the
+    evidence there (the ELBO), V where its search ended (``evidence``, NaN where that place has none), and whether its last
+    stage's outer criterion is met. ``courses`` say what each model has been through, in the
     fits this one continues too: a later stage starts where an earlier one gave up, and its own certificate cannot tell.
     ``search`` makes the fit: the mode mixture of the models it is given, every other model at this fixed point alone."""
 
@@ -294,6 +295,7 @@ class EmpiricalBayesFit:
     cavity_precision: F64Array
     cavity_shift: F64Array
     bound: F64Array
+    evidence: F64Array
     certified: BoolArray
     courses: tuple[Course, ...]
     search: Callable[[Sequence[int]], FullDataFit]
@@ -1401,8 +1403,8 @@ class _FullDataMeanField:
         oracle at the points the outer loop returns.
 
         A model that has spent its ``pass_allowance`` is refused every new trial after the first call, at no sweep: the outer
-        loop ends it uncertified by its own rules, and the fit returns its best-ELBO state (``restore_best``). The first
-        refusal counts in ``unresolved`` and is marked in ``allowance_spent``."""
+        loop ends it uncertified by its own rules. The first refusal counts in ``unresolved`` and is marked in
+        ``allowance_spent``."""
         _collect_cycles()
         self._solve_starts.age()
         at_held = [
@@ -1500,13 +1502,17 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.ties.member_count)
         return solved
 
-    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
-        """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop diagnostics
-        describe another state: ``fit_empirical_bayes``)."""
+    def restore_best(
+        self, hyperparameters: Sequence[MixtureHyperparameters], evidence: F64Array, tolerance: float,
+    ) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
+        """Each model whose search ended without a V (``evidence`` NaN) back at its highest-ELBO refreshed state, where that is
+        above where the search ended by more than ``tolerance``; returns each model's hyperparameters and which models were
+        restored (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``). A search that has a V climbed
+        it to where it ended. The ELBO lacks V's price for a finite penalty weight, so it can be higher at a rougher density
+        that the search left for a higher V."""
         chosen, restored = list(hyperparameters), np.zeros(self.model_count, dtype=bool)
         for model, best in enumerate(self.best):
-            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
+            if np.isnan(evidence[model]) and best is not None and best[0].elbo > self.elbo[model] + tolerance:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
@@ -1966,8 +1972,8 @@ def fit_empirical_bayes(
     - ``band``: sweep on the banded Gram (``_GramMeanField``).
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
-    The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
-    (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
+    The certificate describes the returned state. A model whose outer loop ended without a V is returned at its best-ELBO
+    state (``restore_best``), with that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
     loop makes no certified progress returns its best state too, uncertified (``_ended_fits``); a continuation raises, for
     its caller to fit from the prior or keep the fit it continued, and so does a group, for its models to be fitted alone."""
     continued = starts is not None
@@ -2070,12 +2076,13 @@ def fit_empirical_bayes(
     for model in np.flatnonzero(allowance_spent):
         refusals.append(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
-            "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
+            "refused (``full_data_fit.EB_PASSES``): the fit is uncertified"
         )
-    hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
+    evidence = np.array([fit.evidence for fit in fits])
+    hyperparameters, restored = fixed_points.restore_best(hyperparameters, evidence, 0.5 / draw_count)
     for model in np.flatnonzero(restored):
         refusals.append(
-            f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "
+            f"model {int(model)}: the outer loop ended without a V, and the fit returns its best-ELBO state instead; the outer loop's "
             "remaining gain, Newton decrement and prediction move describe that other state and are withheld"
         )
     # The search's oracles sweep in other orders, over other panels.
@@ -2100,7 +2107,7 @@ def fit_empirical_bayes(
     return EmpiricalBayesFit(
         hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
         cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
-        bound=np.asarray(fixed_points.elbo, dtype=np.float64).copy(), certified=certified, courses=tuple(courses), search=search,
+        bound=np.asarray(fixed_points.elbo, dtype=np.float64).copy(), evidence=evidence, certified=certified, courses=tuple(courses), search=search,
     )
 
 

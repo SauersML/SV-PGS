@@ -886,15 +886,17 @@ def _fit_group(
                     })
                     break
                 # Neither lattice is certified for a model whose refit isn't, so its certificate says so whichever fit it keeps: the
-                # one with the higher bound. Each lattice's prior is a finite mixture, so both bounds are on evidences of the same
-                # data. Rechecking both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
+                # one with the higher V, or with the higher bound where either search ended without one. Each lattice's prior is a
+                # finite mixture, so both are evidences of the same data. Rechecking both uncertified walks doubled the lattice
+                # repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
+                rises = np.where(np.isnan(refit.evidence - fit.evidence), refit.bound - fit.bound, refit.evidence - fit.evidence)
                 for candidate, candidate_priors, higher in ((fit, fit_priors, False), (refit, moved, True)):
-                    chosen = [model for model in kept if bool(refit.bound[model] > fit.bound[model]) == higher]
+                    chosen = [model for model in kept if bool(rises[model] > 0.0) == higher]
                     if chosen:
                         finish(candidate.search(chosen), candidate_priors, chosen, {
                             model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved[model].grid_size} nodes did not meet its outer criterion; "
-                            f"the fit on {candidate_priors[model].grid_size} nodes stands, its bound the higher by {abs(refit.bound[model] - fit.bound[model]):.3g} nats"
+                            f"the fit on {candidate_priors[model].grid_size} nodes stands, its evidence the higher by {abs(rises[model]):.3g} nats"
                             + ("" if fit.certified[model] else "; the fit it continued was uncertified as well, and the lattice is not moved again")
                             for model in chosen
                         })

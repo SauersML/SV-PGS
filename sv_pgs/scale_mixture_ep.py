@@ -4456,6 +4456,8 @@ class OuterFit:
     # error, less this one's V and its error. 0 where the errors cover the difference, or no V can be compared (none at the
     # end, or fixed points without ``FixedPoint.evidence_offset``).
     fell: float = 0.0
+    # V where the search ended, in units that compare fixed points; NaN where ``fell`` has none to compare.
+    evidence: float = np.nan
 
 
 @dataclass(frozen=True)
@@ -5375,9 +5377,14 @@ def fit_hyperparameters(
         unresolved[model] += 1
         return None, None, None
 
-    def fell(model: int) -> float:
+    def height(model: int) -> tuple[float, float]:
+        """V at the model's state, in units that compare fixed points, and its error; NaN without one."""
         state = states[model]
-        return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
+        return (np.nan, np.nan) if state is None else (state.value + state.offset, state.error)
+
+    def fell(model: int) -> float:
+        here, error = height(model)
+        return max(heights[model] - (here + error), 0.0) if np.isfinite(here) else 0.0
 
     def warm_from_states() -> None:
         """The oracle back at the states' points (``FixedPoint.restore``), so the next solve is warm from them."""
@@ -5386,9 +5393,10 @@ def fit_hyperparameters(
                 point.restore()
 
     while True:
-        for model, state in enumerate(states):
-            if state is not None and np.isfinite(state.offset):
-                heights[model] = max(heights[model], state.value + state.offset - state.error)
+        for model in range(count):
+            here, error = height(model)
+            if np.isfinite(here):
+                heights[model] = max(heights[model], here - error)
         for model in range(count):
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
                 stall(model)
@@ -5403,7 +5411,7 @@ def fit_hyperparameters(
             if any(displaced):
                 warm_from_states()
                 points = list(fixed_points(hyperparameters))
-            return [replace(fit, fell=fell(model)) for model, fit in enumerate(fits) if fit is not None]
+            return [replace(fit, fell=fell(model), evidence=height(model)[0]) for model, fit in enumerate(fits) if fit is not None]
         trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
         warm_from_states()
         trial_points = list(fixed_points(trials))
