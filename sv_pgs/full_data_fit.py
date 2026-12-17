@@ -2337,7 +2337,7 @@ def fit_empirical_bayes(
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
         posteriors: list[Posterior | None] = [None] * gaussian.model_count
-        sampling = ~binary & (gaussian.array_module is np)
+        sampling = np.zeros_like(binary)
         averaged, measured, without = [model for model in models if not sampling[model]], [model for model in models if sampling[model]], []
         for model in measured:
             draws = _filed((prior.variant_count, draw_count), np.float32, folder)
