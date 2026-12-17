@@ -12,19 +12,20 @@ and scoring):
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned. A yes/no trait's is brought from the
   liability it was drawn on into the log odds the engine fits (``truth_of``).
 - ``exact_oracle``: that prior without the engine: its exact posterior by Gibbs sampling (``gibbs``), the noise given too.
-- ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
-  tells only SVs from other records (``traits.SV_SCENARIOS``).
 - ``one_density_true_start`` and ``one_density_sparse_start``: ``one_density`` begun at the average of the records' true densities,
   and at a density of a few large effects.
 - ``full_sparse_start``: ``full`` begun far from the one variance it learns first, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
 - ``full_near_start``: ``full`` begun at one narrow bell with the variance that ``exact_gaussian`` learns from the same people.
 
+A measured trait's effects are sampled, under a law that is learned from the samples or given (``sv_pgs.learned_fit``). It has the arms of
+``OF_MEASURED``; the others change the search for a prior, which only a yes/no trait has.
+
 ``--measurement without_svs`` hides the SVs from any arm: every record of at least 50 bp has one value in everybody. The
 people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring. ``altered`` has more names, which
 misread the SVs or give each a tag. ``--train-group EUR+AFR_admixed:300`` trains on Europeans, 300 of them replaced by others.
 
-``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
+``one_gaussian``, and ``oracle`` for a yes/no trait, replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 
     python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm full --train 5000 --scenarios sparse --out <results>
     python -m benchmarks.prior_study.arms table --out <results>
@@ -55,10 +56,9 @@ from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import gibbs
-from benchmarks.engine_modules import ENGINE
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
-from sv_pgs import full_data_fit, line_integrals, scale_mixture, stage2_wiring
+from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -71,13 +71,16 @@ from sv_pgs.dosage_store import (
     VariantTable,
     write_dosage_store,
 )
+from sv_pgs.effect_law import TRAIT, Nodes
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
+from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, class_log_density, log_scale, prior_over, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, class_log_density, log_scale, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
 
-ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "svs_given", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
+OF_MEASURED = ("full", "oracle", "exact_gaussian", "exact_oracle")
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 NEAR_WIDTH = 0.5
@@ -246,51 +249,21 @@ def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]
         yield
 
 
-@contextlib.contextmanager
-def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[None]:
-    """The engine with the density of its class 1, the SVs, held at the true one: a share ``causal`` has an effect, whose log
-    variance on the standardized genotype is ``log_effect`` for each member. Class 0 is learned as if it were the only one.
+def true_law(truth: dict) -> GivenLaw:
+    """The law that a measured trait's effects were drawn from, as ``fit_models`` takes one. The first of the truth's nodes is that of a record without an effect."""
+    others = truth["weights"][:, 1:]
+    chance, used = others.sum(axis=1), others.any(axis=0)
+    shares = others[np.argmax(chance), used] / chance.max()
+    if not np.allclose(others[:, used], chance[:, None] * shares):
+        raise ValueError("the classes' effects differ in more than their share and scale, which a given law can't say")
+    nodes, nothing = np.append(truth["nodes"][0], truth["nodes"][1:][used]), np.zeros((len(TRAIT), 1 + shares.size))
 
-    The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
-    to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
-    coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
-    built, parts, lines = prior_over, scale_mixture._density_and_scale, line_integrals._lines
-    line_start: list[np.ndarray | None] = [None]
+    def law(rows: np.ndarray, scales: np.ndarray, left: np.ndarray) -> Nodes:
+        scale = truth["log_scale"][rows] + 2.0 * np.log(scales / CODES_PER_DOSAGE) + np.log(np.maximum(left, np.finfo(np.float64).tiny))
+        acting = np.clip(chance[truth["class_index"][rows]], 1e-12, 1.0 - 1e-12)
+        return Nodes(acting, scale, np.arange(nodes.size) > 0, np.log(np.append(1.0, shares)), nodes, nothing, nothing)
 
-    def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
-        return int(np.argmin(np.abs(nodes - np.median(log_effect()[svs] - offset[svs]))))
-
-    def prior_with_svs(records: PriorRecords, *, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
-        svs, nodes = records.class_index == 1, np.asarray(nodes)
-        node = nodes[effect_node(nodes, log_variance_offset, svs)]
-        prior = built(records, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
-        reach = prior.coefficient_map.copy()
-        reach[prior.grid_size : 2 * prior.grid_size] = 0.0
-        return replace(prior, coefficient_map=reach)
-
-    def density_and_scale(prior: ScaleMixturePrior, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        density, scale = parts(prior, coefficients)
-        if line_start[0] is None or coefficients is line_start[0]:  # a line's direction moves nothing of the held density
-            density = density.copy()
-            density[1] = np.log(1e-200)
-            density[1, effect_node(prior.log_variance_grid, prior.log_variance_offset, prior.class_index == 1)] = np.log(causal)
-            density[1, 0] = np.log1p(-causal)
-        return density, scale
-
-    def lines_from(prior: ScaleMixturePrior, log_smoothing: np.ndarray, origin: np.ndarray, *rest):
-        line_start[0] = origin
-        try:
-            return lines(prior, log_smoothing, origin, *rest)
-        finally:
-            line_start[0] = None
-
-    with (
-        replaced(stage2_wiring, prior_over=prior_with_svs), replaced(ENGINE, _density_and_scale=density_and_scale),
-        replaced(ENGINE, required=False, prior_over=prior_with_svs, _lines=lines_from),
-        # Beside other fits this would run in another process (``own_process``), which has none of these. What is replaced stays in this one.
-        replaced(full_data_fit, required=False, fit_place=full_data_fit.fit_place),
-    ):
-        yield
+    return law
 
 
 @contextlib.contextmanager
@@ -329,10 +302,6 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             return true_start(prior, log_effect(), truth["weights"][truth["class_index"][members["rows"]], -1])
 
         with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), begun_at(start):
-            yield
-        return
-    if arm == "svs_given":
-        with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), svs_given(log_effect, float(truth["weights"][1, -1])):
             yield
         return
 
@@ -590,16 +559,19 @@ def learning_watched() -> Iterator[Watched]:
 @contextlib.contextmanager
 def laws_learned(watched: Any = None) -> Iterator[list[tuple]]:
     """Of every fit that is scored inside: its effects, the prior it was finished on, the law it learned (at the trait's records, one of class c has the variance
-    exp(log_scale + nodes) with the chances exp(log_density[c])), and the stages that ``watched`` had seen by then."""
+    exp(log_scale + nodes) with the chances exp(log_density[c])), and the stages that ``watched`` had seen by then. A measured trait has no such prior and
+    law: each of its two starts learns its own, over columns of the records (``hyperparameters``)."""
     scoring, learned = stage2_wiring.scoring_models, []
 
     def scored(fit: Any, *arguments: Any, records: np.ndarray | None = None, **options: Any) -> Any:
         found = scoring(fit, *arguments, records=records, **options)
-        prior, coefficients, own = fit.prior, fit.hyperparameters[0].coefficients, slice(None) if records is None else records
-        law = {
-            "class_index": np.array(prior.class_index)[own], "log_scale": log_scale(prior, coefficients)[own], "log_density": class_log_density(prior, coefficients),
-            "nodes": np.array(prior.log_variance_grid),
-        }
+        prior, law, own = fit.prior, None, slice(None) if records is None else records
+        if prior is not None:
+            coefficients = fit.hyperparameters[0].coefficients
+            law = {
+                "class_index": np.array(prior.class_index)[own], "log_scale": log_scale(prior, coefficients)[own], "log_density": class_log_density(prior, coefficients),
+                "nodes": np.array(prior.log_variance_grid),
+            }
         learned.append((np.array(found[0].coefficients), prior, law, () if watched is None else tuple(watched.stages)))
         return found
 
@@ -622,7 +594,10 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
-    truth = truth_of(folders[0], cohort.measurement)
+    truth, measured = truth_of(folders[0], cohort.measurement), TraitType.QUANTITATIVE in trait_types
+    if measured and arm not in OF_MEASURED:
+        raise ValueError(f"{arm} changes the search for a prior, which a measured trait has none of: its arms are {', '.join(OF_MEASURED)}")
+    given = measured and arm == "oracle"
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
         annotations |= cohort.annotations
@@ -630,10 +605,8 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     classes = np.array([codes[name] for name in cohort.table["class_names"]], dtype=np.uint8)
-    if arm in ("one_gaussian", "svs_given") or arm.startswith("one_density"):
+    if arm == "one_gaussian" or arm.startswith("one_density"):
         classes[:] = codes[VariantClass.SNV.value]
-    if arm == "svs_given":
-        classes[truth["class_index"] == 1] = codes[VariantClass.DELETION.value]  # any other class: they are the only ones in it
     covariates, near = cohort.covariates[cohort.training], None
     if arm == "full_near_start":
         genotypes, _means = centred(cohort)
@@ -645,12 +618,13 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        with store, arm_prior(arm, truth, cohort.quality, near), learning_watched() as seen, laws_learned(seen) as learned:
+        with store, contextlib.nullcontext() if given else arm_prior(arm, truth, cohort.quality, near), learning_watched() as seen, laws_learned(seen) as learned:
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
                 training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
                 budget=detect_compute_budget(), work_dir=work / "fit", seed=traits.STUDY_SEED, draw_count=DRAW_COUNT,
+                laws=[true_law(truth)] * len(folders) if given else None,
             )
         seconds = time.time() - started
     certificate = fitted.certificate
@@ -659,22 +633,25 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         scoring = fitted.scoring[index]
         # The prior each model was finished on, and the stages of its fit; a fit that failed has none and is scored as no genetic effect.
         prior, law, stages = learned_with(learned, np.asarray(scoring.coefficients))
+        rows, deviation, found = np.asarray(scoring.store_rows), np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, np.any(scoring.coefficients)
+        if given and found:
+            law = {
+                "class_index": truth["class_index"][rows], "log_scale": truth["log_scale"][rows] + 2.0 * np.log(deviation),
+                "log_density": np.log(np.maximum(truth["weights"], 1e-200)), "nodes": truth["nodes"],
+            }
         results.append({
-            "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else np.asarray(scoring.posterior_draws.prior_variance),
-            "prior": None if prior is None else {
-                **law,
-                "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
-            },
+            "folder": folder, "rows": rows, "genotype_variance": np.square(deviation),
+            "prior_variance": None if not found else np.asarray(scoring.posterior_draws.prior_variance),
+            "prior": None if law is None else {**law, "rows": rows, "deviation": deviation, "noise": float(fitted.noise_variance[index])},
             "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
-            "scores": None if prior is None else engine_scores(scoring, cohort),
+            "scores": None if not found else engine_scores(scoring, cohort),
             "meta": {
                 "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
                 # The certificate speaks for the last stage of the empirical Bayes alone.
                 "converged": bool(certificate.outer_criterion_met[index]) and all(stage.outcomes[0] == "certified" for stage in stages),
                 "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.outcomes[0] for stage in stages],
                 # The fit that is returned speaks for itself: a search on a finer lattice that was given up may have tried more.
-                "untried": None if arm in ("one_gaussian", "oracle") else [name for name in str(certificate.untried_weights[index]).split(", ") if name],
+                "untried": None if prior is None or arm in ("one_gaussian", "oracle") else [name for name in str(certificate.untried_weights[index]).split(", ") if name],
                 # A release whose trial had no fixed point counts as tried although nothing judged it: it is among these.
                 "unresolved": sum(stage.unresolved[0] for stage in stages),
                 "weights": None if prior is None else {
@@ -964,15 +941,13 @@ def main() -> None:
         parser.error("exact_oracle is a linear model's posterior: it takes no yes/no scenario")
     if args.arm == "exact_oracle" and args.measurement in HIDDEN_PART:
         parser.error("exact_oracle takes the trait's own noise, to which a hidden part would add")
-    if args.arm == "svs_given" and not set(args.scenarios) <= set(traits.SV_SCENARIOS) - {"sv_0"}:
-        parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
     # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
     binary = [name for name in args.scenarios if cases_of(name)]
     linear = [name for name in args.scenarios if name not in binary]
-    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given", "one_density_true_start") else [(linear, args.heritabilities)] if linear else []
+    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm == "oracle" else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]
-    if args.arm in ("exact_oracle", "full_near_start"):  # one trait's prior, one trait's start
+    if args.arm == "exact_oracle":  # one trait's prior
         each = [[folder] for folders in each for folder in folders]
     each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
     for folders in each:
@@ -982,7 +957,7 @@ def main() -> None:
             out.mkdir(parents=True, exist_ok=True)
             if result["scores"] is not None:
                 np.save(out / "scores.npy", result["scores"][0][:, 0])
-                if "prior" in result:
+                if result.get("prior") is not None:
                     np.savez(out / "prior.npz", **result["prior"])
             (out / "result.json").write_text(json.dumps(record, indent=1))
             print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "untried", "unresolved", "weights", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)

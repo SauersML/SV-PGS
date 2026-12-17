@@ -14,7 +14,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm
 
 from benchmarks.prior_study import arms, sv_gain, traits
-from sv_pgs import line_integrals, own_process, scale_mixture, tilted_laws
+from sv_pgs import scale_mixture
 
 
 def _table(count: int, rng: np.random.Generator) -> dict:
@@ -282,7 +282,7 @@ def test_a_replacement_nobody_calls_is_an_error():
 
 @pytest.fixture(scope="module")
 def small_cohort(tmp_path_factory):
-    """900 people, 600 of them to train, and 200 records, every second one a near copy of the one before, with one trait."""
+    """900 people, 600 of them to train, and 200 records, every second one a near copy of the one before, with one trait of each scenario."""
     root, rng = tmp_path_factory.mktemp("cohort"), np.random.default_rng(7)
     records, people = 200, 900
     genotypes = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
@@ -301,7 +301,7 @@ def small_cohort(tmp_path_factory):
         group=rng.integers(0, 2, people), group_names=np.array(["first", "second"]), realized_proportions=rng.dirichlet(np.ones(5), people),
     )
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal", "sv_30", "--heritabilities", "0.5"])
+        patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal", "sv_30", "cases_10", "cases_50", "--heritabilities", "0.5"])
         traits.main()
     return root
 
@@ -408,26 +408,26 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
-    # gone, or that the engine no longer calls, fails. The line integrals
-    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: they have a test of their own.
-    # The average over priors and its search belong to yes/no traits: this measured trait's posterior is sampled, so there is none to switch off.
-    replaced, names, optional = arms.replaced, [], {"_lines", "_average_priors", "fit_place"}
+    # gone, or that the engine no longer calls, fails. A measured trait's effects are sampled, so of all this only the scoring is called.
+    replaced, names, measured = arms.replaced, [], arm in arms.OF_MEASURED
 
     def required(module, required=True, **values):
         names.extend(values)
-        return replaced(module, required=not optional & values.keys(), **values)
+        return replaced(module, required=not measured or "scoring_models" in values, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
-    scenario = "sv_30" if arm == "svs_given" else "infinitesimal"
+    scenario = "infinitesimal" if measured else "cases_50"
     options = ["--train", "600", "--scenarios", scenario, "--heritabilities", "0.5", "--seeds", "0"]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
     record = json.loads((tmp_path / f"{arm}_truth_all_n600" / f"{scenario}_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
-    assert arm.startswith("exact") or (names and record["stages"])
-    # Which weights the returned fit never tried is known of every prior that is learned.
-    if arm in ("one_gaussian", "oracle") or arm.startswith("exact"):
+    assert arm.startswith("exact") or (names and bool(record["stages"]) != measured)
+    if arm == "oracle":
+        assert record["variance"]["learned"] == pytest.approx(record["variance"]["true"], rel=1e-4)
+    # Which weights the returned fit never tried is known of every prior that is searched for.
+    if measured or arm == "one_gaussian":
         assert record.get("untried") is None
     else:
         assert set(record["untried"]) <= set(record["weights"])
@@ -448,40 +448,18 @@ def test_changed_svs_are_changed_in_memory_only(small_cohort):
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
-def test_a_line_past_a_held_density_is_the_objective_itself():
-    # ``svs_given`` holds the SVs' density at the line's origin and lets no direction move it. The engine's lines must then be what
-    # each record's own log normalizer and the penalty add up to at every step, as they are without a held density.
-    rng = np.random.default_rng(3)
-    classes = np.repeat([0, 1], [40, 10])
-    effect = rng.normal(-1.0, 0.3, 50)
-    cavity = tilted_laws.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
-    with arms.svs_given(lambda: effect, 0.1):
-        assert own_process._stays(arms.full_data_fit.fit_place)  # another process would not hold the density
-        prior = arms.stage2_wiring.prior_over(
-            scale_mixture.prior_records(classes, np.zeros((50, 0))), log_variance_offset=np.zeros(50), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
-        )
-        origin, direction = rng.normal(0.0, 0.3, (2, prior.coefficient_size))
-        weights, steps = np.zeros(len(prior.smoothing_blocks)), np.array([0.0, -1.0, 0.5, 2.0])
-        line = line_integrals._lines(prior, weights, origin, direction[:, None], cavity, 1 << 24)({0: steps})[0]
-        direct = []
-        for step in steps:
-            point = origin + step * direction
-            moments = tilted_laws.tilted_moments(prior, scale_mixture.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
-            direct.append(moments.log_normalizer.sum() - scale_mixture._penalty_value(prior, weights, point)[0])
-        held = np.exp(scale_mixture.class_log_density(prior, origin + direction)[1])
-    np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
-    assert np.abs(np.diff(line)).min() > 0.01
-    np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
+def test_a_measured_trait_has_no_search_that_an_arm_could_change(small_cohort):
+    with pytest.raises(ValueError, match="which a measured trait has none of"):
+        arms.fit_arm(arms.Cohort.open(small_cohort, "truth", 600), [small_cohort / "study" / "sv_30_h0.5_s0"], "one_gaussian")
 
 
-@pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
-def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small_cohort, tmp_path, monkeypatch):
+def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(small_cohort, tmp_path, monkeypatch):
     before, records = (small_cohort / "observed_truth.npy").read_bytes(), {}
     for measurement in ("truth", "without_svs"):
         options = ["--measurement", measurement, "--train", "250", "--train-group", "first", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
-        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", "oracle", "--out", str(tmp_path), *options])
         arms.main()
-        records[measurement] = json.loads((tmp_path / f"{arm}_{measurement}_first_n250" / "sv_30_h0.5_s0" / "result.json").read_text())
+        records[measurement] = json.loads((tmp_path / f"oracle_{measurement}_first_n250" / "sv_30_h0.5_s0" / "result.json").read_text())
     svs = int(np.sum(np.load(small_cohort / "variants.npz")["cls"] == 3))
     seen = {name: sum(part["records"] for part in record["class"].values()) for name, record in records.items()}
     assert seen["truth"] - seen["without_svs"] == svs > 0
@@ -489,9 +467,7 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
-def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liability(small_cohort, tmp_path, monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
-    traits.main()
+def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liability(small_cohort, tmp_path):
     cohort, name = arms.Cohort.open(small_cohort, "truth", 600), "cases_10_h0.5_s0"
     drawn = dict(np.load(small_cohort / "study" / name / "truth.npz"))
     trait = sv_gain.Trait(cohort, drawn["causal"][:1], None, None, "all", name)
@@ -506,8 +482,6 @@ def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liabili
 
 
 def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp_path, monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
-    traits.main()
     options = ["--train", "600", "--scenarios", "cases_10", "--heritabilities", "0.5", "--seeds", "0"]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", "oracle", "--out", str(tmp_path), *options])
     arms.main()
@@ -578,42 +552,22 @@ def test_the_quadratic_of_a_yes_no_trait_gives_the_posterior_mean_of_its_log_odd
     assert np.all(np.abs(second - mode[2:]) < 0.05 * deviation), (second, mode, deviation)  # with a normal prior its mean is the mode
 
 
-def test_the_svs_keep_the_prior_they_are_given_and_the_others_learn_theirs(small_cohort, tmp_path, monkeypatch):
-    options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
-    priors = {}
-    for arm in ("svs_given", "one_density"):
-        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
-        arms.main()
-        priors[arm] = dict(np.load(tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "prior.npz"))
-    truth, given = np.load(small_cohort / "study" / "sv_30_h0.5_s0" / "truth.npz"), priors["svs_given"]
-    svs, held = given["class_index"] == 1, np.exp(given["log_density"][1])
-    np.testing.assert_array_equal(svs, truth["class_index"][given["rows"]] == 1)
-    seen = np.flatnonzero(held > 1e-100)
-    np.testing.assert_allclose(held[seen], [1.0 - truth["weights"][1, -1], truth["weights"][1, -1]])
-    assert seen[0] == 0
-    variance = np.exp(given["log_scale"][svs] + given["nodes"][seen[1]]) / given["deviation"][svs] ** 2
-    np.testing.assert_allclose(variance, np.exp(truth["nodes"][-1] + truth["log_scale"][given["rows"][svs]]))
-    # The other records' density is a learned one: it moved from the start and has no part of the SVs'.
-    others = np.exp(given["log_density"][0])
-    assert others.sum() == pytest.approx(1.0) and np.abs(np.interp(priors["one_density"]["nodes"], given["nodes"], others) - np.exp(priors["one_density"]["log_density"][0])).max() > 1e-4
-
-
 def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(small_cohort, tmp_path, monkeypatch):
     from benchmarks.prior_study import medium_svs
 
     fits, out, name = tmp_path / "fits", tmp_path / "table", "sv_30_h0.5_s0"
-    for arm in ("one_density", "oracle"):
-        options = ["--arm", arm, "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
-        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
-        arms.main()
-    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING, *medium_svs.FAMILIES]
+    options = ["--arm", "oracle", "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
+    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
+    arms.main()
+    methods = ["exact", "exact_under_oracle", "exact_under_one_density", *medium_svs.LEARNING, *medium_svs.FAMILIES]
     options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
     monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
     medium_svs.main()
     scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
-    assert set(scores) == {*methods, "one_density", "oracle"} - {"exact_under_svs_given"}  # that fit wasn't made
-    # Two samplers, one prior: one keeps exact zeros and knows the noise, the other has the engine's lattice and its noise.
+    assert set(scores) == {*methods, "oracle"} - {"exact_under_one_density"}  # that fit wasn't made
+    # Three samplers, one prior: the first keeps exact zeros and knows the noise, the second has the engine's noise, and the third is the engine's own.
     assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
+    assert np.std(scores["exact"] - scores["oracle"]) < 0.1 * np.std(scores["exact"])
     learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
     assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
     cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)
@@ -940,10 +894,10 @@ def test_the_true_start_is_the_average_of_the_true_densities():
 def test_the_starts_of_one_density_lead_to_the_same_evidence(small_cohort, tmp_path, monkeypatch):
     ended = {}
     for arm in ("one_density", "one_density_true_start", "one_density_sparse_start"):
-        options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+        options = ["--train", "600", "--scenarios", "cases_50", "--heritabilities", "0.5", "--seeds", "0"]
         monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
         arms.main()
-        ended[arm] = json.loads((tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "result.json").read_text())
+        ended[arm] = json.loads((tmp_path / f"{arm}_truth_all_n600" / "cases_50_h0.5_s0" / "result.json").read_text())
     values = [record["evidence"][-1] for record in ended.values()]
     assert all(value is not None for value in values) and all(record["r2"] > 0.3 for record in ended.values())
     assert np.ptp(values) < 0.5 or not all(record["converged"] for record in ended.values()), values
