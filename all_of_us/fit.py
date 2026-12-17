@@ -218,8 +218,8 @@ def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]
 
 def _endings(fitted: Any) -> dict[str, list[Any]]:
     """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
-    criterion, its penalty weights and how many were never tried."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
+    criterion, its penalty weights and how many were never tried, and how far other random orders would move its scores."""
+    return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried", "order_spread")}
 
 
 def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:

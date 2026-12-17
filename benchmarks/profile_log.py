@@ -256,9 +256,10 @@ def verdict(folder: Path, model: int = 0) -> dict:
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
     with np.load(folder / "arrays.npz") as arrays:
         terms = {name.split("/", 1)[1]: arrays[name][[model]] for name in arrays.files if name.startswith("certificate/")}
-        # A solution's weight in the mixture is exp(its evidence), normalized. The fit's own comes first; a shorter mixture
-        # of traits fitted together ends in zeros.
-        weights = arrays[f"scoring/{model}/draw_law/weights"][: int(terms["mixture_components"][0])]
+        # A solution's weight at a place of the genome is exp(its evidence there), normalized: averaged over the records. The fit's own comes first; a
+        # shorter mixture of traits fitted together ends in zeros.
+        places = np.bincount(arrays[f"scoring/{model}/draw_law/place"])
+        weights = (arrays[f"scoring/{model}/draw_law/weights"] @ places / max(1, places.sum()))[: int(terms["mixture_components"][0])]
     alone = len(content["model_names"]) == 1
     decision = content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model]))
     state = "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"

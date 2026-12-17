@@ -119,6 +119,14 @@ the prior, such as an annotation, and a fit with one left has not converged. If 
 variances; if its search stopped short of the criterion, both variances are NaN. `fit` and `score` print a warning with the
 reasons and with what is left open, these weights by name.
 
+`order_spread` stands beside `converged` and says what `converged` does not: how much of a score is chance. A fit tries the
+records in 16 random orders and averages the solutions it finds. Other orders would give other scores, and `order_spread` is
+about how far apart, in standard deviations of the scores of the people the model was trained on; 0 means that every order ended
+at the same solution. In 14 fits of simulated traits with strong LD it was .01 to .12. People outside training move more: 1.2 to 1.6 times as
+much in five of six fits looked at, and 4 times in the sixth. It is an estimate from the 16 orders themselves: made for people
+outside training and averaged over four sets of 16 orders, it came within about a factor of two of the real spread between the
+sets in each of 16 fits, but a single one can be much further off. No fit is refused for it.
+
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
 the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are
 known exactly. `predictive_variance` stays too: what the fit does not explain is part of its noise.
