@@ -165,7 +165,8 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
 def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
     and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
-    best place asked for is within the tolerance of it."""
+    best place asked for is within the tolerance of it. The middle of what is left between a rise and a fall is never asked for twice in a row:
+    it leaves half, and the last digit of that half would decide."""
     lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
 
     def evidence(place):
@@ -176,10 +177,13 @@ def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
     for start in np.linspace(lowest, highest, 181):
         search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
-        place, values = next(search), []
+        place, values, rising, falling, middles = next(search), [], [], [], [False]
         while place is not None:
             assert lowest <= place <= highest
+            middles.append(bool(rising and falling) and abs(place - 0.5 * (max(rising) + min(falling))) < 1e-12)
+            assert not (middles[-2] and middles[-1]), f"from {start}: two middles in a row at {place}"
             values.append(evidence(place))
+            (rising if values[-1][1] > 0.0 else falling).append(place)
             try:
                 place = search.send(values[-1])
             except StopIteration:
@@ -970,7 +974,7 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert base is not None
-    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    slopes, errors = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
@@ -1233,6 +1237,33 @@ def test_x_asked_for_full_accuracy_reaches_its_maximum_from_nearby():
         found = _evidence(prior, weights, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
         assert found.inner_decrement <= 1e-12, (size, found.inner_decrement)
         np.testing.assert_allclose(found.laplace_value, exact.laplace_value, atol=1e-6)
+
+
+@pytest.mark.parametrize("seed", [101, 103, 107])
+def test_the_curvature_of_a_check_is_that_of_the_evidence_itself(seed):
+    """V at distances of .1 to .4 along each weight, x at its maximum each time, against the parabola of the check's slope and curvature.
+    The corrections' second difference over 1e-4 stood in for their curvature: it was rounding, of either sign, and larger than V's own."""
+    prior, cavity = annotated_problem(seed)
+    weights, evidence, interior = _ascended(prior, cavity)
+    precise = 1e-2 * _EVIDENCE_TOLERANCE
+
+    def value(at, start):
+        found = _corrected(prior, at, _evidence(prior, at, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, precise)
+        assert found is not None
+        return found.value
+
+    base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, precise)
+    check = engine._stationarity(prior, weights, base, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert check.better is None and np.any(interior)
+    for position in np.flatnonzero(interior):
+        rows = []
+        for step in (0.1, 0.2, 0.4):
+            unit = step * (np.arange(weights.shape[0]) == position)
+            ends = [value(weights + side * unit, base.coefficients + side * step * base.responses[:, position]) for side in (1.0, -1.0)]
+            rows.append((2.0 * base.value - ends[0] - ends[1]) / step**2)
+        # The three agree where V is a parabola this far; what they differ by is what a difference over a step leaves open.
+        spread = max(rows) - min(rows)
+        assert abs(check.curvature[position, position] - rows[1]) <= spread + 0.1 * abs(rows[1]) + 4.0 * precise / 0.2**2, (position, check.curvature[position, position], rows)
 
 
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
@@ -2957,12 +2988,11 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
         pytest.fail("a non-finite difference step must not integrate a line")
 
     monkeypatch.setattr(engine, "_line_log_integrals", no_integral)
-    slopes, errors, second = engine._correction_slopes(
+    slopes, errors = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
     np.testing.assert_array_equal(slopes, np.zeros(1))
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
-    np.testing.assert_array_equal(second, np.zeros(1))
 
 
 def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
@@ -2983,9 +3013,8 @@ def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkey
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < _EVIDENCE_TOLERANCE else solve(*arguments))
     approached = check()
     assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
-    # A forward difference of step h = 2 (E / s)^(1/2) errs by at most 2 (E s)^(1/2), with E = s (2 decrement)^(1/2).
-    scale = 0.5 * (evidence.effective_degrees + evidence.penalty_sizes)
-    allowed = 2.0 * np.max(scale) * ((2.0 * evidence.inner_decrement) ** 0.25 + engine._HALF_PRECISION ** 0.5)
+    # A central difference of slopes known to E over a step h = (3 E / s)^(1/3) errs by at most 3 E / (2 h).
+    allowed = 1.5 * np.max((approached.error + resolved.error)[interior] / np.minimum(approached.steps, resolved.steps)[interior])
     inside = np.ix_(interior, interior)
     assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
 
@@ -3007,7 +3036,7 @@ def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypat
 
     monkeypatch.setattr(engine, "_evidence", at_base)
     monkeypatch.setattr(engine, "_corrected", lambda view, weights, value, *arguments: value)
-    monkeypatch.setattr(engine, "_full_gradient", lambda *arguments: (np.zeros(1), np.zeros(1), np.zeros(1)))
+    monkeypatch.setattr(engine, "_full_gradient", lambda *arguments: (np.zeros(1), engine._laplace_gradient_error(evidence)))
     with pytest.raises(FloatingPointError, match="stationarity step is not finite"):
         engine._stationarity(None, np.zeros(1), evidence, np.ones(1, dtype=bool), None, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert len(calls) == 1
