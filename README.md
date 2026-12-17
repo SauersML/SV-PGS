@@ -63,7 +63,7 @@ disequilibrium and every finished group of traits; the traits that were being fi
 | [`docs/formats.md`](docs/formats.md) | input and output files |
 | [`docs/what_drives_accuracy.md`](docs/what_drives_accuracy.md) | what the experiments say about when a score is good, and what costs accuracy |
 | [`docs/when_svs_help.md`](docs/when_svs_help.md) | when structural variants improve a score, and by how much |
-| `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
+| [ASHG 2026 poster](https://github.com/SauersML/SV-PGS/tree/poster-ashg2026/docs/poster/ashg2026) | its scripts and figures, at a tag |
 | `examples/` | the simulated data above |
 | `sv_pgs/` | the library: the store, the fit, the model and its scores |
 | `all_of_us/` | the biobank pipeline, one module per step; the library imports nothing of it |
