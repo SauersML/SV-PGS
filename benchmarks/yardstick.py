@@ -245,7 +245,7 @@ def keep(studies: Sequence[Mapping], commits: Mapping[str, str], note: str) -> N
     add(fit_rows(studies, commits, note))
 
 
-def fit(folder: Path, commits: Mapping[str, str], note: str, seeds: Sequence[int], minutes: float, workers: int, threads: int, limit: int) -> None:
+def fit(folder: Path, commits: Mapping[str, str], note: str, settings: Sequence[str], seeds: Sequence[int], minutes: float, workers: int, threads: int, limit: int) -> None:
     """The studies that a version of ``commits`` lacks in ``fits.tsv``, seed by seed, so that a run that is cut off has some of every setting."""
     others, end = stored(), time.monotonic() + 60 * minutes
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as trees:
@@ -261,7 +261,7 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, seeds: Sequence[int
                 runner(hunt.MIDDLE | hunt.SETTINGS[setting], seed, {"setting": setting}, others=others.get((setting, seed)))
 
         with ThreadPoolExecutor(workers) as pool:
-            list(pool.map(one, [(seed, setting) for seed in seeds for setting in EVERY]))
+            list(pool.map(one, [(seed, setting) for seed in seeds for setting in settings]))
     if out.exists():
         keep(hunt.read(out), short, note)
 
@@ -288,6 +288,7 @@ def main() -> None:
     command.add_argument("--workers", type=int, default=1)
     command.add_argument("--threads", type=int, default=2, help="processors for each study")
     command.add_argument("--seeds", type=int, nargs=2, default=(SEEDS.start, SEEDS.stop), metavar=("FIRST", "END"), help="only these, END not among them")
+    command.add_argument("--settings", nargs="+", choices=EVERY, default=EVERY, metavar="SETTING")
     command.add_argument("--minutes", type=float, default=1e6, help="after which no study is begun")
     command.add_argument("--limit", type=int, default=900, help="seconds for each fit")
     commands.add_parser("pieces").add_argument("--workers", type=int, default=1)
@@ -297,7 +298,7 @@ def main() -> None:
         commands.choices[name].add_argument("--note", default="", help="what a reader has to know about these versions")
     given = parser.parse_args()
     if given.command == "fit":
-        fit(given.folder, dict(given.versions), given.note, range(*given.seeds), given.minutes, given.workers, given.threads, given.limit)
+        fit(given.folder, dict(given.versions), given.note, given.settings, range(*given.seeds), given.minutes, given.workers, given.threads, given.limit)
     elif given.command == "pieces":
         pieces(given.workers)
     else:
