@@ -53,8 +53,8 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record,
 )
-from sv_pgs.packed_genotypes import PIECE
 from sv_pgs.phase_timer import GB, timing
+from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior

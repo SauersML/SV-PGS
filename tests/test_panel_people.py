@@ -1,5 +1,10 @@
 """People of real haplotypes, and the bias of the report by how strongly variants are linked: made-up haplotypes and numbers."""
+import dataclasses
+import io
+import json
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from benchmarks import drivers, panel_people, sv_grid, variant_effects
@@ -53,7 +58,7 @@ def test_a_study_takes_the_panels_people(panel):
 
 def test_each_types_share_is_split_by_how_strongly_its_variants_are_linked():
     rng = np.random.default_rng(5)
-    types = np.array(["snv", "snv", "deletion", "deletion", "snv"], dtype=object)
+    types = np.array(["snv", "snv", "deletion", "deletion", "short_indel"], dtype=object)
     layout = variant_effects.Layout.of(types, np.ones(5, int), np.arange(5) * 1_000, np.full(5, 0.3), np.array([1.0, 1.0, 300.0, 80.0, 1.0]))
     split, groups = variant_effects.linked(layout, np.array([0.1, 0.9, 0.9, 0.3, 0.6]))
     values = rng.standard_normal((5, 400)) * np.array([1.0, 2.0, 3.0, 1.5, 0.5])[:, None]
@@ -63,7 +68,7 @@ def test_each_types_share_is_split_by_how_strongly_its_variants_are_linked():
     whole = centred.sum(axis=0)
     assert found["deletion", 3, "variance"][0] == pytest.approx(4 * np.mean(centred[2] * whole))
     assert found["small", 0, "share"][0] == pytest.approx(np.mean(centred[0] * whole) / np.mean(whole**2))
-    assert found["snv", -1, "share"][0] + found[variant_effects.ALL_STRUCTURAL, -1, "share"][0] == pytest.approx(1.0) and found[variant_effects.ALL, -1, "share"][0] == pytest.approx(1.0)
+    assert found["small", -1, "share"][0] + found[variant_effects.ALL_STRUCTURAL, -1, "share"][0] == pytest.approx(1.0) and found[variant_effects.ALL, -1, "share"][0] == pytest.approx(1.0)
     assert ("deletion", 0, "share") not in found
 
 
@@ -107,5 +112,37 @@ def test_a_grid_studys_traits_differ_only_in_what_its_svs_do(panel, tmp_path, mo
     assert listed.shape[0] == len(studies) and of_svs["best_r2"].min() > 0.8 and of_svs["neighbours_r2"].min() > 0.7
     np.testing.assert_allclose(of_svs.groupby("trait").size(), listed.set_index("trait")["acting_svs"].iloc[1:])
     assert links["sv"].nunique() == 10 and links["training"].abs().max() > 0.9
+    assert listed["pieces"].between(10, 400).all() and 0 < listed["acting_a_piece"].iloc[0] <= 20 / listed["pieces"].iloc[0] * (1 + 1e-9)
+    alone = np.random.default_rng(4).binomial(2, 0.3, (50, 600))
+    copies = dataclasses.replace(studies[0], genotypes=np.repeat(alone, 4, axis=0))
+    assert sv_grid.pieces(copies, np.ones(200, bool)) == pytest.approx(50, rel=0.02)  # copies add nothing
     best = sv_grid.best_scores(studies[:2], structural, 2)
     assert all(-1 <= row["slope"] <= 5 and 0 <= row["r2"] <= 1 for rows in best.values() for row in rows)
+
+
+def test_the_grid_is_judged_by_the_pages_rules(tmp_path):
+    rng, lines, said = np.random.default_rng(2), [], []
+    for study in range(8):
+        entries = {name: [] for name in ("package", "without_svs", "best", "best_without")}
+        for trait, (share, _times, _acting) in enumerate(sv_grid.traits()):
+            without = 0.4 + rng.normal(0, 0.02)
+            for name, r2 in (("without_svs", without), ("package", without + 0.5 * share + rng.normal(0, 0.0005)), ("best_without", without), ("best", without + 0.7 * share)):
+                entries[name].append({"r2": r2, "slope": 1.0, "converged": "yes", "seconds": 5.0, "peak_gb": 1.0, "log": {"rounds": 3}})
+            said += [{"score": score, "study": study, "trait": trait, "rule": rule, "gain": part * share} for score in ("package", "best") for rule, part in (("simple", 0.5), ("neighbour", 0.72))]
+            said.append({"score": "best", "study": study, "trait": trait, "rule": "calculated", "gain": 0.7 * share})
+        lines.append(json.dumps({"study": study, "cell": sv_grid.CELLS[0], "set": study, "traits": sv_grid.traits(), "records": 100, "svs": 24, "failed": {}, "cores": 8, "commit": "c", "python": "3", "processor": "p", **entries}))
+    lines[0] = json.dumps({key: value for key, value in json.loads(lines[0]).items() if key != "package"} | {"failed": {"package": {"why": "Stopped: at the limit"}}})
+    (tmp_path / "fits.jsonl").write_text("\n".join(lines))
+    for name, table in sv_grid.read(tmp_path / "fits.jsonl").items():
+        table.to_csv(tmp_path / name, sep="\t", index=False)
+    pd.DataFrame(said).to_csv(tmp_path / "predicted.tsv", sep="\t", index=False)
+    summary, rules = (pd.read_csv(io.StringIO(text), sep="\t").set_index(keys) for text, keys in zip(sv_grid.tables(tmp_path).values(), (["score", "share", "times"], ["score", "rule"])))
+    one, cells = summary.loc[("package", 0.4, 10)], len(sv_grid.traits()) - 2
+    assert ("package", 0.2, 1) not in summary.index  # it wants 25 SVs
+    assert (one["sets"], one["left_out"], one["unconverged"]) == (7, 1, 0) and summary.loc[("best", 0.4, 10), "sets"] == 8
+    assert one["per_share"] == pytest.approx(0.5, abs=0.01) and summary.loc[("package", 0.0, 0), "simple is"] == "right"
+    assert rules.loc[("package", "simple"), "right"] == cells and rules.loc[("package", "neighbour"), "wrong"] == cells and ("package", "calculated") not in rules.index
+    assert rules.loc[("best", "neighbour"), "right"] == rules.loc[("best", "calculated"), "right"] == cells and rules.loc[("best", "neighbour"), "more_than_simple"] < 0
+    assert np.isnan(rules.loc[("best", "calculated"), "more_than_simple"])
+    same = pd.read_csv(io.StringIO(sv_grid.tables(tmp_path)["compare.tsv"]), sep="\t").query("share == '0.4' and times == '10' and carried == 'all'").iloc[0]
+    assert same["studies"] == 7 and same["package_gain"] == pytest.approx(0.2, abs=0.001) and same["best_gain"] == pytest.approx(0.28) and same["best_per_share"] == pytest.approx(0.7)
