@@ -197,7 +197,7 @@ def information(slopes: list[np.ndarray]) -> np.ndarray:
     middle = sum(own.sum(axis=1) for own in slopes) / pieces
     for own in slopes:
         first, second = own - middle[:, None]
-        found += first.T @ second + 0.5 * (first[1:].T @ second[:-1] + first[:-1].T @ second[1:])
+        found += first.T @ second + first[1:].T @ second[:-1] + first[:-1].T @ second[1:]
     return 0.5 * (found + found.T)
 
 
