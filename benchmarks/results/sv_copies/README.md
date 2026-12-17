@@ -41,7 +41,24 @@ A first table of these traits was seen before this reading. It was made without 
   here too: they are those of this set of records, not of real people.
 - **With a weak signal every formula promises too much for a strong SV without near copies.** At heritability .005 the best score holds .55 of the 14 SVs of
   `sv_30` where the formulas say .70 (off by about -.155, .051), and .43 of the 5 SVs of `sv_10` where they say .65 (about -.22, .12). At .05 it is .93
-  where they say .96. Why isn't known.
+  where they say .96. Why isn't known: the formulas already count that the score has to find out which record is causal. The two shortfalls aren't
+  independent either, because a seed has the same causal records and the same noise in `sv_10` and `sv_30`.
+
+## A second look at the same SVs, with the noise each one had
+
+*Written before any of its numbers was seen. The comparison above stays as it came out.*
+
+The formulas above are averages over the noise in an SV's score. Of a medium-strong SV the best score holds nearly all or nearly nothing, depending on that
+noise, so a few SVs say little about an average. The noise of simulated traits is known. Both formulas are therefore calculated again at the score that each SV
+really had: `own noise` with the true effects of all other records taken out, `whole trait` with them in it.
+
+- **Is the shortfall at .005 luck?** Yes, if one causal record with the own noise is off by less than half of the -.155 on the 14 SVs of `sv_30` without near
+  copies, and within two standard errors of zero. If it isn't but the whole trait's is, the other causal records take the evidence away.
+- **Which formula fits near copies?** The same 28 SVs, weights and errors, both formulas with the own noise. One holds if it is within two standard errors of zero
+  and the other isn't. These SVs have been looked at once, so this is weaker evidence than new ones would give.
+
+**Expected:** luck. The standard error of one causal record on the 28 falls from .073 to below .04, and it is off by less than .05, averaged neighbours by about
+-.08.
 
 ## Written down before the fresh traits were seen
 
