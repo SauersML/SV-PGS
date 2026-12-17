@@ -22,7 +22,7 @@ import sys
 import textwrap
 import threading
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from types import CodeType, ModuleType
 from typing import Any
 
@@ -31,6 +31,7 @@ import numpy as np
 from numba.core.caching import FunctionCache
 from numba.core.dispatcher import Dispatcher
 from numba.core.serialize import dumps
+from numba.core.types import BaseNamedTuple
 
 
 # Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
@@ -90,6 +91,14 @@ def _constant(value: Any) -> str:
     return f"{type(value).__name__} {value!r}"
 
 
+def _places(kinds: Iterable[Any]) -> Iterator[tuple[str, ...]]:
+    """The fields of every named tuple among the types. The compiled code counts by their order, which isn't in the name of the type."""
+    for kind in kinds:
+        if isinstance(kind, BaseNamedTuple):
+            yield kind.fields
+        yield from _places(getattr(kind, "types", ()))
+
+
 class _VariantFiles(FunctionCache):
     def __init__(self, function: Callable[..., Any]) -> None:
         super().__init__(function)
@@ -133,7 +142,7 @@ class _VariantFiles(FunctionCache):
 
     def _file(self, key: Any) -> str:
         made_by = sys.implementation.cache_tag, numba.__version__, np.__version__
-        variant = hashlib.sha256(repr((made_by, key, self._origin())).encode()).hexdigest()
+        variant = hashlib.sha256(repr((made_by, key, *_places(key[0]), self._origin())).encode()).hexdigest()
         return os.path.join(self._cache_path, f"{self._kernel}.{variant}.nbc")
 
     def _load_overload(self, sig: Any, target_context: Any) -> Any:
