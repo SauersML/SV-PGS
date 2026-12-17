@@ -154,8 +154,23 @@ def test_windows_that_move_together_are_held_back_by_their_links(monkeypatch: py
 def test_rounds_reach_the_one_top_where_ld_goes_past_the_neighbours(monkeypatch: pytest.MonkeyPatch, reach: int, prior: float) -> None:
     """With one variance for all effects the bound has one top, the ridge solution, from weak effects to a thousand times what the data say."""
     monkeypatch.setattr(window_rounds, "WINDOW", 20)
-    count, noise, generator, tolerance = 300, 0.8, np.random.default_rng(12), 1e-4
-    records = _far_reaching(count, reach, 11)
+    _reach_the_top(_far_reaching(300, reach, 11), prior)
+
+
+@pytest.mark.parametrize("prior", [1e-5, 1e-3, 1e-1])
+def test_rounds_reach_the_one_top_beside_windows_without_directions(monkeypatch: pytest.MonkeyPatch, prior: float) -> None:
+    monkeypatch.setattr(window_rounds, "WINDOW", 20)
+    records = _far_reaching(300, 100, 11)
+    bare = [0, 3, 4, 9, 14]
+    for window in bare:
+        records[:, 20 * window:20 * (window + 1)] = 0.0
+    windows = _windows_of(records)[0]
+    assert np.flatnonzero(windows.ranks == 0).tolist() == bare and not windows.crowding[bare].any() and windows.crowding.any()
+    _reach_the_top(records, prior)
+
+
+def _reach_the_top(records: np.ndarray, prior: float) -> None:
+    count, noise, generator, tolerance = records.shape[1], 0.8, np.random.default_rng(12), 1e-4
     outcome = records @ (np.sqrt(min(prior, 1e-3)) * generator.standard_normal(count)) + np.sqrt(noise) * generator.standard_normal(PEOPLE)
     outcome -= outcome.mean()
     windows, tile, covariates = _windows_of(records)
@@ -182,7 +197,7 @@ def test_rounds_reach_the_one_top_where_ld_goes_past_the_neighbours(monkeypatch:
     top = np.linalg.solve(records.T @ records / noise + np.eye(count) / prior, records.T @ outcome / noise)
     rest = outcome - records @ top
     best = -0.5 * (rest @ rest + weighted) / noise - 0.5 * float(top @ top) / prior - (apart - 0.5 * float(laws.mean @ laws.mean) / prior)
-    print(f"ROUNDS reach {reach} prior {prior}: {len(bounds)} rounds, {best - bounds[-1]:.3g} nats below the top")
+    print(f"ROUNDS prior {prior}: {len(bounds)} rounds, {best - bounds[-1]:.3g} nats below the top")
     assert np.all(np.diff(bounds) > -1e-8)
     assert best - bounds[-1] < 0.05
 
