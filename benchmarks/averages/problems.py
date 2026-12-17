@@ -1,6 +1,8 @@
 """One trait after the package's own fit, as a ``solvers.Problem`` with what its scores are judged by."""
 from __future__ import annotations
 
+import copy
+import os
 import pickle
 from pathlib import Path
 from unittest.mock import patch
@@ -72,12 +74,49 @@ def of_correctness(setting: correctness.Setting, seed: int) -> tuple[Problem, di
     return problem, {**rest, "genetic": draw.effects @ centred, "converged": bool(row["converged"]), "package_r2": row.get("r2")}
 
 
+def of_cohort(root: Path, name: str, people: int) -> tuple[Problem, dict]:
+    """A trait of ``prior_study.traits`` on real haplotypes, fitted on ``people`` of the cohort's training people. The products are left out of
+    what is kept (``with_products``)."""
+    from benchmarks.prior_study import arms
+
+    cohort, held = arms.Cohort.open(root, "truth", people), {}
+    search, scoring = _watched(held)
+    with search, scoring:
+        (result,) = arms.fit_arm(cohort, [root / "study" / name], "full")
+    if "scoring" not in held or result["scores"] is None:
+        raise ValueError(f"no score: {result['meta']}")
+    codes = np.concatenate([np.asarray(cohort.codes)[:, cohort.training], np.asarray(cohort.codes)[:, cohort.test]], axis=1)
+    problem, rest = problem_of(held, codes, cohort.covariates[cohort.training], np.float32)
+    truth = np.load(root / "study" / name / "truth.npz")
+    return problem, {**rest, "genetic": np.asarray(truth["genetic_value"])[cohort.test], "converged": bool(result["meta"]["converged"]), "package_r2": None, "seconds": result["meta"]["fit_seconds"]}
+
+
+def _written(path: Path, write) -> None:
+    """In one move, and only once: other workers may be writing the same file."""
+    part = path.with_name(f"{path.name}.{os.getpid()}")
+    with part.open("wb") as file:
+        write(file)
+    part.replace(path)
+
+
 def saved(path: Path, make, *arguments) -> tuple[Problem, dict]:
-    """The problem from ``path``, or made now and kept there."""
+    """The problem from ``path``, or made now and kept there. Measured traits of one cohort have the same products Xp'Xp and people, so a large
+    problem's are kept once, beside it."""
+    products, scored = path.with_name("products.npy"), path.with_name("scored.npy")
     if path.exists():
-        return pickle.loads(path.read_bytes())
-    made = make(*arguments)
-    part = path.with_suffix(".part")
-    part.write_bytes(pickle.dumps(made, protocol=5))
-    part.rename(path)
+        problem, rest = pickle.loads(path.read_bytes())
+        if problem.precision is None:
+            problem.precision = np.load(products) / np.float32(rest["noise"])
+            rest["scored"] = np.load(scored)
+        return problem, rest
+    problem, rest = made = make(*arguments)
+    if problem.count < 2000:
+        _written(path, lambda file: pickle.dump(made, file, protocol=5))
+        return made
+    if not products.exists():
+        _written(products, lambda file: np.save(file, problem.precision * np.float32(rest["noise"])))
+        _written(scored, lambda file: np.save(file, rest["scored"]))
+    light = copy.copy(problem)
+    light.precision = None
+    _written(path, lambda file: pickle.dump((light, {name: value for name, value in rest.items() if name != "scored"}), file, protocol=5))
     return made

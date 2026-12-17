@@ -19,6 +19,8 @@ for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMB
     os.environ.setdefault(name, "1")
 
 import numpy as np  # noqa: E402
+from scipy.sparse import csr_matrix  # noqa: E402
+from scipy.sparse.csgraph import connected_components  # noqa: E402
 
 from benchmarks import correctness  # noqa: E402
 from benchmarks.averages import problems, solvers  # noqa: E402
@@ -40,12 +42,7 @@ def repaired(problem: solvers.Problem, found: solvers.Solutions, exact: np.ndarr
     link = problem.precision / np.sqrt(size[:, None] * size[None, :])
     np.fill_diagonal(link, 0.0)
     partner = np.abs(link).max(axis=1) > LINKED
-    group = np.arange(problem.count)
-    for j in range(problem.count):
-        for i in np.flatnonzero(np.abs(link[j]) > LINKED):
-            old, new = group[i], group[j]
-            if old != new:
-                group[group == old] = new
+    group = connected_components(csr_matrix(np.abs(link) > LINKED), directed=False)[1]
     carriers, sums = [], []
     for name in np.unique(group[partner]):
         members = np.flatnonzero(group == name)
@@ -63,30 +60,35 @@ def repaired(problem: solvers.Problem, found: solvers.Solutions, exact: np.ndarr
     }
 
 
-def ways(problem: solvers.Problem, seed: int, which: str):
+def ways(problem: solvers.Problem, seed: int, widths: tuple[int, int]):
     """(name, a call that gives the mean and what else is known) for each way."""
-    narrow, wide = solvers.cuts(problem, 64), solvers.cuts(problem, 256)
+    narrow, wide = (solvers.cuts(problem, width) for width in widths)
     yield "sampler, 8 chains, 2 + 8 reads", lambda: (solvers.sampler(problem, wide, 8, 10, 2, 8, seed)[0], {})
     yield "sampler, 8 chains, 2 + 8 reads, no swaps", lambda: (solvers.sampler(problem, wide, 8, 10, 2, 8, seed, swaps=False)[0], {})
     yield "sampler, 8 chains, 4 + 16 reads", lambda: (solvers.sampler(problem, wide, 8, 10, 4, 16, seed)[0], {})
     yield "sampler, 4 chains, 2 + 8 reads", lambda: (solvers.sampler(problem, wide, 4, 10, 2, 8, seed)[0], {})
-    yield "mixture, pieces of 64, 64 orders", lambda: solvers.mixture(problem, narrow, (32, 16, 16), seed)
-    yield "mixture, pieces of 64, 16 orders", lambda: solvers.mixture(problem, narrow, (8, 8), seed)
-    yield "mixture, pieces of 256, 64 orders", lambda: solvers.mixture(problem, wide, (32, 16, 16), seed)
-    yield "matching, pieces of 256", lambda: solvers.matching(problem, wide, 4, 0.5, 60)
+    yield "mixture, narrow pieces, 64 orders", lambda: solvers.mixture(problem, narrow, (32, 16, 16), seed)
+    yield "mixture, narrow pieces, 16 orders", lambda: solvers.mixture(problem, narrow, (8, 8), seed)
+    yield "mixture, wide pieces, 64 orders", lambda: solvers.mixture(problem, wide, (32, 16, 16), seed)
+    yield "matching, wide pieces", lambda: solvers.matching(problem, wide, 4, 0.5, 60)
 
 
 def one(task: tuple) -> list[dict]:
-    out, setting, seed, which = task
-    rows, name = [], str(setting)
+    out, name, seed, cohort, people = task
+    rows: list[dict] = []
     try:
         began = time.time()
-        problem, rest = problems.saved(out / "problems" / f"{name}.{seed}.pickle", problems.of_correctness, setting, seed)
+        path = out / "problems" / f"{name}.{seed}.pickle"
+        if cohort is None:
+            problem, rest = problems.saved(path, problems.of_correctness, correctness.SETTINGS[name], seed)
+        else:
+            problem, rest = problems.saved(path, problems.of_cohort, cohort, f"{name}_s{seed}", people)
+        widths = (64, 256) if cohort is None else (512, 1024)
         shared = {"setting": name, "seed": seed, "converged": rest["converged"]}
         scored, genetic = rest["scored"], rest["genetic"]
         fitted = time.time() - began
         began = time.time()
-        wide = solvers.cuts(problem, 256)
+        narrow, wide = (solvers.cuts(problem, width) for width in widths)
         exact, chains, _last = solvers.sampler(problem, wide, 8, 10, 60, 600, seed + 10_000)
         best = exact @ scored
         half = (chains[:4].mean(axis=0) @ scored, chains[4:].mean(axis=0) @ scored)
@@ -111,10 +113,10 @@ def one(task: tuple) -> list[dict]:
         seconds = time.time() - began
         for orders in (4, 8, 16, 64):
             judged(f"whole, {orders} orders", solvers.whole(problem, found, orders), seconds * (orders + 2) / 66, {"sweeps": float(found.sweeps[2:].mean())})
-            for width in (64, 256):
-                judged(f"places of {width}, {orders} orders", solvers.places(problem, found, orders, solvers.cuts(problem, width)), 0.0, {})
+            for pieces, borders in (("narrow", narrow), ("wide", wide)):
+                judged(f"places, {pieces} pieces, {orders} orders", solvers.places(problem, found, orders, borders), 0.0, {})
         rows[0]["repaired"] = repaired(problem, found, exact)
-        for way, call in ways(problem, seed, which):
+        for way, call in ways(problem, seed, widths):
             began = time.time()
             mean, more = call()
             judged(way, mean, time.time() - began, more)
@@ -125,12 +127,17 @@ def one(task: tuple) -> list[dict]:
     return rows
 
 
+def against_cohort(rows: list[dict]) -> bool:
+    return any(row["setting"] not in correctness.SETTINGS for row in rows)
+
+
 def printed(rows: list[dict], against: str = "package") -> None:
     failed = [row for row in rows if row["way"] == "failed"]
     for row in failed[:3]:
         print("FAILED", row["setting"], row["seed"], row["why"])
-    rows = [row for row in rows if row["way"] != "failed"]
-    groups = {"strong LD": lambda name: name.startswith("strong") and "cases" not in name, "no LD": lambda name: name.startswith("none"), "strong LD, yes/no": lambda name: "cases" in name}
+    ended = {(row["setting"], row["seed"]) for row in failed}
+    rows = [row for row in rows if (row["setting"], row["seed"]) not in ended]
+    groups = {} if against_cohort(rows) else {"strong LD": lambda name: name.startswith("strong") and "cases" not in name, "no LD": lambda name: name.startswith("none"), "strong LD, yes/no": lambda name: "cases" in name}
     for title, own in [*groups.items(), *((name, name.__eq__) for name in dict.fromkeys(row["setting"] for row in rows))]:
         mine = [row for row in rows if own(row["setting"])]
         if not mine:
@@ -166,12 +173,13 @@ def main() -> None:
     parser.add_argument("out", type=Path)
     parser.add_argument("--seeds", type=int, nargs=2, default=(0, 10))
     parser.add_argument("--settings", nargs="+", default=list(correctness.SETTINGS))
-    parser.add_argument("--ways", default="first")
+    parser.add_argument("--cohort", type=Path, help="a cohort of prior_study.cohort with its traits; --settings then names them without the seed")
+    parser.add_argument("--people", type=int, default=5000)
     parser.add_argument("--workers", type=int, default=4)
     given = parser.parse_args()
     for folder in ("problems", "rows"):
         (given.out / folder).mkdir(parents=True, exist_ok=True)
-    tasks = [(given.out, correctness.SETTINGS[name], seed, given.ways) for seed in range(*given.seeds) for name in given.settings]
+    tasks = [(given.out, name, seed, given.cohort, given.people) for seed in range(*given.seeds) for name in given.settings]
     rows: list[dict] = []
     with multiprocessing.get_context("spawn").Pool(given.workers) as pool:
         for count, more in enumerate(pool.imap_unordered(one, tasks), 1):
