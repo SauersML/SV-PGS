@@ -18,7 +18,7 @@ from sv_pgs.card_genotypes import GROUP, CardGenotypes, People
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.column_space import column_space
 from sv_pgs.device_plan import block_devices, native_blocks
-from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
+from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
 from sv_pgs.memory_broker import to_host
 
 WIDTH = 1024
@@ -39,6 +39,10 @@ class CardCodes:
         self.people = self._covariates.shape[0]
         self._sweeps: CardSweeps | None = None
 
+    @property
+    def block_count(self) -> int:
+        return sum(-(-members.shape[0] // WIDTH) for members in self.member_blocks)
+
     def seated(self, source: Any, diseases: int) -> CardSweeps:
         """The sweeps over these codes, with room for ``diseases``."""
         if self._sweeps is None:
@@ -52,17 +56,21 @@ class CardCodes:
         basis = column_space(self._covariates)[0].T * np.sqrt(people)
         genotypes = CardGenotypes(cupy, people, WIDTH, max(diseases, 1 + basis.shape[0]))
         covariates = cupy.zeros((basis.shape[0], genotypes.people), dtype=np.float32)
-        covariates[:, :people] = cupy.asarray(basis)
-        position = 0
+        exact = cupy.asarray(basis)
+        covariates[:, :people] = exact
+        position, expected = 0, []
         with contextlib.closing(native_blocks(source, cupy)) as tiles:
             for members, (start, _stop, tile, _device) in zip(self.member_blocks, tiles, strict=True):
                 for first in range(0, members.shape[0], WIDTH):
                     own = members[first : first + WIDTH]
                     rows, sign = cupy.asarray(self._group[own] - start), self._sign[own]
                     codes = tile.codes_of(rows) * cupy.asarray(sign, dtype=np.int8)[:, None]
-                    genotypes.load(position, codes, sign * to_host(tile.means[rows]), to_host(tile.scales[rows]))
+                    means, scales = sign * to_host(tile.means[rows]), to_host(tile.scales[rows])
+                    genotypes.load(position, codes, means, scales)
+                    few = (codes[:PANEL].astype(np.float64) - cupy.asarray(means[:PANEL])[:, None]) / cupy.asarray(scales[:PANEL])[:, None]
+                    expected.append(exact @ few.T)
                     position += own.shape[0]
-        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1)
+        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1, expected)
 
 
 _ORDERS: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
@@ -209,7 +217,9 @@ class WideSweeps:
 
     def moments(self, kernels: Any, models: slice = slice(None)) -> tuple[dict[str, np.ndarray], np.ndarray]:
         """Each of ``MOMENTS`` of ``models`` after the last sweep, (members, M) on the host, and their ELBO pieces' totals (M, PIECE_COLUMNS), from one
-        evaluation of each law in double (``kernels``, a ``CudaPanelKernels``) at the shift and mean it ended with."""
+        evaluation of each law in double (``kernels``, a ``CudaPanelKernels``) at the shift and mean it ended with. The variances found so and those
+        the sweep left agree to half single precision's digits, in their relative differences' root mean square over the records: most laws are
+        exact to rounding, and one whose shift moved far since its walk is not. If not, a kernel or the card is at fault."""
         cupy, laws = self.codes.cupy, self._laws
         own = {name: cupy.ascontiguousarray(getattr(laws, name)[:, models]) for name in ("squares", "log_scale", "mean", "shift")}
         count, wide = own["mean"].shape
@@ -217,13 +227,21 @@ class WideSweeps:
         log_density, noise, classes = cupy.asarray(self._log_density[models]), cupy.asarray(self._noise[models]), self._classes.astype(np.int64)
         grid = cupy.asarray(np.ascontiguousarray(np.broadcast_to(self._grid[models][:, None], log_density.shape)))
         base, conditional = (cupy.empty((WIDTH, wide, grid.shape[-1])) for _array in range(2))
-        pieces, totals = cupy.empty((WIDTH, wide, PIECE_COLUMNS)), cupy.zeros((wide, PIECE_COLUMNS))
+        pieces, totals, apart = cupy.empty((WIDTH, wide, PIECE_COLUMNS)), cupy.zeros((wide, PIECE_COLUMNS)), cupy.zeros(wide)
         for first in range(0, count, WIDTH):
             here = slice(first, min(first + WIDTH, count))
             shared = {"first": 0, "width": here.stop - first, "conditional": conditional, "base": base, "squares": own["squares"][here], "noise": noise}
             kernels.node_terms(log_scale=own["log_scale"][here], classes=classes[here], log_density=log_density, grid=grid, **shared)
             kernels.node_moments(mean=own["mean"][here], shift=own["shift"][here], pieces=pieces, **{name: values[here] for name, values in found.items()}, **shared)
             totals += pieces[: here.stop - first].sum(axis=0)
+            varies = own["squares"][here] > 0.0
+            apart += cupy.sum(cupy.where(varies, laws.variance[here, models] / cupy.where(varies, found["variance"][here], 1.0) - 1.0, 0.0) ** 2, axis=0)
+        off = np.sqrt(to_host(apart) / count)
+        if np.any(off > np.sqrt(SINGLE)):  # false where they are not finite: the solve refuses those itself
+            raise RuntimeError(
+                f"the card's sweeps left variances that are not those of their laws (off by {np.nanmax(off):.3g} of their size). "
+                "Its kernels or the card are at fault: run tests/test_wide_sweeps_cuda.py there"
+            )
         moments = {}
         for name in MOMENTS:
             moments[name] = np.empty((count, wide))

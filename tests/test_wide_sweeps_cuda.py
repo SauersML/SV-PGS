@@ -83,3 +83,31 @@ def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sent_to_the_host(tmp
                 np.testing.assert_array_equal(others, values)
         full_data_fit._sweep_each(source, [(other, requests)])
         assert not any(block.away for block in blocks)
+
+
+@pytest.mark.parametrize("fault", ["products", "laws", "residual"])
+def test_a_wrong_card_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    """A percent more in the products with the genotypes, in the laws' variances or in one person's residual ends the work with what is wrong."""
+    budget = _cuda_budget(1)
+    with memory_scope(budget):
+        oracle_of, starts = _store_oracles(tmp_path, budget)
+        oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}
+        if fault == "products":
+            back = CardGenotypes.back
+
+            def wrong(self, block, state, products):
+                back(self, block, state, products)
+                products *= 1.01
+
+            monkeypatch.setattr(CardGenotypes, "back", wrong)
+            with pytest.raises(RuntimeError, match="products with the genotypes of block 0"):
+                oracle._sweeps(requests)
+            return
+        oracle._sweeps(requests)
+        sweeps = oracle._swept.sweeps
+        if fault == "laws":
+            sweeps._laws.variance *= 1.01
+        else:
+            sweeps._residuals[1] *= 1.01
+        with pytest.raises(RuntimeError, match={"laws": "variances that are not those of their laws", "residual": "model 1: .* residual that is not that"}[fault]):
+            oracle._fetch_moments()

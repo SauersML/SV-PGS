@@ -50,7 +50,7 @@ from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import WideSweeps, card_codes, entering
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, entering
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
@@ -849,6 +849,8 @@ class _FullDataMeanField:
         self._swept: _Swept | None = None
         # How far rounding beyond float64's can have moved the models' objectives in their last sweep (``wide_sweeps``).
         self.single_rounding = np.zeros(model_count)
+        # Their sweeps there since their residuals were last exact (``_renew``).
+        self._single_sweeps = np.zeros(model_count, dtype=np.int64)
         # The visiting order's genotypes on a card (``card_codes``), and each model's last sweep there with its laws in double and its exact residual.
         self._codes: Any = None
         self._exact: dict[int, tuple[float, float, float, float]] = {}
@@ -1350,7 +1352,9 @@ class _FullDataMeanField:
             self._exact.pop(model, None)
         squares, totals, self.single_rounding[models] = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
-        if self._kernels.checking and not isinstance(self._swept.sweeps, WideSweeps):
+        if isinstance(self._swept.sweeps, WideSweeps):
+            self._single_sweeps[models] += 1
+        elif self._kernels.checking:
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
         self.gaussian.count.note(len(models), 0.0, "sweep")
         self.passes += 1
@@ -1382,11 +1386,12 @@ class _FullDataMeanField:
             for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
                 self.residual[model] = values
             if wide:
-                self._renew({model: total for model, total in zip(models, totals) if np.isfinite(self.mean[:, model]).all()})
+                self._renew({model: total for model, total in zip(models, totals) if np.isfinite(self.mean[:, model]).all()}, swept.sweeps.codes.block_count)
 
-    def _renew(self, totals: dict[int, F64Array]) -> None:
+    def _renew(self, totals: dict[int, F64Array], blocks: int) -> None:
         """The exact residuals at the means that sweeps in single precision left, in place of those they carried, and each model's ``_exact`` sweep with
-        its ELBO pieces' ``totals``."""
+        its ELBO pieces' ``totals``. The two may differ by half single precision's digits, or by the rounding of one move for each of the ``blocks``
+        in every sweep where that is more: a residual off by more is a kernel's or the card's fault (``_check_residuals``)."""
         models = list(totals)
         if not models:
             return
@@ -1399,15 +1404,25 @@ class _FullDataMeanField:
                 self._fitted[model] = self.mean[:, model].copy(), fitted[:, column : column + 1]
         off = [float(np.linalg.norm(self.residual[model] - own) / np.linalg.norm(self.projected_targets[model])) for model, own in zip(models, exact, strict=True)]
         timing("residual_check", time.perf_counter() - started, models=len(models), off=max(off))
-        for model, own in zip(models, exact, strict=True):
+        for model, own, apart in zip(models, exact, off, strict=True):
+            if not apart <= max(np.sqrt(SINGLE), SINGLE * blocks * int(self._single_sweeps[model])):
+                raise RuntimeError(
+                    f"model {model}: the card's sweeps left a residual that is not that of their means (off by {apart:.3g} of the targets). "
+                    "Its kernels or the card are at fault: run tests/test_wide_sweeps_cuda.py there"
+                )
+            self._single_sweeps[model], self.single_rounding[model] = 0, 0.0
             divergence, weighted_variance, sizes = totals[model]
             self.residual[model], self._exact[model] = own, (float(divergence), float(weighted_variance), float(own @ own), float(sizes))
 
-    def _exact_sweep(self, model: int) -> tuple[float, float, float, float] | None:
-        """What ``model``'s last sweep left, as ``_sweeps`` gives it but in double: None where the sweeps are in double themselves."""
-        if self._swept is not None and isinstance(self._swept.sweeps, WideSweeps):
+    def _in_single(self, model: int) -> bool:
+        """Whether ``model``'s last sweep was in single precision. Another model's end may have brought its state to the host already."""
+        return model in self._exact or self._swept is not None and isinstance(self._swept.sweeps, WideSweeps)
+
+    def _exact_sweep(self, model: int) -> tuple[float, float, float, float]:
+        """What ``model``'s last sweep, one in single precision, left: as ``_sweeps`` gives it, but in double."""
+        if model not in self._exact:
             self._fetch_moments()
-        return self._exact.get(model)
+        return self._exact[model]
 
     def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:
         """After a device route's solves of ``models``, solved or refused, and on any route at the state a fit returns (``returned``):
@@ -1481,6 +1496,11 @@ class _FullDataMeanField:
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded (a binary model's where the covariates do not separate its labels:
         ``assert_no_separation``), so the sweeps end.
+
+        Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
+        seem to lose, the state is valued in double. If what they are off by has moved by more than the tolerance, they go on from the exact
+        state, as long as its value has risen by more than the tolerance since the last time. So that ends too, whatever rounding does, and
+        ``mean_move`` then counts what the sweeps could no longer tell.
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
@@ -1494,6 +1514,8 @@ class _FullDataMeanField:
         gain: float | None = None
         previous_gain: float | None = None
         pending_noise: float | None = None
+        settled: float | None = None  # the exact ELBO where sweeps in single precision last settled, and what theirs was off by
+        offset = 0.0
         passes_at_entry = int(self.model_passes[model])
         started = time.perf_counter()
         sweeps = 0
@@ -1527,10 +1549,11 @@ class _FullDataMeanField:
             if not np.isfinite(swept[:3]).all():
                 raise FloatingPointError(f"model {model}: a mean-field sweep is not finite")
             value, rounding, pending_noise = measured(swept)
-            gain = (value - elbo) if elbo is not None else None
-            elbo = value
-            if gain is not None and gain < -rounding:
-                raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
+            elbo_before, elbo = elbo, value
+            gain = (value - elbo_before) if elbo_before is not None else None
+            lost, single = max(-gain, 0.0) if gain is not None else 0.0, self._in_single(model)
+            if lost > rounding and not single:
+                raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {lost:.3g} nats: the bound's ascent is broken")
             self.elbo[model] = value
             if gain is None:
                 remaining = np.inf
@@ -1544,16 +1567,18 @@ class _FullDataMeanField:
             if gain is not None:
                 previous_gain = max(float(gain), 0.0)
             self.mean_move[model] = 2.0 * remaining
-            if remaining + float(self.noise_gain[model]) <= tolerance:
-                exact = self._exact_sweep(model)
-                if exact is not None:
-                    told = value
-                    value, rounding, pending_noise = measured(exact)
+            if lost > rounding or remaining + float(self.noise_gain[model]) <= tolerance:
+                if single:
+                    told, (value, rounding, pending_noise) = value, measured(self._exact_sweep(model))
                     elbo = self.elbo[model] = value
-                    if abs(value - told) > max(tolerance, rounding) or float(self.noise_gain[model]) > tolerance:
-                        # Single precision carried the sweeps away from the residual of their means: they go on from the exact one.
-                        gain = previous_gain = None
+                    if settled is not None and value < settled - max(tolerance, rounding):
+                        raise FloatingPointError(f"model {model}: mean-field sweeps lowered the ELBO by {settled - value:.3g} nats: the bound's ascent is broken")
+                    unlike, offset = max(abs(told - value - offset), lost), told - value
+                    if (unlike > tolerance or float(self.noise_gain[model]) > tolerance) and (settled is None or value - settled > tolerance):
+                        # The next sweep's sums begin anew at this state, so they aren't compared with its exact value.
+                        settled, elbo, gain, previous_gain = value, None, None, None
                         continue
+                    self.mean_move[model] += 2.0 * unlike
                 model_sites = self.sites[model]
                 if model_sites is None:
                     done("solved")
@@ -1572,7 +1597,7 @@ class _FullDataMeanField:
                     return
                 self._reweight(model, following)
                 elbo = ascent.bound
-                gain = previous_gain = None
+                gain = previous_gain = settled = None
 
     def _iterate(self, site_precision: F64Array, noise: F64Array, only: int | None = None) -> None:
         """The dual solver at q's precision: sites tau = 1/v - omega per member (identity ties), whose Gaussian has precision
