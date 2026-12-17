@@ -17,6 +17,7 @@ once, and nothing that is fitted.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import gc
 import time
@@ -32,7 +33,8 @@ from threadpoolctl import threadpool_limits
 from sv_pgs import THREADS_STARTED_TOO_EARLY
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
-from sv_pgs.saved_fit import load_fit, save_fit
+from sv_pgs.fit_journal import OtherCourse, keeping
+from sv_pgs.saved_fit import read, write
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
@@ -60,7 +62,7 @@ from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import Unit, clean, discard, facts
+from sv_pgs.units import Unit, clean, discard, empty, facts
 from sv_pgs.warm_seeds import Seed, start_components
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -383,6 +385,9 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
+MODEL = "model.npz"
+"""A finished model's file in its unit."""
+
 UNIT_VERSIONS = {"stage0": 5}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
@@ -673,20 +678,32 @@ def _fit_group(
             prior, fit = moved, refit
 
     for column in set(range(count)) - set(missing):
-        results[genetic[column]] = load_fit(kept[genetic[column]].place)
+        results[genetic[column]] = read(kept[genetic[column]].place / MODEL)
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        # What a fit that ran out of memory held can be in cycles.
-        gc.collect()
+        journal = units / "underway" / str(int(models[model]))
+
+        def journaled() -> _ModelFit:
+            # What a fit that ran out of memory held can be in cycles.
+            gc.collect()
+            with keeping(journal, kept[model].facts) if kept else contextlib.nullcontext():
+                return fitted(column, seat)
+
         try:
-            results[model] = fitted(column, seat)
+            try:
+                results[model] = journaled()
+            except OtherCourse as error:
+                log(f"stage2 wiring: model {int(models[model])} begins again: {error}")
+                empty(journal)
+                results[model] = journaled()
         except _NO_FIT as error:
             reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
             results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, reason)
         if kept:
             _keep(kept[model], results[model])
+            empty(journal)
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
@@ -696,7 +713,7 @@ def _fit_group(
 
 def _keep(unit: Unit, fit: _ModelFit) -> None:
     with unit.make() as folder:
-        save_fit(folder, fit)
+        write(folder / MODEL, fit)
 
 
 def model_groups(covariate_columns: BoolArray, targets: F64Array, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
@@ -783,7 +800,7 @@ def fit_models(
         kept = [Unit(restart / "models" / str(int(model)), identity) for model in group] if identity is not None else []
         missing = [unit for unit in kept if unit.record() is None]
         if kept and not missing:
-            group_fits = [load_fit(unit.place) for unit in kept]
+            group_fits = [read(unit.place / MODEL) for unit in kept]
             log(f"stage2 wiring: resumed completed models {label}")
         else:
             # Incomplete scratch is disposable; completed models live outside this directory.

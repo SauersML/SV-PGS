@@ -167,6 +167,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('genotype_buffers.py', 'build_sample_layout'): ('definitional', frozenset({3}), 'a sample correlation needs at least three samples to be non-degenerate'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
     ('device_sweep.py', 'MAX_THREADS'): ('spec', frozenset({1024}), "CUDA's maximum threads per block (CUDA C++ Programming Guide, maxThreadsPerBlock = 1024 for every compute capability >= 2.0), a power of two as the tree reduction needs"),
+    ('fit_journal.py', 'SHARE'): ('derived', frozenset({0.01}), 'the share of a fit\'s time that keeping what it can go on from may take: a stop then costs about a hundred times what one writing takes. No result depends on it'),
     ('piece_sweeps.py', 'PIECE'): ('derived', frozenset({1024}), 'the records with one correlation for all orders and traits: 2 kB a record, which stays in a core\'s share of the third-level cache. The solution does not depend on it'),
     ('piece_sweeps.py', '_SQUARE'): ('derived', frozenset({128}), 'the records on a side of a matrix product, whose result fits in the second-level cache, and the members of a task; it changes the time alone'),
     ('piece_sweeps.py', '(_LN2_HIGH, _LN2_LOW)'): ('math', frozenset({0.693147180369123816490, 1.90821492927058770002e-10}), 'log 2 split after 32 bits (fdlibm, e_exp.c)'),

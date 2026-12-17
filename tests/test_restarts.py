@@ -80,7 +80,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", preempted)
     with pytest.raises(RuntimeError, match="preempted mid-EB"):
         fit(tmp_path / "first", "work")
-    assert there(tmp_path / "first") == ["model0/stage0"]
+    assert there(tmp_path / "first")[0] == "model0/stage0" and any(unit.startswith("model0/underway/0/course") for unit in there(tmp_path / "first"))
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
     bring(tmp_path / "second", remote)
@@ -89,7 +89,8 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *args, **kwargs: pytest.fail("made Stage 0 again"))
     resumed = fit(tmp_path / "second", "fresh-work")
-    assert "Stage 0 reused from its restart unit" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "Stage 0 reused from its restart unit" in said and "fit journal: 0 goes on after" in said and "begins again" not in said
     np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
     np.testing.assert_array_equal(resumed.noise_variance, reference.noise_variance)
     assert resumed.refusals == reference.refusals

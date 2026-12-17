@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.saved_fit import load_fit, save_fit
+from sv_pgs.saved_fit import read, write
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
@@ -44,9 +44,8 @@ def _equal(left, right):
 
 def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     fit = _fit(42)
-    save_fit(tmp_path, fit)
-    loaded = load_fit(tmp_path)
-    _equal(fit, loaded)
+    write(tmp_path / "model.npz", fit)
+    _equal(fit, read(tmp_path / "model.npz"))
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
