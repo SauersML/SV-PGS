@@ -83,6 +83,8 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('effects.py', 'JACKKNIFE_BLOCKS'): ('spec', frozenset({200}), "LD score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291)"),
     ('effects.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), 'minor allele frequency display bins of the effects summary at 1-2-5 steps per decade up to 0.5, never a fit input'),
     ('held_out.py', 'STACKING_SPLITS'): ('spec', frozenset({5}), 'five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1'),
+    ('packed_codes.py', '_BYTE'): ('spec', frozenset({8}), 'bits in a byte'),
+    ('packed_codes.py', '_BOTH'): ('derived', frozenset({0x55}), 'the low bit of each of the four 2-bit places in a byte, 0b01010101'),
     ('host_kernels.py', '_LINE'): ('spec', frozenset({8}), 'bytes in a 64-bit word, and float64 values in a 64-byte cache line'),
     ('host_kernels.py', 'one_processor_free'): ('derived', frozenset({4}), 'the processors from which leaving one free costs at most a quarter of the speed, against a wait of 12 to 20 times beside one busy process; it changes the time alone'),
     ('host_kernels.py', '_block_side'): ('derived', frozenset({1024, 18}), 'bytes per KiB, the unit of sysfs cache sizes; 2^18 bytes, a small second-level cache, where none is listed: it changes the time alone'),

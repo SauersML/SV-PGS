@@ -2,10 +2,8 @@
 
     python -m benchmarks.stored_size COHORT [--table sizes.tsv]     COHORT is from benchmarks.imputed_people
 
-A record's row is the smallest of these: a list of the people who don't have its most frequent code; 2 bits a person for
-the whole genotypes beside a list of the people whose code is none; or a byte a person. A list names a person and a code in
-LIST_BYTES. Compared with a byte for everybody and with the entropy of the codes, by frequency, for people imputed from
-"dense" and "sparse" typing and for the "called" people of the panel.
+The records are packed by ``sv_pgs.packed_codes``. Compared with a byte for everybody and with the entropy of the codes, by
+frequency, for people imputed from "dense" and "sparse" typing and for the "called" people of the panel.
 """
 from __future__ import annotations
 
@@ -16,11 +14,11 @@ import numba
 import numpy as np
 
 from benchmarks.imputed_people import haplotypes
+from sv_pgs.packed_codes import PackedCodes
 
 CODES = 255
 WHOLE = (0, 127, 254)
-LIST_BYTES = 4
-KINDS = np.array([0, 2, 8])
+KINDS = 0, 2, 8
 """Bits a person beside the list."""
 SHORT = 0.015
 """Up to this share of the people, multiplying a list is also the quickest on a card."""
@@ -54,16 +52,6 @@ def agreement(codes: np.ndarray, truth: np.ndarray) -> np.ndarray:
     return out
 
 
-def plan(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Each record's bytes, its kind, and the people its list names, from how many people have each code."""
-    people = counts[0].sum()
-    named = np.stack([people - counts.max(axis=1), people - counts[:, WHOLE].sum(axis=1), np.zeros(counts.shape[0], np.int64)])
-    sizes = KINDS[:, None] * people / 8 + LIST_BYTES * named
-    best = sizes.argmin(axis=0)
-    each = np.arange(best.size)
-    return sizes[best, each], KINDS[best], named[best, each]
-
-
 def genotypes(packed: np.ndarray) -> np.ndarray:
     """Alternate alleles [records, people] from haplotypes as packed bits."""
     return haplotypes(packed, 0, 4 * packed.shape[1]).sum(axis=1, dtype=np.uint8)
@@ -89,11 +77,12 @@ def measure(name: str, codes: np.ndarray, packed: np.ndarray, minor: np.ndarray,
     found = np.empty((rows, 6))
     for first in range(0, rows, BLOCK):
         block = slice(first, first + BLOCK)
-        counts = histograms(codes[block])
-        size, kind, _named = plan(counts)
-        share = counts / people
+        share = histograms(codes[block]) / people
+        form = PackedCodes(share.shape[0], people)
+        form.put(0, codes[block], np.arange(people))
+        size = form.kind.astype(np.int64) * people / 8 + 4 * np.diff(form.lists)[:, 0]
         entropy = -(share * np.log2(share, out=np.zeros(share.shape), where=share > 0)).sum(axis=1)
-        found[block] = np.column_stack([size, kind, 1 - share[:, WHOLE].sum(axis=1), 1 - share.max(axis=1), entropy, agreement(codes[block], genotypes(packed[block]))])
+        found[block] = np.column_stack([size, form.kind, 1 - share[:, WHOLE].sum(axis=1), 1 - share.max(axis=1), entropy, agreement(codes[block], genotypes(packed[block]))])
     size, kind, broken, away, entropy, r2 = found.T
     lines = []
     for low, high in ((FREQUENCIES[0], FREQUENCIES[-1]), *zip(FREQUENCIES, FREQUENCIES[1:])):
