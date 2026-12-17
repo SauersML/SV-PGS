@@ -82,6 +82,21 @@ found first, and only two scores are added: a disease's own and what the others 
 fit has to learn. Adding up scores of related traits is not new: [Maier and others 2018](https://www.nature.com/articles/s41467-017-02769-6) take the weights from LD score regression, and
 [Albiñana and others 2023](https://pmc.ncbi.nlm.nih.gov/articles/PMC10404269/) from people set aside for it. Neither was run here.
 
+## A whole genome: the forecast
+
+Written down before any more parts were made. `forecast` takes how far the finished effects of the thirty parts really go with every disease's true ones, and draws what a genome of more parts would
+measure of it, twenty times. r2 of `relatives` at 50 / 200 / 500 cases:
+
+| Scenario | measured, 30 parts | forecast, 30 parts | forecast, 60 parts (a whole genome) |
+|---|---|---|---|
+| `pair` | .007 / .044 / .051 | .023 / .042 / .050 | **.037 / .046 / .052** |
+| `pair_weak` | .002 / .011 / .018 | .003 / .011 / .020 | .005 / .015 / .021 |
+| `group` | .104 / .137 / .143 | .107 / .138 / .141 | .125 / .147 / .147 |
+| `group_together` | .100 / .125 / .137 | .107 / .124 / .134 | .121 / .131 / .138 |
+
+So a whole genome should bring about two thirds of the gain to a disease with 50 cases and one relative, where half a genome brought a tenth. That number is the least certain: with ten such diseases it
+hangs on a few relations found or not, and the measured .007 is far below the .023 that the forecast gives on average for the same thirty parts. Thirty more parts of `pair` test it.
+
 ## Guesses
 
 r2 at 50 / 200 / 500 cases. `nothing` is known from `shared_places`: .002 / .005 / .010.
