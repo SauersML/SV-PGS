@@ -69,7 +69,7 @@ def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
     # Exercise the log-space fallback as well as ordinary finite scales.
     scales[:2], slopes[:2] = [700., -760.], 0.
     args = (density, scales, slopes, steps, grid, precision, shift, _LOST_BELOW)
-    expected, actual = np.empty((2, rows, steps.size)), np.empty((2, rows, steps.size))
+    expected, actual = np.empty((3, rows, steps.size)), np.empty((3, rows, steps.size))
     bad = _moving_line_rows(*args, *expected)
     assert row_kernel(_moving_line_rows, rows * steps.size * grid.size, *args, *actual) == bad
     np.testing.assert_array_equal(actual, expected)

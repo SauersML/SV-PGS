@@ -2141,8 +2141,8 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     slopes[:3] = [0.0, 0.0, 30.0]
     precision[3], log_scales[3], slopes[3] = -0.9 * np.exp(-grid[-1]), 0.0, 0.0
     shift[4] = 1e4
-    out, means = np.empty((rows, steps.shape[0])), np.empty((rows, steps.shape[0]))
-    assert not _moving_line_rows(log_density, log_scales, slopes, steps, grid, precision, shift, engine._LOST_BELOW, out, means)
+    out, means, variances = np.empty((3, rows, steps.shape[0]))
+    assert not _moving_line_rows(log_density, log_scales, slopes, steps, grid, precision, shift, engine._LOST_BELOW, out, means, variances)
     for row in range(rows):
         scales_at = log_scales[row] + slopes[row] * steps
         for position, scale in enumerate(scales_at):
@@ -2153,9 +2153,13 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
             # The shares' own exponents are known to eps times the largest term, 1e8 at the largest shift.
             rounding = 1e-13 + 4.0 * np.finfo(np.float64).eps * abs(expected)
             assert abs(means[row, position] - mean) <= rounding * abs(mean), (row, position, means[row, position], mean)
+            shares = np.exp(terms[0] - expected)
+            variance = float(shares @ conditional[0]) + shift[row] ** 2 * float(shares @ np.square(conditional[0] - shares @ conditional[0]))
+            # The spread is a difference of two terms of the squared mean's size.
+            assert abs(variances[row, position] - variance) <= 4.0 * rounding * (variance + mean**2), (row, position, variances[row, position], variance)
     improper = precision.copy()
     improper[5] = -2.0 * np.exp(-(log_scales[5] + grid[0]))
-    assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out, means)
+    assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out, means, variances)
 
 
 def test_the_moving_rows_kernel_s_vector_exponential_is_exp_down_to_the_normal_range():
@@ -2165,11 +2169,11 @@ def test_the_moving_rows_kernel_s_vector_exponential_is_exp_down_to_the_normal_r
     nodes = np.linspace(-9.0, 4.0, 400)
     precision, shift = np.ones(1), np.full(1, 40.0)
     top = 0.5 * 40.0**2 / (1.0 + np.exp(-nodes[-1]))
-    lost, out, means = 0, np.empty((1, 1)), np.empty((1, 1))
+    lost, (out, means, variances) = 0, np.empty((3, 1, 1))
     for node in range(nodes.shape[0]):
         alone = np.full((1, nodes.shape[0]), -np.inf)
         alone[0, node] = 0.0
-        assert not _moving_line_rows(alone, np.zeros(1), np.zeros(1), np.zeros(1), nodes, precision, shift, 0.0, out, means)
+        assert not _moving_line_rows(alone, np.zeros(1), np.zeros(1), np.zeros(1), nodes, precision, shift, 0.0, out, means, variances)
         expected = float(_kernel_terms(alone[0], np.zeros(1), nodes, precision, shift)[3][0, node])
         if out[0, 0] == -np.inf:
             lost += 1
@@ -2473,7 +2477,7 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
 
     prior, cavity = _problem(variant_count=20, seed=91, node_count=9)
     correction = CurvatureCorrection()
-    anchored = engine._anchored(prior, correction, np.zeros(prior.coefficient_map.shape[0]))
+    anchored = engine._anchored(prior, correction, np.zeros(prior.coefficient_map.shape[0]), cavity, _WORKING_BYTES)
     reference = weakref.ref(correction)
     check = engine._Stationarity(
         gradient=np.zeros(1), error=np.zeros(1), curvature=np.eye(1), steps=np.ones(1), folds=np.zeros(1), gain=1.0, better=None,
@@ -2931,7 +2935,7 @@ def test_an_ascent_above_the_datas_ceiling_ends_at_its_first_point_there(monkeyp
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start, mapping = initial_hyperparameters(prior), prior.coefficient_map
     outward = CurvatureCorrection(coefficient_map=mapping, matrix=-10.0 * mapping.T @ mapping)
-    anchored = engine._anchored(prior, outward, np.zeros(mapping.shape[0]))
+    anchored = engine._anchored(prior, outward, np.zeros(mapping.shape[0]), cavity, _WORKING_BYTES)
     ceiling, penalized, above = engine._data_ceiling(cavity) + _EVIDENCE_TOLERANCE, engine._penalized, []
 
     def recorded(*arguments):
@@ -2962,7 +2966,7 @@ def test_a_nan_trust_radius_ends_the_local_ascent(monkeypatch, search):
         size = start.coefficients.size
         monkeypatch.setattr(engine, "_objective_ceiling", lambda *arguments: np.inf)
         monkeypatch.setattr(engine, "_data_objective", lambda *arguments: objective)
-        monkeypatch.setattr(engine, "_penalized", lambda *arguments: (0.0, np.ones(size), -np.eye(size)))
+        monkeypatch.setattr(engine, "_penalized", lambda *arguments: (0.0, np.ones(size), -np.eye(size), None))
         monkeypatch.setattr(np.linalg, "norm", lambda *arguments, **keywords: np.nan)
         coefficients, returned = engine._maximize_coefficients(prior, start.log_smoothing, start.coefficients, cavity, _WORKING_BYTES, 0.0)
         np.testing.assert_array_equal(coefficients, start.coefficients)
@@ -3279,74 +3283,96 @@ def _line_problem(annotated):
     return prior, _hyperparameters(prior, 52, log_smoothing=1.0), cavity
 
 
-def _along_by_hand(prior, log_smoothing, center, matrix, origin, direction, cavity, steps):
-    """The penalized local model along one line, from the definitions: each variant's log Z and mean by its own sum over the nodes, its
-    first-order move at the fixed point by a central difference."""
+def _moments_by_hand(prior, cavity, z):
+    """sum_j log Z_j and every variant's tilted mean and variance at the prior z = M x, each by its own sum over the nodes."""
+    density, scale = z[: prior.density_size].reshape(prior.class_count, prior.grid_size), z[prior.density_size :]
+    logs, means, variances = np.empty((3, prior.variant_count))
+    for variant in range(prior.variant_count):
+        log_variance = prior.log_variance_offset[variant] + prior.scale_design[variant] @ scale + prior.log_variance_grid
+        precision, shift, log_weights = cavity.precision[variant], cavity.shift[variant], density[prior.class_index[variant]]
+        # c = v / (1 + v P), from its log: v overflows far out.
+        conditional = np.exp(-np.logaddexp(-log_variance, np.log(precision)))
+        terms = log_weights - 0.5 * np.logaddexp(0.0, log_variance + np.log(precision)) + 0.5 * shift**2 * conditional
+        logs[variant] = np.logaddexp.reduce(terms) - np.logaddexp.reduce(log_weights)
+        shares = np.exp(terms - np.logaddexp.reduce(terms))
+        means[variant] = shift * (shares @ conditional)
+        variances[variant] = shares @ conditional + shift**2 * (shares @ np.square(conditional - shares @ conditional))
+    return float(np.sum(logs)), means, variances
 
-    def moments(z):
-        density, scale = z[: prior.density_size].reshape(prior.class_count, prior.grid_size), z[prior.density_size :]
-        logs, means = np.empty(prior.variant_count), np.empty(prior.variant_count)
-        for variant in range(prior.variant_count):
-            log_variance = prior.log_variance_offset[variant] + prior.scale_design[variant] @ scale + prior.log_variance_grid
-            precision, shift, log_weights = cavity.precision[variant], cavity.shift[variant], density[prior.class_index[variant]]
-            # c = v / (1 + v P), from its log: v overflows far out.
-            conditional = np.exp(-np.logaddexp(-log_variance, np.log(precision)))
-            terms = log_weights - 0.5 * np.logaddexp(0.0, log_variance + np.log(precision)) + 0.5 * shift**2 * conditional
-            logs[variant] = np.logaddexp.reduce(terms) - np.logaddexp.reduce(log_weights)
-            shares = np.exp(terms - np.logaddexp.reduce(terms))
-            means[variant] = shift * (shares @ conditional)
-        return float(np.sum(logs)), means
 
-    mapping, step = prior.coefficient_map, 1e-4
-    first = (moments(center + step * mapping @ direction)[1] - moments(center - step * mapping @ direction)[1]) / (2.0 * step)
-    x_k = np.linalg.lstsq(mapping, center, rcond=None)[0]
-    slope, curvature = float((origin - x_k) @ matrix @ direction), float(direction @ matrix @ direction)
-    away, at_origin = 0.5 * float((origin - x_k) @ matrix @ (origin - x_k)), moments(mapping @ origin)[1]
-    found = []
-    for length in steps:
-        place = origin + length * direction
-        data, means = moments(mapping @ place)
-        phi = float((cavity.precision * first) @ (means - at_origin)) / float((cavity.precision * first) @ first)
-        found.append(data - engine._penalty_value(prior, log_smoothing, place)[0] - away - slope * phi - 0.5 * curvature * phi**2)
-    return np.array(found)
+def _response_by_hand(prior, cavity, center, matrix, place):
+    """The response's term at one x from its definition, the first-order moves by a central difference at the fixed point."""
+    away_z = prior.coefficient_map @ place - center
+    away = place - np.linalg.lstsq(prior.coefficient_map, center, rcond=None)[0]
+    response, step = float(away @ matrix @ away), 1e-4 / np.linalg.norm(away_z)
+    first = (_moments_by_hand(prior, cavity, center + step * away_z)[1] - _moments_by_hand(prior, cavity, center - step * away_z)[1]) / (2.0 * step)
+    (_at, means_k, variances_k), (_there, means, variances) = _moments_by_hand(prior, cavity, center), _moments_by_hand(prior, cavity, prior.coefficient_map @ place)
+    first_moves, against_start, against_own = np.sum(first**2 / variances_k), np.sum((means - means_k) ** 2 / variances_k), np.sum((means - means_k) ** 2 / variances)
+    if response > 0.0:
+        return 0.5 / (max(first_moves / response - 1.0, 0.0) / against_start + 1.0 / against_own)
+    return 0.5 * response * min(against_start / first_moves, 1.0)
+
+
+def _responses_to_try(prior, x, cavity):
+    """(a fixed point near x, a response along one direction there): a gain, a gain the penalty can't hold, a loss, and a loss of all the moves."""
+    mapping, generator = prior.coefficient_map, np.random.default_rng(7)
+    direction, other = generator.normal(size=(2, x.shape[0]))
+    # A response lives on z = M x: two x with one z are one prior.
+    reading = mapping.T @ (mapping @ direction) / np.sum(np.square(mapping @ direction))
+    center = mapping @ (x - 0.3 * direction + 0.1 * other)
+    along = mapping @ direction
+    whole = float(along @ engine._start_at(prior, center, cavity, _WORKING_BYTES).metric @ along)
+    return direction, [(center, size * np.outer(reading, reading)) for size in (-0.5 * whole, -3.0 * whole, 0.5 * whole, whole)]
 
 
 @pytest.mark.parametrize("annotated", [False, True])
-def test_along_a_line_the_response_is_taken_at_the_moves_the_variants_make(annotated):
-    # A response below zero nearly as large as the penalty along the line: by its quadratic in t the line has a second hill of hundreds
-    # of nats at a step of a thousand, or rises for ever. The variants' moments have stopped moving long before.
+def test_a_line_and_a_place_take_the_response_at_the_moves_the_variants_make(annotated):
+    # By its quadratic in t a response below zero gives the line a second hill of hundreds of nats at a step of a thousand, or lets it rise
+    # for ever, and one above zero takes more than the moves can cost. The variants' moments have stopped moving long before.
     prior, hyperparameters, cavity = _line_problem(annotated)
     x, weights, mapping = hyperparameters.coefficients, hyperparameters.log_smoothing, prior.coefficient_map
-    penalty = engine._penalty_matrix(prior, weights)
-    direction = np.random.default_rng(7).normal(size=x.shape[0])
-    direction /= np.sqrt(direction @ penalty @ direction)
+    direction, responses = _responses_to_try(prior, x, cavity)
     steps = np.array([-3000.0, -40.0, -1.5, -0.2, 0.0, 0.3, 2.0, 60.0, 1000.0])
-    # A response lives on z = M x: two x with one z are one prior.
-    reading = mapping.T @ (mapping @ direction) / np.sum(np.square(mapping @ direction))
-    for share in (1.0 - 1e-6, 1.5):
-        center, matrix = mapping @ (x - 0.3 * direction), -share * np.outer(reading, reading)
-        correction = CurvatureCorrection(coefficient_map=mapping, matrix=matrix)
-        anchored = engine._anchored(prior, correction, center)
-        found = _lines(anchored, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: steps})[0]
-        by_hand = _along_by_hand(prior, weights, center, matrix, x, direction, cavity, steps)
-        np.testing.assert_allclose(found, by_hand, rtol=1e-6, atol=1e-5)
-        far = _lines(anchored, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: np.array([-1e5, -1e4, 1e4, 1e5])})[0]
-        assert np.all(far < found[4] - 1e3)
+    data = np.array([_moments_by_hand(prior, cavity, mapping @ (x + step * direction))[0] for step in steps])
+    penalties = np.array([engine._penalty_value(prior, weights, x + step * direction)[0] for step in steps])
+    for center, matrix in responses:
+        anchored = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), center, cavity, _WORKING_BYTES)
+        found = _lines(anchored, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: steps})[0] + penalties
+        by_hand = np.array([_response_by_hand(prior, cavity, center, matrix, x + step * direction) for step in steps])
+        rounding = 1e-6 * (1.0 + np.abs(by_hand)) + 1e-12 * penalties
+        assert np.all(np.abs(found - (data - by_hand)) <= rounding), (found, data - by_hand)
+        for step, term, value, penalty in zip(steps, by_hand, data, penalties):
+            place = x + step * direction
+            alone = engine._penalized_at(anchored, weights, place, cavity, _WORKING_BYTES) + penalty
+            whole = engine._response(anchored, place, cavity, _WORKING_BYTES).value
+            assert abs(alone - (value - term)) <= 1e-6 * (1.0 + abs(term)) + 1e-12 * penalty and abs(whole - term) <= 1e-6 * (1.0 + abs(term))
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_the_response_s_gradient_and_its_share_s_are_their_differences(annotated):
+    prior, hyperparameters, cavity = _line_problem(annotated)
+    x, mapping = hyperparameters.coefficients, prior.coefficient_map
+    direction, responses = _responses_to_try(prior, x, cavity)
+    for center, matrix in responses:
+        anchored = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), center, cavity, _WORKING_BYTES)
+        for place in (x, x + 3.0 * direction):
+            here, step = engine._response(anchored, place, cavity, _WORKING_BYTES), 1e-5
+            ends = [[engine._response(anchored, place + side * step * unit, cavity, _WORKING_BYTES) for side in (1.0, -1.0)] for unit in np.eye(x.shape[0])]
+            for gradient, name in ((here.gradient, "value"), (here.share_gradient, "share")):
+                numerical = np.array([(getattr(up, name) - getattr(down, name)) / (2.0 * step) for up, down in ends])
+                np.testing.assert_allclose(gradient, numerical, rtol=1e-5, atol=1e-6 * (1.0 + np.max(np.abs(numerical))))
 
 
 @pytest.mark.parametrize("annotated", [False, True])
 def test_at_the_fixed_point_a_line_keeps_the_local_model_s_curvature(annotated):
     prior, hyperparameters, cavity = _line_problem(annotated)
     x, weights, mapping = hyperparameters.coefficients, hyperparameters.log_smoothing, prior.coefficient_map
-    generator = np.random.default_rng(5)
-    root = mapping.T @ generator.normal(size=(mapping.shape[0], 5))
-    matrix = 0.1 * (root @ root.T)
-    direction = generator.normal(size=mapping.shape[1])
-    direction /= np.linalg.norm(direction)
-    with_response = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), mapping @ x)
-    without = engine._anchored(prior, INDEPENDENT_EFFECTS, mapping @ x)
-    step = 1e-3
-    lines = [_lines(model, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: np.array([-step, 0.0, step])})[0] for model in (without, with_response)]
-    term = lines[0] - lines[1]
-    assert abs(term[1]) <= 1e-9
-    assert (term[0] + term[2]) / step**2 == pytest.approx(direction @ matrix @ direction, rel=1e-2)
+    direction, responses = _responses_to_try(prior, x, cavity)
+    without = engine._anchored(prior, INDEPENDENT_EFFECTS, mapping @ x, cavity, _WORKING_BYTES)
+    step = 1e-3 / np.linalg.norm(direction)
+    for _center, matrix in responses:
+        with_response = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=matrix), mapping @ x, cavity, _WORKING_BYTES)
+        lines = [_lines(model, weights, x, direction[:, None], cavity, _WORKING_BYTES)({0: np.array([-step, 0.0, step])})[0] for model in (without, with_response)]
+        term = lines[0] - lines[1]
+        assert abs(term[1]) <= 1e-9
+        assert (term[0] + term[2]) / step**2 == pytest.approx(direction @ matrix @ direction, rel=1e-2)
