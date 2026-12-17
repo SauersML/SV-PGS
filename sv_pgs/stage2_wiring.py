@@ -6,7 +6,7 @@ sums, its blocks and the prior's schema depend on rows, covariates and records, 
 each model has a fit of its own, with its lattice, hyperparameters, noise and certificate: the fit it has alone. They run side by side
 (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
-A group's genotypes are read from the store once and stay packed in memory for its whole fit (``training_codes``). A group for
+A group's genotypes are read from the store once and stay in memory for its whole fit (``training_codes``). A group for
 which the host has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
@@ -58,7 +58,7 @@ from sv_pgs.product_statistics import BLOCK_RECORDS, compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes, packed_bytes, sampled
+from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
 
@@ -382,7 +382,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 4}
+UNIT_VERSIONS = {"stage0": 5}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -390,18 +390,17 @@ model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
-    packed genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two blocks being uploaded."""
+    genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two blocks being uploaded."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
     working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * people * min(records, BLOCK_RECORDS)
     beside = state_bytes(people, records, covariates) + working
-    # The genotypes are read as bytes before they are packed, also the sample that says how small they become.
-    sample = sampled(candidates)
-    needed = beside + sample.shape[0] * people
+    # Some records at a time are read as bytes, also those that say how small all become.
+    needed = beside + read_together(store, records) * store.n_samples
     if needed <= free:
-        needed = beside + packed_bytes(store, sample, columns) * records // sample.shape[0]
+        needed = beside + held_bytes(store, candidates, columns)
     if needed > free:
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
 

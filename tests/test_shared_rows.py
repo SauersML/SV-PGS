@@ -1,0 +1,163 @@
+import numba
+import numpy as np
+import pytest
+
+from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_rows import SharedRows
+
+VARIANTS, PEOPLE = 1_300, 3_000  # three groups of variants, the last one short, and three blocks of people
+
+
+def _cohort(exceptions, imputed):
+    """People who carry two of 40 haplotypes each, a third of the variants rare, and the share ``exceptions`` of all codes elsewhere:
+    on other whole genotypes, or, where ``imputed``, up to half an allele beside their own."""
+    rng = np.random.default_rng(3)
+    haplotypes = rng.random((VARIANTS, 40)) < rng.uniform(0.05, 0.95, (VARIANTS, 1))
+    codes = 127 * (haplotypes[:, rng.integers(0, 40, PEOPLE)].astype(np.int64) + haplotypes[:, rng.integers(0, 40, PEOPLE)]) - 127
+    rare = rng.random(VARIANTS) < 1 / 3
+    codes[rare] = np.where(rng.random((rare.sum(), PEOPLE)) < 0.003, 0, rng.choice([-127, 127], (rare.sum(), 1)))
+    moved = rng.random(codes.shape) < exceptions
+    codes[moved] = np.clip(codes[moved] + rng.integers(-63, 64, moved.sum()), -127, 127) if imputed else rng.choice([-127, 0, 127], moved.sum())
+    return codes.astype(np.int8)
+
+
+class _Dense:
+    """The same products from the standardized genotypes themselves."""
+
+    def __init__(self, codes, means, scales):
+        self.genotypes = ((codes - means[:, None]) / scales[:, None]).T
+
+    def back(self, left):
+        return self.genotypes.T @ left
+
+    def back_squared(self, weights):
+        return (self.genotypes**2).T @ weights
+
+    def accumulate(self, right, image):
+        image += self.genotypes @ right
+
+    def row_squares(self, weights):
+        return self.genotypes**2 @ weights
+
+    def columns(self, variants):
+        return self.genotypes[:, variants]
+
+
+def _both(codes, place=None):
+    """The products of the records ``place`` of all that ``codes`` holds, from dense columns and from the form."""
+    place = np.arange(len(codes)) if place is None else place
+    means, scales = codes[place].mean(axis=1), codes[place].std(axis=1)
+    scales = np.where(scales > 0, scales, 1.0)
+    return _Dense(codes[place], means, scales), SharedRows(SharedCodes.of(codes), place, means, scales)
+
+
+@pytest.mark.parametrize("imputed", [False, True])
+@pytest.mark.parametrize("exceptions", [0.0, 0.002, 0.02, 0.05, 0.1, 0.3, 0.6])
+def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, imputed):
+    codes, rng = _cohort(exceptions, imputed), np.random.default_rng(5)
+    dense, shared = _both(codes)
+    np.testing.assert_array_equal(shared.codes(np.arange(VARIANTS)), codes)
+    some = rng.permutation(VARIANTS)[:7]
+    np.testing.assert_array_equal(shared.columns(some), dense.columns(some))
+    left, right = rng.standard_normal((PEOPLE, 87)), rng.standard_normal((VARIANTS, 87))
+    image, other = np.ones((PEOPLE, 87)), np.ones((PEOPLE, 87))
+    dense.accumulate(right, image)
+    shared.accumulate(right, other)
+    for expected, actual in (
+        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other), (dense.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+
+
+@pytest.mark.parametrize("place", [
+    np.random.default_rng(7).permutation(VARIANTS)[:600],  # in another order, some of every group
+    np.arange(300, 900)[np.random.default_rng(8).random(600) < 0.7],  # begins and ends within a group, with gaps
+    np.arange(1_024, 1_030),  # few of the last group
+])
+def test_products_take_the_records_they_are_given_and_no_others(place):
+    codes, rng = _cohort(0.02, True), np.random.default_rng(9)
+    dense, shared = _both(codes, place)
+    np.testing.assert_array_equal(shared.codes(np.arange(place.size)), codes[place])
+    np.testing.assert_array_equal(shared.columns(np.arange(5)), dense.columns(np.arange(5)))
+    left, right = rng.standard_normal((PEOPLE, 5)), rng.standard_normal((place.size, 5))
+    image, other = np.zeros((PEOPLE, 5)), np.zeros((PEOPLE, 5))
+    dense.accumulate(right, image)
+    shared.accumulate(right, other)
+    for expected, actual in (
+        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other), (dense.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+
+
+def test_people_in_several_stretches_are_added_in_one_order():
+    """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
+    rng, workers = np.random.default_rng(12), numba.get_num_threads()
+    haplotypes = rng.random((1_100, 40)) < 0.3
+    codes = (127 * (haplotypes[:, rng.integers(0, 40, 17_000)].astype(np.int64) + haplotypes[:, rng.integers(0, 40, 17_000)]) - 127).astype(np.int8)
+    dense, shared = _both(codes, np.arange(100, 1_050))
+    left = rng.standard_normal((17_000, 70))
+    found, expected = shared.back(left), dense.back(left)
+    np.testing.assert_allclose(found, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    np.testing.assert_allclose(shared.back(left, left.sum(axis=0)), expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    np.testing.assert_array_equal(shared.back(left[:, 65:67]), found[:, 65:67])
+    try:
+        for threads in range(1, workers):
+            numba.set_num_threads(threads)
+            np.testing.assert_array_equal(shared.back(left), found)
+    finally:
+        numba.set_num_threads(workers)
+
+
+def test_products_refuse_a_record_twice_or_outside_the_form():
+    codes = _cohort(0.0, False)
+    for place in ([3, 3], [0, VARIANTS], [-1, 0]):
+        with pytest.raises(ValueError):
+            SharedRows(SharedCodes.of(codes), np.array(place), np.zeros(2), np.ones(2))
+
+
+def test_the_number_of_workers_changes_no_bit():
+    codes, rng, workers = _cohort(0.02, True), np.random.default_rng(9), numba.get_num_threads()
+    left, right = rng.standard_normal((PEOPLE, 23)), rng.standard_normal((VARIANTS, 23))
+
+    def products():
+        _, shared = _both(codes)
+        image = np.zeros((PEOPLE, 23))
+        shared.accumulate(right, image)
+        return shared.back(left), shared.back_squared(left**2), image, shared.row_squares(right[:, 0] ** 2)
+
+    expected = products()
+    try:
+        numba.set_num_threads(1)
+        for actual, value in zip(products(), expected):
+            np.testing.assert_array_equal(actual, value)
+    finally:
+        numba.set_num_threads(workers)
+
+
+@pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])
+def test_a_column_has_the_same_bits_alone_and_beside_others(others):
+    rng = np.random.default_rng(11)
+    _, shared = _both(_cohort(0.05, True))
+    left, right = rng.standard_normal((PEOPLE, 1 + others)), rng.standard_normal((VARIANTS, 1 + others))
+    together, image = shared.back(left), np.zeros((PEOPLE, 1 + others))
+    shared.accumulate(right, image)
+    for column in {0, others // 2, others}:
+        alone = np.zeros((PEOPLE, 1))
+        shared.accumulate(right[:, [column]], alone)
+        np.testing.assert_array_equal(shared.back(left[:, [column]])[:, 0], together[:, column])
+        np.testing.assert_array_equal(alone[:, 0], image[:, column])
+
+
+def test_dosages_that_nobody_shares_take_no_more_than_a_byte_each():
+    codes = _cohort(0.9, True)
+    _, shared = _both(codes)
+    assert (shared.packed.arrays.line >= 0).sum() > VARIANTS / 2
+    assert shared.packed.nbytes < 1.1 * codes.nbytes
+
+
+def test_people_who_share_haplotypes_take_little_room():
+    codes = _cohort(0.0, False)
+    _, shared = _both(codes)
+    _, imputed = _both(_cohort(0.01, True))
+    assert shared.packed.nbytes < codes.nbytes / 2
+    assert imputed.packed.nbytes < shared.packed.nbytes + 4 * 0.01 * codes.size

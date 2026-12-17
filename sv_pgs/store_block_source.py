@@ -1,6 +1,6 @@
-"""Stage 2's genotype blocks, from the fit's packed codes (``training_codes``).
+"""Stage 2's genotype blocks, from the codes the fit holds (``training_codes``).
 
-One read visits every LD block once. On the host a tile's products read the packed codes where they lie. A device takes signed
+One read visits every LD block once. On the host a tile's products read them where they lie. A device takes signed
 codes: the host unpacks a block into one of two slots while the block before computes, and each slot is uploaded on its own
 stream, so the unpacking of block b + 2, the upload of b + 1 and the products of b overlap. A device that has room keeps every
 block's codes after the first read."""
@@ -150,7 +150,7 @@ class StoreGenotypeBlockSource:
         """The read that fills the resident codes, made now where the device would hold them (``holds_codes``) and does
         not yet hold them whole, so that the fit's first pass is a device pass and the fill can run on every device at
         once (``device_plan.ShardedDualSource.fill``); whether they are held whole after it. Nothing is done on the host,
-        whose products read the packed codes, nor where the ledger would not admit a resident set."""
+        whose products read the fit's own codes, nor where the ledger would not admit a resident set."""
         if self._cupy is not None and not self.resident_complete and self.holds_codes():
             for _block in self.iter_tiles():
                 pass

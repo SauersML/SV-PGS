@@ -11,6 +11,7 @@ import pytest
 from sv_pgs import piece_sweeps
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
+from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering
 from tests.test_sweep_models import host_reference, sweep_problem
@@ -28,10 +29,7 @@ class Source(DualTileSource):
 
 
 def made(seed: int, **options):
-    problem = sweep_problem(np, seed, **options)
-    for tile in problem["tiles"]:
-        tile.host_codes.share = True
-    return problem
+    return sweep_problem(np, seed, **options)
 
 
 def part_of(problem, model: int, pieces: Pieces, mean=None, residual=None, nodes=None):
@@ -101,16 +99,18 @@ def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, coll
             moments = sweeps.moments(slice(model, model + 1))
             for name in MOMENTS if collinear == 0.0 else ():  # how two records that are nearly the same share an effect goes by the table's last bit
                 expected = states[model][name]
-                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=1e-4 * np.max(np.abs(expected)), err_msg=name)
+                # a third or fourth moment of a law near the edge between two nodes moves many times as far as its mean
+                within = 1e-2 if name in MOMENTS[3:] else 1e-4
+                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=within * np.max(np.abs(expected)), err_msg=name)
             np.testing.assert_allclose(residuals[model], dense_residuals[model], atol=1e-4 * np.linalg.norm(dense_residuals[model]))
             assert totals[model] == pytest.approx([divergence, weighted_variance, sizes], rel=1e-4)
 
 
 TABLES = {
     "own": lambda table: table,
-    "none": lambda table: np.eye(table.shape[0], dtype=np.float32),
-    "opposite": lambda table: 2.0 * np.eye(table.shape[0], dtype=np.float32) - table,
-    "too much": lambda table: np.clip(3.0 * table, -1.0, 1.0),
+    "none": lambda table: np.diag(np.diagonal(table)),
+    "opposite": lambda table: np.where(np.eye(table.shape[0], dtype=bool), table, -table),
+    "too much": lambda table: np.clip(3.0 * table, -(2**15 - 1), 2**15 - 1).astype(np.int16),
 }
 
 
@@ -131,7 +131,7 @@ def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_
         if before - now < 1e-13 * abs(now):
             break
         before = now
-    assert_nothing_left_to_gain(problem, model, sweeps.moments(), residual, 1e-5)
+    assert_nothing_left_to_gain(problem, model, sweeps.moments(), residual, 1e-4)  # it stops at a gain of 1e-13 of the objective, which goes by a move's square
     # The residual carried is that of the means.
     fitted = problem["projected"][model] @ sweeps.moments()["mean"][:, 0]
     np.testing.assert_allclose(residual, problem["residuals"][model] - fitted, atol=1e-10 * np.linalg.norm(problem["residuals"][model]))
@@ -162,12 +162,12 @@ def test_a_law_is_found_by_its_mean(size: float) -> None:
     mean = size * np.random.default_rng(3).standard_normal(members)
     sweeps = sweeps_of(problem, [part_of(problem, 1, Pieces(problem["member_blocks"]), mean=mean)])
     sweeps.begin(problem["noise"][[1]])
-    found, scratch = sweeps.moments(), np.empty((3, problem["grid"].shape[-1]))
+    found, scratch = sweeps.moments(), np.empty((5, problem["grid"].shape[-1]))
     np.testing.assert_array_equal(found["mean"][:, 0], mean)
     for j, kind in enumerate(problem["classes"]):
-        _normalizer, own, variance, _third, _fourth = piece_sweeps._law(
-            found["shift"][j, 0], problem["squares"][j, 1] / problem["noise"][1], problem["log_scale"][j, 1], problem["log_density"][1, kind], problem["grid"][1, kind], *scratch,
-        )
+        omega = problem["squares"][j, 1] / problem["noise"][1]
+        piece_sweeps._nodes(omega, problem["log_scale"][j, 1], problem["log_density"][1, kind], problem["grid"][1, kind], scratch)
+        _normalizer, own, variance, _third, _fourth = piece_sweeps._law(found["shift"][j, 0], omega, scratch)
         assert abs(own - mean[j]) <= 1e-10 * (abs(mean[j]) + np.sqrt(variance)) and variance == pytest.approx(found["variance"][j, 0])
 
 
@@ -180,16 +180,16 @@ def test_members_that_go_their_whole_way_are_twice_as_many_the_next_time() -> No
         assert set(sweeps.part().together.ravel()) == {expected}
 
 
-def test_a_source_and_its_copies_have_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     problem, source, made_of, calls = made(14), Source(), piece_sweeps.correlations, []
     monkeypatch.setattr(piece_sweeps, "correlations", lambda *arguments: (calls.append(1), made_of(*arguments))[1])
     needed, broker = 2 * sum(width**2 for width in (50, 34, 50, 4, 50, 50, 8)), MemoryBroker({HOST: 10**6})
     assert needed <= piece_sweeps.table_bytes(246)
     monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
-    for own in (source.shared(), source, source.shared()):
-        swept(sweeps_of(problem, [part_of(problem, 0, shuffled(problem, 1))], own), problem, (0,))
+    for _again in range(3):
+        swept(sweeps_of(problem, [part_of(problem, 0, shuffled(problem, 1))], source), problem, (0,))
         assert broker.held(HOST) == needed and len(calls) == 7
-    del own, source
+    del source
     gc.collect()
     assert broker.held(HOST) == 0
     broker.capacities[HOST] = needed - 1
@@ -298,7 +298,37 @@ def test_the_table_has_every_record_s_correlation_without_the_covariates() -> No
     columns = columns - basis @ (basis.T @ columns)
     expected = np.corrcoef(columns, rowvar=False)
     expected[0], expected[:, 0], expected[0, 0] = 0.0, 0.0, 1.0  # the covariates span the first record
-    np.testing.assert_allclose(piece_sweeps.correlations(tile.host_codes, basis), expected, atol=1e-6)
+    table = piece_sweeps.correlations(tile.host_codes, basis)
+    np.testing.assert_allclose(table * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
+    workers = numba.get_num_threads()
+    try:
+        numba.set_num_threads(1)
+        np.testing.assert_array_equal(piece_sweeps.correlations(tile.host_codes, basis), table)
+    finally:
+        numba.set_num_threads(workers)
+
+
+def test_exponentials_are_right_to_the_last_digits() -> None:
+    values = np.concatenate([-np.geomspace(1e-300, 700.0, 5_001), [0.0, 0.3, -5_000.0, -np.inf, np.nan]])
+    found = values.copy()
+    piece_sweeps._exponentials(found, np.empty(values.size))
+    np.testing.assert_allclose(found[:-3], np.exp(values[:-3]), rtol=1e-15)
+    assert np.all((0.0 <= found[-3:-1]) & (found[-3:-1] < 1e-300)) and np.isnan(found[-1])
+
+
+@pytest.mark.parametrize("omega", [0.0, 1e-9, 1.0, 1e5, 1e12])
+@pytest.mark.parametrize("h", [0.0, 1.0, -300.0, 1e6])
+@pytest.mark.parametrize("log_scale", [-300.0, 0.0, 9.0])
+def test_a_law_is_that_of_its_nodes_one_by_one(omega: float, h: float, log_scale: float) -> None:
+    grid, density = np.linspace(-24.0, 2.0, 67), np.log(np.random.default_rng(6).dirichlet(np.ones(67)))
+    density[5] = -np.inf
+    variance, scratch, terms = np.exp(log_scale + grid), np.empty((5, 67)), np.empty((2, 67))
+    h *= min(1.0, np.sqrt(omega + 1.0 / variance[-1]))
+    for node in range(67):
+        terms[:, node] = _node_term(variance[node], log_scale + grid[node], omega, density[node])
+    expected = law_moments(h, terms[0], terms[1], np.empty(67))
+    piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
+    np.testing.assert_allclose(piece_sweeps._law(h, omega, scratch), expected, rtol=1e-9, atol=1e-13 * np.sqrt(expected[4]))
 
 
 def test_blocks_out_of_place_are_refused() -> None:

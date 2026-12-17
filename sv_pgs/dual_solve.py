@@ -36,7 +36,7 @@ import contextlib
 import copy
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Mapping, Protocol, Self, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
 import numpy as np
 
@@ -120,20 +120,9 @@ class DualTileSource(Protocol):
     fits: int = 1
     """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
     follows from the free memory, the host chooses its way of sweeping."""
-    share: bool = False
-    """Whether several may ask for products side by side: the host then makes each column as it is whichever stand beside it."""
-
-    def shared(self) -> Self:
-        """This source for several who ``share`` it."""
-        if self.share:
-            return self
-        self.kept()
-        own = copy.copy(self)
-        own.share = True
-        return own
 
     def kept(self) -> dict[Any, Any]:
-        """What its readers keep for as long as it or one that is ``shared`` from it lives."""
+        """What its readers keep for as long as it lives."""
         return vars(self).setdefault("_kept", {})
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
@@ -224,7 +213,7 @@ class StreamedDualSource(DualTileSource):
     """
 
     def __init__(self, source: Any, fits: int = 1) -> None:
-        self.source, self.fits, self.share = source, fits, fits > 1
+        self.source, self.fits = source, fits
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]
@@ -240,8 +229,6 @@ class StreamedDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
-            if self.array_module is np:
-                tile.host_codes.share = self.share
             yield start, stop, tile
 
 
