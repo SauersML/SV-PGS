@@ -4,7 +4,8 @@ A record's products with a yes/no trait are far from normal where it is rare: si
 their chance p, so in the variance p(1 - p) of their answer: a rare record of an ancestry with more cases has larger products than a common noise allows, and looks as if it acted. Both make a law with
 many effects of rare records.
 
-Given the others, the log likelihood of an effect b of record j on the log odds is b s - K(b), with s = sum of x (y - p) and K(b) = sum of log(1 + p (e^(b x) - 1)) - b p x over the people, x beyond its mean.
+Given the others, the log likelihood of an effect b of record j on the log odds is b s - K(b), with s = sum of x (y - p) and K(b) the least sum of log(1 + p (e^(a + b x) - 1)) - p (a + b x) over the people
+that any constant a gives.
 K needs no more than how often each dosage occurs and the chances of the people who have it, so one read of the genotypes gives it for good, and a sweep still sees only products of records. What the
 other records do to the people who carry this one is a shift B of b along the record's own genotype, B = sum of G[j, k] b[k] / G[j, j]: the likelihood is then b s - K(b + B) + K(B). This is exact for
 unlinked records, for perfect copies, and wherever K is a parabola, which it is for common records and for a measured trait.
@@ -62,30 +63,38 @@ def counted(codes, chance):
 
 @compiled(nogil=True, error_model="numpy")
 def bends(counts, information):
-    """K over its parabola at every knot. ``information`` is K's curvature at zero beyond the covariates; the share of K that the covariates take is taken to be the same everywhere."""
+    """K over its parabola at every knot. ``information`` is K's curvature at zero beyond the covariates; the share of K that those other than the constant take is taken to be the same everywhere."""
     found = np.ones((counts.shape[0], KNOTS), np.float32)
     for j in range(counts.shape[0]):
         codes = np.flatnonzero(counts[j, :, 0])
         weight = counts[j, codes, 1] - counts[j, codes, 2]
         middle = (weight * codes).sum() / weight.sum()
-        apart = codes - middle
-        whole = (weight * apart * apart).sum()
+        whole = (weight * (codes - middle) ** 2).sum()
         if information[j] <= 0.0 or whole <= 0.0:
             continue
         for knot in range(KNOTS):
             far = knot * GAP - REACH
             if abs(far) < 0.5 * GAP:
                 continue
-            slope, total = far / np.sqrt(information[j]), 0.0
-            for at in range(codes.shape[0]):
-                people, mean = counts[j, codes[at], 0], counts[j, codes[at], 1] / counts[j, codes[at], 0]
-                scatter, reach = max(counts[j, codes[at], 2] / people - mean * mean, 0.0), slope * apart[at]
-                if reach > 50.0:
-                    own, bend = reach + np.log(mean), 1.0 / mean
-                else:
-                    more = np.expm1(reach)
-                    own, bend = np.log1p(mean * more), more / (1.0 + mean * more)
-                total += people * (own - 0.5 * scatter * bend * bend - mean * reach)
+            slope = far / np.sqrt(information[j])
+            constant, total = -slope * middle, 0.0
+            for _step in range(50):
+                total = excess = steep = 0.0
+                for at in range(codes.shape[0]):
+                    people, mean = counts[j, codes[at], 0], counts[j, codes[at], 1] / counts[j, codes[at], 0]
+                    scatter, reach = max(counts[j, codes[at], 2] / people - mean * mean, 0.0), constant + slope * codes[at]
+                    if reach > 50.0:
+                        own, bend, chance = reach + np.log(mean), 1.0 / mean, 1.0
+                    else:
+                        more = np.expm1(reach)
+                        own, bend = np.log1p(mean * more), more / (1.0 + mean * more)
+                        chance = mean * (1.0 + more) / (1.0 + mean * more)
+                    total += people * (own - 0.5 * scatter * bend * bend - mean * reach)
+                    excess += people * (chance - mean)
+                    steep += people * chance * (1.0 - chance)
+                if excess * excess < 1e-6 * steep:
+                    break
+                constant -= excess / steep
             found[j, knot] = total * information[j] / whole / (0.5 * far * far)
     return found
 
