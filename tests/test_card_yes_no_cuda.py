@@ -6,7 +6,7 @@ import pytest
 
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_log_odds import LogOdds
-from sv_pgs.card_sampler import likelihoods, squares, two_layouts
+from sv_pgs.card_sampler import Likelihoods, squares, two_layouts
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
@@ -59,7 +59,7 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
 
 def test_the_terms_of_records_are_those_of_the_processors() -> None:
     """Common alleles and one of twelve carriers, dosages, copies and negated records, for a disease of one person in 25 and one of three in ten that all twelve have, about effects that some
-    records have."""
+    records have on average over three chains. Each disease has two laws, and those beside them stay as they are."""
     (codes, group, sign, means, scales, covariates, *_measured), rng = _problem(600, 3), np.random.default_rng(9)
     tile, design = CodeBlockTile(codes, means, scales, np, 1 << 24), sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]
     effects = np.where(rng.random((group.size, 2)) < 0.02, rng.normal(0.0, 0.2, (group.size, 2)), 0.0)
@@ -87,8 +87,13 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
     people = People(cupy, [adjusting] * 2, odds.weights, cupy.zeros((1, PADDED), dtype=np.float32), np.zeros(1, dtype=np.int64))
     weighed = squares(cupy, layout, people)
     np.testing.assert_allclose(weighed.get(), np.stack(exact, axis=1), rtol=1e-4)
-    told = likelihoods(cupy, layout, people, weighed, odds, cupy.asarray(effects, dtype=np.float32))
+    told, chains = Likelihoods.of(cupy, group.size, 6), effects[:, :, None] * np.array([0.0, 1.0, 2.0])
+    told.terms[...] = 7.0
+    told.tell(cupy, layout, people, weighed, odds, cupy.asarray(chains.reshape(group.size, -1), dtype=np.float32), slice(1, 5))
     found = told.terms.get().astype(np.float64)
+    assert np.all(found[:, [0, 5]] == 7.0) and np.array_equal(found[:, [1, 3]], found[:, [2, 4]])
+    assert np.all(told.reach[[0, 5]] == 0.0) and np.array_equal(told.reach[[1, 3]], told.reach[[2, 4]]) and np.array_equal(told.gain[[1, 3]], told.gain[[2, 4]])
+    found = found[:, [1, 3]]
     for trait, curve in enumerate(curves):
         reach = gain = 0.0
         for record, own in enumerate(curve.T):
@@ -100,4 +105,4 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
             peak, away = _peak(*own), -effects[record, trait] * size
             reach = max(reach, abs(peak), abs(peak - away))
             gain = max(gain, own[0] * peak - _lost(peak, *own[1:]), own[0] * (peak - away) - _lost(peak, *own[1:]) + _lost(away, *own[1:]))
-        np.testing.assert_allclose([told.reach[trait], told.gain[trait]], [reach, gain], rtol=1e-2)
+        np.testing.assert_allclose([told.reach[1 + 2 * trait], told.gain[1 + 2 * trait]], [reach, gain], rtol=1e-2)

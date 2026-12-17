@@ -236,7 +236,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('card_tables.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
     ('card_law.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
     ('card_log_odds.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
-    ('card_sampler.py', 'likelihoods'): ('definitional', frozenset({6.0}), 'the fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p))'),
+    ('card_sampler.py', 'Likelihoods.tell'): ('definitional', frozenset({6.0}), 'the fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p))'),
     ('card_shares.py', 'CHUNK'): ('derived', frozenset({8192}), 'the people of one block of threads in a move, CHUNK in cuda/genotypes.cu: 32 for each of 256 threads; it orders the terms of a sum'),
     ('card_genotypes.py', '_PEAK'): ('definitional', frozenset({1024.0}), 'a column\'s peak in the units of its higher piece of 11 digits, as the kernels cut it (cuda/genotypes.cu)'),
     ('card_genotypes.py', '_MOST_DIRECTLY'): ('derived', frozenset({3}), 'eight columns: the values of a thread\'s 16 people in eight columns take 128 of its 255 registers; no result depends on it'),
