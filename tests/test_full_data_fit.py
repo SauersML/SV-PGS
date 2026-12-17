@@ -260,8 +260,8 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
 
     problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
     statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
-    moments = moment_starts(statistics, prior)
-    mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
+    moments = moment_starts(statistics, [prior])
+    mean = _ridge_mean(gaussian, statistics, [prior], moments, DRAWS)[:, 0]
     assert gaussian.resolved_count == 0
     covariates = problem.covariates[:TRAINING]
     projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
@@ -326,7 +326,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
-    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, [prior] * 2)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
@@ -350,7 +350,7 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
     for place in np.arange(lattice[0], lattice[-1] + 0.25 * spacing, 0.5 * spacing):
         assert None not in scan([log_normal_hyperparameters(prior, float(place), spacing)] * 2)
         evidence.append(scan.elbo.copy())
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, [prior] * 2)])
     for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
         oracle = oracle_of([0, 1])
         found = fit_place([prior] * 2, start, oracle, 1 << 22, tolerance)
@@ -380,7 +380,7 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             asked.append((at, *(yield at)))
 
     monkeypatch.setattr(engine, "_uphill", three_places)
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, [prior] * 2)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
         engine.fit_place([prior] * 2, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
@@ -443,6 +443,35 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     named = [refusal for refusal in fit.certificate.refusals if "no fixed point at the start" in refusal]
     assert len(named) == fit.member_mean.shape[1] and all("ended uncertified" in refusal for refusal in named)
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
+
+
+def test_the_slope_over_frequency_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
+    """``frequency_slopes``, two traits at once, against slopes from -2 to 1, each with the best one variance there from an oracle of its own:
+    no slope has more evidence with its own prior than the one returned, though the place was not searched again for it."""
+    from sv_pgs.full_data_fit import _FullDataMeanField, frequency_slopes
+    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, fit_place
+
+    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
+    log_variance = 2.0 * np.log(statistics.scales)
+    assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
+    offsets, start = log_variance - log_variance.max(), oracle_of([0, 1])
+    found = frequency_slopes(
+        gaussian=start.gaussian, statistics=statistics, offsets=offsets, log_genotype_variance=log_variance, start_noise=start.noise,
+        draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=[None, None],
+    )
+
+    def evidence(slopes) -> np.ndarray:
+        """The two traits' at the best place for the two ``slopes``, with the slopes' own prior."""
+        priors = [replace(prior, log_variance_offset=offsets + slope * log_variance - np.max(offsets + slope * log_variance)) for slope in slopes]
+        moments = moment_starts(statistics, priors)
+        oracle = _FullDataMeanField(oracle_of([0, 1]).gaussian, statistics, priors, DRAWS, 1 << 22, 13, np.array([moment.noise for moment in moments]))
+        fit_place(priors, [moment.mean_variance for moment in moments], oracle, 1 << 22, 0.5 / DRAWS)
+        return oracle.elbo - 0.5 * ((np.asarray(slopes) - FREQUENCY_SLOPE[0]) / FREQUENCY_SLOPE[1]) ** 2
+
+    around = np.array([evidence([slope, slope]) for slope in np.linspace(-2.0, 1.0, 13)])
+    lost = np.max(around, axis=0) - evidence(found)
+    print("slopes", found, "lost", lost)
+    assert np.all(lost <= 4.0 * 0.5 / DRAWS)
 
 
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
