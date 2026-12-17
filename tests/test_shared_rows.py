@@ -100,7 +100,7 @@ def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, impu
     np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
 
 
-def test_people_in_several_stretches_are_added_in_one_order():
+def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
     rng, workers = np.random.default_rng(12), numba.get_num_threads()
     haplotypes = rng.random((1_100, 40)) < 0.3
@@ -117,6 +117,19 @@ def test_people_in_several_stretches_are_added_in_one_order():
     dense.accumulate(right, dense_image)
     np.testing.assert_allclose(image, dense_image, rtol=0, atol=1e-12 * np.abs(dense_image).max())
     np.testing.assert_array_equal(two, image[:, 65:67])
+    turns, again = SharedRows._turns, np.zeros((17_000, 70))
+
+    def one_tile_a_turn(products, columns):  # as where the scratch has no room for more
+        for part, stretches, wide, at in turns(products, columns):
+            for tile in range(wide.shape[0]):
+                yield part, stretches, wide[tile : tile + 1], at[tile : tile + 2] - at[tile]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(SharedRows, "_turns", one_tile_a_turn)
+        assert len(list(shared._turns(70))) == 2 * len({part.groups[0] for part, *_turn in turns(shared, 70)})
+        shared.accumulate(right, again)
+        np.testing.assert_array_equal(shared.back(left), found)
+    np.testing.assert_array_equal(again, image)
     try:
         for threads in range(1, workers):
             numba.set_num_threads(threads)
@@ -136,6 +149,7 @@ def test_wide_products_go_in_turns_that_give_every_column_what_it_has_alone(monk
     turns = list(shared._turns(columns))
     assert sum(part.groups.size for part, _stretches, wide, _at in turns if wide[0, 0] == 0) == shared._part.groups.size < len(turns)
     assert max(at[-1] for *_turn, at in turns) <= max(PEOPLE * columns, room * shared_rows._WIDTHS[0])
+    assert len(list(shared._turns(3))) == shared._part.groups.size  # the same groups go together, whatever the number of columns
     back, image, expected, alone = shared.back(left), np.zeros((PEOPLE, columns)), np.zeros((PEOPLE, columns)), np.zeros((PEOPLE, 3))
     shared.accumulate(right, image)
     dense.accumulate(right, expected)

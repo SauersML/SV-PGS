@@ -454,11 +454,14 @@ def entering(
     )
 
 
+_WHILE_JOINING = ("the sweeps it leaves", "a part of its own", "the sweeps it joins")
+"""Where a model that goes on beside others is held at once."""
+
+
 def swept_bytes(members: int, samples: int) -> int:
-    """The host's bytes of one model in sweeps while it goes on beside others: in the sweeps it leaves, as a ``Part`` of its own and in those it joins, where
-    both sweeps have its columns of weights, image and residuals."""
-    per_member = 3 * (_QUANTITIES + len(("log_scale", "squares")))
-    per_sample = 3 * len(("masks", "residuals")) + 2 * len(("weights", "image", "carried"))
+    """The host's bytes of one model in sweeps ``_WHILE_JOINING``, where both sweeps have its columns of weights, image and residuals."""
+    per_member = len(_WHILE_JOINING) * (_QUANTITIES + len(("log_scale", "squares")))
+    per_sample = len(_WHILE_JOINING) * len(("masks", "residuals")) + 2 * len(("weights", "image", "carried"))
     return np.dtype(np.float64).itemsize * (per_member * members + per_sample * samples)
 
 
