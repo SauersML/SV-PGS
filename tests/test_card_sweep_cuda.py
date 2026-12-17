@@ -15,13 +15,17 @@ pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
 PEOPLE, PADDED, RECORDS, WIDTH, DISEASES, NODES = 3_900, 4_096, 600, 256, 3, 40
 
 
-def _problem():
-    """Records in runs of twenty that share ancestors, a fifth of them dosages, and diseases with 50, 10 and 2 % cases whose weights follow a covariate."""
+def _problem(apart: bool):
+    """Records in runs of twenty that share ancestors, a fifth of them dosages, and diseases with 50, 10 and 2 % cases whose weights follow a covariate.
+    ``apart``: forty records are one and the same in a tenth of the people, who alone have the first disease, and unrelated in the others."""
     rng = np.random.default_rng(11)
     alleles = np.zeros((RECORDS, 2 * PADDED), dtype=np.int8)
     for record in range(RECORDS):
         fresh = rng.random(2 * PADDED) < rng.uniform(0.05, 0.5)
         alleles[record] = fresh if record % 20 == 0 else np.where(rng.random(2 * PADDED) < 0.9, alleles[record - 1], fresh)
+    if apart:
+        alleles[:40] = rng.random((40, 2 * PADDED)) < 0.3
+        alleles[1:40, : 2 * (PADDED // 10)] = alleles[0, : 2 * (PADDED // 10)]
     codes = 127 * (alleles[:, ::2] + alleles[:, 1::2] - 1)
     codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
     codes = codes.astype(np.int8)
@@ -30,10 +34,13 @@ def _problem():
     chance = 1.0 / (1.0 + np.exp(-(np.log([[1.0], [0.11], [0.02]]) + np.array([[0.2], [1.0], [1.5]]) * covariates[1])))
     weights = (chance * (1.0 - chance)).astype(np.float32)
     weights[:, PEOPLE:] = 0.0
+    if apart:
+        weights[0, PADDED // 10 :] *= 1e-3
     means, scales = codes[:, :PEOPLE].mean(axis=1), codes[:, :PEOPLE].std(axis=1)
     design = (codes - means[:, None]) / scales[:, None]
     design[:, PEOPLE:] = 0.0
     effects = np.where(rng.random((DISEASES, RECORDS)) < 0.03, rng.normal(0.0, 0.3, (DISEASES, RECORDS)), 0.0)
+    effects[0, 0] = 0.5 if apart else effects[0, 0]
     residuals = weights * (effects @ design) + np.sqrt(weights) * rng.standard_normal(weights.shape)
     return codes, means, scales, design, covariates, weights, residuals
 
@@ -62,9 +69,9 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
     return means, objective
 
 
-@pytest.mark.parametrize("stretches", (1, 8))
-def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) -> None:
-    codes, means, scales, design, covariates, weights, residuals = _problem()
+def _swept(problem, stretches, passes):
+    """The card's laws after so many passes, with the residuals before and after them and every pass's objective."""
+    codes, means, scales, design, covariates, weights, residuals = problem
     squares = np.empty((RECORDS, DISEASES))
     for disease, weight in enumerate(weights.astype(float)):
         cross = (design * weight) @ covariates.T
@@ -83,14 +90,23 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) ->
     laws = Laws(
         cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.broadcast_to(density, (DISEASES, 1, NODES)).astype(np.float32)),
         cupy.asarray(np.broadcast_to(np.exp(grid), (DISEASES, NODES)).astype(np.float32)), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
-        cupy.zeros(shape, dtype=np.float32),
+        cupy.full(shape, np.nan, dtype=np.float32),
     )
     genotypes.begin(state)
     start = state.residuals.get().astype(float)
-    passes = 150
+    objectives = []
     for _pass in range(passes):
         sweeps.sweep(state, laws, 1, 1e-7)
+        objectives.append(sweeps.objective.get())
     assert float(sweeps.largest.max()) < 1e-4
+    return sweeps, laws, squares, density, grid, start, state.residuals.get().astype(float), np.array(objectives)
+
+
+@pytest.mark.parametrize("stretches", (1, 8))
+def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) -> None:
+    problem, passes = _problem(False), 150
+    _codes, _means, _scales, design, covariates, weights, residuals = problem
+    _sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes)
     wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, passes)
     found = laws.mean.get()
     scores, exact = design.T @ found, design.T @ wanted
@@ -102,4 +118,25 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) ->
             return (values - weight * (own.T @ np.linalg.solve((own * weight) @ own.T, own @ values)))[:PEOPLE] / np.sqrt(weight[:PEOPLE])
 
         left = free(start[disease] - weight * scores[:, disease])
-        np.testing.assert_allclose(free(state.residuals[disease].get().astype(float)), left, atol=1e-4 * np.abs(left).max())
+        np.testing.assert_allclose(free(end[disease]), left, atol=1e-4 * np.abs(left).max())
+
+
+def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_still_settles() -> None:
+    problem = _problem(True)
+    _codes, _means, _scales, design, covariates, weights, residuals = problem
+    sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 300)
+    rises = sweeps.rises.get()
+    assert rises[0] > 0 and sweeps.together[0, 0] < WIDTH and not rises[1:].any()
+    moves = np.diff(objectives, axis=0, prepend=0.0)
+    assert moves.max() <= 1e-3 and np.abs(moves[-1]).max() <= 1e-3
+    # Every law is its own at the exact products: nothing is left to do for any record.
+    found = laws.mean.get()
+    for disease, weight in enumerate(weights.astype(float)):
+        own = covariates.astype(float)
+        left = residuals[disease] - weight * (design.T @ found[:, disease])
+        left -= weight * (own.T @ np.linalg.solve((own * weight) @ own.T, own @ left))
+        shift, precision = design @ left + squares[:, disease] * found[:, disease], squares[:, disease]
+        base, conditional, scratch = np.empty((RECORDS, NODES)), np.empty((RECORDS, NODES)), np.empty(NODES)
+        node_terms(np.zeros(RECORDS), grid[None], precision, np.zeros(RECORDS, dtype=np.int64), np.log(density)[None], base, conditional)
+        exact = np.array([law_moments(shift[record], base[record], conditional[record], scratch)[1] for record in range(RECORDS)])
+        np.testing.assert_allclose(found[:, disease] * np.sqrt(precision), exact * np.sqrt(precision), atol=2e-3)
