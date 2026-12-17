@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-
 from benchmarks import rare_disease, simulate
 from benchmarks.simulate import CLASSES
 
@@ -42,3 +41,10 @@ def test_the_true_prior_is_handed_over_whole_and_chromosomes_do_not_overlap(tmp_
         np.testing.assert_allclose(weights[:, -1], causal)
         # One factor from the liability to the log odds, the same for every record.
         np.testing.assert_allclose(np.ptp(truth["log_scale"] - np.log(variance)), 0, atol=1e-12)
+
+
+def test_the_true_risks_add_up_to_the_cases_and_rise_with_the_liability() -> None:
+    known = np.random.default_rng(1).normal(0.0, 0.4, 5000)
+    risk = rare_disease.risk(known, 0.9, 0.02)
+    np.testing.assert_allclose(risk.mean(), 0.02, rtol=1e-6)
+    assert np.all(np.diff(risk[np.argsort(known)]) >= 0) and 0 < risk.min() < 0.02 < risk.max() < 1
