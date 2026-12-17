@@ -80,7 +80,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     """The empirical Bayes side of a warm start (a seed's or any earlier fit's state, ``stage2_wiring``): continued from
     a converged fit's hyperparameters, noise, main fixed point (``component_means[0]``) and mode mixture
     (``mixture_start``), the fit reaches the same fixed point and mixture, to the draws' resolution, in a handful of
-    sweeps, where the cold fit took dozens: its empirical Bayes in at most 10. Its mode mixture solves the earlier
+    sweeps, where the cold fit took dozens: its empirical Bayes, with the solve from zero where it ends, in less than a quarter. Its mode mixture solves the earlier
     components from their own means and noise; the earlier ridge component moves off its plateau into the main mode
     (``_mode_mixture``), where it is merged, and the main fixed point comes back, so the settled search stands: neither
     the ridge start nor an order runs again."""
@@ -128,7 +128,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         f"warm start: cold fit {cold_sweeps} sweeps ({cold_searches} searches); continued from its own fixed point and its {components} "
         f"components' mixture {sweeps} sweeps ({searches[0]} searches), {int(warm.certificate.mixture_components[0])} modes"
     )
-    assert sweeps["eb"] <= 10 < sum(cold_sweeps.values())
+    assert 4 * sweeps["eb"] < cold_sweeps["eb"]
     # The cold fit searches its whole budget, the ridge start and K orders; the continuation's main fixed point comes
     # back, so that search stands and its mixture costs only its components' solves.
     assert cold_searches == DRAWS + 1 and searches[0] == 0

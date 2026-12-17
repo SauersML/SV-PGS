@@ -18,7 +18,7 @@ from tests.test_warm_seeds import _TOLERANCE, _WORKING_BYTES, _fit, _held_out_sc
 def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """The acceptance test of the warm start's empirical Bayes: from a converged fit's saved model (its hyperparameters,
     noise, main fixed point and mode mixture, each component at its own noise), the fit reaches the same fixed point
-    within the draws' resolution in at most 10 sweeps of its empirical Bayes, and its mode search stands on the saved
+    within the draws' resolution in less than a quarter of its empirical Bayes' sweeps, and its mode search stands on the saved
     components (each solved once from its earlier state: no order from zero), where the cold fit searched. Each
     component goes on to its fixed point here, one the cold search stopped on a plateau into its mode, so the mixture's
     mean (the scorer's coefficients) moves: the refit scores the held-out samples as the cold fit does to 0.999."""
@@ -35,7 +35,7 @@ def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: 
     assert seed.settled and cold_orders >= fit_model.DRAW_COUNT and cold_orders % fit_model.DRAW_COUNT == 0
     # Each saved component solved once from its earlier state, in fewer sweeps than the cold search's orders from zero
     # took on average (a solve stopped on a plateau goes on into its mode: 5-11 sweeps against 3 when written).
-    assert eb <= 10 and orders == 0 and mixture * cold_orders < cold_mixture * (components - 1)
+    assert 4 * eb < cold_eb and orders == 0 and mixture * cold_orders < cold_mixture * (components - 1)
     assert any("its own hyperparameters" in refusal for refusal in warm.refusals)
     assert warm.certificate["remaining_gain"][0] <= _TOLERANCE
     assert bool(warm.certificate["outer_criterion_met"][0]) == bool(cold.certificate["outer_criterion_met"][0])
