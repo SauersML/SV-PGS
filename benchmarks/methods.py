@@ -74,7 +74,7 @@ def covariate_basis(covariates: np.ndarray) -> np.ndarray:
 class Marginal:
     """The marginal regression of the outcome on each record with the covariates: by Frisch, Waugh and Lovell, that of
     the projected outcome on the projected dosages. The linkage disequilibrium that belongs to these statistics is the
-    correlation of the same projected dosages."""
+    correlation of the same projected dosages. A record that is the same for everybody has no effect and no error (NaN)."""
 
     def __init__(self, codes, covariates: np.ndarray, outcome: np.ndarray) -> None:
         basis = covariate_basis(covariates)
@@ -86,7 +86,9 @@ class Marginal:
         """The mean dosages, effects, standard errors and unit-norm projected dosages of ``rows``."""
         dosages = np.asarray(self.codes(rows), dtype=np.float32) / np.float32(127)
         means = dosages.mean(axis=1, dtype=np.float64)
+        same = dosages.min(axis=1) == dosages.max(axis=1)
         dosages -= (dosages @ self.basis) @ self.basis.T
+        dosages[same] = np.nan  # what rounding left of them would get an effect in the millions
         squares = np.einsum("ij,ij->i", dosages, dosages, dtype=np.float64)
         cross = dosages @ self.outcome
         effects = cross / squares
