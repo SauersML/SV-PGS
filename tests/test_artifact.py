@@ -37,7 +37,7 @@ from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, ope
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store

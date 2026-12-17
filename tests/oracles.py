@@ -17,28 +17,11 @@ from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Oc
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
-from sv_pgs.scale_mixture_ep import (
-    AnnotationGroup,
-    Cavity,
-    CurvatureCorrection,
-    FixedPoint,
-    CavityCoupling,
-    CavityCurvature,
-    CavityMoves,
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    TiltedMoments,
-    _line_log_integrals,
-    _lines,
-    _log_sum_exp,
-    _row_chunks,
-    _data_objective,
-    curvature_correction,
-    class_log_density,
-    log_scale,
-    scale_mixture_prior,
-    tilted_moments,
-)
+from sv_pgs.line_integrals import _line_log_integrals, _lines
+from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CavityMoves, CurvatureCorrection, curvature_correction
+from sv_pgs.prior_search import FixedPoint
+from sv_pgs.scale_mixture import AnnotationGroup, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, class_log_density, log_scale, scale_mixture_prior
+from sv_pgs.tilted_laws import Cavity, TiltedMoments, _data_objective, _row_chunks, tilted_moments
 from sv_pgs.store_converter import IMPUTATION_ERROR_RATE
 
 
@@ -137,8 +120,8 @@ class DenseMoves:
     def sums(self, weight: NDArray[np.float64], by_mean: NDArray[np.float64], by_variance: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         return self.means.T @ (weight[:, None] * self.means), by_mean @ self.means + by_variance @ self.variances
 
-    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], out: NDArray[np.float64]) -> None:
-        out[:, : combinations.shape[1]] = weight[:, None] * (self.means @ combinations)
+    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], beside: int) -> NDArray[np.float64]:
+        return np.pad(weight[:, None] * (self.means @ combinations), ((0, 0), (0, beside)))
 
 
 def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
@@ -215,8 +198,7 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
     whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
 
     def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
-        mean = np.empty((apart.shape[0], count))
-        moves.columns(np.eye(count), np.ones(apart.shape[0]), mean)
+        mean = moves.columns(np.eye(count), np.ones(apart.shape[0]), 0)
         return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature

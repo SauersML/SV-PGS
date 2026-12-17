@@ -1,0 +1,350 @@
+"""What a stopped fit goes on from in the middle of a model.
+
+What a fit does next follows from the answers of its long calculations. A ``Journal`` keeps these in their order (``once``). A fit that begins again runs the
+same code, is given each answer that is there, and calculates from where they end. So no search keeps its variables here, and a fit that was stopped ends as
+one that wasn't, to the bit.
+
+Calculations can lie within one another; those within go once the outer one has its answer. Arrays of the size of the records are kept apart (``Apart``), each
+written once and only while the fit holds it. What nothing held any more is ``Gone`` when the fit goes on, so whatever reads such arrays has to be ``recorded``.
+
+A journal is written where the fit says it can go on from there (``pause``), as units (``units``): the newest course whose arrays are all there counts."""
+from __future__ import annotations
+
+import contextlib
+import functools
+import gc
+import time
+import weakref
+from collections.abc import Callable, Iterator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from importlib import import_module
+from pathlib import Path
+from types import FunctionType
+from typing import Any
+
+import numpy as np
+
+from sv_pgs.phase_timer import timing
+from sv_pgs.progress import log
+from sv_pgs.saved_values import decode, encode, read, write
+from sv_pgs.units import Unit, discard, empty
+
+SHARE = 0.01
+"""The most of a fit's time that writing its journals may take."""
+
+
+class OtherCourse(RuntimeError):
+    """The fit asked for something else than it did before it was stopped."""
+
+
+class Apart:
+    """A value that is written once, by itself, for as long as the fit holds it."""
+
+
+class Gone:
+    """A value that nothing held any more when the fit was stopped. Its arrays are empty."""
+
+    def __getattr__(self, name: str) -> np.ndarray:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return np.empty(0)
+
+
+@dataclass
+class _Answer:
+    """One long calculation: its answer as JSON, whose arrays are beside it, or None while it runs, with what is finished ``within`` it. ``told`` is what it did to
+    values other than its answer (``tell``)."""
+
+    name: str
+    found: dict[str, Any] | None = None
+    arrays: list[np.ndarray] = field(default_factory=list)
+    told: list[Any] = field(default_factory=list)
+    within: list[_Answer] = field(default_factory=list)
+
+    def count(self) -> int:
+        return 1 if self.found is not None else sum(answer.count() for answer in self.within)
+
+
+class Journal:
+    """The journal in ``folder`` of the one fit that ``facts`` name, for one thread."""
+
+    def __init__(self, folder: Path, facts: Mapping[str, str]) -> None:
+        self._folder, self._facts = folder, dict(facts)
+        self._here: list[_Answer] = []
+        self._answers, self._place = self._here, 0
+        self._whole: _Answer | None = None
+        self._owners: list[Any] = []
+        # Values that answers name by a number: each one's weak reference, and its number by its id.
+        self._values: dict[int, weakref.ref] = {}
+        self._numbers: dict[int, int] = {}
+        self._next = 0
+        self._written: set[int] = set()
+        self._lasting: set[int] = set()
+        # What the answer that is written down names, held until then.
+        self._mentioned: dict[int, Apart] = {}
+        self._saves, self._running, self._new = 0, None, False
+        self._began, self._seconds, self._last = time.monotonic(), 0.0, 0.0
+        self._load()
+        self._left = sum(answer.count() for answer in self._answers)
+        if self._left:
+            log(f"fit journal: {folder.name} goes on after {self._left} answers")
+
+    # answers
+
+    def once(self, name: str, compute: Callable[[], Any], owner: Any = None, whole: bool = False, keeps: bool = False) -> Any:
+        if self._whole is not None:
+            return compute()
+        here, place = self._here, self._place
+        if place == len(here):
+            here.append(_Answer(name))
+        answer = here[place]
+        if answer.name != name:
+            raise OtherCourse(f"{self._folder.name}: {name} in place of {answer.name}")
+        self._place = place + 1
+        if answer.found is not None:
+            return self._again(answer, owner)
+        self._here, self._place, self._whole = answer.within, 0, answer if whole else None
+        self._owners.append(owner)
+        error = None
+        try:
+            value = compute()
+        except MemoryError:
+            # No answer: a fit that goes on elsewhere may have the room.
+            raise
+        except Exception as raised:
+            error = raised
+        finally:
+            self._here, self._place, self._whole = here, place + 1, None
+            self._owners.pop()
+        found: dict[str, Any] = {"error": _error(error)} if error is not None else {"value": self._encode(value, answer)}
+        if owner is not None:
+            found["owner"] = self._encode(owner.journal_state(), answer)
+        answer.found, answer.within, self._new = {**found, "next": self._next}, [], True
+        if error is not None:
+            self._mentioned.clear()
+            raise error
+        if keeps:
+            self._lasting |= self._mentioned.keys()
+            self.save()
+        self._mentioned.clear()
+        return value
+
+    def _again(self, answer: _Answer, owner: Any) -> Any:
+        """What ``answer`` holds, and what it did beside."""
+        assert answer.found is not None
+        self._left -= 1
+        for number, act, arguments in answer.told:
+            getattr(self._value(number), act)(*self._decode(arguments, answer))
+        self._next = answer.found["next"]
+        if owner is not None:
+            owner.journal_take(self._decode(answer.found["owner"], answer))
+        if "error" in answer.found:
+            module, name, message = answer.found["error"]
+            raise getattr(import_module(module), name)(message)
+        return self._decode(answer.found["value"], answer)
+
+    def tell(self, value: Any, act: str, *arguments: Any) -> None:
+        number = self._numbers.get(id(value))
+        if self._whole is not None and number is not None:
+            self._whole.told.append([number, act, self._encode(arguments, self._whole)])
+
+    def _encode(self, value: Any, answer: _Answer) -> Any:
+        def keep(array: np.ndarray) -> int:
+            answer.arrays.append(np.array(array, order="K"))
+            return len(answer.arrays) - 1
+
+        def other(value: Any) -> Any:
+            if isinstance(value, FunctionType):
+                return {"calculation": value.__qualname__}
+            if isinstance(value, Apart):
+                if id(value) not in self._numbers:
+                    self.named(value)
+                self._mentioned[self._numbers[id(value)]] = value
+            return self._numbers.get(id(value))
+
+        return encode(value, keep, other)
+
+    def _decode(self, value: Any, answer: _Answer) -> Any:
+        return decode(value, lambda place: answer.arrays[place].copy(order="K"), self._value)
+
+    # values that answers name
+
+    def _name(self, value: Any, number: int) -> None:
+        numbers, key = self._numbers, id(value)
+        self._values[number] = weakref.ref(value, lambda _gone: numbers.pop(key, None))
+        numbers[key] = number
+
+    def named(self, value: Any) -> None:
+        if self._whole is None:
+            self._name(value, self._next)
+            self._next += 1
+
+    def kept(self, make: Callable[[], Any]) -> Any:
+        if self._whole is None and self._left:
+            self._next += 1
+            return self._value(self._next - 1)
+        value = make()
+        self.named(value)
+        return value
+
+    def _value(self, number: Any) -> Any:
+        if isinstance(number, dict):
+            return _calculation(number["calculation"])
+        reference = self._values.get(number)
+        value = None if reference is None else reference()
+        if value is not None:
+            return value
+        if number not in self._written:
+            return Gone()
+        value = read(self._unit(f"held{number}").place, in_memory=True)
+        self._name(value, number)
+        return value
+
+    # the files
+
+    def _unit(self, name: str) -> Unit:
+        return Unit(self._folder / name, self._facts)
+
+    def _courses(self) -> list[Path]:
+        """Newest first."""
+        return sorted(self._folder.glob("course*"), key=lambda place: int(place.name.removeprefix("course")), reverse=True)
+
+    def _load(self) -> None:
+        for place in self._courses():
+            record = self._unit(place.name).record()
+            if record is None or any(self._unit(f"held{number}").record() is None for number in record["values"]["held"]):
+                continue
+            self._here[:], self._lasting, self._running = read(place, in_memory=True)
+            self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
+            break
+        else:
+            empty(self._folder)
+
+    def pause(self) -> None:
+        if self._whole is None and self._new and (self._seconds + self._last) * len(_OPEN) <= SHARE * (time.monotonic() - self._began):
+            self.save()
+
+    def save(self) -> None:
+        began = time.monotonic()
+        # What only reference cycles still hold isn't needed.
+        gc.collect()
+        held = {number: value for number, reference in list(self._values.items()) if isinstance(value := reference(), Apart)}
+        needed = held.keys() | self._lasting
+        self._values = {number: reference for number, reference in self._values.items() if reference() is not None}
+        for number in sorted(needed - self._written):
+            with self._unit(f"held{number}").make() as folder:
+                write(folder, held[number])
+        running = next((found for owner in reversed(self._owners) if owner is not None and (found := owner.journal_running()) is not None), None)
+        self._saves += 1
+        with self._unit(f"course{self._saves}").make(held=sorted(needed)) as folder:
+            write(folder, (self._answers, self._lasting, running))
+        for place in self._courses()[1:]:
+            discard(place)
+        for number in self._written - needed:
+            discard(self._unit(f"held{number}").place)
+        self._written, self._new = set(needed), False
+        self._last = time.monotonic() - began
+        self._seconds += self._last
+        timing("fit_journal", self._last, saves=self._saves, answers=len(self._answers), held=len(needed))
+
+    def arrived(self) -> Any:
+        if self._left:
+            return None
+        running, self._running = self._running, None
+        return running
+
+
+_OPEN: weakref.WeakSet[Journal] = weakref.WeakSet()
+"""The journals that are written now. They share the time, since each fit that writes keeps those in step with it waiting."""
+
+_CURRENT: ContextVar[Journal | None] = ContextVar("fit_journal", default=None)
+
+
+def _error(error: Exception) -> list[str]:
+    return [type(error).__module__, type(error).__qualname__, str(error)]
+
+
+def _calculation(name: str) -> Callable[..., Any]:
+    def gone(*_arguments: Any) -> Any:
+        raise OtherCourse(f"{name} asks for what is no longer there")
+
+    gone.__qualname__ = name
+    return recorded(gone)
+
+
+def once(name: str, compute: Callable[[], Any], *, owner: Any = None, whole: bool = False, keeps: bool = False) -> Any:
+    """``compute()``, or its answer where the journal has it. ``owner``: what it changes, whose ``journal_state`` is kept after it and
+    given to ``journal_take``. ``whole``: nothing within it is recorded. ``keeps``: the arrays that it names stay, whoever holds them."""
+    journal = _CURRENT.get()
+    return compute() if journal is None else journal.once(name, compute, owner, whole, keeps)
+
+
+def recorded(function: Callable[..., Any]) -> Any:
+    """``function``, each call of it ``once`` and whole."""
+
+    @functools.wraps(function)
+    def call(*arguments: Any, **named_arguments: Any) -> Any:
+        return once(function.__qualname__, lambda: function(*arguments, **named_arguments), whole=True)
+
+    return call
+
+
+def kept(make: Callable[[], Any]) -> Any:
+    """``make()``, an ``Apart`` value, or the one that was made here before the fit was stopped."""
+    journal = _CURRENT.get()
+    return make() if journal is None else journal.kept(make)
+
+
+def named(value: Any) -> None:
+    """Answers can name ``value``, which the fit makes again when it goes on."""
+    if (journal := _CURRENT.get()) is not None:
+        journal.named(value)
+
+
+def tell(value: Any, act: str, *arguments: Any) -> None:
+    """``value.act(*arguments)``, which is done again where the answer of the calculation around it is given from the journal."""
+    if (journal := _CURRENT.get()) is not None:
+        journal.tell(value, act, *arguments)
+    getattr(value, act)(*arguments)
+
+
+def pause() -> None:
+    """The fit can go on from here: its journal is written, unless that would take more than its ``SHARE`` of the time."""
+    if (journal := _CURRENT.get()) is not None:
+        journal.pause()
+
+
+def arrived() -> Any:
+    """What was ``journal_running`` when the fit was stopped, given once, after the last answer; else None."""
+    journal = _CURRENT.get()
+    return None if journal is None else journal.arrived()
+
+
+@contextlib.contextmanager
+def keeping(folder: Path, facts: Mapping[str, str]) -> Iterator[None]:
+    """What is done here has its journal in ``folder``."""
+    journal = Journal(folder, facts)
+    _OPEN.add(journal)
+    before = _CURRENT.set(journal)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(before)
+        _OPEN.discard(journal)
+
+
+@contextlib.contextmanager
+def in_one_piece() -> Iterator[None]:
+    """Nothing within has an answer of its own: a fit that is stopped here does all of it again."""
+    before = _CURRENT.set(None)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(before)
+
+
+def branch(name: str) -> contextlib.AbstractContextManager[None]:
+    """What is done here has a journal of its own, in the current one's folder: it may run beside others."""
+    journal = _CURRENT.get()
+    return contextlib.nullcontext() if journal is None else keeping(journal._folder / name, {**journal._facts, "branch": name})

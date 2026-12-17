@@ -561,6 +561,14 @@ PLANS: dict[str, dict[str, object]] = {
 }
 
 
+FAIR = ("weak_2 many", "weak_20 many", "middle_0 many", "middle_19 many", "strong_18 many", "strong_21 many",
+        "middle_13 few", "middle_16 few", "middle_20 few", "middle_21 some", "strong_12 some", "strong_13 few")
+LOST = ("weak_14 many", "middle_4 many", "middle_9 some", "middle_12 some", "middle_14 few", "middle_16 many", "middle_17 few", "middle_17 some", "middle_20 many",
+        "middle_21 many", "strong_1 some", "strong_3 few", "strong_6 some", "strong_6 many", "strong_7 few", "strong_12 many", "strong_18 few")
+"""The traits on which two versions are compared (``results/evolved_traits/README.md``). In ``LOST`` the learned prior had failed, and they were taken for that,
+so nearly any change looks good there. ``FAIR`` weren't taken for a failure: the first six have the mean loss of traits on which many variants act."""
+
+
 def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, str]]:
     """The pairs of trait and method that ``files`` have for this plan and region. A fit that failed counts, because it would fail again."""
     lines = (json.loads(text) for path in files for text in path.read_text().splitlines())
@@ -696,6 +704,46 @@ def law_cohort(arguments: argparse.Namespace) -> None:
     write_store(out, out / "work")
 
 
+NEAR = 200
+"""How many other records of about the same frequency say what an SV is expected to do (``with_svs``)."""
+
+
+def with_svs(share: np.ndarray, kind: np.ndarray, variance: np.ndarray, scale: np.ndarray, structural: np.ndarray, spread: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The shares, kinds and scales of a law that was learned without the structural variants, with these in it. Together they are one more kind, whose shares
+    are the mean of all other records, and each is scaled so that its expected squared effect is the mean of the ``NEAR`` others whose ``spread``, 2p(1 - p),
+    is nearest, and of all as near as the last of them. An SV that no one or everyone in training carries keeps a scale of 0."""
+    others, added = np.flatnonzero(~structural & (scale > 0.0)), share.shape[0]
+    mean = share[kind[others]].mean(axis=0)
+    expected, place = scale[others] * (share[kind[others]] @ variance) / (mean @ variance), np.log(spread[others])
+    kind, scale = np.where(structural, added, kind), np.where(structural, 0.0, scale)
+    for record in np.flatnonzero(structural & (spread > 0.0)):
+        away = np.abs(place - np.log(spread[record]))
+        scale[record] = expected[away <= np.partition(away, min(NEAR, away.size) - 1)[min(NEAR, away.size) - 1]].mean()
+    return np.vstack([share, mean]), kind, scale
+
+
+def law_without_svs(arguments: argparse.Namespace) -> None:
+    """The law that the installed package learns for one trait of a ``law_cohort`` when every SV has one value in everybody, as in the score ``without_svs``."""
+    from benchmarks import law_test
+
+    structural = np.load(arguments.cohort / "records.npz")["kind"] >= SVS
+    codes, training = np.load(arguments.cohort / "codes.npy"), np.load(arguments.cohort / "people.npz")["training"]
+    frequency = codes[:, training].mean(axis=1, dtype=np.float64) / (2 * CODES_PER_ALLELE)
+    codes[structural] = 0
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+        folder = Path(scratch)
+        np.save(folder / "codes.npy", codes)
+        for name in ("records.npz", "people.npz", "traits.npz"):
+            (folder / name).symlink_to((arguments.cohort / name).resolve())
+        write_store(folder, folder)
+        law_test.learn(folder, folder / "store", arguments.trait, folder / "law.npz", "learned without SVs")
+        law = dict(np.load(folder / "law.npz"))
+    if law["scale"][structural].any():
+        raise ValueError("the fit without SVs has a law for them")
+    share, kind, scale = with_svs(law.pop("share"), law.pop("kind"), law["variance"], law.pop("scale"), structural, 2.0 * frequency * (1.0 - frequency))
+    law_test.write_law(arguments.out, share, kind, law.pop("variance"), scale, str(law.pop("unit")), **law)
+
+
 def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """A row of ``fits.tsv`` for each fit and group scored."""
     for line in lines:
@@ -777,6 +825,31 @@ def table(arguments: argparse.Namespace) -> None:
     (arguments.out / "bar.tsv").write_text(table_text(BAR_COLUMNS, bar_rows(chosen)))
 
 
+def compare(arguments: argparse.Namespace) -> None:
+    """The learned prior's r2 at two commits, trait by trait, beside the true prior's that ``results/evolved_traits/fits.tsv`` has. A fit that failed has 0."""
+    with open(Path(__file__).parent / "results" / "evolved_traits" / "fits.tsv") as handle:
+        true = {(f"{row['strength']}_{row['seed']}", row["trait"]): float(row["r2"]) for row in csv.DictReader(handle, delimiter="\t") if (row["plan"], row["method"], row["prior"], row["variants"]) == ("main", "svpgs", "true", "all") and row["r2"]}
+    lines = [json.loads(text) for path in arguments.fits for text in path.read_text().splitlines()]
+    found = {(arguments.commits[0] if line["commit"].startswith(arguments.commits[0]) else arguments.commits[1], line["region"], line["trait"]): line for line in lines if line["method"] == "svpgs" and line["commit"].startswith(tuple(arguments.commits))}
+    r2 = {key: line["scored"][HOME]["r2"] if "scored" in line else 0.0 for key, line in found.items()}
+    print("| trait | " + " | ".join(arguments.commits) + " | true prior | seconds | evaluations | converged |\n|---|---|---|---|---|---|---|")
+    for title, names in (("not taken for a failure", FAIR), ("taken because the prior had failed", LOST)):
+        pairs = []
+        for name in names:
+            region, trait = name.split()
+            keys = [(commit, region, f"{trait}_evolved") for commit in arguments.commits]
+            if not all(key in found for key in keys):
+                print(f"| {name} | " + " | ".join(f"{r2[key]:.3f}" if key in r2 else "-" for key in keys) + " | | | | |")
+                continue
+            pairs.append([*(r2[key] for key in keys), true[keys[0][1:]]])
+            told = [" / ".join(str(found[key].get(part, "")) if part != "seconds" else f"{found[key]['seconds']:.0f}" for key in keys) for part in ("seconds", "rounds", "converged")]
+            print(f"| {name} | " + " | ".join(f"{value:.3f}" for value in pairs[-1]) + " | " + " | ".join(told) + " |")
+        if len(pairs) > 1:
+            values = np.array(pairs)
+            change = values[:, 1] - values[:, 0]
+            print(f"| **{title}, {len(pairs)}** | " + " | ".join(f"**{mean:.3f}**" for mean in values.mean(axis=0)) + f" | change {change.mean():+.4f} (error {change.std(ddof=1) / np.sqrt(change.size):.4f}) | | |")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
@@ -807,11 +880,20 @@ def main() -> None:
     command.add_argument("--people", type=int, default=12_000, help="in training")
     command.add_argument("--out", type=Path, required=True, help="a folder that isn't there yet")
     command.set_defaults(run=cohort)
+    command = commands.add_parser("compare", help="the learned prior at two commits, beside the true one")
+    command.add_argument("commits", nargs=2, help="at least eight digits each")
+    command.add_argument("fits", type=Path, nargs="+")
+    command.set_defaults(run=compare)
     command = commands.add_parser("law_cohort", help="one region as a cohort of law_test, with its three traits")
     command.add_argument("--genomes", type=Path, required=True)
     command.add_argument("--region", required=True)
     command.add_argument("--out", type=Path, required=True, help="the folder in which the region's own is made")
     command.set_defaults(run=law_cohort)
+    command = commands.add_parser("law_without_svs", help="the law that the package learns without the SVs, for one trait of such a cohort")
+    command.add_argument("--cohort", type=Path, required=True)
+    command.add_argument("--trait", required=True)
+    command.add_argument("--out", type=Path, required=True)
+    command.set_defaults(run=law_without_svs)
     arguments = parser.parse_args()
     arguments.run(arguments)
 

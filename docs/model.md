@@ -68,7 +68,7 @@ curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\r
 $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12\log|B+S_\rho|+\tfrac12\log|N'(B+S_\rho)N|,$$
 
 $N$ being the directions no penalty reaches (the common density's location and width), which are profiled. $\lambda=\infty$ is an exact edge;
-$\lambda=0$ is not in the model (`scale_mixture_ep`). To this Laplace value V adds, for each eigendirection $b$ of the profiled $B+S_\rho$,
+$\lambda=0$ is not in the model (`prior_evidence`). To this Laplace value V adds, for each eigendirection $b$ of the profiled $B+S_\rho$,
 scaled to $b'(B+S_\rho)b=1$, its line's exact integral over its Laplace term,
 
 $$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\tfrac12(x-x_\rho)'(B-A)(x-x_\rho)-\tfrac12x'S_\rho x,$$
@@ -96,6 +96,13 @@ correlation 0 or 0.8, a fifth of them with an effect, noise known, four data set
 to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 times on the ELBO, in one class up to 3.4 times; the
 summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
 enrichment are read from the posterior.
+
+## Related traits
+
+Yes/no traits of the same people learn from each other once each has its fit (`related_traits`). With $b_e$ the finished effects of trait $e$ on the liability scale and $G=X'X$, trait $d$'s become
+$a_{dd}b_d+\sum_ea_{de}b_e$. Its likelihood's score $s_d$ measures $b_e'G\beta_d$ for every $e$: $b_e's_d$ less the chance error that $b_e$ took from people who count for both traits, which
+$b_e's_e$ and the correlation of the residuals give. The weights of $m=\sum_ea_{de}b_e$ are 0 or $N(\mu,\tau^2)$; how many are 0, $\mu$ and $\tau^2$ are learned over all pairs. $b_d$ and $m$ are added by their
+normal equations, with $E\,b_d'G\beta_d=b_d'Gb_d$ and the same for $m$. The covariates follow at the fit's weights $W$, and the draws' variance falls by what the scores' variance gained.
 
 ## Score and its uncertainty
 

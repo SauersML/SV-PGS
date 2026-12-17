@@ -4,6 +4,7 @@ before it is made, so consumers that each plan against the whole ``ComputeBudget
 ``reserve`` is a mandatory lease: it evicts idle caches, newest first, or raises a MemoryError that names every live lease. ``admit`` is
 a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two and ``Lease.resize`` raise it,
 under the ledger's lock and never past the capacity. Per-block temporaries too small to charge are outside.
+What a fit has freed stays in the heap for its next allocations while the host has room for it (``_FreedBlocks``).
 
 A device pool holds what CuPy's pool has reserved, free blocks included, plus what the device gave outside it (``_DeviceMeter``): live
 bytes alone would admit what the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation, so a device cache's
@@ -28,6 +29,7 @@ import numpy as np
 
 from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.progress import process_bytes
 
 HOST = "host"
 _CUPY_ALLOCATION_ALIGNMENT = 512
@@ -118,6 +120,7 @@ class MemoryBroker:
     settles: dict[str, Callable[[], None]] = field(default_factory=dict)
     leases: list[Lease] = field(default_factory=list)
     peaks: dict[str, int] = field(default_factory=dict)
+    freed: "_FreedBlocks | None" = None
 
     def __post_init__(self) -> None:
         for pool, capacity in self.capacities.items():
@@ -193,6 +196,8 @@ class MemoryBroker:
     def _make_room(self, pool: str, nbytes: int, purpose: str) -> None:
         """Return a metered pool's unused blocks, then evict its idle caches, newest first (each eviction's blocks
         returned in turn), until ``nbytes`` more fit; MemoryError if they cannot."""
+        if pool == HOST:
+            self.give_back(nbytes)
         if self._fits(pool, nbytes):
             return
         self._settle(pool)
@@ -204,6 +209,11 @@ class MemoryBroker:
             if self._fits(pool, nbytes):
                 return
         raise MemoryError(f"{purpose} needs {nbytes / 1e9:.3f} GB of {pool} memory that the budget does not hold: {self.describe()}")
+
+    def give_back(self, nbytes: int = 0) -> None:
+        """The host's freed blocks back to the kernel where ``nbytes`` more beside them would be past the host's capacity (``_FreedBlocks``)."""
+        if self.freed is not None:
+            self.freed.give_back(nbytes)
 
     def _settle(self, pool: str) -> None:
         settle = self.settles.get(pool)
@@ -408,19 +418,35 @@ def _glibc() -> Any | None:
     return libc if hasattr(libc, "mallopt") and hasattr(libc, "malloc_trim") else None
 
 
+class _FreedBlocks:
+    """The blocks that a fit has freed and its process still holds, for the next allocations. Each thread has a heap of its own, and every heap keeps the
+    most it has ever held: together that can be several times what the fit holds at once. So they go back to the kernel where the process would hold more
+    than ``capacity`` with them, all it has counted: a fit's count has a part for that (``fit_memory.PROCESS_BYTES``)."""
+
+    def __init__(self, libc: Any, capacity: int) -> None:
+        self.libc, self.capacity, self.left = libc, capacity, 0
+
+    def give_back(self, nbytes: int) -> None:
+        held = process_bytes()
+        # Below a piece more than the last time left, there is nothing worth the walk over the heaps.
+        if held + nbytes > self.capacity and held >= self.left + HOST_PIECE_BYTES:
+            self.libc.malloc_trim(0)
+            self.left = process_bytes()
+
+
 @contextmanager
-def _retain_freed_host_memory() -> Iterator[bool]:
-    """Keep the blocks a fit frees in the heap for its next allocations; yields whether it could (Linux with glibc). By default glibc
-    returns every block above 32 MB to the kernel, and a fit that frees larger temporaries spends its time in page faults."""
+def _retain_freed_host_memory(capacity: int) -> Iterator[_FreedBlocks | None]:
+    """Keep the blocks a fit frees in the heap for its next allocations while they have room in ``capacity``; None where it can't (Linux with glibc can).
+    By default glibc returns every block above 32 MB to the kernel, and a fit that frees larger temporaries spends its time in page faults."""
     libc = _glibc()
     if libc is None:
-        yield False
+        yield None
         return
     # mallopt takes an int: -1 is (size_t)-1, the largest trim threshold, which never trims.
     if libc.mallopt(_M_MMAP_MAX, 0) != 1 or libc.mallopt(_M_TRIM_THRESHOLD, -1) != 1:
         raise OSError("glibc refused mallopt(M_MMAP_MAX, 0) or mallopt(M_TRIM_THRESHOLD, -1)")
     try:
-        yield True
+        yield _FreedBlocks(libc, capacity)
     finally:
         libc.malloc_trim(0)
 
@@ -443,7 +469,7 @@ def memory_scope(budget: ComputeBudget) -> Iterator[MemoryBroker]:
         cupy.cuda.set_allocator(_LedgerAllocator(broker, cupy))
     token = _CURRENT.set(broker)
     try:
-        with _retain_freed_host_memory():
+        with _retain_freed_host_memory(broker.capacities[HOST]) as broker.freed:
             yield broker
     finally:
         _CURRENT.reset(token)

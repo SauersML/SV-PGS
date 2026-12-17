@@ -89,7 +89,7 @@ def _store_oracles(tmp_path: Path, budget):
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two), all on Stage 0's people, as in a fit."""
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
     from sv_pgs.full_data_fit import _FullDataMeanField, covariate_residual_variance, moment_starts, stage0_lattice
-    from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
+    from sv_pgs.scale_mixture import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
     from sv_pgs.training_codes import TrainingCodes
@@ -110,7 +110,7 @@ def _store_oracles(tmp_path: Path, budget):
         class_index=np.zeros(members, dtype=np.int64), log_variance_offset=np.zeros(members), annotation_design=np.zeros((members, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
+    starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior.log_variance_offset)]
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
     sources = {
         "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, cpu_budget(), WORKSPACE_BYTES)),

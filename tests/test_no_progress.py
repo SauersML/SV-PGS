@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
-from sv_pgs.scale_mixture_ep import initial_hyperparameters
+from sv_pgs.scale_mixture import initial_hyperparameters
 from tests.stores import DRAWS
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
@@ -23,7 +23,7 @@ def test_a_solve_whose_sweeps_change_nothing_ends(tmp_path: Path, monkeypatch: p
     else:
         _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 5)
         oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-        start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+        start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
     oracle.draw_count = 100_000
     sweep, answers = oracle._sweeps, []
 

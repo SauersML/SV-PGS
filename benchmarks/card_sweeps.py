@@ -6,7 +6,8 @@ The people and genotypes are simulated: runs of records that are nearly copies o
 of the codes between whole genotypes, as imputation leaves them. The host holds ``BASE`` different records. The card holds ``--records``, each a copy
 of one of them in memory of its own, and no two that step together are the same. A row is a sweep's seconds with the objective it reached, summed over
 the traits (lower is better), or, where the card is waited for after every launch, the seconds that one kernel took in a sweep. ``load`` packs the
-genotypes, sends them and forms the tables of correlations; the second and later ones only form the tables.
+genotypes, sends them and forms the tables of correlations; the second and later ones only form the tables. ``curvature step`` is one product of the
+curvature's solve, back and there over all records, for so many traits' blocks of ``--columns`` columns in one pass.
 """
 from __future__ import annotations
 
@@ -21,12 +22,12 @@ from typing import Any
 import numpy as np
 
 from sv_pgs import card_genotypes, card_sweep, wide_sweeps
-from sv_pgs.card_genotypes import CardGenotypes, People
+from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.compute_budget import _cupy
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.wide_sweeps import CardCodes, WideSweeps, entering
+from sv_pgs.wide_sweeps import CardCodes, WideSweeps, card_back_and_there, entering
 
 BLOCK, BASE, RUN = 8_192, 32_768, 50
 COVARIATES, CLASSES, NODES = 8, 7, 136
@@ -49,13 +50,13 @@ class Room:
 
 
 class Source:
-    """The first ``records`` records on the card, number i the base's i modulo ``BASE``, as the sweeps read them (``CardCodes``)."""
+    """The first ``records`` records on the card, number i the one of ``codes`` whose number is i modulo their count, as the sweeps read them (``CardCodes``)."""
 
-    def __init__(self, cupy: Any, codes: SharedCodes, records: int, means: np.ndarray, scales: np.ndarray) -> None:
-        self.array_module, self.codes, self.order = cupy, codes, np.arange(records) % BASE
+    def __init__(self, cupy: Any, codes: SharedCodes, records: int, means: np.ndarray, scales: np.ndarray, ledger: Any = Room()) -> None:
+        self.array_module, self.codes, self.order = cupy, codes, np.arange(records) % codes.records
         self.bounds = [(first, min(first + BLOCK, records)) for first in range(0, records, BLOCK)]
         self.source = SimpleNamespace(
-            packed=PackedGenotypes(cupy, Room(), codes, self.order, np.array([0, *(stop for _start, stop in self.bounds)])), means=means[self.order], scales=scales[self.order])
+            packed=PackedGenotypes(cupy, ledger, codes, self.order, np.array([0, *(stop for _start, stop in self.bounds)])), means=means[self.order], scales=scales[self.order])
 
     def blocks(self):
         cupy = self.array_module
@@ -113,6 +114,8 @@ def main() -> None:
     parser.add_argument("--beside", type=int, nargs="+", default=[4], help="pieces from far apart that step together")
     parser.add_argument("--directly", type=int, nargs="+", default=[card_sweep._DIRECTLY], help="the most traits whose products are made straight from the packed words")
     parser.add_argument("--sweeps", type=int, default=6)
+    parser.add_argument("--curvatures", type=int, nargs="+", default=[1, 4], help="traits whose curvatures share a pass")
+    parser.add_argument("--columns", type=int, default=151, help="the columns of a curvature's block over the people")
     given, began = parser.parse_args(), time.perf_counter()
     people, most, stream = given.people, max(given.traits), cupy.cuda.get_current_stream()
     host, rng = np.random.default_rng(1), cupy.random.default_rng(2)
@@ -142,18 +145,16 @@ def main() -> None:
 
     def laid(source: Source) -> tuple[Pieces, CardCodes]:
         pieces, records = Pieces([np.arange(*bound) for bound in source.bounds]), source.order.size
-        return pieces, CardCodes(cupy, pieces, np.arange(records), np.ones(records), covariates)
+        return pieces, CardCodes(cupy, pieces, np.arange(records), np.ones(records), people)
 
     # The base's own x'Wx, which every copy of a record has.
     source = Source(cupy, codes, BASE, means, scales)
     _pieces, own = laid(source)
-    sweeps = own.seated(source, most)
-    on_card = cupy.zeros((most, sweeps.genotypes.people), dtype=np.float32)
-    on_card[:, :people] = cupy.asarray(weights)
+    genotypes_on_card, state = own.weighted(source, [own.covariates(covariates)] * most, weights)
     squares = np.empty((BASE, most))
-    for here, found, _regressions in sweeps.genotypes.squares(People(cupy, sweeps.covariates, on_card, cupy.zeros_like(on_card), np.arange(most))):
+    for here, found, _regressions in genotypes_on_card.squares(state):
         squares[own.members[here]] = found.get()
-    del source, own, sweeps, on_card, found
+    del source, own, genotypes_on_card, state, found
     cupy.get_default_memory_pool().free_all_blocks()
 
     grid = np.linspace(-18.0, -2.0, NODES)
@@ -177,7 +178,7 @@ def main() -> None:
             zeros, some = np.zeros((given.records, traits)), slice(traits)
             # The models first: while they are built, two copies of their arrays are on the card, and the tables not yet.
             kept = WideSweeps(own, classes, [entering(
-                own, pieces.turns, weights=weights[some], residuals=residuals[some], squares=squares[source.order][:, some], log_scale=zeros, mean=zeros, noise=np.ones(traits),
+                own, pieces.turns, own.covariates(covariates), weights=weights[some], residuals=residuals[some], squares=squares[source.order][:, some], log_scale=zeros, mean=zeros, noise=np.ones(traits),
                 log_density=np.broadcast_to(log_density, (traits, CLASSES, NODES)), grid=np.broadcast_to(grid, (traits, NODES)),
             )])
             cupy.get_default_memory_pool().free_all_blocks()
@@ -206,6 +207,32 @@ def main() -> None:
             print(f"# {traits} traits, {beside} beside, {products}: {shortened} shorter steps and {rises} refused in the last sweep; the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
             del kept, own
             cupy.get_default_memory_pool().free_all_blocks()
+
+    _pieces, own = laid(source)
+    for traits in given.curvatures:
+        products = "tile"
+        asked = [(own, own.covariates(covariates), weights[trait % most], 1.0, host.random(given.records), rng.standard_normal((people, given.columns))) for trait in range(traits)]
+
+        def step() -> float:
+            started = time.perf_counter()
+            made = card_back_and_there(source, asked).answers()
+            stream.synchronize()
+            seconds = time.perf_counter() - started
+            assert all(bool(cupy.isfinite(image).all()) for image in made)
+            return seconds
+
+        for repeat in range(1, 4):
+            row("curvature step", repeat, step())
+        spent = defaultdict(float)
+        before = clocked(cupy, spent)
+        seconds = step()
+        for place, attribute, value in before:
+            setattr(place, attribute, value)
+        row("curvature step, waited for", 1, seconds)
+        for what, own_seconds in sorted(spent.items(), key=lambda pair: -pair[1]):
+            row(f"curvature step, {what}", 1, own_seconds)
+        del asked
+        cupy.get_default_memory_pool().free_all_blocks()
 
 
 if __name__ == "__main__":

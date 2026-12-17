@@ -12,7 +12,7 @@ import numpy as np
 from scipy.special import ndtr
 
 from sv_pgs._typing import F64Array
-from sv_pgs.scale_mixture_ep import ScaleMixturePrior, class_log_density, log_scale
+from sv_pgs.scale_mixture import OwnPlaces, ScaleMixturePrior, _density_and_scale, class_log_density
 
 _EPSILON = float(np.finfo(np.float64).eps)
 VALUE_SPACINGS = 2
@@ -31,20 +31,27 @@ def heritability_prior(log_odds: float) -> float:
     return float(ndtr(0.5 * (log_odds - np.log(HERITABILITY_MEDIAN_ODDS))))
 
 
-def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array) -> Callable[[float], float]:
-    """The log odds of the heritability a prior expects, as a function of the log factor on its variances less the log of the noise variance s.
+def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces | None = None) -> Callable[[float], float]:
+    """The log odds of the heritability a prior expects, as a function of the log factor on its variances less the log of the noise variance s. Where
+    ``prior`` is over the records of a group of traits, the trait's ``own`` are those that count, in its own scale.
 
     That is the mean of W / (W + s), W = sum_j beta_j^2: the variance of the predictor of standardized columns. The mean of W alone says
     little under a sparse prior. It is mostly the density's tail, which few effects are drawn from, and can be hundreds of times what nearly
     every draw has: a prior on E W / (E W + s) would then favour small variances. With W in units of s, the mean of 1 / (W + 1) is
     int_0^inf e^-u E e^(-u W) du, and E e^(-u W) = prod_j E (1 + 2 u v_j)^(-1/2) over each effect's prior variance v_j. The integral is a sum
     over x = log u, ``HERITABILITY_STEP`` apart, out to where the weight e^(x - e^x) is below the last digits."""
-    density, scales = np.exp(class_log_density(prior, coefficients)), log_scale(prior, coefficients)
+    density, classes = np.exp(class_log_density(prior, coefficients)), np.asarray(prior.class_index)
+    # Record by record, so that one has the same last digits whichever others the group has.
+    scales = np.einsum("ij,j->i", prior.scale_design, _density_and_scale(prior, coefficients)[1])
+    if own is None:
+        scales = prior.log_variance_offset + scales
+    else:
+        scales, classes = own.offsets + scales[own.places], classes[own.places]
     # The records of each class by their log scale, each shared by the two nearest of values one step apart.
     place = (scales - scales.min()) / HERITABILITY_STEP
     left = place.astype(np.int64)
     values = int(left.max()) + 2
-    cells = np.asarray(prior.class_index) * values + left
+    cells = classes * values + left
     held = sum(
         np.bincount(cells + right, weights=part, minlength=density.shape[0] * values) for right, part in ((0, 1.0 - (place - left)), (1, place - left))
     ).reshape(density.shape[0], values)

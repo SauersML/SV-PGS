@@ -24,7 +24,7 @@ from sv_pgs.artifact import _METADATA, FittedModel, load_model
 from sv_pgs.config import TraitType
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import _ROW_INTERMEDIATES, _components
+from sv_pgs.tilted_laws import _ROW_INTERMEDIATES, _components
 
 
 @dataclass(frozen=True)

@@ -19,16 +19,34 @@ _last_line: float = _start_time
 _watch: threading.Thread | None = None
 
 
-def mem() -> str:
-    """The most memory this process has held so far, and what it holds now (/proc/self/status).
+def began() -> float:
+    """When the run began, on the clock that every process of the machine reads (``time.monotonic``)."""
+    return _start_time
 
-    What it holds now is its anonymous and shared pages: the kernel can drop a mapped file's pages, so they are left
-    out. The highest resident size counts them too, and shows a peak between two lines, which a figure read when a line
-    is printed misses."""
+
+def begin_at(moment: float) -> None:
+    """This process belongs to a run that ``began`` at ``moment``."""
+    global _start_time
+    _start_time = moment
+
+
+def _sizes(*names: str) -> list[int]:
+    """This process's sizes in bytes by their names in /proc/self/status."""
     with open("/proc/self/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
-    peak, anonymous, shared = (int(sizes[name].split()[0]) for name in ("VmHWM", "RssAnon", "RssShmem"))
-    return f"peak {peak // 1024} MB | {(anonymous + shared) // 1024} MB"
+    return [1024 * int(sizes[name].split()[0]) for name in names]
+
+
+def process_bytes() -> int:
+    """What this process holds now: its anonymous and shared pages. The kernel can drop a mapped file's pages, so they are left out."""
+    return sum(_sizes("RssAnon", "RssShmem"))
+
+
+def mem() -> str:
+    """The most memory this process has held so far, and what it holds now (``process_bytes``). The highest resident size counts a mapped file's pages
+    too, and shows a peak between two lines, which a figure read when a line is printed misses."""
+    peak, = _sizes("VmHWM")
+    return f"peak {peak >> 20} MB | {process_bytes() >> 20} MB"
 
 
 def elapsed() -> str:
@@ -67,8 +85,8 @@ def _places_at_work() -> list[str]:
     for thread in threads:
         stack = [(Path(file), line, name) for file, line, name in _FRAME.findall(thread)]
         shown = [entry for entry in stack if entry[0].resolve().is_relative_to(package)]
-        if thread.startswith("Current thread") or not shown:
-            continue
+        if thread.startswith("Current thread") or not shown or shown[0][0].name == "own_process.py":
+            continue  # who waits there waits for another process, which says itself where it is
         if shown[0] is not stack[0]:
             shown.insert(0, stack[0])
         places.append(" < ".join(f"{file.name}:{line} {name}" for file, line, name in shown))

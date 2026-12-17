@@ -123,7 +123,7 @@ sampler=$!
 trap 'kill "$sampler" 2>/dev/null' EXIT
 # Batch cannot write to an existing disk, so this job's disk is new and the run lives in the ops bucket (all_of_us/mirror.py). The driver
 # finds what is finished there, or, of the steps before the fit, in BASE_RUN's mirror, and brings here only what it reads. A push every
-# minute sends what changed, and one more follows the driver's end: a preemption loses the models under way and what was saved since.
+# minute sends what changed, and one more follows the driver's end: a preemption loses what was saved since.
 export MIRROR="gs://${OPS_BUCKET}/svpgs/${RUN_ID}/run"
 run=(--config "$OPS/run_config.json" --mirror "$MIRROR" ${fit_arm[@]+"${fit_arm[@]}"})
 [ -z "$BASE_RUN" ] || run+=(--base "gs://${OPS_BUCKET}/svpgs/${BASE_RUN}/run")

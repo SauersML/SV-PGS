@@ -95,7 +95,8 @@ def _bucket(tmp_path: Path, repository: Path, codes: str, **versions) -> Path:
         run = runs / f"aou-w{code}5"
         name = next(name for name, letter in TRAITS if letter == code)
         config = {"marker_directory": f"/mnt/disks/ops/svpgs/aou-w{code}5/markers", "diseases": [name], "traits": [], "seed": 7,
-                  "chromosomes": ["chr1"], "panel": {"primary_fold": 0, "weights": {name: 1.0}}, "fit_memory_gb": {"host": 28, "card": 13}}
+                  "chromosomes": ["chr1"], "panel": {"primary_fold": 0, "weights": {name: 1.0}}, "fit_memory_gb": {"host": 28, "card": 13},
+                  "disease_likelihood": "gaussian_working"}
         run.mkdir(parents=True)
         (run / "run_config.json").write_text(json.dumps(config))
         subprocess.run(["git", "-C", str(repository), "archive", "-o", str(run / "source.tar"), "HEAD"], check=True)
@@ -320,6 +321,15 @@ def test_a_base_whose_config_names_a_key_the_commit_does_not_know_fails_the_plan
         "config: the commit knows every key of the runs' configs, but not an_old_key: take them out of the base runs' run_config.json"]
 
 
+def test_a_round_whose_runs_name_no_likelihood_fails_the_plan(tmp_path, cloud) -> None:
+    repository, commit = _repository(tmp_path / "repo")
+    path = _bucket(tmp_path, repository, "l") / "gcs" / BUCKET / "svpgs/aou-wl5/run_config.json"
+    path.write_text(json.dumps({key: value for key, value in json.loads(path.read_text()).items() if key != "disease_likelihood"}))
+    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
+    failed = [text for state, text in plan.checks if state == "FAIL"]
+    assert len(failed) == 1 and failed[0].startswith("likelihood: ") and failed[0].endswith("name it in the round's config")
+
+
 def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path, cloud) -> None:
     """A base made by a round (its source the round's staging, named by its STAGED_SOURCE object) that holds only its
     samples and carries the rest through its own base (.bases): every step is found where a job finds it."""
@@ -347,7 +357,7 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     begun = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
     assert "The fit begun in aou-wl5 is not finished there, and a run based on it fits anew. Only commit 0123abc can go on with that one." in begun.notes
     assert begun.checks == plan.checks
-    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: mode_orders 8, fit_memory_gb {\"host\": 28, \"card\": 13}" in plan.notes
+    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: disease_likelihood \"gaussian_working\", mode_orders 8, fit_memory_gb {\"host\": 28, \"card\": 13}" in plan.notes
     planner.stage(plan, planner.Gcloud(BUCKET, True))
     assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
     run = plan.runs[0]

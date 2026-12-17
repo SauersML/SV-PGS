@@ -39,7 +39,7 @@ def sweep_problem(
     """Codes, members and three models' metrics, priors and starting residuals; the tiles on ``xp``'s devices
     (``devices`` per block) and each model's dense projected design (host) for the reference. ``collinear`` (if not
     0) makes the second covariate the first block's first column to within that fraction of its scale. ``everybody``: all
-    samples have weight 1 in the first two models."""
+    samples have weight 1 in the first two models, and the constant is the only covariate."""
     rng = np.random.default_rng(seed)
     tiles, bounds, member_blocks, groups, signs, dense_columns = [], [], [], [], [], []
     start = member = 0
@@ -69,7 +69,7 @@ def sweep_problem(
     design = np.concatenate(dense_columns, axis=1)[:, group] * sign
     members = group.shape[0]
     classes = rng.integers(0, 2, members).astype(np.int64)
-    covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 2))])
+    covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 0 if everybody else 2))])
     if collinear:
         covariates[:, 1] = dense_columns[0][:, 0] + collinear * rng.normal(size=samples)
     training = rng.random((samples, 2)) < (1.0 if everybody else 0.85)
@@ -463,7 +463,7 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
     """The group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,
     whose second call adds the cold solves under the carried ones' pass budgets, is the one-at-a-time call's."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     together, apart = oracle_of([0, 1]), oracle_of([0, 1])

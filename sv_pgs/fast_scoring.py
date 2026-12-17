@@ -70,7 +70,8 @@ class ScoringModel:
     columns at ``store_rows``, tied variants each with their own, ``posterior_draws`` the law of K draws of them, ``alpha`` the
     covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive. Given the effects the covariates'
     coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
-    be more than a person's whole variance."""
+    be more than a person's whole variance. ``draw_spread``: the effects have moved since the draws' law was fitted (``related_traits``), and a draw's distance from the draws' own mean, times this,
+    is its distance from the effects; None where they are those of the law."""
 
     store_rows: I64Array
     signed_means: F64Array
@@ -82,6 +83,7 @@ class ScoringModel:
     predictive_intercept_shift: float
     covariate_draws: F64Array
     covariate_spread: F64Array
+    draw_spread: float | None = None
 
     def __post_init__(self) -> None:
         rows = np.asarray(self.store_rows)
@@ -109,6 +111,8 @@ class ScoringModel:
             raise ValueError("covariate_draws must be finite [covariates, draws] conditional means paired with posterior_draws.")
         if self.covariate_spread.ndim != 2 or self.covariate_spread.shape[0] != alpha.size or not np.all(np.isfinite(self.covariate_spread)):
             raise ValueError("covariate_spread must be finite [covariates, directions].")
+        if self.draw_spread is not None and not 0.0 <= self.draw_spread < math.inf:
+            raise ValueError("draw_spread must be finite and non-negative.")
 
     @property
     def draw_count(self) -> int:
@@ -388,7 +392,13 @@ def score_genetic(
                     means[:, model] = sums[column] + plan.mean_offsets[model]
                     if draws.stop > draws.start:
                         deviations = sums[draws]
-                        deviations += offsets[draws, None] - means[:, model]
+                        spread = plan.models[model].draw_spread
+                        if spread is None:
+                            deviations += offsets[draws, None] - means[:, model]
+                        else:
+                            deviations += offsets[draws, None]
+                            deviations -= deviations.mean(axis=0)
+                            deviations *= spread
                         spreads[:, model] = np.einsum("ki,ki->i", deviations, deviations) / deviations.shape[0]
                         if reduce is not None:
                             reduce(model, deviations)

@@ -37,17 +37,12 @@ from typing import Any
 
 import numpy as np
 
+from sv_pgs.progress import process_bytes
+
 SMALLEST = 1 << 16
 """Bytes: an array below this is counted with the rest."""
 FRAMES = 12
 GB = 1e9
-
-
-def resident() -> int:
-    """The process's own memory in bytes, without the pages of files."""
-    with open("/proc/self/status", encoding="ascii") as status:
-        sizes = dict(line.split(":", 1) for line in status)
-    return 1024 * sum(int(sizes[name].split()[0]) for name in ("RssAnon", "RssShmem"))
 
 
 @dataclass
@@ -70,7 +65,7 @@ class Watch(threading.Thread):
         self.stages: dict[str, Highest] = defaultdict(Highest)
         self.active: Counter[str] = Counter()
         self.failed: list[str] | None = None
-        self.begins, self.began, self.last, self.ended = resident(), time.monotonic(), 0.0, threading.Event()
+        self.begins, self.began, self.last, self.ended = process_bytes(), time.monotonic(), 0.0, threading.Event()
 
     def within(self, stage: str, work: Callable[..., Any]) -> Callable[..., Any]:
         """``work``, known as ``stage`` while it runs."""
@@ -91,7 +86,7 @@ class Watch(threading.Thread):
 
     def look(self) -> None:
         if not tracemalloc.is_tracing():
-            highest, now = self.stage(), resident()
+            highest, now = self.stage(), process_bytes()
             if now > highest.resident:
                 highest.resident, highest.leases = now, self.ledger()
             if time.monotonic() - self.last > 10.0:
@@ -101,7 +96,7 @@ class Watch(threading.Thread):
         now, peak = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
         highest = self.stage()
-        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, resident())
+        highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, process_bytes())
         # A note takes seconds: only where it says something new.
         if now > 1.03 * highest.live and time.monotonic() - self.last > 10.0:
             highest.live, highest.arrays, highest.leases = now, self.owners(), self.ledger()
@@ -137,7 +132,8 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
     if not plain:
         tracemalloc.start(FRAMES)
-    from sv_pgs import full_data_fit, memory_broker, scale_mixture_ep, stage2_wiring
+    from benchmarks.engine_modules import ENGINE
+    from sv_pgs import full_data_fit, memory_broker, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
@@ -146,10 +142,11 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     if sweeps:
         full_data_fit.EB_PASSES = sweeps
     if plans:
-        scale_mixture_ep.PLAN_PASSES = plans
+        for module in ENGINE:
+            if hasattr(module, "PLAN_PASSES"):
+                module.PLAN_PASSES = plans
     watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
-    stage2_wiring.fitted_directions = watch.within("directions", stage2_wiring.fitted_directions)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
     full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
     stage2_wiring.scoring_models = watch.within("law", stage2_wiring.scoring_models)

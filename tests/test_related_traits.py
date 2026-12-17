@@ -2,7 +2,7 @@
 import numpy as np
 
 from benchmarks import related_traits
-from benchmarks.prior_study.related_diseases import combined, odds_per_liability
+from sv_pgs.related_traits import combined, odds_per_liability
 
 
 def _finished(traits: int, people: int, records: int, relatives: float, together: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -42,7 +42,7 @@ def test_a_relative_is_found_and_traits_of_the_same_people_are_not() -> None:
     rng, traits, people = np.random.default_rng(1), 30, 2_000
     labels, scores, genetic, _genotypes = _finished(traits, people, 400, 0.9, 0.8, rng)
     design = np.ones((people, 1))
-    weights, chances = combined(related_traits.seen(labels[:people], scores[:people], design), traits)
+    weights, chances = combined(related_traits.seen(labels[:people], scores[:people], design))
     assert chances[0, 1] > 0.95
     others = ~np.eye(traits, dtype=bool)
     others[0, 1] = others[1, 0] = False
@@ -71,7 +71,7 @@ def test_a_sum_of_all_traits_data_is_better_than_the_sum_of_their_scores() -> No
     labels, scores, genetic, genotypes = _finished(traits, people, 2_000, 0.9, 0.8, rng)
     design, slope = np.ones((people, 1)), odds_per_liability(labels[:people].mean(axis=0))
     added, scale = related_traits.sums(labels[:people], scores[:people], design, genotypes[:people].T)
-    weights = combined(related_traits.seen(labels[:people], scores[:people], design), traits)[0]
+    weights = combined(related_traits.seen(labels[:people], scores[:people], design))[0]
     truth = genetic[people:] - genetic[people:].mean(axis=0)
     alone, together = scores[people:] / slope, np.column_stack([_ridge(genotypes, sum_) * by for sum_, by in zip(added.T, scale)])[people:] / slope
 

@@ -98,7 +98,7 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     weighted = expected.gram @ (weights[:, None] * expected.gram)
     weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    starts = full_data_fit.moment_starts(found, SimpleNamespace(log_variance_offset=offset))
+    starts = full_data_fit.moment_starts(found, offset)
     assert len(starts) == targets.shape[1]
     for moments, target_square, score in zip(starts, expected.target_square, expected.score.T):
         assert abs(moments.pop("gram_square") - np.trace(square)) < 4.0 * spread
@@ -107,6 +107,23 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
             target_square=target_square, residual_dimension=TRAINING - 4, score_square=score @ score, gram_trace=np.trace(expected.gram),
             weighted_diagonal=weights @ np.diag(expected.gram),
         ), rel=1e-6)
+    store.close()
+
+
+def test_the_statistics_of_some_of_the_people_are_those_they_have_alone(tmp_path: Path) -> None:
+    store, training, covariates, targets = _problem(tmp_path / "store", 5)
+    rows, counted = np.arange(store.n_variants), np.random.default_rng(8).random(TRAINING) < 0.6
+    covariates[~counted], targets[~counted] = np.nan, np.nan  # nobody else's are read
+    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, 1, cpu_budget(), WORKSPACE, counted)
+    alone = compute_product_statistics(store, TrainingCodes(store, rows, training[counted]), covariates[counted], targets[counted], 1, cpu_budget(), WORKSPACE)
+    assert found.sample_count == alone.sample_count == np.count_nonzero(counted)
+    for name in ("active_rows", "means", "scales", "block_boundaries", "chromosome_starts"):
+        np.testing.assert_array_equal(getattr(found, name), getattr(alone, name))
+    for name in ("kept", "group", "sign"):
+        np.testing.assert_array_equal(getattr(found.ties, name), getattr(alone.ties, name))
+    np.testing.assert_allclose(found.diagonal, alone.diagonal, rtol=1e-12)
+    np.testing.assert_allclose(found.score, alone.score, atol=1e-9)
+    np.testing.assert_allclose(found.square_columns, alone.square_columns, rtol=1e-9)
     store.close()
 
 
@@ -121,7 +138,7 @@ def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_one
         diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
     )
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    found, = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=np.log(weights)), np.array([int(share * people)]))
+    found, = full_data_fit.moment_starts(statistics, np.log(weights), np.array([int(share * people)]))
     sizes = np.zeros(records)
     for _ in range(40):
         kept = design[rng.permutation(people)[: int(share * people)]]
@@ -223,11 +240,11 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     held = SharedCodes.of(codes)
     sums, variances = held.sums, 300 * held.squares - held.sums**2
     standardized = (codes - sums[:, None] / 300) / (np.sqrt(variances[:, None]) / 300)
-    representative, sign = _copies(held, np.arange(6), sums, variances, standardized @ rng.standard_normal(300), np.full(6, 1e-9))
+    representative, sign = _copies(held, np.arange(6), sums, variances, standardized @ rng.standard_normal(300), np.full(6, 1e-9), np.ones(300, dtype=bool))
     np.testing.assert_array_equal(representative, [0, 1, 1, 1, 1, 5])
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
-    np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6))[0], representative)
+    np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6), np.ones(300, dtype=bool))[0], representative)
 
 
 def test_only_candidates_of_one_group_and_chromosome_share_a_block(monkeypatch: pytest.MonkeyPatch) -> None:

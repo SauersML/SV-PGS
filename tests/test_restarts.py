@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import fit_model, full_data_fit, stage2_wiring
+from sv_pgs import fit_model, full_data_fit, null_fit, stage2_wiring
 from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
 from sv_pgs.units import RECORD
 from tests.stores import trait_request, trait_store, training_statistics
@@ -71,7 +71,8 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", preempted)
     with pytest.raises(RuntimeError, match="preempted mid-EB"):
         fit(tmp_path / "first", "work")
-    assert there(tmp_path / "first") == ["model0/stage0"]
+    assert there(tmp_path / "first")[:2] == ["model0/stage0", "model0/stage0-0"]  # the group's and the trait's own
+    assert any(unit.startswith("model0/underway/0/course") for unit in there(tmp_path / "first"))
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
     bring(tmp_path / "second", remote)
@@ -80,7 +81,8 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *args, **kwargs: pytest.fail("made Stage 0 again"))
     resumed = fit(tmp_path / "second", "fresh-work")
-    assert "Stage 0 reused from its restart unit" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "Stage 0 reused from its restart unit" in said and "fit journal: 0 goes on after" in said and "begins again" not in said
     np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
     np.testing.assert_array_equal(resumed.noise_variance, reference.noise_variance)
     assert resumed.refusals == reference.refusals
@@ -93,7 +95,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
 
     def covariates_alone(trait_store, _columns, covariates, model_targets, _measurement, _budget, _work_dir, _seed, draw_count, models, *_rest):
         return [
-            stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(covariates, model_targets[:, model]), draw_count, "stand-in")
+            null_fit.null_genetic_model(null_fit.covariate_least_squares(covariates, model_targets[:, model]), draw_count, "stand-in")
             for model in range(model_targets.shape[1])
         ]
 

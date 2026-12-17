@@ -308,6 +308,7 @@ def _write_inputs(root: Path) -> _Synthetic:
         "codec": "zstd",
         "export": ["accuracy.tsv", "comparison.tsv", "effects_by_class.tsv", "genetic_variance.tsv"],
         "direct_sv": None,
+        "disease_likelihood": "bernoulli",
         "fit_memory_gb": {"host": 3.0, "card": 0.5},
     }
     gatksv_calls = _write_gatksv(root, persons, genotypes, rng)
@@ -550,7 +551,7 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     """The synthetic fitter with production artifacts and prediction, so a dry run crosses the actual saved-model
     boundary. The certificate can miss convergence or refuse a model; the scorer's numerical parameters stay finite.
     Neither a failed nor an uncertified fit is simulated by corrupting an array that the artifact cannot load."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     def fit(request: FitRequest):
         fitted = recorder.fit(request)
