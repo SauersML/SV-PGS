@@ -41,7 +41,7 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, se
     """``chains`` chains of ``part``'s only model on ``main``'s genotypes, with their sums in ``groups`` groups, one after the other."""
     every = np.arange(chains)
     return kind(
-        main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
+        main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted], [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
         sets=every * groups // chains, passes=passes, seed=seed,
     )
 

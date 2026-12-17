@@ -21,7 +21,8 @@ import json
 import os
 import resource
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -102,7 +103,7 @@ def nothing_yet(main: Any) -> Part:
     )
 
 
-def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, range | None]]) -> BlockWork:
+def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None]]) -> BlockWork:
     for chains, noise, pieces in wanted:
         chains.begin(noise, pieces)
 
@@ -123,7 +124,7 @@ class Starts:
         self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
-            main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
+            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
             sets=2 * start + 2 * chain // chains, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed,
         )
 
@@ -138,7 +139,11 @@ class Starts:
         """``hold`` at the laws of these numbers."""
         self.hold([learn_law.nodes_of(own, self._columns, self._base) for own in numbers])
 
-    def read(self, pieces: range | None = None, keep: bool = False) -> None:
+    def rounds(self, share: int) -> list[range]:
+        """The pieces in ``share`` sets, or as many as there are pieces, for rounds in which only one of them moves."""
+        return self.moving.rounds(share)
+
+    def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> None:
         """The ``pieces`` move, or all; then each start's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
         self.moving.restart()
         began, main = time.perf_counter(), self.engine.main
@@ -152,7 +157,7 @@ class Starts:
             self._total[:, :, here] += self._found[:, :, SUMS.index("mean"), here]
             self._visits[here] += 1.0
 
-    def slopes(self, moved: range, parts: int) -> list[list[np.ndarray]]:
+    def slopes(self, moved: Sequence[int], parts: int) -> list[list[np.ndarray]]:
         """Of each start, what ``learn_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
         of_starts = []
         for start, found in enumerate(self._found):
@@ -171,27 +176,28 @@ class Starts:
         return found
 
 
-def learned(engine: Engine, columns: np.ndarray, base: np.ndarray, names: list[str], chains: int, inner: int, rounds: int, share: int, seed: int) -> tuple[Starts, list[dict], np.ndarray]:
-    """The chains where they ended, what ``learn_law.learn`` gives of each start, and the effects' means over the last half of the rounds."""
-    began, ways = time.perf_counter(), [[] for _name in names]
-    starts = Starts(engine, columns, base, len(names), chains, inner, seed)
-    updates = [learn_law.Update(name, engine.level, columns.shape[1], len(starts.stretches), rounds, seed) for name in names]
-    sets = starts.moving.rounds(share)
-    for turn in range(rounds):
-        starts.hold_at([update.numbers for update in updates])
-        if turn == 0:
-            starts.read()  # the way from no effects to those of the first law
-        moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
-        starts.read(moved, keep=turn >= rounds - rounds // 2)
-        told = turn % max(rounds // 6, 1) == 0 or turn == rounds - 1
-        for update, slopes, noise, way in zip(updates, starts.slopes(moved, updates[0].pieces), starts.noise, ways, strict=True):
-            gain = update.take(moved, slopes)
-            if told:
-                way.append({"round": turn, "promised": round(gain, 2), "noise": round(float(noise), 5), "numbers": np.round(update.numbers[:NUMBERS], 2).tolist()})
-        if told:
-            print("ROUND", json.dumps({"seconds": round(time.perf_counter() - began, 1), "reading": round(starts.seconds, 1), "peak_gb": peak(), **{name: way[-1] for name, way in zip(names, ways)}}), flush=True)
+def learned(starts: Starts, names: list[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int) -> tuple[list[dict], np.ndarray]:
+    """What ``learn_law.learn`` gives of each law, and the effects' means over the last half of the rounds. Each law begins at a start of ``learn_law``, one of the ``names``, with the expected
+    variance of an effect in ``levels``, and has numbers for that many ``columns``. The ``starts`` may be on a card (``card_law.CardStarts``)."""
+    began, ways, sets = time.perf_counter(), [[] for _name in names], starts.rounds(share)
+    updates = [learn_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        for turn in range(rounds):
+            starts.hold_at([update.numbers for update in updates])
+            if turn == 0:
+                starts.read()  # the way from no effects to those of the first laws
+            moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
+            starts.read(moved, keep=turn >= rounds - rounds // 2)
+            gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
+            if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
+                for update, gain, noise, way in zip(updates, gains, starts.noise, ways, strict=True):
+                    way.append({"round": turn, "promised": round(gain, 2), "noise": round(float(noise), 5), "numbers": np.round(update.numbers[:NUMBERS], 2).tolist()})
+                print("ROUND", json.dumps({
+                    "round": turn, "seconds": round(time.perf_counter() - began, 1), "reading": round(starts.seconds, 1), "promised at most": round(max(gains), 2), "peak_gb": peak(),
+                }), flush=True)
+        found = list(pool.map(learn_law.Update.found, updates))
     seconds = round(time.perf_counter() - began, 1)
-    return starts, [{**update.found(), "way": way, "seconds": seconds} for update, way in zip(updates, ways)], starts.means()
+    return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, ways)], starts.means()
 
 
 def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
@@ -286,7 +292,8 @@ def main(arguments: list[str] | None = None) -> None:
                     "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
-                starts, found, late = learned(engine, columns, base, given.starts, given.chains, given.inner, *given.rounds, given.seed)
+                starts = Starts(engine, columns, base, len(given.starts), given.chains, given.inner, given.seed)
+                found, late = learned(starts, given.starts, [engine.level] * starts.count, columns.shape[1], *given.rounds, given.seed)
                 here = time.perf_counter()
                 starts.hold_at([one["numbers"] for one in found])
                 held = averaged(starts, given.burn, given.kept)
