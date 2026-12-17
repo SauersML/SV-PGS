@@ -4,8 +4,8 @@ Nothing here is needed to use the package. Run a benchmark from a checkout, as `
 docstring says what it measures, which arguments it takes and which packages it needs beyond the locked ones, such as
 `uv run --with msprime` for the simulated cohorts.
 
-`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and Beagle with its genetic map, and
-checks each against the one our results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
+`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and checks each against the one our
+results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
 
 | Question | Where | Data |
 |---|---|---|
@@ -13,9 +13,7 @@ checks each against the one our results were made from. `python -m benchmarks.be
 | How long does a whole fit of 100,000 people take, and where does the time go? | `speed.py`; the fits are in `results/speed_100k/` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
 | How well do the other records around a gene predict its structural variants? | `expression_tagging.py` | public 1000 Genomes genotypes |
-| How accurate is SV-PGS beside LDpred2-auto where the truth is known? | `bench_sim/` | public 1000 Genomes haplotypes |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
-| How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | How much genetic variance does the fit of a yes/no trait learn? | `polygenic_binary.py` | simulated |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
@@ -37,20 +35,25 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | What do structural variants add for other methods when every variant of the region is there? | Not known yet. | [`contest_all_records`](results/contest_all_records) |
 | With few cases or weak power, is SV-PGS as accurate as the best other method? | Not known yet. | [`contest_few_cases`](results/contest_few_cases) |
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
+| Is SV-PGS right about how sure it is? | Not known yet. | [`correctness`](results/correctness) |
 | Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
-| How long does a fit have to search for other solutions? | Not known yet. | [`mode_search`](results/mode_search) |
-| Is the rewritten search of the prior better than the one in main? | Not known yet. | [`prior_loops`](results/prior_loops) |
+| How long does a fit have to search for other solutions? | Four random orders are not enough. For one trait at 30,000 people they give scores that differ from those after 64 orders by .16 of their standard deviation (at most .125 was allowed), and an r2 with the genetic value of .242 instead of .259. How many are enough is not known yet. | [`mode_search`](results/mode_search) |
+| Is the rewritten search of the prior better than the one in main? | No. Over the 6 of twelve traits that both searches finished, r2 is -.0037 (95% interval -.0248 to +.0173); the rule asked for +.01 with the whole interval above zero. The rewritten search ran over 3,000 seconds on the other 6, of which main finishes 5 in 175 to 1,410 seconds, and took 2.7 times as long on those it finished. Main keeps its search, and the rewritten one was never part of it. | [`prior_loops`](results/prior_loops) |
 | Which part of the learned prior costs accuracy on yes/no traits? | The learned density of effect sizes, not what the records' frequency, length and annotations say. With the true density in its place r2 rises by .014 for 20% cases and by .057 for 5% cases, but each number rests on one or two of five traits, and neither is clearly above zero. In the two traits where the learned variance ran away, the bound on the evidence is higher than at the true prior, so a better search alone would keep the bad fit. | [`prior_parts`](results/prior_parts) |
+| Does the search for the prior find more when it looks along each penalty weight's whole range? | A little, at six times the cost. On two traits the criterion V rose by .23 nats in one and fell by .18 in the other, while the search took 2,483 s instead of 402 and 1,942 s instead of 308. Neither fit that searched the whole range ended within its limit, so there is no r2 for them, and this search does not go into the package. | [`prior_range`](results/prior_range) |
+| Can one pass over the records tell which switched-off parts of the prior are worth trying? | Not known yet. | [`prior_release`](results/prior_release) |
+| Can a fit learn how effect sizes change with allele frequency before anything else? | Not known yet. | [`prior_slope`](results/prior_slope) |
 | Does the fit miss a better prior because of where its search starts? | No. From a better starting density four traits in strong LD end at most 4.1 nats higher, and r2 doesn't change (mean -.0007, from .4789), while a simpler search on the same data reaches .545. The likely reason was found afterwards and is not shown here: the simpler search assumes another size of effects, which the fit could only learn with its curve over frequency, and it never tried that curve. | [`prior_starts`](results/prior_starts) |
 | Does a fit need a class of its own for structural variants? | Not known yet. | [`prior_sv_class`](results/prior_sv_class) |
 | Does the score get better when Gibbs sweeps follow the fit? | Not everywhere, so they stay out. With 100 sweeps, r2 falls by .009 (standard error .006) on traits with few large effects, and the rule allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases; with 5% cases nothing is certain. | [`prior_sweeps`](results/prior_sweeps) |
 | How close does the learned prior come to the true one when no variants are in LD? | Within .013 in r2 once every penalty weight is tried, and within .017 before. Trying them raises r2 by .0043 (standard error .0008), from .6891 to .6934, where the true prior reaches .7061: before, the fit used the annotation in 5 of 144 problems, and now in 90. The price is that 82 fits are certified instead of 142, and that a fit takes 33 seconds instead of 5. | [`prior_unlinked`](results/prior_unlinked) |
-| Does a fit miss parts of its prior because it never tries them? | Not known yet. | [`prior_untried`](results/prior_untried) |
+| Does a fit miss parts of its prior because it never tries them? | In strong LD the fit begins at the wrong size of effects, and trying every weight doesn't yet get it out. Begun with one variance per standardized genotype, which these traits have, r2 rises from .514 to .583 (+.069, 95% interval +.051 to +.086, 16 traits) and every fit converges. With every weight tried it is .586, but most of those fits return a state that their search had already left; where the search's end is kept, .534 remains. For the contest's traits and for SVs it isn't known yet. | [`prior_untried`](results/prior_untried) |
 | What will a run over many people and many yes/no diseases give, and what can go wrong on the way? | Not run yet. The page says what we expect, written before the first fit. | [`rehearsal`](results/rehearsal) |
+| Can diseases learn from each other where in the genome effects lie? | Not known yet. | [`shared_places`](results/shared_places) |
 | How long does a whole fit of 100,000 people take, and where does the time go? | With 30,000 people and 100,000 records a whole fit converges in 15 minutes on 16 cores (f614e62c). With 100,000 people none has converged yet: the one that came furthest had finished the first of three searches when it was stopped after 79 minutes, and it lacked the changes named below. | [`speed_100k`](results/speed_100k) |
 | How much of a causal SV does the best score hold if near copies of it are around? | Not decided. Two formulas were to be told apart on 28 structural variants (SVs) with near copies: the best score holds .73 of what is the SV's own, one formula says .66 (off by .070, standard error .073), the other .83 (off by -.101, .058). Both are within two standard errors. | [`sv_copies`](results/sv_copies) |
 | What do structural variants add to a score? | Yes, once a single SV is strong enough to be found: with 10,000 people and 10% of the SVs causal, which puts 57% of the genetic variance into SVs, r2 with the true genetic value rises from 0.43 to 0.60, by 0.177 (standard error 0.021, 17 traits). Of what only an SV carries the score recovers nearly all from 30 people x explained variance on, but 0.55 (0.09) from 10 to 30 and 0.20 (0.05) from 3 to 10, where the best possible score gets 0.75 and 0.54 on the eight traits for which it is known. Trained on Europeans, the gain per share of the genetic variance in SVs is smaller in admixed Africans than in Europeans, 0.18 against 0.32 (difference 0.14, standard error 0.06, 14 traits). | [`sv_gain`](results/sv_gain) |
@@ -58,15 +61,13 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 | What drives the time and memory of a fit, and can small fits predict a large one? | Not known yet. | [`time_law`](results/time_law) |
 | How much does each type of variant matter, and does the fit know how sure it is? | Not known yet. | [`variant_effects`](results/variant_effects) |
+| Does a fit need tables of the correlation between records? | Not known yet. | [`without_tables`](results/without_tables) |
 <!-- /results -->
 
 ## Where things are
 
-**In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
-against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,
-and says where the plan can be read and which two hashes cannot be checked here.
-
-**In `bench_real/`**, `SV_GAIN_PRESPEC.txt`, `SV_REPLICATION_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis
-plans. Each says when it was written, what had been seen by then, and every later amendment. `sv_gain_meta.py`, `sv_gain_replication.py` and
-`fastpgs_meta.py` carry them out. The `aou_*` files fit the other methods on the same people as a run. Only aggregates leave
-the workspace.
+**In `bench_real/`**, `SV_GAIN_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis plans. Each says when it was
+written, what had been seen by then, and every later amendment. `sv_gain_meta.py` and `fastpgs_meta.py` carry them out. A
+replication in newer participants was planned ([its plan](https://github.com/SauersML/SV-PGS/blob/071cc54520b015b2a72a23f4998ef71f2c052698/benchmarks/bench_real/SV_REPLICATION_PRESPEC.txt))
+and dropped on 16 December 2026; no result of it is reported here. The `aou_*` files fit the
+other methods on the same people as a run. Only aggregates leave the workspace.
