@@ -174,21 +174,6 @@ _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 _THIRD_CUMULANT = 1.0 / (6.0 * np.sqrt(3.0))
 # E|t|^3 / 6 for a unit normal t: what a third derivative of 1 changes of the log of a Gaussian integral, to first order.
 _CUBIC_SHIFT = np.sqrt(2.0 / np.pi) / 3.0
-
-
-def _hermite_rules() -> tuple[F64Array, F64Array]:
-    """Gauss and Hermite's nine nodes for the unit Gaussian without the middle one, where a line's integrand is the Gaussian's
-    own, and two rules on them as weights over t: their own, and one exact to degree 7 that leaves the outermost two out."""
-    nodes, weights = np.polynomial.hermite_e.hermegauss(9)
-    inner = np.linalg.solve(np.vander(nodes[1:-1], increasing=True).T, _GAUSSIAN_INTEGRAL * np.array([1.0, 0.0, 1.0, 0.0, 3.0, 0.0, 15.0]))
-    rules = np.stack([weights, np.pad(inner, 1)]) * np.exp(0.5 * np.square(nodes))
-    kept = np.arange(nodes.size) != nodes.size // 2
-    return nodes[kept], rules[:, kept]
-
-
-_HERMITE_STEPS, _HERMITE_RULES = _hermite_rules()
-# The largest third derivative of a line whose fixed nodes are trusted to show their own error: no cliff fits between them.
-_HERMITE_THIRD = 100.0
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
 of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
@@ -3241,25 +3226,15 @@ def _line_log_integrals(
 
     A line is the unit Gaussian exp(-t^2 / 2) but for what F's third derivative adds. Where the most that can be
     (``_third_derivative_bounds``) moves the log by less than ``share``, the log is 0 to that error and no point is evaluated.
-    Below ``_HERMITE_THIRD`` the integral's difference from the Gaussian's is taken on eight fixed nodes, and stands if the
-    two rules on them agree to ``share``. The other lines are integrated adaptively (``_adaptive_integrals``)."""
+    The other lines are integrated adaptively (``_adaptive_integrals``)."""
     tolerance = max(share, _HALF_PRECISION)
-    thirds = _third_derivative_bounds(prior, directions, cavity)
-    logs, reached = np.zeros(directions.shape[1]), _CUBIC_SHIFT * thirds
+    logs, reached = np.zeros(directions.shape[1]), _CUBIC_SHIFT * _third_derivative_bounds(prior, directions, cavity)
     rules = [(np.zeros(0), np.zeros((2, 0)))] * directions.shape[1]
     curved = np.flatnonzero(~(reached <= tolerance))
     if not curved.size:
         return logs, reached, rules
     lines = _lines(prior, log_smoothing, origin, directions[:, curved], cavity, working_bytes)
-    found, smooth = {}, np.flatnonzero(thirds[curved] <= _HERMITE_THIRD)
-    if smooth.size:
-        for column, heights in lines(dict.fromkeys(smooth.tolist(), _HERMITE_STEPS)).items():
-            with np.errstate(over="ignore", invalid="ignore"):
-                totals = 1.0 + _HERMITE_RULES @ (np.exp(heights - value) - np.exp(-0.5 * np.square(_HERMITE_STEPS))) / _GAUSSIAN_INTEGRAL
-                error = abs(totals[0] - totals[1])
-                if error <= tolerance * totals[0]:
-                    found[column] = float(np.log(totals[0])), float(error / totals[0]), (_HERMITE_STEPS, _HERMITE_RULES)
-    found |= _adaptive_integrals(lines, [column for column in range(curved.size) if column not in found], value, tolerance, prior.density_size, working_bytes)
+    found = _adaptive_integrals(lines, list(range(curved.size)), value, tolerance, prior.density_size, working_bytes)
     for column, (log_integral, error, rule) in found.items():
         logs[curved[column]], reached[curved[column]], rules[curved[column]] = log_integral, error, rule
     return logs, reached, rules

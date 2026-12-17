@@ -748,9 +748,9 @@ def test_no_lines_third_derivative_passes_its_bound(annotated):
         assert 0.0 < np.max(thirds) <= bounds[column]
 
 
-def test_a_line_integral_without_points_or_on_fixed_ones_is_within_its_error():
-    # Each stage's error is held to the adaptive rule's integral at a share a thousandth of the one asked for.
-    points = set()
+def test_a_line_integral_without_points_is_within_its_error():
+    # The errors are held to the adaptive rule's integral at a share a thousandth of the one asked for.
+    evaluated = set()
     for annotated, share in product((False, True), (1e-3, 1e-5)):
         prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
         if not annotated:
@@ -762,19 +762,10 @@ def test_a_line_integral_without_points_or_on_fixed_ones_is_within_its_error():
         lines = engine._lines(prior, weights, evidence.coefficients, directions, cavity, _WORKING_BYTES)
         exact = engine._adaptive_integrals(lines, list(range(logs.size)), value, 1e-3 * share, prior.density_size, _WORKING_BYTES)
         for column, (steps, _rule) in enumerate(rules):
-            points.add(min(steps.size, engine._HERMITE_STEPS.size + 1))
+            evaluated.add(steps.size > 0)
             assert abs(logs[column] - exact[column][0]) <= reached[column] + exact[column][1]
             assert reached[column] <= share
-    assert points == {0, engine._HERMITE_STEPS.size, engine._HERMITE_STEPS.size + 1}
-
-
-def test_the_fixed_rules_are_exact_to_their_degrees():
-    # Over the unit normal, with the middle node's share left out of the constant only.
-    density = engine._HERMITE_RULES * np.exp(-0.5 * np.square(engine._HERMITE_STEPS)) / np.sqrt(2.0 * np.pi)
-    for rule, degree in zip(density, (17, 7)):
-        for power in range(1, degree + 1):
-            moment = float(np.prod(np.arange(power - 1, 0, -2))) if power % 2 == 0 else 0.0
-            assert abs(rule @ engine._HERMITE_STEPS**power - moment) <= 1e-12 * max(moment, engine._HERMITE_STEPS[-1] ** power)
+    assert evaluated == {False, True}
 
 
 def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
