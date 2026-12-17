@@ -82,7 +82,7 @@ Common SVs probably have more near copies among their neighbours, which the larg
 3. **Between the two rules** the smaller squared error over all traits wins, if the difference is more than two standard errors over the sets. Otherwise the simple rule stays, because it is simpler.
 4. **A rule for readers** is given only if it is right in at least 80% of the decided cells with SV-PGS.
 5. **Without a part of the SVs,** the gain should be 0 within .002. If SVs that do nothing cost more, the page says so first.
-6. A fit that fails, runs over an hour or doesn't converge is named and counted. One without a score leaves its trait out of both sides.
+6. A fit that fails, is stopped after 57 minutes or doesn't converge is named and counted. One without a score leaves its trait out of both sides.
 
 ## What is expected
 
@@ -93,6 +93,12 @@ Common SVs probably have more near copies among their neighbours, which the larg
 
 ## What this can't show
 
+- **Two cells have few SVs:** 19 above 5% with neighbours under .3, and 21 between .5 and 1% with neighbours from .3 to .8. All eight sets then have the same SVs, so more sets or more people would not help.
+  Decided before any score was read:
+  - They can test the predictions, which are made for these very SVs, so they stay in for that.
+  - They can't speak for other SVs of their frequency. What the page says about frequency is also given without them.
+  - Their two traits that want 25 and 22 acting SVs aren't judged. They get all 19 or 21, and the true prior given to the exact posterior then has a variance per SV that is 5 to 24% too small. Their scores are in
+    `fits.tsv`.
 - How large the SVs' share is in real traits. That is put in here.
 - The haplotypes of a few hundred Europeans stand behind all people. A rare SV with three copies among them has neighbours that tell it better than they would in a large population.
 - All genotypes are right, and all people are Europeans. `sv_pays` has errors and other ancestries.
