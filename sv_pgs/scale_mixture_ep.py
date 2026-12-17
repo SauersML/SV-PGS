@@ -5103,10 +5103,10 @@ def _over_range(lowest: float, highest: float, step: float, tolerance: float) ->
 
 
 def _log_normal_search(
-    lattice: F64Array, mean_variance: float, tolerance: float
+    lattice: F64Array, mean_variance: float, tolerance: float, wider: bool
 ) -> Generator[tuple[float, float, F64Array], tuple[float, float] | None, None]:
     """One model's search in ``fit_place``: it yields a log-normal's centre, its width and d eta along the number it is searching, and is sent the
-    evidence there and its slope, or None where there is no fixed point, which ends the search over that number."""
+    evidence there and its slope, or None where there is no fixed point, which ends the search over that number. The width is searched if ``wider``."""
     spacing, span = float(lattice[1] - lattice[0]), float(lattice[-1] - lattice[0])
 
     def highest(
@@ -5135,14 +5135,15 @@ def _log_normal_search(
     # A log-normal's mean is exp(centre + width^2 / 2).
     start = float(np.clip(np.log(mean_variance) - 0.5 * spacing * spacing, lattice[0], lattice[-1]))
     log_mean = 0.5 * spacing * spacing + (yield from highest(_uphill(start, float(lattice[0]), float(lattice[-1]), spacing, tolerance), placed))
-    yield from highest(_over_range(float(np.log(spacing)), float(np.log(span)), float(np.log(2.0)), tolerance), widened)
+    if wider:
+        yield from highest(_over_range(float(np.log(spacing)), float(np.log(span)), float(np.log(2.0)), tolerance), widened)
 
 
 def fit_place(
-    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float, wider: bool = True
 ) -> list[MixtureHyperparameters]:
     """Each model's empirical Bayes over the two numbers of one log-normal that every class has: first its place, one lattice spacing wide,
-    from the place whose mean of e^t is ``mean_variances``'; then its width, over the whole lattice with that mean held. The highest asked for
+    from the place whose mean of e^t is ``mean_variances``'; then, unless ``wider`` is false, its width, over the whole lattice with that mean held. The highest asked for
     is returned, and the oracle is left at its fixed points.
 
     One spacing wide it is one Gaussian prior for every effect as nearly as the lattice holds it: a sum over the nodes doesn't depend
@@ -5154,7 +5155,7 @@ def fit_place(
     fixed-cavity gradient along d eta (the envelope theorem, as in ``fit_hyperparameters``). Every solve is warm from the highest so far,
     never from another place that was asked for (``FixedPoint.restore``). A place at the lattice's lower end is no effect."""
     lattice, pooled = prior.log_variance_grid, prior.coefficient_map[:, : prior.pooled_size]
-    searches = [_log_normal_search(lattice, mean, tolerance) for mean in mean_variances]
+    searches = [_log_normal_search(lattice, mean, tolerance, wider) for mean in mean_variances]
     asked = [next(search) for search in searches]
     # Per model, the highest log-normal so far: its evidence, centre, width, hyperparameters and fixed point.
     highest: list[tuple[float, float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)

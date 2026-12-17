@@ -3745,3 +3745,8 @@ def test_the_first_stage_widens_its_density_where_that_has_more_evidence(share):
         assert width > 2.0 * spacing and reached > max(singles) + 1.0
         assert state(engine.log_normal_hyperparameters(prior, float(places[int(np.argmax(singles))]), spacing)) is None
         assert state(found) is not None
+    # Without its width it is the best single variance.
+    solved.clear()
+    (narrow,) = engine.fit_place(prior, [0.0025], points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, wider=False)
+    square, _linear, _constant = np.polyfit(nodes, class_log_density(prior, narrow.coefficients)[0], 2)
+    assert (-2.0 * square) ** -0.5 == pytest.approx(spacing, rel=1e-6) and value(narrow) >= max(singles) - 2.0 * _EVIDENCE_TOLERANCE

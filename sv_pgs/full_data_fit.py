@@ -1656,13 +1656,13 @@ def fit_empirical_bayes(
         allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
         allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
-    def one_log_normal(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
-        """The first stage: the oracle at each model's one log-normal, and that (``fit_place``). It asks for no response, so nothing is factored."""
+    def one_log_normal(model_prior: ScaleMixturePrior, wider: bool) -> tuple[Any, list[MixtureHyperparameters]]:
+        """The oracle at each model's one log-normal, and that (``fit_place``). It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
         timed = TimedOracle(oracle)
         try:
             with device_scope(device):
-                return oracle, fit_place(model_prior, [moment.mean_variance for moment in moments], timed, working_bytes, 0.5 / draw_count)
+                return oracle, fit_place(model_prior, [moment.mean_variance for moment in moments], timed, working_bytes, 0.5 / draw_count, wider)
         finally:
             timed.close()
             charge(oracle)
@@ -1715,7 +1715,7 @@ def fit_empirical_bayes(
         # Nested empirical Bayes: one log-normal first, then the class densities from there. The solves from the start stay from
         # zero: a narrow one has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
-        fixed_points, starts = one_log_normal(base)
+        fixed_points, starts = one_log_normal(base, wider=True)
         fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
@@ -1753,11 +1753,12 @@ def fit_empirical_bayes(
         timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
         averaged = [model for model in models if binary[model]]
         if averaged:
-            # The place of one variance has the sweeps of a fit of its own.
+            # The place of one variance has the sweeps of a fit of its own. The fitted prior began at the width with the most evidence, so without
+            # an open penalty weight the log-normal of that width would be the same prior twice.
             allowance[:], allowance_spent[:] = EB_PASSES, False
             peaks = [_Peak("fitted", hyperparameters, mixture.points, fixed_points.sites)]
             try:
-                place, places = one_log_normal(prior)
+                place, places = one_log_normal(prior, wider=False)
             except FloatingPointError as error:
                 for model in averaged:
                     refusals.append(f"model {model}: the average over its priors is without one variance for every effect: {error}")
