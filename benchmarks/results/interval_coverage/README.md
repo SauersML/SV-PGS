@@ -44,10 +44,13 @@ left to widen the intervals, so more than half of the gap should stay open there
 
 ## Making it again
 
-From a clean checkout, on Linux, for each of the two commits, which are not in main:
+From a clean checkout, on Linux. The study is that of `6a61fa83`, which reads fits with one prior and with several; the package comes from the commit
+compared, here `afa72066`, and in a second checkout from `48cd041b`:
 
-    uv run python -m benchmarks.prior_study.convergence FOLDER --people 10000 --jobs 4
+    git checkout 6a61fa83
+    git fetch origin tag experiment/interval_coverage/afa72066 && git checkout afa72066 -- sv_pgs
+    uv run --locked python -m benchmarks.prior_study.convergence FOLDER --people 10000 --jobs 4
 
-and with the true prior, on the people and traits that this has made in `FOLDER/wide`:
+and with the true prior, in the checkout with `48cd041b`, on the people and traits that this has made in `FOLDER/wide`:
 
-    uv run python -m benchmarks.prior_study.arms fit --cohort FOLDER/wide --arm oracle --train 10000 --scenarios infinitesimal sparse annotated wrong --seeds 5 6 7 --out FOLDER/oracle
+    uv run --locked python -m benchmarks.prior_study.arms fit --cohort FOLDER/wide --arm oracle --train 10000 --scenarios infinitesimal sparse annotated wrong --seeds 5 6 7 --out FOLDER/oracle

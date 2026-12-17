@@ -500,17 +500,6 @@ def learning_watched() -> Iterator[list[Stage]]:
         yield stages
 
 
-def priors_of(law) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The priors that a fit's posterior averages over, the heaviest first: the weight of each, its log scale per row, and its log
-    density per class and node. A package that knows one prior per fit has no ``prior`` in its law."""
-    owner = getattr(law, "prior", None)
-    if owner is None:
-        return np.ones(1), law.log_scale[None], law.log_density[None]
-    weights = np.bincount(owner, weights=law.weights, minlength=len(law.log_scale))
-    order = np.argsort(-weights, kind="stable")
-    return weights[order], law.log_scale[order], law.log_density[order]
-
-
 def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned; ``band``
     pins the route over the summary band, which the engine otherwise takes where it times it the faster one."""
@@ -563,12 +552,11 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         # The prior each model was finished on; a fit that failed has none and is scored as no genetic effect.
         prior = next((prior for learned, prior in reversed(captured) if any(item is fitted.hyperparameters[index] for item in learned)), None)
         law = scoring.posterior_draws
-        shares, scales, densities = (None, None, None) if prior is None else priors_of(law)
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else shares @ (np.exp(scales) * (np.exp(densities) @ np.exp(law.log_variance_grid))[:, law.class_index]),
+            "prior_variance": None if prior is None else np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index],
             "prior": None if prior is None else {
-                "class_index": law.class_index, "log_scale": scales[0], "log_density": densities[0], "nodes": law.log_variance_grid,
+                "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
             "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
