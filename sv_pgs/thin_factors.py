@@ -31,6 +31,8 @@ from sv_pgs.phase_timer import timing
 
 _EPSILON, _TINY = float(np.finfo(np.float64).eps), float(np.finfo(np.float64).tiny)
 _SINGLE = float(np.finfo(np.float32).eps)
+_TOGETHER = 8
+"""The strong records whose products are made at once, always as many: the libraries choose their instructions by a call's shape."""
 
 
 @dataclass(frozen=True)
@@ -159,10 +161,10 @@ def _remainders(source: Any, wanted: list[tuple[CohortDirections, Any, np.ndarra
 
     def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
         for number, (directions, _covariates, records) in enumerate(wanted):
-            own = records[(records >= start) & (records < stop)] - start
-            if own.size:
-                # Which records another fit has asked for before is chance: in whole fours each one's are the same to the bit beside any others.
-                own = np.pad(own, (0, host_kernels._fours(own.size) - own.size), mode="edge")
+            asked = records[(records >= start) & (records < stop)] - start
+            # Which of them other fits have asked for before follows from the free memory: beside any others, a record's are the same to the bit.
+            for first in range(0, asked.size, _TOGETHER):
+                own = np.resize(asked[first : first + _TOGETHER], _TOGETHER)
                 image, basis = tile.columns(own), shared[str(number)]
                 image = image - _product(module, basis, _cross(module, basis, image))
                 part = directions.loadings[places[start]].astype(np.float64)

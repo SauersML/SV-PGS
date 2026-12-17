@@ -2,9 +2,8 @@
 they lie.
 
 The samples are taken in blocks of a size set by a core's second-level cache, never by the number of threads, and the blocks'
-sums are added in one order, so a sweep is the same to the bit on any number of threads. Up to ``_FOUR`` models of one fit go straight from the
-codes, more of them as matrix products, and any number that several fits sweep together (``HostCodes.share``) as well: in either way each is the same
-to the bit whichever share its sweep. No kernel raises for a value: a model
+sums are added in one order, so a sweep is the same to the bit on any number of threads. Few models go straight from the codes, more as matrix
+products (``PanelSweeps``' ``direct``): in either way each is the same to the bit whichever share its sweep. No kernel raises for a value: a model
 whose sums overflow or divide by zero gets infinities or NaN in its own totals, and the models swept with it are untouched.
 """
 from __future__ import annotations
@@ -16,7 +15,7 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import PANEL
-from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _fours, _launch_blas, launch
+from sv_pgs.host_kernels import _CALL, _FOUR, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 
@@ -117,9 +116,11 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
 
 
 @compiled(nogil=True)
-def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals, filled):
-    """The same as two matrix products, for which the codes are converted once for all models, with models of zeros up to ``filled`` (``_fours``)."""
+def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
+    """The same as matrix products of ``_CALL`` models each, models of zeros among the last, for which the codes are converted once for all models."""
     models, width, own = residuals.shape[0], high - low, covariates.shape[0]
+    calls = range(0, models, _CALL)
+    filled = len(calls) * _CALL
     held, lines = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.zeros((filled, width))
     if moving.shape[0]:
         for member in range(moving.shape[0]):
@@ -129,7 +130,8 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
         steps = np.zeros((filled, moving.shape[0] + own))
         steps[:models, : moving.shape[0]] = scaled[:, : moving.shape[0]]
         steps[:models, moving.shape[0] :] = -covariate_steps
-        np.dot(steps, held[: steps.shape[1]], lines)
+        for first in calls:
+            np.dot(steps[first : first + _CALL], held[: steps.shape[1]], lines[first : first + _CALL])
         for model in range(models):
             mask, residual, line = masks[model], residuals[model], lines[model]
             for i in range(width):
@@ -139,17 +141,20 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
             _read(codes[place[coming[member]], low:high], held[member])
         for model in range(models):
             totals[model] = _weigh(masks[model], residuals[model], lines[model])
-        partials[:, : coming.shape[0]] = np.dot(lines, held[: coming.shape[0]].T)[:models]
+        for first in calls:
+            products = np.dot(lines[first : first + _CALL], held[: coming.shape[0]].T)
+            for model in range(first, min(first + _CALL, models)):
+                partials[model, : coming.shape[0]] = products[model - first]
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
-    noise, squares, base, conditional, node_counts, steps, covariate_steps, mean, variance, shift, third, fourth, pieces, filled,
+    noise, squares, base, conditional, node_counts, steps, covariate_steps, mean, variance, shift, third, fourth, pieces, direct,
 ):
     """Per model, r -= M (X d - C a) for the steps d of the members ``applied`` and a of the covariates, and then the members
     ``projected`` updated in order (``_update``) from their products with M r; each of the two is (its first position, its width).
-    ``filled``: the models of the matrix products (``_many_models``), or 0 where each goes straight from the codes."""
+    ``direct``: each model straight from the codes (``_few_models``)."""
     models, samples = residuals.shape
     moving, coming = rows[applied[0] : applied[0] + applied[1]], rows[projected[0] : projected[0] + projected[1]]
     scaled, centre = np.zeros((models, PANEL)), np.zeros(models)
@@ -161,7 +166,7 @@ def _panel_step(
         block = np.int64(task)
         low = block * size
         high = min(low + size, samples)
-        if not filled:
+        if direct:
             _few_models(
                 codes, place, moving, coming, scaled, centre, covariate_steps, covariates[:, low:high], low, high, masks[:, low:high], residuals[:, low:high],
                 partials[:, block], totals[:, block],
@@ -169,7 +174,7 @@ def _panel_step(
         else:
             _many_models(
                 codes, place, moving, coming, scaled, centre, covariate_steps, covariates[:, low:high], low, high, masks[:, low:high], residuals[:, low:high],
-                partials[:, block], totals[:, block], filled,
+                partials[:, block], totals[:, block],
             )
     if coming.shape[0]:
         panel, last = panel_first // PANEL, projected[0] + projected[1]
@@ -236,13 +241,11 @@ class CpuPanelKernels:
 
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
         """As ``CudaPanelKernels.panel_step``, with every moment and ELBO piece of the members ``projected``."""
-        models = residuals.shape[0]
-        filled = _fours(models) if codes.share or models > _FOUR else 0
-        (_launch_blas if filled else launch)(
+        (launch if state.direct else _launch_blas)(
             _panel_step, codes.codes, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
             device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.base,
             state.conditional, state.node_counts, state.steps, state.covariate_steps, state.mean, state.variance, state.shift, state.third, state.fourth,
-            state.pieces, filled,
+            state.pieces, state.direct,
         )
 
     def node_moments(self, **_arrays: Any) -> None:

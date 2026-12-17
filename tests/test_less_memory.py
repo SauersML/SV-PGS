@@ -18,6 +18,7 @@ from tests.test_stage2_wiring import _fit
         pytest.param(TraitType.QUANTITATIVE, 1, (1024, 512, 64), id="quantitative"),
         pytest.param(TraitType.BINARY, 1, (1024, 512, 64), id="yes/no"),
         pytest.param(TraitType.QUANTITATIVE, 3, (1024, 64), id="three quantitative, side by side where they fit"),
+        pytest.param(TraitType.QUANTITATIVE, 9, (4096, 64), id="more quantitative than sweep straight from the codes"),
         pytest.param(TraitType.BINARY, 5, (1024, 64), id="five yes/no, side by side where they fit"),
     ],
 )

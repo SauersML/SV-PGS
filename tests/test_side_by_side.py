@@ -132,7 +132,7 @@ def _parts(answer) -> list[np.ndarray]:
 
 def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), share=True)
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), fits=3)
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]

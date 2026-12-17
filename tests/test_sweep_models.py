@@ -19,7 +19,7 @@ import pytest
 from sv_pgs import full_data_fit, host_sweep
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _cupy_device_context
-from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import DIRECT_MODELS, MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.host_sweep import CpuPanelKernels
 from tests.dense_sweep import oracle_sweep, sweep
@@ -126,7 +126,7 @@ def swept(sweeps, xp, problem, noise):
     return sweeps.end()
 
 
-def batched_sweeps(xp, kernels, problem, models, count, grams=None):
+def batched_sweeps(xp, kernels, problem, models, count, grams=None, direct=None):
     """``count`` batched sweeps of ``models`` (columns of the problem's model axis) from zero moments and the problem's
     residuals: each sweep's (residuals, totals, moments). Where the problem has ``node_counts``, on lattices as long as the longest one's."""
     columns, layout = list(models), _layout(xp, problem)
@@ -139,7 +139,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
             xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns][:, :, :nodes], grid=problem["grid"][columns][:, :, :nodes], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes, direct=direct,
         )
 
     kept = sweeps(np.zeros((problem["group"].shape[0], len(columns))), problem["residuals"][columns])
@@ -212,17 +212,16 @@ def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
     assert_same_as_alone(batched_sweeps(np, kernels, problem, range(3), 3), lambda model: batched_sweeps(np, kernels, problem, (model,), 3))
 
 
+@pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 7, 9])
-def test_a_model_of_a_fit_beside_others_sweeps_to_the_bit_as_it_does_alone(count: int) -> None:
-    """Each with a lattice of its own length, in codes that several fits share."""
+def test_a_model_of_a_fit_beside_others_sweeps_to_the_bit_as_it_does_alone(count: int, direct: bool) -> None:
+    """Each with a lattice of its own length, in either way of multiplying."""
     problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), ((0, 1, 2) * 3)[:count]
     problem["node_counts"] = np.array([_NODES - 6, _NODES, _NODES - 13])
     for model, own in enumerate(problem["node_counts"]):
         problem["log_density"][model, :, own:], problem["grid"][model, :, own:] = -np.inf, problem["grid"][model, :, own - 1 : own]
-    for tile in problem["tiles"]:
-        tile.host_codes.share = True
-    alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
-    for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
+    alone = [batched_sweeps(np, kernels, problem, (model,), 3, direct=direct) for model in range(3)]
+    for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3, direct=direct)):
         for row, model in enumerate(columns):
             own_residuals, own_totals, own_moments = alone[model][sweep]
             np.testing.assert_array_equal(residuals[row], own_residuals[0])
@@ -234,7 +233,7 @@ def test_a_model_of_a_fit_beside_others_sweeps_to_the_bit_as_it_does_alone(count
 def test_many_models_sweep_as_they_do_alone_to_rounding() -> None:
     """More models of one fit than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
     problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), (0, 1, 2) * 3
-    assert len(columns) > host_sweep._FOUR
+    assert len(columns) > DIRECT_MODELS
     alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
     for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
         for row, model in enumerate(columns):

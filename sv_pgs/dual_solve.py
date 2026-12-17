@@ -116,6 +116,9 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
+    fits: int = 1
+    """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
+    follows from the free memory, the host chooses its way of multiplying."""
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -201,11 +204,11 @@ class StreamedDualSource(DualTileSource):
     """A streamed block source (store_block_source.StoreGenotypeBlockSource) as a DualTileSource.
 
     Its tiles are code_products.CodeBlockTile, which already has the DualTile interface; the blocks
-    must be contiguous runs of the model's variant axis, in order. ``share``: several fits read it (``HostCodes.share``).
+    must be contiguous runs of the model's variant axis, in order.
     """
 
-    def __init__(self, source: Any, share: bool = False) -> None:
-        self.source, self.share = source, share
+    def __init__(self, source: Any, fits: int = 1) -> None:
+        self.source, self.fits = source, fits
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]
@@ -222,7 +225,7 @@ class StreamedDualSource(DualTileSource):
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
             if self.array_module is np:
-                tile.host_codes.share = self.share
+                tile.host_codes.share = self.fits > 1
             yield start, stop, tile
 
 
