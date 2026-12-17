@@ -189,6 +189,62 @@ def genomes(arguments: argparse.Namespace) -> None:
         list(pool.map(one, range(*arguments.seeds)))
 
 
+def power_of(effects: np.ndarray, frequency: np.ndarray) -> float:
+    """The power of 2p(1 - p) that the mean squared effect follows, as Schoech et al. (2019) define their alpha: the root of the likelihood
+    equation of normal effects with that variance. Variants without an effect count."""
+    from scipy.optimize import brentq
+
+    varies = np.log(2 * frequency * (1 - frequency))
+    varies = varies - varies.mean()
+
+    def tilt(power: float) -> float:
+        weight = np.square(effects) * np.exp(-power * varies)
+        return float(weight @ varies)  # zero where the mean weighted by the effects over their variance is the plain one
+
+    return float(brentq(tilt, -3, 3)) if np.count_nonzero(effects) > 1 and tilt(-3) * tilt(3) < 0 else float("nan")
+
+
+def census(arguments: argparse.Namespace) -> None:
+    """What evolved, in Europeans, beside what is published: one line for each region and one for all of them."""
+    from scipy.stats import hypergeom
+
+    regions = [dict(np.load(path)) for path in sorted(arguments.out.glob(f"{arguments.strength}_*/sites.npz"))]
+    people, place = 2 * SAMPLE["European"], GROUPS.index("European")
+
+    def told(regions: list[dict[str, np.ndarray]]) -> dict[str, object]:
+        sites = {name: np.concatenate([region[name] for region in regions]) for name in regions[0]}
+        copies = sites["copies"][:, place]
+        frequency, structural = copies / people, sites["kind"] >= 4
+        seen, minor = (copies > 0) & (copies < people), np.minimum(frequency, 1 - frequency)
+        spread, rare = 2 * frequency * (1 - frequency), minor < 0.01
+        megabases, in_study = len(regions) * LENGTH / 1e6, minor >= 0.0007  # the frequencies of Schoech et al.
+        svs = seen & structural
+        once = hypergeom.pmf(1, people, copies[svs], 2 * 14_891 // 2) + hypergeom.pmf(1, people, people - copies[svs], 2 * 14_891 // 2)  # half of the 14,891 genomes of Collins et al. were other groups
+        found = 1 - hypergeom.pmf(0, people, copies[svs], 14_891) - hypergeom.pmf(14_891, people, copies[svs], 14_891)
+        facts: dict[str, object] = {
+            "common_per_mb": round(float(np.sum(minor >= 0.01) / megabases), 1), "svs_per_genome": round(float(np.sum(1 - (1 - frequency[svs]) ** 2) / megabases * 2_900)),
+            "sv_singletons": round(float(once.sum() / found.sum()), 3), "sv_rare": round(float((found * rare[svs]).sum() / found.sum()), 3),
+            "sv_median": float(np.median(np.repeat(sites["size"][svs], np.rint(100 * found).astype(int)))), "harmful_svs": round(float(np.mean(sites["harm"][svs] > 0)), 3),
+        }
+        for trait in TRAITS:
+            effects = sites[trait]
+            variance = np.square(effects) * spread
+            total = variance.sum()
+            if total == 0:
+                continue
+            small = seen & in_study & ~structural
+            facts[trait] = {
+                "variance_per_mb": float(f"{total / megabases:.3g}"), "alpha": round(power_of(effects[small], frequency[small]), 2), "alpha_svs": round(power_of(effects[svs & in_study], frequency[svs & in_study]), 2),
+                "rare_share": round(float(variance[small & rare].sum() / variance[small].sum()), 3), "below_study": round(float(variance[~in_study].sum() / total), 3), "sv_share": round(float(variance[structural].sum() / total), 3),
+                "harm": float(f"{(variance * sites['harm']).sum() / total:.3g}"), "causal_common": int(np.sum((effects != 0) & (minor >= 0.01))), "largest": round(float(variance.max() / total), 3),
+            }
+        return facts
+
+    for number, region in enumerate(regions):
+        print(arguments.strength, number, told([region]), flush=True)
+    print(arguments.strength, "all", len(regions), told(regions), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
@@ -200,6 +256,10 @@ def main() -> None:
     command.add_argument("--burn-in", type=int, default=BURN_IN, help="generations before the first growth")
     command.add_argument("--out", type=Path, required=True)
     command.set_defaults(run=genomes)
+    command = commands.add_parser("census", help="compare what evolved with what is published")
+    command.add_argument("--strength", choices=STRENGTHS, required=True)
+    command.add_argument("--out", type=Path, required=True, help="the folder with the evolved regions")
+    command.set_defaults(run=census)
     arguments = parser.parse_args()
     arguments.run(arguments)
 

@@ -1,0 +1,46 @@
+"""What ``benchmarks/evolve.py`` and ``benchmarks/evolved_traits.py`` compute from the regions that evolved."""
+from itertools import product
+
+import numpy as np
+import pytest
+
+from benchmarks.evolve import power_of
+from benchmarks.evolved_traits import Design, People, law_of
+
+
+def test_power_of_finds_the_power_of_the_effects_it_was_given():
+    rng = np.random.default_rng(0)
+    frequency = np.exp(rng.uniform(np.log(0.001), np.log(0.5), 200_000))
+    acts = rng.random(frequency.size) < 0.1
+    effects = acts * rng.standard_normal(frequency.size) * (2 * frequency * (1 - frequency)) ** -0.3
+    assert power_of(effects, frequency) == pytest.approx(-0.6, abs=0.03)
+
+
+def test_law_of_finds_the_share_and_the_variances_of_a_mixture():
+    rng = np.random.default_rng(1)
+    nodes = np.array([-4.0, 0.0])
+    effects = np.where(rng.random(100_000) < 0.2, np.exp(nodes / 2)[rng.integers(0, 2, 100_000)] * rng.standard_normal(100_000), 0.0)
+    np.testing.assert_allclose(law_of(effects, nodes), [0.8, 0.1, 0.1], atol=0.01)
+
+
+def test_the_sampler_agrees_with_every_configuration_summed():
+    rng = np.random.default_rng(2)
+    people, first = 400, rng.integers(0, 3, 400)
+    genotypes = np.stack([first, np.where(rng.random(people) < 0.8, first, rng.integers(0, 3, people)), rng.integers(0, 3, people)]).astype(np.uint8)
+    group = People(genotypes, {}, {}, {}, {}, np.zeros(people), people, rng.standard_normal((people, 2)), {})
+    design = Design.of(group)
+    outcome = 0.15 * genotypes[0] + rng.standard_normal(people)
+    weights, variances = np.array([[0.6, 0.3, 0.1], [0.8, 0.1, 0.1], [0.5, 0.25, 0.25]]), np.array([0.01, 0.09])
+    pull, whole, mean = design.dosages.astype(float) @ outcome, 0.0, np.zeros(3)
+    for picked in product(range(3), repeat=3):
+        acting = np.flatnonzero(picked)
+        chance = np.prod(weights[np.arange(3), picked])
+        effects = np.zeros(3)
+        if acting.size:
+            prior = np.diag(variances[np.array(picked)[acting] - 1])
+            gram = design.gram[np.ix_(acting, acting)]
+            effects[acting] = np.linalg.solve(gram + np.linalg.inv(prior), pull[acting])
+            chance *= np.exp(0.5 * pull[acting] @ effects[acting]) / np.sqrt(np.linalg.det(np.eye(acting.size) + gram @ prior))
+        whole, mean = whole + chance, mean + chance * effects
+    found = np.mean([design.posterior(outcome, 1.0, weights, variances, seed)[0] for seed in range(4)], axis=0)
+    np.testing.assert_allclose(found, mean / whole, atol=0.004)
