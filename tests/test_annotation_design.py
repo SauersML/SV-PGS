@@ -5,7 +5,10 @@ import pytest
 from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
-from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis, structural_records
+from sv_pgs.annotation_design import (
+    FREQUENCY, RARE_VARIANCE, annotation_design, frequency_annotation, law_columns, smooth_shift_record, spline_basis, structural_records,
+)
+from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.prior_search import fit_hyperparameters, hyper_step
 from sv_pgs.scale_mixture import (
@@ -401,3 +404,41 @@ def test_structural_records_are_long_or_symbolic_and_never_repeats() -> None:
     lengths = np.array([1.0, 49.0, 50.0, 400.0, np.nan, 40.0, 5_000.0])
     assert structural_records(labels, index, lengths).tolist() == [False, False, True, False, True, False, True]
     assert structural_records(labels, index, None).tolist() == [False, False, False, False, True, True, True]
+
+
+def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genotype_s() -> None:
+    variance, half = np.array([0.4, 0.02, 0.1, 0.1]), np.log([1.0, 1.0, 1.0, 0.5])
+    structural, lengths = np.array([False, True, True, True]), np.array([1.0, 100.0, np.nan, 10_000.0])
+    names, columns, scale = law_columns(variance, half, structural, lengths, {}, {})
+    assert names == ["frequency", "SV", "SV length"]
+    np.testing.assert_allclose(columns.mean(axis=0), 0.0, atol=1e-15)
+    np.testing.assert_allclose(np.exp(scale).mean(), 1.0)
+    # The last record is the third one's equal but for r^2 = .5: its true genotype varies twice as much, its stored one as much.
+    true = np.array([0.4, 0.02, 0.1, 0.2]) + RARE_VARIANCE
+    np.testing.assert_allclose(np.diff(columns[:, 0]), np.diff(np.log(true)))
+    np.testing.assert_allclose(np.diff(scale), np.diff(np.log(variance) + FREQUENCY_SLOPE[0] * np.log(true)))
+    # A length that isn't known is the mean of those that are.
+    np.testing.assert_allclose(columns[:, 2], np.log([1.0, 0.1, 1.0, 10.0]), atol=1e-12)
+
+
+def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
+    count, no = 16, np.nan
+    variance, structural = np.linspace(0.1, 0.4, count), np.arange(count) % 3 == 0
+    distance = np.array([1e6, 3e6, no, 5e6, 2e6, no, 4e6, 9e6, 1e6, 6e6, 7e6, no, 2e6, 8e6, 3e6, 5e6])
+    annotations = {
+        "tissue": np.array([0, 1, 1, 1, 2, -1, 1, 0, 1, 1, 0, 2, 1, -1, 1, 1], dtype=np.int32), "distance": distance, "same_places": np.where(np.isnan(distance), no, 7.0),
+        "twice": 2.0 * distance + 1.0, "constant": np.full(count, 0.1), "never_known": np.full(count, no), "sv_length": np.full(count, 60.0),
+        "coding": (np.arange(count) == 1).astype(np.float64),
+    }
+    lengths = np.where(structural, np.arange(count) + 50.0, 1.0)
+    names, columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, annotations, {"tissue": ("brain", "liver", "skin", "gut")})
+    # The liver is most common and no record is of the gut. What is missing in one annotation is missing in the others, and is said once.
+    assert names == ["frequency", "SV", "SV length", "tissue brain", "tissue skin", "tissue missing", "distance", "distance missing", "coding"]
+    assert np.all(np.isfinite(columns))
+    of = dict(zip(names, columns.T))
+    np.testing.assert_allclose(of["tissue missing"], np.isin(np.arange(count), (5, 13)) - 2.0 / count)
+    np.testing.assert_allclose(of["distance"], np.nan_to_num(distance - np.nanmean(distance)), atol=1e-6)
+    np.testing.assert_allclose(of["distance missing"], np.isnan(distance) - 3.0 / count)
+    # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
+    names, columns, _scale = law_columns(variance, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {})
+    assert names == ["frequency", "SV", "SV length"] and not columns[:, 1:].any()

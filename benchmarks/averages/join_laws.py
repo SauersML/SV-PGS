@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from sv_pgs.effect_law import ACTING, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS
 
-from benchmarks.averages.learn_law import ACTING, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS
 
 SHAPE, OWN = [0, 2], [1, 3]
 """The numbers of ``TRAIT`` that traits share, and those that stay each trait's own."""

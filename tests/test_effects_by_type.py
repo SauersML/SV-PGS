@@ -165,3 +165,8 @@ def test_verdicts() -> None:
     assert verdict("slope_with_length", -0.6, 0.7) == UNKNOWN and verdict("slope_with_frequency", -0.9, -0.1) == "below"
     assert verdict("variants_with_50%", 10, 41) == UNKNOWN and verdict("variants_with_50%", 10, 39) == "" and verdict("share", 0.1, 0.9) == ""
     assert finding("share", np.array([0.1, np.nan])).verdict == ""
+
+
+def test_a_lopsided_share_is_estimated_by_its_mean_and_a_ratio_by_its_median() -> None:
+    lopsided = np.array([0.0] * 9 + [1.0])
+    assert np.isclose(finding("share", lopsided).estimate, 0.1) and finding("ratio_to_small", lopsided).estimate == 0.0

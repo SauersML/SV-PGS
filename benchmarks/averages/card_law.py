@@ -108,6 +108,9 @@ class CardStarts:
     def noise(self) -> np.ndarray:
         return self._on.noise
 
+    def turn(self) -> None:
+        """A measured trait's likelihood is the same about any effects."""
+
     def rounds(self, share: int) -> list[list[int]]:
         """The pieces in ``share`` sets, or as many as there are groups that are drawn at once."""
         return [[piece for group in groups for piece in self._layout.pieces[group]] for groups in self._on.sampler.rounds(share)]

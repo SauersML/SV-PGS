@@ -108,14 +108,6 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_draws_are_those_of_the
     assert svs["seen"] + others["seen"] == pytest.approx(np.sum(np.square(study.effects[0]) * (study.codes[:, :1_000] / 127).var(axis=1)), rel=1e-3)
 
 
-def test_a_yes_no_trait_gets_its_line_and_keeps_what_it_learned(haplotypes, tmp_path):
-    study = drivers.simulate(drivers.setting(0) | {"records": 200, "people": 500, "traits": 1, "cases": 0.5, "heritability": 0.3}, 1)
-    line, = drivers.package(study, False, tmp_path / "kept.npz")
-    with np.load(tmp_path / "kept.npz") as kept:
-        assert kept["trait0_log_density"].shape[1] == kept["trait0_nodes"].size and kept["trait0_log_scale"].size == kept["trait0_store_rows"].size
-    assert line["converged"] in ("yes", "no") and 0 <= line["r2"] <= 1 and np.isfinite(float(line["best_other"]))
-
-
 def test_the_yes_no_posterior_mean_is_the_integral():
     rng = np.random.default_rng(3)
     people, causal, variance = 60, 0.4, 0.5

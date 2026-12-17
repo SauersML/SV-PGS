@@ -826,8 +826,8 @@ def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, obj
                     yield about | {"type": TYPES[kind], "frequency": f"{edges[bin_]}-{edges[bin_ + 1]}"} | {part: values[place] for part, values in line["by_type"].items()} | {"records": int(count)}
 
 
-INTERVAL_COLUMNS = ("strength", "traits_of", "prior", "type", "quantity", "traits", "regions", "held", "held_se", "truth_above", "truth_below", "mean_low", "mean_estimate", "mean_high", "mean_truth", "estimate_over_truth", "over_truth_se",
-                    "average_over_truth", "average_se")
+INTERVAL_COLUMNS = ("strength", "traits_of", "prior", "type", "quantity", "traits", "regions", "held", "held_se", "truth_above", "truth_below", "mean_low", "mean_median", "mean_high", "mean_truth", "median_over_truth", "median_se",
+                    "estimate_over_truth", "estimate_se")
 
 
 ONE_WIDTH = 1.5
@@ -844,8 +844,8 @@ def priors_of(line: Mapping[str, object]) -> tuple[str, ...]:
 
 def interval_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """For each strength, kind of trait (and ``all``), prior (``priors_of``), type and quantity of ``reported``: how many of the 90% intervals hold the truth, how many
-    have it above or below them, and the mean estimate over the mean truth: the estimate is the median of a fit's draws, and ``average`` stands for their mean. A trait in which nothing of the type acts isn't counted, nor a fit that found nothing it can
-    measure, for which the report has no number. Standard errors take a region's traits together."""
+    have it above or below them, and the median and the mean of a fit's draws, each
+    over the truth, both summed over the traits; the mean is the report's estimate. A trait in which nothing of the type acts isn't counted, nor a fit that found nothing it can measure, for which the report has no number. Standard errors take a region's traits together."""
     groups: dict[tuple[str, ...], list[tuple[int, list[float]]]] = {}
     for line in lines:
         for name, values in (line.get("report") or {}).items():
@@ -854,9 +854,9 @@ def interval_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, o
                 for traits, prior in product((str(line["trait"]), "all"), priors_of(line)):
                     groups.setdefault((str(line["strength"]), traits, prior, kind, quantity), []).append((line["seed"], values))
     for key, members in sorted(groups.items()):
-        seeds, (low, middle, high, average, truth) = np.array([seed for seed, _values in members]), np.array([values for _seed, values in members]).T
-        held, ratios = (low <= truth) & (truth <= high), [part.sum() / truth.sum() for part in (middle, average)]
-        off = [np.array([part[seeds == seed].sum() for seed in np.unique(seeds)]) for part in (held - held.mean(), *((part - ratio * truth) / truth.sum() for part, ratio in zip((middle, average), ratios)))]
+        seeds, (low, middle, high, estimate, truth) = np.array([seed for seed, _values in members]), np.array([values for _seed, values in members]).T
+        held, ratios = (low <= truth) & (truth <= high), [part.sum() / truth.sum() for part in (middle, estimate)]
+        off = [np.array([part[seeds == seed].sum() for seed in np.unique(seeds)]) for part in (held - held.mean(), *((part - ratio * truth) / truth.sum() for part, ratio in zip((middle, estimate), ratios)))]
         errors = [np.sqrt(part.size / (part.size - 1) * np.sum(part**2)) if part.size > 1 else None for part in off]
         yield dict(zip(INTERVAL_COLUMNS, (
             *key, truth.size, off[0].size, held.mean(), None if errors[0] is None else errors[0] / truth.size, np.mean(truth > high), np.mean(truth < low), low.mean(), middle.mean(), high.mean(), truth.mean(), ratios[0], errors[1], ratios[1], errors[2],

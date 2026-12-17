@@ -22,7 +22,7 @@ import numpy as np
 
 from benchmarks import simulate
 from benchmarks.averages.at_scale import expecting
-from benchmarks.averages.learn_on_genotypes import Engine, on_genotypes, opened, peak
+from benchmarks.averages.learn_on_genotypes import Engine, on_genotypes, opened, peak, yes_or_no
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.card_sweeps import clocked
 from benchmarks.compare_commits import beyond, score_beyond
@@ -67,6 +67,8 @@ class OnCard:
         cupy, store, people = source.array_module, source.source, main.sample_count
         if cupy is np:
             raise ValueError("the genotypes are not on a card")
+        if any(yes_or_no(own) for own in values):
+            raise ValueError("a yes/no trait has no chains on a card yet")
         self.cupy, self.count, self.chains = cupy, len(values), chains
         basis = np.linalg.qr(to_host(main.gaussian.adjusted.own))[0]
         left, self._dimension = values - (values @ basis) @ basis.T, people - basis.shape[1]

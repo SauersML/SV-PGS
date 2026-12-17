@@ -103,7 +103,7 @@ its store and an NPZ file with `sample_indices`, the people the variance is take
 
 It writes one row per model, type of variant and quantity, with an estimate: the share of the genetic variance, the
 size of the effects beside those of small variants, how few variants hold most of the variance, and how effects change with frequency and
-length. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the search for the prior did not settle, and a
+length. A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the search for the prior did not settle, and a
 model that found no genetic variance it can measure gets a single row. The table draws no conclusions, such as that one type matters more than another, and its
 numbers don't support any yet.
 

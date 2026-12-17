@@ -157,7 +157,7 @@ def _add_lists(form, part, column, s, b, tile, target):
             end, variant = e + np.int64(form.counts[part.groups[g], b, j]), part.mine[g, j]
             if variant >= 0 and column[variant] // WIDE <= s:
                 for entry in range(e, end):
-                    away = np.int32(_away(np.int64(form.code[entry]), form.in_run[low + j], form.base[low + j], False))
+                    away = np.int32(_away(np.int64(form.code[entry]), form.in_run[low + j], form.base[low + j], 1))
                     person, row = np.int64(form.person[entry]), column[variant]
                     for k in range(WIDE):
                         target[row, k] += away * np.int32(tile[person, k])

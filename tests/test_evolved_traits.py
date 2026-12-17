@@ -128,7 +128,7 @@ def test_intervals_are_counted_where_something_acts():
     every = rows["all"]
     assert (every["traits"], every["regions"], every["prior"]) == (3, 2, "learned")
     assert (every["held"], every["truth_above"], every["truth_below"]) == (pytest.approx(1 / 3),) * 3
-    assert (every["estimate_over_truth"], every["average_over_truth"]) == (pytest.approx(0.6 / 0.7), pytest.approx(0.65 / 0.7))
+    assert (every["median_over_truth"], every["estimate_over_truth"]) == (pytest.approx(0.6 / 0.7), pytest.approx(0.65 / 0.7))
     assert rows["some_evolved"]["held"] == 0 and rows["some_evolved"]["held_se"] is None
 
 
