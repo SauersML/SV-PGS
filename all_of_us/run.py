@@ -1,4 +1,4 @@
-"""The runner: a step's key, its checkpoint, and a finished step reused."""
+"""The runner: a step's key, its checkpoint, and a finished step found again, on this disk or in a mirror."""
 
 from __future__ import annotations
 
@@ -13,30 +13,48 @@ import shutil
 import time
 from typing import Any, Callable, Mapping, Sequence
 
-from all_of_us.config import WorkspaceBindings, WorkspaceConfig
-from sv_pgs import all_of_us
-from sv_pgs.all_of_us import resolve_disease_definition, resolve_measurement_definition
+from all_of_us.bucket import DownloadFailed, Remote, download
+from all_of_us.config import ARMS, WorkspaceBindings, WorkspaceConfig
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import file_digest, require_whole_vcf
+from sv_pgs.content_identity import file_digest, record_restored, require_whole_vcf
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import GB, timing
 from sv_pgs.units import sync
 
 LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 2, "store": 3, "store of truth_calls": 3, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
-    "measurement": 3, "direct_sv": 5, "fit": 52, "score": 2, "report": 4, "effects": 5, "export": 2,
+    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 3, "phenotypes of traits": 4, "cohort": 2,
+    "measurement": 3, "direct_sv": 5, "fit": 54, "score": 2, "report": 5, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
 makes of that key of the config, in the key of the runs that set it: a change to how diseases are prepared makes no trait's run
-again, and one to how truth calls are stored no run without them."""
+again, and one to how truth calls are stored no run without them. Its version 2 covers two rules of filling a missing call; the
+store's record names its own (``no_call_fill``)."""
 COMPLETE_FILE = "_COMPLETE.json"
 KEY_FILE = "_KEY"
-
-
+RESTORING = ".restoring"
+DIRECTORIES = ".directories.json"
+"""Beside a mirrored step, its directories, which Cloud Storage keeps only as the prefixes of objects: an empty one is
+made again from this list."""
+CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
+"""The steps before the fit. Runs of other traits share them by key, so a run also finds them in the runs it is based on."""
+BASES = ".bases"
+"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each run that one of its steps was found in, so that a
+listing of the bucket shows which runs that one must outlive."""
+FINISHERS = ".finishers"
+"""In a run's mirror, for each set of keys of its effects steps, an object that names the arm whose job finishes the run
+(``pipeline._arms_now``)."""
+OFFSETS = ".offsets"
+"""In a run's mirror, for each key of its fit step, the digest of the record offsets that the first job to fit has (``fit._fit_models``)."""
+RESTART_DIRECTORY = "restart"
+"""In a run directory, a folder for each arm of what a stopped fit goes on from (``sv_pgs.units``)."""
+BATCHES = "batches"
+"""The folder of a score or effects step's units, a folder for each arm (``score.batch_unit``)."""
+ARM_DONE = "done"
+"""The unit in an arm's folder of the effects step's BATCHES that says that all of the arm's parts are made (``effects.arm_done``)."""
 def json_digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -90,24 +108,17 @@ def write_marker(config: WorkspaceConfig, step: str, event: str) -> None:
         LOGGER.warning("workspace pipeline: marker %s_%s not written: %s", step, event, error)
 
 
-def held_key(place: Path) -> str | None:
-    """The key of the step at ``place``, or None: a finished step's is in its record, one only begun has it in KEY_FILE."""
-    if (place / COMPLETE_FILE).is_file():
-        return str(json.loads((place / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
-    return (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
+def superseded(step: str, key: str) -> str:
+    """The name that ``step`` gets where it was made under ``key`` and this run makes it under another."""
+    return f"{step}.superseded-{key[:16]}"
 
 
 def set_aside(directory: Path, key: str) -> None:
-    target = directory.with_name(f"{directory.name}.superseded-{key[:16]}")
+    target = directory.with_name(superseded(directory.name, key))
     if target.exists():
         target = directory.with_name(f"{target.name}-{utc()}")
     LOGGER.info("workspace pipeline: %s was made from other inputs; kept as %s", directory.name, target.name)
     os.rename(directory, target)
-
-
-def was_set_aside(directory: Path, key: str) -> bool:
-    """Whether ``set_aside`` moved a step made under ``key`` from ``directory`` on this disk."""
-    return any(directory.parent.glob(f"{directory.name}.superseded-{key[:16]}*"))
 
 
 def remove_own(path: Path, owner: Path) -> None:
@@ -120,6 +131,73 @@ def remove_own(path: Path, owner: Path) -> None:
         path.unlink()
 
 
+@dataclass(frozen=True)
+class Disk:
+    """A run directory, looked through for finished work the way a mirror is (``bucket.Remote``)."""
+
+    root: Path
+
+    @property
+    def url(self) -> str:
+        return str(self.root)
+
+    def within(self, prefix: str) -> Disk:
+        return Disk(self.root / prefix)
+
+    def objects(self, prefix: str) -> list[str]:
+        return [path.relative_to(self.root).as_posix() for path in (self.root / prefix).rglob("*") if path.is_file()]
+
+    def read(self, name: str) -> bytes | None:
+        path = self.root / name
+        return path.read_bytes() if path.is_file() else None
+
+
+def key_at(place: Disk | Remote, step: str) -> str | None:
+    """The key of what ``place`` holds of ``step``: a finished one's is in its COMPLETE_FILE, a begun one's in its KEY_FILE."""
+    record = place.read(f"{step}/{COMPLETE_FILE}")
+    if record is not None:
+        return str(json.loads(record)["key"])
+    begun = place.read(f"{step}/{KEY_FILE}")
+    return None if begun is None else begun.decode()
+
+
+@dataclass(frozen=True)
+class Finished:
+    """A finished step where it was found, with its COMPLETE_FILE there."""
+
+    place: Disk | Remote
+    record: bytes
+
+
+def base_reference(url: str) -> str:
+    """The name, in a run's mirror, of the run at ``url`` that it is based on (BASES)."""
+    return f"{BASES}/{url.split('://', 1)[-1].strip('/')}"
+
+
+def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path) -> None:
+    """Bring a finished step, which has ``record`` at ``remote``, to this disk. It is downloaded aside and renamed at the end, so
+    that it is here whole or not at all."""
+    started = time.perf_counter()
+    aside = run_directory / f"{step}{RESTORING}"
+    if aside.exists():
+        shutil.rmtree(aside)
+    aside.mkdir()
+    for directory in json.loads(remote.read(f"{step}{DIRECTORIES}") or "[]"):
+        (aside / directory).mkdir(parents=True, exist_ok=True)
+    held = {name: listed for name, listed in remote.objects(f"{step}/").items() if not name.startswith(f"{step}/{BATCHES}/")}
+    paths = [aside / name.removeprefix(f"{step}/") for name in held]
+    digests = download([(remote, name, path, listed) for (name, listed), path in zip(held.items(), paths)])
+    # No two makings have the same record, and it goes first where a step is taken away. ``record`` was read before the listing, so where
+    # it still came as it was listed, it stood the whole time, and all that was listed is one step.
+    if None in digests or f"{step}/{COMPLETE_FILE}" not in held or (aside / COMPLETE_FILE).read_bytes() != record:
+        raise DownloadFailed(f"{step} changed at {remote.url} after this run found it there; start the run again.")
+    # Each file's digest as its bytes were written, so a digest of this step's store reads none of them again.
+    record_restored(zip(paths, digests))
+    os.rename(aside, run_directory / step)
+    timing("fetch", time.perf_counter() - started, step=step, files=len(held), gb=sum(listed.size for listed in held.values()) / GB)
+    LOGGER.info("workspace pipeline: brought %s here from %s", step, remote.url)
+
+
 @dataclass(slots=True)
 class Run:
     config: WorkspaceConfig
@@ -129,29 +207,69 @@ class Run:
     """The key of each step this driver has come to, the one under way included."""
     store_chromosomes: tuple[str, ...] | None = None
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
-    fit_arms: tuple[str, ...] | None = None
-    """The arms this run's fit step fits, or None for every one (``run_pipeline``'s ``fit_arms``)."""
-    finish: bool = False
-    """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
-    ``finish``): it makes no step before the fit, fits nothing and reads no store."""
+    arms: tuple[str, ...] = ARMS
+    """The arms this driver makes. With only some of them it makes their parts of the steps of ARM_PARTS and finishes none."""
     repeats: frozenset[str] = frozenset()
     """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
-    parts: set[str] = field(default_factory=set)
-    """The steps this driver stopped after their part (StepPart); each of ARM_PARTS then does its own part of its step."""
     store: DosageStore | None = None
     """The final store, opened once for the score and effects steps (``opened_store``) and closed with the run."""
+    mirror: Remote | None = None
+    """This run's copy in the workspace bucket (``all_of_us.mirror``)."""
+    bases: tuple[Remote, ...] = ()
+    """The mirrors of the runs this one is based on, which it only reads."""
+    shared: Run | None = None
+    """For a region's run, the run whose steps before the fit it reads."""
+    elsewhere: dict[str, Finished] = field(default_factory=dict)
+    """The finished steps that are not on this disk (``find``), until one is opened (``output``)."""
+
+    def places(self, step: str) -> list[Disk | Remote]:
+        """Where ``step`` of this run can lie, in the order they are looked through."""
+        mirror = [] if self.mirror is None else [self.mirror]
+        return [Disk(self.config.run_directory), *mirror, *(self.bases if step in CARRIED else ())]
+
+    def find(self, step: str, key: str | None = None) -> Finished | None:
+        """The finished ``step``, with ``key`` where given, from the first place that holds it. Its files stay there until they are read."""
+        for place in self.places(step):
+            record = place.read(f"{step}/{COMPLETE_FILE}")
+            if record is None or key not in (None, json.loads(record)["key"]):
+                continue
+            found = Finished(place, record)
+            if not isinstance(place, Disk):
+                self.elsewhere[step] = found
+                LOGGER.info("workspace pipeline: %s is finished at %s", step, place.url)
+                if self.mirror is not None and place is not self.mirror:
+                    self.mirror.write(base_reference(place.url), b"")
+            return found
+        return None
 
     def output(self, step: str) -> Path:
-        return self.config.run_directory / step
+        """The directory of ``step`` on this disk. A finished one that lies elsewhere is brought here first."""
+        if self.shared is not None and step in CARRIED:
+            self.shared.output(step)
+        place = self.config.run_directory / step
+        found = self.elsewhere.get(step) or (None if place.exists() else self.find(step))
+        if found is not None and not isinstance(found.place, Disk):
+            fetch_step(found.place, step, found.record, self.config.run_directory)
+            del self.elsewhere[step]
+        return place
+
+    def file(self, path: str) -> Path:
+        """A file or directory of a finished step, named by its ``path`` from the run directory."""
+        step, _, inside = path.partition("/")
+        return self.output(step) / inside
+
+    def record(self, step: str) -> dict[str, Any] | None:
+        """What the finished ``step``'s COMPLETE_FILE holds, wherever the step lies."""
+        if self.shared is not None and step in CARRIED:
+            return self.shared.record(step)
+        found = self.elsewhere.get(step) or self.find(step)
+        return None if found is None else dict(json.loads(found.record))
 
     def summary(self, step: str) -> dict[str, Any]:
-        record: dict[str, Any] = json.loads((self.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))
+        record = self.record(step)
+        if record is None:
+            raise FileNotFoundError(f"{step} is not finished in {self.config.run_directory} or its mirrors.")
         return dict(record["summary"])
-
-
-class StepPart(Exception):
-    """A step body did the part of its work its run was given, and the step is not complete: its directory holds
-    that part for another run (or a later one) to finish."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,19 +277,15 @@ class Step:
     name: str
     upstream: tuple[str, ...]
     inputs: Callable[[WorkspaceConfig], Any]
-    body: Callable[[Run, Path], dict[str, Any]]
-    definitions: bool = False
-    """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
+    body: Callable[[Run, Path], dict[str, Any] | None]
+    """Makes the step in its directory and returns its summary, or None where the run was given only a part of it."""
+    key_reads: tuple[str, ...] = ()
+    """The steps whose files ``inputs`` reads."""
     if_finished: Callable[[WorkspaceConfig], str] | None = None
-    """Set for a step no run makes again unasked once it is finished: what a person can do, and its cost (``_stop_before_repeating``)."""
-
-
-def _definition_entries(config: WorkspaceConfig) -> list[str]:
-    """The trait definitions the phenotypes step reads: each disease's, the lab measurements its criteria name, and each
-    trait's. A definition added for one study moves no other run's key."""
-    diseases = [resolve_disease_definition(name) for name in config.diseases]
-    named = [all_of_us.resolve_lab_criterion_measurement(criterion) for definition in diseases for criterion in definition.lab_criteria]
-    return [repr(definition) for definition in [*diseases, *named, *map(resolve_measurement_definition, config.traits)]]
+    """Set for a step no run makes again unasked once it is finished, or a fit once it has begun: what a person can do, and its cost
+    (``_stop_before_repeating``)."""
+    ready: Callable[[Run], Any] | None = None
+    """Raises what would stop the step at its first line. It is called before anything of the step counts as begun."""
 
 
 def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:
@@ -181,14 +295,14 @@ def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:
 
 
 def step_key(step: Step, config: WorkspaceConfig, upstream: Mapping[str, str]) -> str:
-    """The key of ``step``: the digest of its inputs, its versions, the trait definitions it reads and the keys of the steps it reads."""
+    """The key of ``step``: the digest of its inputs, its versions and the keys of the steps it reads. Nothing here may
+    change it for a finished store, which takes days to convert: the empty list stands in the keys of those there are."""
     return json_digest({
         "step": step.name, "inputs": step.inputs(config), "upstream": {name: upstream[name] for name in step.upstream},
-        "versions": step_versions(step, config), "definitions": _definition_entries(config) if step.definitions else [],
+        "versions": step_versions(step, config), "definitions": [],
     })
 
 
-ARM_PARTS = ("score", "effects")
-"""The steps after the fit that a run fitting some arms (``run_pipeline``'s ``fit_arms``) does its part of when its fit
-stops after its own arms: each scores or summarizes those arms while the store is on the run's disk, and stops after
-that part, which the run holding every arm finishes from with no store."""
+ARM_PARTS = ("fit", "score", "effects")
+"""The steps of which each arm makes its part alone: its models, their scores and their effects, while the store is on the disk. The
+driver that has every arm's parts finishes the steps from them, with no store."""

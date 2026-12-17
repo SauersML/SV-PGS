@@ -41,7 +41,7 @@ Traits in the family
 - Screen run aou-scr-d1: breast_cancer, copd, depression, cataract, psoriasis, prostate_cancer, alzheimers_disease.
 - Screen run aou-scr-q1: heart_rate, mean_corpuscular_volume, platelet_count, white_blood_cell_count,
   total_bilirubin.
-- New definitions (sv_pgs/all_of_us.py, codes checked on tx.fhir.org and units from aggregate LOINC unit counts) may
+- New definitions (all_of_us/phenotypes.py, codes checked on tx.fhir.org and units from aggregate LOINC unit counts) may
   be added in further screen runs by amendment, only before the analysis runs and only while no screen run's held-out
   value has been read.
 - Not in the family: the eight traits of family Q8 (height, BMI, SBP, DBP, HbA1c, HDL, TG, TC). They are blind until
@@ -64,7 +64,7 @@ Budget
 
 Amendment 1 (2026-10-23, 00:15 PDT, before any screen run's held-out value exists and before any screen result is read)
 - Runs aou-scr-d1 and aou-scr-q1 were submitted on Spot at about 23:55 PDT on 2026-10-22 and are running.
-- 60 SNOMED disease definitions and 28 LOINC laboratory definitions are added to sv_pgs/all_of_us.py. Every SNOMED
+- 60 SNOMED disease definitions and 28 LOINC laboratory definitions are added to all_of_us/phenotypes.py. Every SNOMED
   root was checked active on tx.fhir.org. Each laboratory's unit labels and conversions come from an aggregate census
   of its LOINC codes in the CDR, which read only labels and value quartiles of cells of 40 or more people.
 - They join the family in nine more screen runs, each with about 10 traits, on Spot:
