@@ -173,7 +173,8 @@ loop's own endings do not bound a walk outside every basin: the whole-genome arm
 EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
+and its test raises the budget. While a freed weight's polish has no V, a certified rise of the penalized evidence counts
+instead, and the budget used up there ends that release only. It is also the number of polished places in a row that a search may plan from while V
 stays within their errors of the place it last rose to."""
 PLAN_PASSES = 50_000
 """The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
@@ -5138,6 +5139,8 @@ def fit_hyperparameters(
     # A promise is for all its step moved, and a later plan may still gain a part of it elsewhere: the sum can then count
     # that part twice, which can only refuse a certificate.
     unjudged = [0.0] * count
+    # Those of them that led somewhere: a line for each, for the fit's refusal.
+    unvalued: list[list[str]] = [[] for _model in range(count)]
     # Each model's last evaluated hyper step: the certificate an uncertified return at the family's boundary reports.
     last_steps: list[HyperStep | None] = [None] * count
     # The realized gains of each model's consecutive accepted inner steps at its current weights (``_State.tail``).
@@ -5171,8 +5174,8 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
-    # no-progress budget (``EB_STALL_TRIALS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state), or of
+    # E - P where a release's polish has no V: its no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
     # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
     # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
@@ -5227,12 +5230,23 @@ def fit_hyperparameters(
         newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
+    def penalized_evidence(model: int, place: MixtureHyperparameters, point: FixedPoint) -> float:
+        weights = np.where(place.log_smoothing < np.inf, place.log_smoothing, -np.inf)  # x has no roughness at an infinite weight
+        return _penalized_evidence(prior, weights, place.coefficients, point, working_bytes)
+
     def refuse_release(model: int, freed: MixtureHyperparameters, promised: float) -> None:
         """The model returns to the state its release left, and these blocks are not freed again; ``promised`` is the
         gain that nothing judged (``unjudged``)."""
         anchor = anchors[model]
         assert anchor is not None
         blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing)))
+        if hyperparameters[model] is freed and states[model] is None:
+            above = penalized_evidence(model, freed, points[model]) - penalized_evidence(model, anchor[0], anchor[1])
+            unvalued[model].append(
+                f"freeing {', '.join(names[position] for position in sorted(blocks))} led to a place where V has no certified value"
+                + (f", {above:.3g} nats of penalized evidence above the returned one" if np.isfinite(above) else "")
+            )
+            log(f"eb outer: model {model} release taken back: {unvalued[model][-1]}")
         refused_releases[model].add(blocks)
         courses[model].refused.update(names[position] for position in blocks)
         unjudged[model] += max(promised, 0.0)
@@ -5244,8 +5258,12 @@ def fit_hyperparameters(
         """x polished at the freed weights: the release stands where its certified V is above the state's it left by
         more than the tolerance and both errors (``_rises``; its realized gain measured against the step's prediction);
         otherwise the model returns to that state and this release is not planned again."""
-        anchor = anchors[model]
+        anchor, departure = anchors[model], departures[model]
         assert anchor is not None
+        if states[model] is None and departure is not None:
+            # The polish left a state with a value and found none again: that state is judged.
+            hyperparameters[model], points[model], corrections[model], states[model], inner_gains[model] = departure
+            displaced[model] = True
         departures[model] = None
         anchor_state, predicted = anchor[3:]
         polished_state = states[model]
@@ -5606,7 +5624,12 @@ def fit_hyperparameters(
                 heights[model] = max(heights[model], state.value + state.offset - state.error)
         for model in range(count):
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
-                stall(model)
+                if anchors[model] is None:
+                    stall(model)
+                else:
+                    # The budget was this release's: it is judged where it stands, and the other weights are still to be tried.
+                    settle_release(model)
+                    stalled[model], pending[model] = 0, None
         for model in range(count):
             # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
             # point solved again there moves the cavity, and the state's V and curvature would be another cavity's.
@@ -5626,7 +5649,8 @@ def fit_hyperparameters(
                 points = list(fixed_points(hyperparameters))
             return [
                 replace(
-                    fit, fell=fell(model), evidence=np.nan if state is None else state.value + state.offset,
+                    fit, fell=fell(model), refusal=fit.refusal if fit.certified else "; ".join(filter(None, (fit.refusal, *unvalued[model]))),
+                    evidence=np.nan if state is None else state.value + state.offset,
                     evidence_error=np.nan if state is None else state.error,
                 )
                 for model, (fit, state) in enumerate(zip(fits, states)) if fit is not None
@@ -5939,6 +5963,8 @@ def fit_hyperparameters(
                 # precision's range) is refused and shortened.
                 accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
             left = False
+            # A step as long as the trust radius was cut short by it: where the fixed point stands, a longer one may still move it.
+            cut = length >= entry.radius * (1.0 - _HALF_PRECISION)
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
             # state): the model has never held a certified state, and the walk is the search for a first one.
             searching = states[model] is None and anchors[model] is None and departures[model] is None
@@ -5976,7 +6002,7 @@ def fit_hyperparameters(
                 if previous_state is None and trial_state is None and last_steps[model] is not None:
                     current = points[model]
                     moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                    if bool(np.all(moves <= 2.0 * tolerance)):
+                    if bool(np.all(moves <= 2.0 * tolerance)) and not (cut and anchors[model] is not None):
                         # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
                         # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing
                         # the fit could certify changes along the walk. On ENSG00000135100.19 snv_sv [real] 782 such
@@ -5998,18 +6024,15 @@ def fit_hyperparameters(
                         iterations[model] += 1
                         uncertified(model, replace(entry, remaining=np.inf), last_steps[model], newton.decrement, "fixed point unmoved outside every basin")
                         continue
-                if previous_state is None and trial_state is None and anchors[model] is not None:
-                    # A release's polish judges the release by x's certified V at the freed weights (``settle_release``),
-                    # and a step with no certified value at either end measures none: it is refused and shortened, as
-                    # a step that leaves a basin is, so the polish reaches a basin by shorter steps or the release is
-                    # settled against the state it left. On hyperlipidemia's whole-genome fit [real, aou-m3f-y1] a
-                    # release of blocks [4, 5, 7] stood at a fixed point with no certified value (x moved 472 units),
-                    # and its polish accepted six steps of "decrement inf indefinite, gain nan, state error inf" on the
-                    # mode objective's own ratio while the radius grew from 0.332 to 130, until a trial's dual solve
-                    # did not fit. A walk from a departed state, or the search for a first certified state, has no
-                    # release to judge: its steps stand on the mode objective's ratio (refused, the mean-field test
-                    # problem's walk from weights 2.0 departed a state of error 282 and ended outside every basin).
-                    accepted, left = False, True
+                walks = previous_state is None and trial_state is None and anchors[model] is not None
+                if walks:
+                    # A release's polish outside every basin. V judges the release (``settle_release``) and has no value at either end, so
+                    # the step stands on what has one: E - P, each end at its own fixed point, rises, by more than the tolerance unless the
+                    # trust radius cut the step short. It is bounded above and the shorter rises have a budget, so such a walk ends. The
+                    # gradients alone are not enough: on them a walk took six steps while its radius grew four-hundredfold, until a
+                    # trial's dual solve did not fit. Any other step is refused and shortened.
+                    accepted = rise > (0.0 if cut else tolerance)
+                    left = not accepted
             if accepted:
                 if departs:
                     departures[model] = (
@@ -6031,13 +6054,15 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
+                elif walks and rise > tolerance:
+                    stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem
                 # moved its fixed point too little to tell from unmoved, and ended outside every basin). Every other
                 # step without a measured gain of V (a departure, a walk from one, a step into a basin) keeps it.
                 mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
-                grows = np.isfinite(inner_gain) or searching
+                grows = np.isfinite(inner_gain) or searching or walks
                 radii[model] = _next_radius(newton, proposal, entry.radius, length, mode_gain, mode_rounding) if grows else entry.radius
                 # A polishing step continues at the same weights; one that left a saddle leads to a new plan.
                 pending[model] = inner(model, entry.step, entry.remaining, True) if entry.polishes else None
