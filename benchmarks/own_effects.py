@@ -25,20 +25,21 @@ from benchmarks.ancestry import save
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 NODES = 24
-SETTLED = 1e-5
-"""A fit ends when a sweep moves the training people's scores by less than this share of their variance."""
-SWEEPS = 400
+SETTLED = 0.05
+"""A fit ends when the bound has less than this left to gain, in nats, extrapolated from its last two gains. Weights far from their end move slowly, so scores
+that hardly change say nothing."""
+SWEEPS = 3000
 
 
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
 def sweep(design, grams, residual, means, noise, variances, weights, scales, counts, squares):
     """One pass over the variants. ``design`` [variants, effects, people]; ``grams`` [variants, effects, effects]. Adds each variant's node probabilities to
-    ``counts`` and, over the nodes with a variance v, E b^2 / v to ``squares``. Returns the sum of trace(gram x posterior covariance), the scores' squared move and the
-    variants' part of the bound.
+    ``counts`` and, over the nodes with a variance v, E b^2 / v to ``squares``. Returns the sum of trace(gram x posterior covariance) and the variants' part of
+    the bound.
 
     Along the eigenvectors of a variant's scaled information its effects have one prior variance v and independent likelihoods, so every node is a few divisions."""
     variants, effects, people = design.shape
-    spread, moved, bound, root, nodes = 0.0, 0.0, 0.0, np.sqrt(scales), variances.size
+    spread, bound, root, nodes = 0.0, 0.0, np.sqrt(scales), variances.size
     shift, log_weight, narrowed, centres = np.empty(effects), np.empty(nodes), np.empty((nodes, effects)), np.empty((nodes, effects))
     for variant in range(variants):
         own = grams[variant] / noise
@@ -77,18 +78,17 @@ def sweep(design, grams, residual, means, noise, variances, weights, scales, cou
         new = root * (axes @ mean)
         change = new - means[variant]
         means[variant] = new
-        moved += change @ grams[variant] @ change
         for effect in range(effects):
             step = np.float32(change[effect])
             row = design[variant, effect]
             for person in range(people):
                 residual[person] -= step * row[person]
-    return spread, moved, bound
+    return spread, bound
 
 
 def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
     """The effects' posterior means [variants, effects] and what was learned."""
-    variants, effects, _people = design.shape
+    (variants, effects, _people), grams = design.shape, np.ascontiguousarray(grams)
     typical = grams[:, 0, 0].mean()  # sum of squares of a typical variant
     total = float(outcome @ outcome) / degrees
     variances = np.concatenate([[0.0], total * degrees / typical * np.logspace(-7, -0.5, NODES - 1)])
@@ -97,7 +97,7 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
     residual, means, started, bounds = outcome.astype(np.float32), np.zeros((variants, effects)), time.perf_counter(), []
     for round_ in range(SWEEPS):
         counts, squares = np.zeros(NODES), np.zeros(effects)
-        spread, moved, bound = sweep(design, grams, residual, means, noise, variances, weights, scales, counts, squares)
+        spread, bound = sweep(design, grams, residual, means, noise, variances, weights, scales, counts, squares)
         left = float(np.dot(residual.astype(np.float64), residual))
         bounds.append(bound - 0.5 * degrees * np.log(2 * np.pi * noise) - (left + spread) / (2 * noise))
         noise = (left + spread) / degrees
@@ -105,8 +105,10 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
         weights /= weights.sum()
         if effects > 1:  # the shared effect's scale stays 1, since the lattice carries the size
             scales[1:] = squares[1:].mean() / counts[1:].sum()
-        if round_ > 20 and moved < SETTLED * max(total * degrees - left, 1e-3 * total * degrees):
-            break
+        if round_ > 2:
+            gain, before = bounds[-1] - bounds[-2], bounds[-2] - bounds[-3]
+            if gain < before and gain * gain / (before - gain) < SETTLED:
+                break
     learned = {"seconds": time.perf_counter() - started, "sweeps": round_ + 1, "converged": round_ + 1 < SWEEPS, "ratio": float(scales[-1]) if effects > 1 else 0.0,
                "acting": float(1 - weights[0]), "noise": float(noise), "bound": bounds[-1]}
     print(f"{name}: {json.dumps(learned)}", flush=True)
