@@ -290,7 +290,7 @@ def by_the_package(draw: Draw, arm: str) -> dict:
             root=Path(folder), measurement="truth", codes=(draw.dosage * CODES_PER_DOSAGE).astype(np.uint8), quality=np.ones(RECORDS), covariates=draw.covariates,
             table={"class_names": kinds[draw.is_sv.astype(np.int64)], "class_index": draw.is_sv.astype(np.int64), "class_labels": np.array(["snv", "sv"])},
             variants={"pos": position, "ref_len": length, "alt_len": np.ones(RECORDS, dtype=np.int64), "cm": position / 1e6},
-            training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED),
+            training=np.arange(TRAINED), test=np.arange(TRAINED, TRAINED + SCORED), annotations={},
         )
         # Put back afterwards: other fits in this process score as they do elsewhere.
         samples = patch.object(stage2_wiring, "pass_costs", lambda *_arguments: (0.0, np.inf))
