@@ -300,6 +300,14 @@ def test_wide_and_narrow_predictors_have_the_same_expectations(spread: float) ->
         assert softplus == pytest.approx(spread * over_the_logistic(lambda t: t * stats.norm.cdf(t) + stats.norm.pdf(t)), rel=1e-9, abs=1e-13 * (1.0 + spread + abs(center)))
 
 
+def test_no_chance_is_above_one() -> None:
+    """Of a predictor far above 0 the nodes' weights are all that is left, and they add up to 1 only to their rounding: a chance a
+    little above 1 has a negative variance, and one such person ended the scores of everybody."""
+    mean, variance = (grid.ravel() for grid in np.meshgrid(np.linspace(30.0, 200.0, 35), np.linspace(0.0, 40.0, 401)))
+    chance = posterior_predictive_probability(mean, variance, 0.0)
+    assert np.all((chance > 0.999) & (chance <= 1.0))
+
+
 def test_an_enormous_uncertainty_takes_no_longer_than_a_wide_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """At a standard deviation of 1e8 the rule over the normal law has 3e9 nodes: a fit with 1 % cases stood in it for 53 minutes."""
     evaluated = []
