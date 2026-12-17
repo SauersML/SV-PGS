@@ -131,6 +131,25 @@ traits occur together.
 
 If the gain is there but short of the bar, the missing part is the relations, and they get a law of their own: a trait that is related to one member of a family is probably related to the others.
 
+### Private effects
+
+*Written before their first run, after the first results of `share_50` without them.*
+
+**Why.** In `share_50` the chains reach .236 at .1 % cases, but the most frequent trait of each family (20 % cases) loses .018 against its own fit, with a standard error of .005, where the ceiling gains .087.
+It is the first in the order. Everything it has is expected in the nine others, what it has for itself as well; they don't show it, and it is pulled down.
+
+**Change.** What no relative explains of a trait is of two kinds, with even odds beforehand: effects that others may have too, and private ones. With `--private 0` everything is as before (`chains_whole`).
+
+**Bar,** on ten of the thirty parts, compared part by part:
+
+1. In `share_50` the traits with 20 % cases gain at least .04 against their own fits, about half of what the ceiling gains, with slopes .95 to 1.05.
+2. No other kind has less than without private effects by more than .005 or two standard errors, whichever is larger.
+3. In `share_0` nothing is lost, as in point 1 above.
+
+**Guess:** +.06 for the traits with 20 % cases, the others within .003.
+
+If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
+
 ## Guesses
 
 r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `nothing` about .006.
