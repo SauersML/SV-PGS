@@ -123,7 +123,7 @@ class Starts:
         self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
-            main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
+            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
             sets=2 * start + 2 * chain // chains, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed,
         )
 
