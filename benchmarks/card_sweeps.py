@@ -11,6 +11,7 @@ genotypes, sends them and forms the tables of correlations; the second and later
 from __future__ import annotations
 
 import argparse
+import itertools
 import sys
 import time
 from collections import defaultdict
@@ -108,6 +109,7 @@ def main() -> None:
     parser.add_argument("--fractions", type=float, default=0.02)
     parser.add_argument("--traits", type=int, nargs="+", default=[100, 1])
     parser.add_argument("--beside", type=int, nargs="+", default=[4], help="pieces from far apart that step together")
+    parser.add_argument("--directly", type=int, nargs="+", default=[card_sweep._DIRECTLY], help="the most traits whose products are made straight from the packed words")
     parser.add_argument("--sweeps", type=int, default=6)
     given, began = parser.parse_args(), time.perf_counter()
     people, most, stream = given.people, max(given.traits), cupy.cuda.get_current_stream()
@@ -161,13 +163,14 @@ def main() -> None:
     name = cupy.cuda.runtime.getDeviceProperties(0)["name"].decode()
     print(f"# {name}; {people} people, {given.records} records, {given.fractions:.0%} of the codes no whole genotype, {NODES} nodes; the host holds {codes.nbytes / 1e9 / BASE * 1e6:.1f} GB and the card "
           f"{source.source.packed.nbytes / 1e9 / given.records * 1e6:.1f} GB a million records; prepared in {time.perf_counter() - began:.0f} s", file=sys.stderr, flush=True)
-    print("card\trecords\ttraits\tbeside\twhat\trepeat\tseconds\tobjective", flush=True)
-    for beside in given.beside:
-        wide_sweeps._BESIDE = beside
+    print("card\trecords\ttraits\tbeside\tproducts\twhat\trepeat\tseconds\tobjective", flush=True)
+    for beside, directly in itertools.product(given.beside, given.directly):
+        wide_sweeps._BESIDE, card_sweep._DIRECTLY = beside, directly
         for traits in given.traits:
+            products = "packed" if traits <= directly else "tile"
 
             def row(what: str, repeat: int, seconds: float, objective: str = "") -> None:
-                print(f"{name}\t{given.records}\t{traits}\t{beside}\t{what}\t{repeat}\t{seconds:.4f}\t{objective}", flush=True)
+                print(f"{name}\t{given.records}\t{traits}\t{beside}\t{products}\t{what}\t{repeat}\t{seconds:.4f}\t{objective}", flush=True)
 
             pieces, own = laid(source)
             zeros, some = np.zeros((given.records, traits)), slice(traits)
@@ -199,7 +202,7 @@ def main() -> None:
                 row(what, 1, own_seconds)
             row("everything else", 1, seconds - sum(spent.values()))
             shortened, rises = (int(values.sum()) for values in (own._sweeps.shortened, own._sweeps.rises))
-            print(f"# {traits} traits, {beside} beside: {shortened} shorter steps and {rises} refused in the last sweep; the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
+            print(f"# {traits} traits, {beside} beside, {products}: {shortened} shorter steps and {rises} refused in the last sweep; the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
             del kept, own
             cupy.get_default_memory_pool().free_all_blocks()
 
