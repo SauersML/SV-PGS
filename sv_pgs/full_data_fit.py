@@ -454,8 +454,8 @@ _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accep
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
 
 
-def binary_fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
-    """The host's bytes that a binary model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
+def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
+    """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
     each with its column squares and regressions; the main one's kept states and panel Grams; and ``components`` modes."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
