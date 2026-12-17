@@ -301,40 +301,41 @@ def coordinates(knobs: Knobs) -> list[float]:
     return found
 
 
+def nearness(first: np.ndarray, second: np.ndarray, theta: np.ndarray) -> np.ndarray:
+    """The covariance between points: ``theta`` is the log of each coordinate's length, then of the height and of the noise."""
+    scale, height = np.exp(-theta[:-2]), math.exp(2 * theta[-2])
+    first, second = first * scale, second * scale
+    squares = np.square(first).sum(axis=1)[:, None] + np.square(second).sum(axis=1) - 2 * first @ second.T
+    return height * np.exp(-0.5 * np.maximum(squares, 0))
+
+
 class Surface:
     """A Gaussian process with one length per coordinate, its lengths, height and noise by maximum likelihood, searched from ``start``."""
 
     def __init__(self, inputs: np.ndarray, values: np.ndarray, start: np.ndarray | None = None) -> None:
         self.inputs, self.middle, self.unit = inputs, values.mean(), max(values.std(), 1e-9)
-        target, (count, self.width) = (values - self.middle) / self.unit, inputs.shape
+        target, (count, width) = (values - self.middle) / self.unit, inputs.shape
 
         def loss(theta: np.ndarray) -> tuple[float, np.ndarray]:
-            self.theta, noise = theta, math.exp(2 * theta[-1])
-            smooth = self.between(inputs, inputs)
+            noise, smooth = math.exp(2 * theta[-1]), nearness(inputs, inputs, theta)
             factor = cholesky(smooth + (noise + 1e-6) * np.eye(count), lower=True)
             solved = cho_solve((factor, True), target)
             inner = cho_solve((factor, True), np.eye(count)) - np.outer(solved, solved)
-            product, away = inner * smooth, theta[: self.width] - 0.5
+            product, away = inner * smooth, theta[: width] - 0.5
             gaps = np.square(inputs).T @ product.sum(axis=1) - np.einsum("id,id->d", inputs, product @ inputs)  # half the sum of product x squared distance
             value = 0.5 * target @ solved + np.log(np.diagonal(factor)).sum() + 0.5 * away @ away  # a coordinate says little unless the values say otherwise
-            return value, np.array([*(np.exp(-2 * theta[: self.width]) * gaps + away), product.sum(), noise * np.trace(inner)])
+            return value, np.array([*(np.exp(-2 * theta[: width]) * gaps + away), product.sum(), noise * np.trace(inner)])
 
-        begin = np.concatenate([np.full(self.width, 0.5), [0.0, -0.5]]) if start is None else start
-        self.theta = minimize(loss, begin, jac=True, method="L-BFGS-B", bounds=[(-2.5, 4)] * self.width + [(-3, 3), (-4, 1)], options={"maxiter": 40 if start is None else 10}).x
-        self.factor = cholesky(self.between(inputs, inputs) + (math.exp(2 * self.theta[-1]) + 1e-6) * np.eye(count), lower=True)
+        begin = np.concatenate([np.full(width, 0.5), [0.0, -0.5]]) if start is None else start
+        self.theta = minimize(loss, begin, jac=True, method="L-BFGS-B", bounds=[(-2.5, 4)] * width + [(-3, 3), (-4, 1)], options={"maxiter": 40 if start is None else 10}).x
+        self.factor = cholesky(nearness(inputs, inputs, self.theta) + (math.exp(2 * self.theta[-1]) + 1e-6) * np.eye(count), lower=True)
         self.solved = cho_solve((self.factor, True), target)
-
-    def between(self, first: np.ndarray, second: np.ndarray) -> np.ndarray:
-        scale = np.exp(-self.theta[: self.width])
-        first, second = first * scale, second * scale
-        squares = np.square(first).sum(axis=1)[:, None] + np.square(second).sum(axis=1) - 2 * first @ second.T
-        return math.exp(2 * self.theta[self.width]) * np.exp(-0.5 * np.maximum(squares, 0))
 
     def __call__(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The mean at ``points`` and its standard error."""
-        across = self.between(points, self.inputs)
+        across = nearness(points, self.inputs, self.theta)
         inside = solve_triangular(self.factor, across.T, lower=True)
-        variance = np.maximum(math.exp(2 * self.theta[self.width]) - np.square(inside).sum(axis=0), 0)
+        variance = np.maximum(math.exp(2 * self.theta[-2]) - np.square(inside).sum(axis=0), 0)
         return self.middle + self.unit * across @ self.solved, self.unit * np.sqrt(variance)
 
 
