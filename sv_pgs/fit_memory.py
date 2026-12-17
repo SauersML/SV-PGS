@@ -69,7 +69,7 @@ _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 _POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
 """The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
 _COLUMN_COPIES = ("as they are", "less their means")
-"""The columns of a set's laws while they are made, beside those that stay (``annotation_design.law_columns``)."""
+"""The columns of a set's laws while they are made, beside those that stay (``annotation_design.LawColumns``)."""
 
 
 
