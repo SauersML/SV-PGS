@@ -94,6 +94,18 @@ does not look for them.
 from, `arrays.npz` everything else. The folder scores people without the fit that made it. A model in another format than the
 installed version writes is refused: fit it again.
 
+## What a model says about types of variants: `sv-pgs effects`
+
+Experimental, and the intervals are not calibrated: they can be much too narrow, above all where few variants carry a trait
+(`benchmarks/results/variant_effects`, with all definitions). The command reads a model,
+its store and an NPZ file with `sample_indices`, the people the variance is taken over; a few thousand of the training people are enough.
+`prevalence`, one value per model, puts the effects of yes/no traits on the liability scale (NaN for measured traits).
+
+It writes one row per model, type of variant and quantity, with an estimate and a 90% interval: the share of the genetic variance, the
+size of the effects beside those of small variants, how few variants hold most of the variance, and how effects change with frequency and
+length. A model that did not converge has no intervals, and one that found no genetic variance it can measure gets a single row that says so. The table draws no
+conclusions, such as that one type matters more than another, and its numbers don't support any yet.
+
 ## The people to score: `sv-pgs score`
 
 An NPZ file with `sample_indices`, the people's columns in the store, each once and in any order; `covariates`, people ×
