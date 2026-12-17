@@ -38,14 +38,15 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.column_space import column_space, covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
+from sv_pgs.card_solves import Precision
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
-from sv_pgs.memory_broker import HOST, Lease, TooLittleMemory, current_broker, device_pool, grantable, piece_rows, to_host
+from sv_pgs.memory_broker import HOST, Lease, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
@@ -53,6 +54,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, entering as entering_card
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -72,8 +74,12 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    fit_slope,
     initial_hyperparameters,
     embed_hyperparameters,
+    scale_mixture_prior,
+    AnnotationGroup,
+    FREQUENCY_SLOPE,
     without_annotations,
     log_scale,
     moment_start,
@@ -184,7 +190,7 @@ def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentSta
     It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
     the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
     prevalence = training_prevalence(sites.labels[sites.training])
-    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), np.pi**2 / 3.0)
+    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), LOGISTIC_VARIANCE)
     return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
@@ -512,7 +518,7 @@ class _Swept:
     """An oracle's models in sweeps other oracles' may share: what it asked for (model -> hyperparameters) and its rows there."""
 
     requests: dict[int, MixtureHyperparameters]
-    sweeps: PanelSweeps | PieceSweeps
+    sweeps: PanelSweeps | PieceSweeps | WideSweeps
     rows: slice
 
     def goes_on(self, requests: dict[int, MixtureHyperparameters]) -> bool:
@@ -520,27 +526,55 @@ class _Swept:
 
 
 def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
-    """One sweep of the models each oracle asks for: their (residuals, totals). On a device, oracles that visit the members in one order share
-    their sweeps' launches. On the host all go a piece at a time (``piece_sweeps``), and those with the same pieces together, however they visit them."""
-    begin, ways = _begun_together if asked[0][0]._kernels else _begun_in_pieces, dict[bytes, list[int]]()
+    """One sweep of the models each oracle asks for: their residuals' squares, the ELBO pieces' totals, and how far rounding beyond float64's can
+    have moved their objective. Oracles with the same pieces go together, however they visit them, on the host (``piece_sweeps``) and on a card that holds
+    the genotypes (``wide_sweeps``), there without a read. On several cards those that visit the members in one order do (``device_sweep``)."""
+    wide = all([oracle.card_codes(source) is not None for oracle, _requests in asked])  # each holds them for as long as it lives
+    kernels = asked[0][0]._kernels
+    begin, ways = _begun_together if kernels else _begun_in_pieces, dict[bytes, list[int]]()
     for position, (oracle, _requests) in enumerate(asked):
-        ways.setdefault(oracle.visits if oracle._kernels else oracle.pieces.key, []).append(position)
-    begun = [(positions, begin(source, [asked[position] for position in positions])) for positions in ways.values()]
+        ways.setdefault(oracle.visits if kernels and not wide else oracle.pieces.key, []).append(position)
+    begun = {} if wide else {way: begin(source, [asked[position] for position in positions]) for way, positions in ways.items()}
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for _positions, held in begun:
+        for held in begun.values():
             held[0].sweeps.step(start, tile)
 
-    def answers() -> list[tuple[np.ndarray, np.ndarray]]:
-        found: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-        for positions, held in begun:
-            residuals, totals = held[0].sweeps.end()
-            for position, swept in zip(positions, held, strict=True):
-                asked[position][0]._swept = swept
-                found[position] = residuals[swept.rows], totals[swept.rows]
+    def answers() -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        found: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        for way, positions in ways.items():
+            own = [asked[position] for position in positions]
+            found |= zip(positions, _sweep_wide(source, own) if wide else _ended_together(begun[way], own), strict=True)
         return [found[position] for position in range(len(asked))]
 
-    return BlockWork(block=block, answers=answers, in_order=True)
+    return BlockWork(block=None if wide else block, answers=answers, in_order=True)
+
+
+def _sweep_wide(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """A sweep on a card that holds the genotypes: models that join or leave are laid beside the others there."""
+    oracles = [oracle for oracle, _requests in asked]
+    held = [oracle._swept for oracle in oracles]
+    ends = np.cumsum([len(requests) for _oracle, requests in asked]).tolist()
+    if any(swept is None or swept.sweeps is not held[0].sweeps for swept in held) or held[0].sweeps.model_count != ends[-1]:
+        codes = oracles[0].card_codes(source)
+        parts = [oracle.card_part(codes, requests) if swept is None else swept.sweeps.part(swept.rows) for (oracle, requests), swept in zip(asked, held)]
+        sweeps = WideSweeps(codes, oracles[0].class_index, parts)
+        held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
+    for oracle in oracles:
+        oracle._swept = None
+    squares, totals, rounding = held[0].sweeps.sweep(source, np.concatenate([oracle.noise[sorted(requests)] for oracle, requests in asked]))
+    for oracle, swept in zip(oracles, held):
+        oracle._swept = swept
+    return [(squares[swept.rows], totals[swept.rows], rounding[swept.rows]) for swept in held]
+
+
+def _ended_together(held: list[_Swept], asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """What the sweeps begun together leave, after their last block."""
+    residuals, totals = held[0].sweeps.end()
+    squares = np.array([float(residual @ residual) for residual in residuals])
+    for (oracle, _requests), swept in zip(asked, held, strict=True):
+        oracle._swept = swept
+    return [(squares[swept.rows], totals[swept.rows], np.zeros(len(swept.requests))) for swept in held]
 
 
 def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
@@ -575,7 +609,7 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             mean=np.column_stack([oracle.mean[:, model] for oracle, model, _hyperparameters in rows]),
             covariate_factors=[oracle.regressions[model][1] for oracle, model, _hyperparameters in rows],
             regressions=[oracle.regressions[model][0] for oracle, model, _hyperparameters in rows],
-            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL), node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows],
+            node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows],
             every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows),
         )
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
@@ -743,6 +777,11 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
+        # What rounding beyond float64's moves the models' objectives by from sweep to sweep (``wide_sweeps``), and by how much they were off where a solve last ended.
+        self.single_rounding, self.single_offset = np.zeros(model_count), np.zeros(model_count)
+        # The visiting order's genotypes on a card (``card_codes``), and each model's last sweep there with its laws in double and its exact residual.
+        self._codes: Any = None
+        self._exact: dict[int, tuple[float, float, float, float]] = {}
         self.version = 0
         # Per model, 1 once its allowance is spent (the reason is in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
@@ -889,12 +928,6 @@ class _FullDataMeanField:
         self._move_sites(model, sites)
         self.residual[model] = self.projected_targets[model] - self._in_metric(fitted[:, None], [model])[:, 0]
         self.reweights += 1
-
-    def _dense_columns(self) -> int:
-        """How many dense float64 columns of the design a panel Gram build may form at once, three (n x width) arrays of them alive:
-        the members, one model's masked ones and the product's copy of these."""
-        column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
-        return max(1, grantable(self.gaussian.array_module, self.working_bytes) // column_bytes)
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array, Any]:
         """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``), and X m.
@@ -1051,10 +1084,22 @@ class _FullDataMeanField:
         grouped = self.ties.sums(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
-        precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         models, root = metric
         assert self.directions is not None
         source, xp = self.gaussian.source, self.gaussian.array_module
+        codes = self.card_codes(source)
+        if codes is not None:
+            # Beside every other fit's that waits for one now, with products over the genotypes that the sweeps have on the card.
+            own = Precision(np.square(root[:, model]), noise, split.group_precision, group_omega, grouped, tolerance)
+            solved = source.together(card_forms, (codes, self.directions, own))
+            if isinstance(solved, np.linalg.LinAlgError):
+                raise solved
+            timing(
+                "curvature_form", time.perf_counter() - started, directions=self.directions.count, columns=right.shape[1], rank=solved.rank,
+                products=solved.products, error=solved.error, negative=solved.negative,
+            )
+            return split.conditional_form(right) + solved.form, solved.error
+        precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         # The model's mean weight: of a mask, the share of the people it trains on.
         scale = float(np.mean(np.square(root[:, model]))) / noise
         loadings, middles, strong = with_strong_records(self.directions, source, self.gaussian.covariates, scale, split.group_precision, group_omega)
@@ -1140,6 +1185,22 @@ class _FullDataMeanField:
             shift=self.shift[:, models],
         )
 
+    def card_codes(self, source: Any) -> Any:
+        """The members' genotypes in pieces for the one card that ``source`` is on (``wide_sweeps.card_codes``), or None."""
+        if self._codes is None:
+            self._codes = card_codes(source, self.pieces, self.ties.group, self.sign, self.gaussian.covariates)
+        return self._codes
+
+    def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
+        """The models of ``requests`` as they stand on the host, for their first sweep there."""
+        models = sorted(requests)
+        return entering_card(
+            codes, self.pieces.turns, weights=self.weights[:, models].T, residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models],
+            log_scale=np.column_stack([log_scale(self.prior, requests[model].coefficients) for model in models]), mean=self.mean[:, models], noise=self.noise[models],
+            log_density=np.stack([class_log_density(self.prior, requests[model].coefficients) for model in models]),
+            grid=np.tile(self.prior.log_variance_grid, (len(models), 1)),
+        )
+
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
         pass over the blocks, on the device that holds each block's codes (``device_sweep.PanelSweeps``, which keeps the
@@ -1150,16 +1211,20 @@ class _FullDataMeanField:
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
         models = sorted(requests)
-        residuals, totals = self.gaussian.source.together(_sweep_each, (self, requests))
+        if self._swept is not None and isinstance(self._swept.sweeps, WideSweeps) and not self._swept.goes_on(requests):
+            self._fetch_moments()  # here, not beside the others: it can ask for a read
+        for model in models:
+            self._exact.pop(model, None)
+        squares, totals, self.single_rounding[models] = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
-        if self._checks_sweeps:
-            self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
+        if self._checks_sweeps and not isinstance(self._swept.sweeps, WideSweeps):
+            self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
         self.gaussian.count.note(len(models), "sweep")
         self.passes += 1
         self.model_passes[models] += 1
         return {
-            model: (float(divergence), float(weighted_variance), float(residual @ residual), float(sizes))
-            for model, residual, (divergence, weighted_variance, sizes) in zip(models, residuals, totals)
+            model: (float(divergence), float(weighted_variance), float(square), float(sizes))
+            for model, square, (divergence, weighted_variance, sizes) in zip(models, squares, totals)
         }
 
     def _sweep_layout(self, source: Any) -> SweepLayout:
@@ -1177,10 +1242,48 @@ class _FullDataMeanField:
         if self._swept is not None:
             swept, self._swept = self._swept, None
             models = sorted(swept.requests)
-            for name, values in swept.sweeps.moments(swept.rows).items():
+            wide = isinstance(swept.sweeps, WideSweeps)
+            moments, totals = swept.sweeps.moments(self._kernels, swept.rows) if wide else (swept.sweeps.moments(swept.rows), None)
+            for name, values in moments.items():
                 getattr(self, name)[:, models] = values
             for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
                 self.residual[model] = values
+            if wide:
+                self._renew({model: total for model, total in zip(models, totals) if all(np.isfinite(values).all() for values in (self.mean[:, model], self.residual[model]))})
+
+    def _renew(self, totals: dict[int, F64Array]) -> None:
+        """The exact residuals at the means that sweeps in single precision left, in place of those they carried, and each model's ``_exact`` sweep with
+        its ELBO pieces' ``totals``. The two may differ by half single precision's digits, five times what the roundings of 300,000 moves add up to: a
+        residual off by more is a kernel's or the card's fault (``_check_residuals``). One that isn't finite refuses its own model's sweep."""
+        models = list(totals)
+        if not models:
+            return
+        started = time.perf_counter()
+        exact = self._sample_residuals(models)
+        off = [
+            float(np.linalg.norm(self.residual[model] - own) / max(np.linalg.norm(self.projected_targets[model]), np.linalg.norm(own)))
+            for model, own in zip(models, exact, strict=True)
+        ]
+        timing("residual_check", time.perf_counter() - started, models=len(models), off=max(off))
+        for model, own, apart in zip(models, exact, off, strict=True):
+            if not apart <= np.sqrt(SINGLE):
+                raise RuntimeError(
+                    f"model {model}: the card's sweeps left a residual that is not that of their means (off by {apart:.3g} of the targets or of it). "
+                    "Its kernels or the card are at fault: run tests/test_wide_sweeps_cuda.py there"
+                )
+            self.single_rounding[model] = 0.0
+            divergence, weighted_variance, sizes = totals[model]
+            self.residual[model], self._exact[model] = own, (float(divergence), float(weighted_variance), float(own @ own), float(sizes))
+
+    def _in_single(self, model: int) -> bool:
+        """Whether ``model``'s last sweep was in single precision. Another model's end may have brought its state to the host already."""
+        return model in self._exact or self._swept is not None and isinstance(self._swept.sweeps, WideSweeps)
+
+    def _exact_sweep(self, model: int) -> tuple[float, float, float, float]:
+        """What ``model``'s last sweep, one in single precision, left: as ``_sweeps`` gives it, but in double."""
+        if model not in self._exact:
+            self._fetch_moments()
+        return self._exact[model]
 
     def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:
         """After a device route's solves of ``models``, solved or refused, and on any route at the state a fit returns (``returned``):
@@ -1208,13 +1311,13 @@ class _FullDataMeanField:
             fit_term = 0.5 * (residual_square + weighted_variance)
             value = -fit_term - divergence + float(self._bernoulli_offset[model])
             summands = 2 * self.prior.variant_count + 2 * int(self.training_counts[model]) + 1
-            return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (fit_term + sizes + float(self._bernoulli_size[model]))
+            return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (fit_term + sizes + float(self._bernoulli_size[model])) + float(self.single_rounding[model])
         noise = float(self.noise[model])
         residual_term = 0.5 * float(self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise))
         fit_term = (residual_square + weighted_variance) / (2.0 * noise)
         value = -residual_term - fit_term - divergence
         summands = 2 * self.prior.variant_count + int(self.training_counts[model])
-        return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (abs(residual_term) + fit_term + sizes)
+        return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (abs(residual_term) + fit_term + sizes) + float(self.single_rounding[model])
 
     @part("means")
     def _solve_models(
@@ -1263,10 +1366,14 @@ class _FullDataMeanField:
         """One model's solve: sweeps at the current noise, the noise moving to its stationary value between them, until the
         sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
-        more than the tolerance, and the ELBO is bounded (a binary model's where the covariates do not separate its labels:
-        ``assert_no_separation``), so the sweeps end. That says nothing about when: a solve is refused at its call's
+        more than the tolerance, and the ELBO is bounded, so the sweeps end. That says nothing about when: a solve is refused at its call's
         last sweep (``_solved``). The remainder is an estimate, no bound: a solve can end on its way past a saddle, where the
         gains shrink before they grow again.
+
+        Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
+        seem to lose, the state is valued in double. If what they are off by has moved by more than a solve may leave since the last time, in this solve
+        or the one before, they go on from the exact state, as long as its value has risen by more than the tolerance in this solve. So that ends
+        too, whatever rounding does, and ``mean_move`` then counts what the sweeps could no longer tell, or lost.
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
@@ -1280,6 +1387,7 @@ class _FullDataMeanField:
         gain: float | None = None
         previous_gain: float | None = None
         pending_noise: float | None = None
+        settled: float | None = None  # the exact ELBO where sweeps in single precision last settled
         passes_at_entry = int(self.model_passes[model])
         ascent = SiteAscent(tolerance, rate=float(self.site_rate[model]))
         fitted: Any = None  # X m at the state whose sites move next
@@ -1289,6 +1397,23 @@ class _FullDataMeanField:
             if self._broker is not None:
                 self._broker.reserve(HOST, squares.nbytes, "the column squares at a yes/no trait's step").release_with(squares)
             return self._state(model), fitted, squares
+
+        def measured(swept: tuple[float, float, float, float]) -> tuple[float, float, float | None]:
+            """The ELBO after a sweep, its rounding, and the noise that would be best now, whose gain is the model's ``noise_gain``."""
+            _divergence, weighted_variance, residual_square, _sizes = swept
+            if self.sites[model] is not None:
+                # A binary model's noise is known (1); its sites' update is taken at the fixed point below.
+                self.noise_gain[model] = 0.0
+                return *self._elbo(model, *swept), None
+            best = (residual_square + weighted_variance) / float(self.residual_dimension[model])
+            self.noise_gain[model] = noise_gain(best, float(self.noise[model]), int(self.training_counts[model]), int(self.covariate_rank[model]))
+            return *self._elbo(model, *swept), best
+
+        def enough(value: float, remaining: float, rounding: float) -> bool:
+            """Whether a solve may end, its exact ELBO at ``value`` with ``remaining`` still to gain."""
+            if self.sites[model] is None:
+                return remaining + float(self.noise_gain[model]) <= tolerance
+            return ascent.enough(value, remaining, rounding, float(self._bernoulli_ceiling[model]))
 
         def resistance(earlier: tuple[_ModelState, Any, F64Array]) -> float:
             state, _fitted, squares = earlier
@@ -1310,20 +1435,15 @@ class _FullDataMeanField:
             if pending_noise is not None:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
-            divergence, weighted_variance, residual_square, sizes = yield
-            if not (np.isfinite(divergence) and np.isfinite(weighted_variance) and np.isfinite(residual_square)):
+            swept = yield
+            if not np.isfinite(swept[:3]).all():
                 raise FloatingPointError(f"model {model}: a mean-field sweep is not finite")
-            value, rounding = self._elbo(model, divergence, weighted_variance, residual_square, sizes)
-            if self.sites[model] is None:
-                pending_noise = (residual_square + weighted_variance) / float(self.residual_dimension[model])
-                self.noise_gain[model] = noise_gain(pending_noise, float(self.noise[model]), int(self.training_counts[model]), int(self.covariate_rank[model]))
-            else:
-                # A binary model's noise is known (1); its sites' update is taken at the fixed point below.
-                self.noise_gain[model] = 0.0
-            gain = (value - elbo) if elbo is not None else None
-            elbo = value
-            if gain is not None and gain < -rounding:
-                raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
+            value, rounding, pending_noise = measured(swept)
+            elbo_before, elbo = elbo, value
+            gain = (value - elbo_before) if elbo_before is not None else None
+            lost, single = max(-gain, 0.0) if gain is not None else 0.0, self._in_single(model)
+            if lost > rounding and not single:
+                raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {lost:.3g} nats: the bound's ascent is broken")
             self.elbo[model] = value
             if gain is None:
                 remaining = np.inf
@@ -1337,26 +1457,35 @@ class _FullDataMeanField:
             if gain is not None:
                 previous_gain = max(float(gain), 0.0)
             self.mean_move[model] = 2.0 * remaining
+            apart = float(self.single_offset[model]) if single else 0.0  # what the sweeps' own ELBO is off by, as last measured
+            if not (lost > rounding or enough(value - apart, remaining, rounding)):
+                continue
+            if single:
+                told, (value, rounding, pending_noise) = value, measured(self._exact_sweep(model))
+                elbo = self.elbo[model] = value
+                unlike = max(abs(told - value - apart), lost, 0.0 if settled is None else settled - value)
+                self.single_offset[model] = told - value
+                if not enough(value, unlike, rounding) and (settled is None or value - settled > tolerance):
+                    # The next sweep's sums begin anew at this state, so they aren't compared with its exact value.
+                    settled, elbo, gain, previous_gain = value, None, None, None
+                    continue
+                self.mean_move[model] += 2.0 * unlike
+                rounding += unlike
             model_sites = self.sites[model]
             if model_sites is None:
-                if remaining + float(self.noise_gain[model]) <= tolerance:
-                    return
-            elif ascent.enough(value, remaining, rounding, float(self._bernoulli_ceiling[model])):
-                # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
-                # read for the predictor variances.
-                self._fetch_moments()
-                center, spread, fitted = self._predictor_moments(model)
-                following = ascent.advance(
-                    model_sites, value, rounding, (center, spread), remaining, base, back, resistance,
-                )
-                if following is None:
-                    self.site_rate[model] = ascent.rate
-                    self.noise_gain[model] = ascent.pending - remaining
-                    self.elbo[model] = ascent.bound
-                    return
-                self._reweight(model, following, fitted)
-                elbo = ascent.start
-                gain = previous_gain = None
+                return
+            # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one read for the predictor variances.
+            self._fetch_moments()
+            center, spread, fitted = self._predictor_moments(model)
+            following = ascent.advance(model_sites, value, rounding, (center, spread), remaining, base, back, resistance)
+            if following is None:
+                self.site_rate[model] = ascent.rate
+                self.noise_gain[model] = ascent.pending - remaining
+                self.elbo[model] = ascent.bound
+                return
+            self._reweight(model, following, fitted)
+            elbo = ascent.start + (float(self.single_offset[model]) if single else 0.0)  # as the next sweep will tell it
+            gain = previous_gain = settled = None
 
     def _sites(self, model: int) -> tuple[F64Array, F64Array, np.ndarray]:
         omega = self.member_squares[:, model] / float(self.noise[model])
@@ -1576,9 +1705,13 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit. The derivatives stay until its end.
-                derivatives = 2 * _FLOAT_BYTES * self.prior.variant_count * self.prior.grid_size
-                with self.gaussian.source.turn(), self._reserved(derivatives, "the derivatives of the records' laws"):
+                # On the host its solve keeps two dense blocks for every product, in all more than anything else in the fit. A card solves many fits' together.
+                # The derivatives stay until its end.
+                source, derivatives = self.gaussian.source, 2 * _FLOAT_BYTES * self.prior.variant_count * self.prior.grid_size
+                with (
+                    source.turn() if self.card_codes(source) is None else contextlib.nullcontext(),
+                    self._reserved(derivatives, "the derivatives of the records' laws"),
+                ):
                     answer = mean_field_curvature(
                         moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
@@ -1705,6 +1838,44 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
             refusal=reason,
         ))
     return fits
+
+
+def frequency_slope(
+    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: float,
+    highest: float, draw_count: int, working_bytes: int, seed: int, sites: BernoulliSites | None,
+) -> float:
+    """One trait's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
+    (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
+
+    The full search can move from one variance per allele to a slope only by releasing a penalty weight, a step it often has no certified
+    evidence for, and in strong LD the densities learned first then hold effects of the wrong records. The slope learned here is a number of the
+    start: it frees no weight, and the annotated prior's frequency function is over it.
+
+    With one variance for every effect the classes are one, so this prior has one class and log Var(genotype) as its only annotation."""
+    tolerance = 0.5 / draw_count
+    shift = FREQUENCY_SLOPE[0] * log_genotype_variance
+    measure = offsets + shift - shift.max()
+    with gaussian.source.apart():
+        nodes, floor, top = stage0_lattice(statistics, 0, start_noise, measure, tolerance, highest, int(gaussian.training_counts[0]))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=log_genotype_variance[:, None],
+        annotation_groups=(AnnotationGroup(columns=np.zeros(1, dtype=np.int64), penalty=np.zeros((1, 1))),), nodes=nodes, floor=floor, top=top,
+    )
+    moment, = moment_starts(statistics, prior, gaussian.training_counts)
+    if sites is not None:
+        moment = moments_on_log_odds(moment, sites)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
+    oracle.pass_allowance = np.array([EB_PASSES])
+    timed = TimedOracle(oracle)
+    try:
+        with device_scope(gaussian.array_module), gaussian.source.apart():
+            slope = FREQUENCY_SLOPE[0] + fit_slope(prior, [moment.mean_variance], timed, working_bytes, tolerance)[0]
+        log(f"frequency slope: the prior variance of an allele's effect starts from Var(genotype) to the power {slope:.3f}")
+        return slope
+    finally:
+        timed.close()
+        # The fit's oracle forms its own.
+        oracle._panel_grams.clear()
 
 
 def fit_full_data(**problem: Any) -> FullDataFit:
