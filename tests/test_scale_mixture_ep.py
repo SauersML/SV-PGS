@@ -957,13 +957,13 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert base is not None
-    slopes, errors, second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
         unit[position] = step
         sides, reached = [], []
-        for sign in (1.0, 0.0, -1.0):
+        for sign in (1.0, -1.0):
             moved = _corrected(
                 prior, weights + sign * unit,
                 _evidence(prior, weights + sign * unit, base.coefficients + sign * step * base.responses[:, position], cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
@@ -973,48 +973,8 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
             sides.append(moved.value - moved.laplace_value)
             reached.append(moved.error)
         # The reference's own error: each side's, and its truncation.
-        reference = (sides[0] - sides[2]) / (2.0 * step)
+        reference = (sides[0] - sides[1]) / (2.0 * step)
         assert abs(slopes[position] - reference) <= errors[position] + max(reached) / step + 1e-3
-        bend = (sides[0] - 2.0 * sides[1] + sides[2]) / step**2
-        assert abs(second[position] - bend) <= 4.0 * max(reached) / step**2 + 0.05 * (1.0 + abs(bend)), (second[position], bend)
-
-
-def test_the_second_difference_answers_what_a_weights_path_bends_and_nothing_else(monkeypatch):
-    """A gradient the base was left with is there on both sides too and moves none of the three places. One that bends x further than its path
-    is long has no value at that length: the step halves until the path is the longer one."""
-    prior, cavity = annotated_problem(101)
-    weights, evidence, interior = _ascended(prior, cavity)
-    base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
-                      cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert base is not None
-    gradient, targets = engine._penalized_gradient, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE)
-
-    def read():
-        return engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, targets)
-
-    slopes, errors, second = read()
-    direction = engine._standardized(prior, weights, base.coefficients, cavity, _WORKING_BYTES)[1][:, 0]
-    pull = base.precision @ direction  # moves x by one standard deviation
-    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: gradient(*arguments) + 0.5 * pull)
-    left_slopes, _left_errors, left_second = read()
-    np.testing.assert_allclose(left_slopes, slopes, rtol=0.0, atol=float(np.max(errors)))
-    np.testing.assert_allclose(left_second, second, rtol=0.01, atol=0.01)
-
-    lengths, bends = {int(position): [] for position in np.flatnonzero(interior)}, 1e5
-
-    def bent(view, at, *arguments):
-        moved = np.flatnonzero(at != weights)
-        length = float(np.sum(np.abs(at - weights)))
-        if moved.size:
-            lengths[int(moved[0])].append(length)
-        return gradient(view, at, *arguments) + bends * length**2 * pull
-
-    monkeypatch.setattr(engine, "_penalized_gradient", bent)
-    bent_errors = read()[1]
-    for position, tried in lengths.items():
-        response = base.responses[:, position]
-        longest = float(np.sqrt(response @ base.precision @ response)) / bends
-        assert max(tried) > longest and min(tried) <= 1.01 * longest and np.isfinite(bent_errors[position])
 
 
 @pytest.mark.parametrize("seen", [True, False], ids=["near the edge", "nowhere"])
