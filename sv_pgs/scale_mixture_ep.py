@@ -3334,17 +3334,19 @@ def _penalized_at(prior: ScaleMixturePrior, log_smoothing: F64Array, coefficient
 
 
 def _narrowed(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, negative: F64Array, value: float, rounding: float, cavity: Cavity,
-    working_bytes: int,
-) -> F64Array | None:
-    """x with its narrowing taken twice as far, at no loss of the penalized objective; None where there is no such place.
+    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, negative: F64Array, value: float, rounding: float,
+    reached: float | F64Array, cavity: Cavity, working_bytes: int,
+) -> tuple[F64Array, F64Array] | None:
+    """x with its narrowing taken twice as far, at no loss of the penalized objective, and each class's largest log density in size there;
+    None where there is no such place.
 
     On the way to its limit (``_split_null``) a direction passes places where its own curvature is rounding already and the rest of
     its row is not yet. B + S is not resolvably definite there and V had no value, though it has one a little before and a little
     beyond: the two sides of a weight could differ in that. The limit is the same from all of them, so x goes on. Its part along the
     flattest directions is doubled, which squares the masses that are left: the flattest alone first, then with the next, since
-    location and width are both flat where all of the mass is on one node, and only the two together narrow. Some class's log density
-    has to grow by half, so few such steps fit in before double precision ends."""
+    location and width are both flat where all of the mass is on one node, and only the two together narrow. Doubling can at most double
+    a class's largest log density: for some class at least half of that has to arrive, counted from here and from every earlier step
+    (``reached``), so x goes round in no circle and few steps fit in before double precision ends."""
     moving = _split_null(prior, coefficients, negative)[0]
     if not (moving.shape[1] and np.all(np.isfinite(negative))):
         return None
@@ -3352,14 +3354,14 @@ def _narrowed(
     order = np.argsort(np.abs(curvatures))
     flat = int(np.count_nonzero(np.abs(curvatures) <= _HALF_PRECISION * float(np.linalg.norm(negative))))
     flattest = moving @ axes[:, order[:flat]]
-    largest = np.max(np.abs(class_log_density(prior, coefficients)), axis=1)
+    largest = np.maximum(np.max(np.abs(class_log_density(prior, coefficients)), axis=1), reached)
     for count in range(1, flat + 1):
         place = coefficients + flattest[:, :count] @ (flattest[:, :count].T @ coefficients)
         grown = np.max(np.abs(class_log_density(prior, place)), axis=1)
-        if not (np.any(grown >= 1.5 * largest) and _EPSILON * float(np.max(grown)) <= _HALF_PRECISION):
+        if not (np.any(grown - largest >= 0.5 * largest) and _EPSILON * float(np.max(grown)) <= _HALF_PRECISION):
             continue
         if _penalized_at(prior, log_smoothing, place, cavity, working_bytes) >= value - rounding:
-            return place
+            return place, np.maximum(largest, grown)
     return None
 
 
@@ -3678,7 +3680,8 @@ def _evidence_once(
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
     inner_tolerance = tolerance
     coefficients = np.array(start, dtype=np.float64, copy=True)
-    previous = None
+    previous: F64Array | None = None
+    reached: float | F64Array = 0.0
     while True:
         if maximize:
             coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance, refused)
@@ -3698,10 +3701,10 @@ def _evidence_once(
         try:
             fixed = _profiled_factor(-hessian, null_basis, complement)
         except np.linalg.LinAlgError:
-            narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, cavity, working_bytes) if maximize else None
+            narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, reached, cavity, working_bytes) if maximize else None
             if narrowed is None:
                 return None
-            coefficients, previous = narrowed, None
+            (coefficients, reached), previous = narrowed, None
             continue
         covariance, weight = fixed.inverse, fixed.weight
         newton_decrement = 0.5 * float(gradient @ covariance @ gradient)
