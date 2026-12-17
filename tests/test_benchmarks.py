@@ -679,7 +679,8 @@ def test_the_interval_of_a_score_holds_the_true_value_as_often_as_its_variance_a
     np.savez(tmp_path / "people.npz", training=np.arange(20000) < 100, covariates=covariates)
     for deviation, share in ((0.5, 0.9), (0.25, 0.589)):  # half the deviation: 0.82 instead of 1.64 of them
         np.savez(tmp_path / "trait" / "svpgs.npz", genetic_mean=score[100:], genetic_variance=np.full(19900, deviation**2))
-        assert contest.measures(tmp_path, tmp_path / "trait" / "svpgs.json")["in_interval"] == pytest.approx(share, abs=0.015)
+        found = contest.measures(tmp_path, tmp_path / "trait" / "svpgs.json")
+        assert found["in_interval"] == pytest.approx(share, abs=0.015) and found["true_slope"] == pytest.approx(1.0, abs=0.02)
 
 
 def test_a_yes_no_score_is_measured_against_the_true_risk():

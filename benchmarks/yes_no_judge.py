@@ -2,7 +2,7 @@
 
     python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort
     python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait
-    python -m benchmarks.yes_no_judge table OUT > traits.tsv
+    python -m benchmarks.yes_no_judge table COHORT OUT [NAME:UNIT=PLACE ...] both beside the scores of other methods, all judged alike
 
 **The traits** (``TRAITS``) are fixed here, before any fit. LAWS holds the laws of evolved traits (``evolved_traits law_cohort``): how often a variant acts and how large its effect is, by its type and
 frequency. Each trait has effects and noise of its own, on a liability of variance 1. COHORT has the format of ``law_test``, so whatever runs there runs here.
@@ -29,7 +29,7 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.special import log_ndtr
 from scipy.stats import norm
 
-from benchmarks import law_test, simulate
+from benchmarks import contest, law_test, rare_disease, simulate
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.evolved_traits import FREQUENCY_BINS, bins_of, types_of
 from benchmarks.law_test import CODES_PER_ALLELE, pieces
@@ -466,12 +466,54 @@ def judge(folder: Path, out: Path, names: list[str], workers: int) -> None:
         print("ROW", json.dumps(row), flush=True)
 
 
-def table(out: Path) -> None:
-    rows = [json.loads(path.read_text()) for path in sorted(out.glob("judged*.json"))]
-    columns = [name for name in rows[0] if name not in ("accepted", "best_halves")]
-    print("\t".join(columns))
-    for row in rows:
-        print("\t".join(f"{row[name]:.4g}" if isinstance(row[name], float) else str(row[name]) for name in columns))
+def error_of(truth: np.ndarray, one: np.ndarray, other: np.ndarray, groups: int = 200) -> float:
+    """The standard error, over the people, of the difference in r2 between two scores: by leaving out one group of people after the other."""
+    sums = np.array([np.add.reduceat(both, np.arange(0, truth.size, -(-truth.size // groups))) for both in (truth**2, one**2, truth * one, other**2, truth * other)])
+    left = sums.sum(axis=1, keepdims=True) - sums
+    values = left[2] ** 2 / np.maximum(left[1] * left[0], 1e-300) - left[4] ** 2 / np.maximum(left[3] * left[0], 1e-300)
+    return float(np.sqrt((values.size - 1) * values.var()))
+
+
+def table(folder: Path, out: Path, others: list[str]) -> None:
+    """``traits.tsv``: a row for each trait and score. ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits."""
+    people, kept, ways = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), [other.split("=", 1) for other in others]
+    outside = ~people["training"]
+    covariates, held = people["covariates"][outside], np.take(np.load(folder / "codes.npy", mmap_mode="r"), np.flatnonzero(outside), axis=1).astype(np.float32) / CODES_PER_ALLELE
+    rows = []
+    for name, (kind, share, heritability) in TRAITS.items():
+        if not (out / f"{name}.json").exists():
+            continue
+        found, effects = json.loads((out / f"{name}.json").read_text()), np.load(out / f"{name}.npz")
+        genetic = kept[f"genetic_{name}"]
+        risk = rare_disease.risk(genetic + 0.2 * people["covariates"][:, 0] + 0.2 * people["covariates"][:, 1], np.sqrt(1.0 - heritability), share)[outside]
+        truth = beyond(covariates, genetic[outside])
+        sizes = {"liability": truth, "trait": truth * float(kept[f"slope_{name}"]), "log odds": beyond(covariates, np.log(risk) - np.log1p(-risk))}
+        best = score_beyond(covariates, effects["best"] @ held)
+        scores = {"ceiling": (best, "liability", found["best_in_interval"]), "logistic ridge": (score_beyond(covariates, effects["ridge"] @ held), "log odds", None)}
+        for label, place in ways:
+            way, unit = label.split(":")
+            if (path := Path(place.format(trait=name))).exists():
+                stored = np.load(path)
+                score = score_beyond(covariates, stored["genetic_mean"])
+                scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored else None
+        for way, (score, unit, inside) in scores.items():
+            own = judged(truth, covariates, score)
+            rows.append({"trait": name, "kind": kind, "cases": share, "heritability": heritability, "score": way, "r2": own["r2"], "less_than_ceiling": found["best_r2"] - own["r2"], "error": error_of(truth, best, score),
+                         "slope": judged(sizes[unit], covariates, score)["slope"], "in_interval": "" if inside is None else inside})
+    with (out / "traits.tsv").open("w") as handle:
+        print(*rows[0], sep="\t", file=handle)
+        for row in rows:
+            print(*(f"{value:.4g}" if isinstance(value, float) else value for value in row.values()), sep="\t", file=handle)
+    with (out / "shares.tsv").open("w") as handle:
+        print("cases", "score", "traits", "r2", "less_than_ceiling", "error", "below_ceiling", "slope", "in_interval", sep="\t", file=handle)
+        for share in (*SHARES, None):
+            for way in dict.fromkeys(row["score"] for row in rows):
+                own = [row for row in rows if row["score"] == way and share in (None, row["cases"])]
+                if own:
+                    gaps, inside = np.array([row["less_than_ceiling"] for row in own]), [row["in_interval"] for row in own if row["in_interval"] != ""]
+                    print("all" if share is None else share, way, len(own), f"{np.mean([row['r2'] for row in own]):.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}" if gaps.size > 1 else "",
+                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own]):.3f}", f"{np.mean(inside):.3f}" if inside else "", sep="\t", file=handle)
+    print((out / "shares.tsv").read_text())
 
 
 def main() -> None:
@@ -485,14 +527,17 @@ def main() -> None:
     run.add_argument("out", type=Path)
     run.add_argument("traits", nargs="*")
     run.add_argument("--workers", type=int, default=16)
-    commands.add_parser("table").add_argument("out", type=Path)
+    show = commands.add_parser("table")
+    show.add_argument("folder", type=Path)
+    show.add_argument("out", type=Path)
+    show.add_argument("others", nargs="*", help="NAME:UNIT=PLACE of other methods' scores of the people outside, PLACE with {trait} in it and UNIT one of liability, log odds and trait")
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.source, given.laws, given.out)
     elif given.command == "judge":
         judge(given.folder, given.out, given.traits, given.workers)
     else:
-        table(given.out)
+        table(given.folder, given.out, given.others)
 
 
 if __name__ == "__main__":
