@@ -685,7 +685,7 @@ class LookedUpRecords:
         stretches = [piece for _position, piece in found]
         self.class_of = np.array([position for position, _piece in found])
         self.counts, options = np.array([piece.records.shape[0] for piece in stretches]), max(piece.widths.shape[0] for piece in stretches)
-        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, 3), np.inf)
+        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, stretches[0].costs.shape[1]), np.inf)
         self.in_scale, self.in_signal = (np.zeros((len(stretches), options), dtype=np.int64) for _axis in range(2))
         self.kept = np.zeros((len(stretches), options, max(int(piece.orders[:, 1].max()) for piece in stretches)), dtype=np.int64)
         for t, piece in enumerate(stretches):
