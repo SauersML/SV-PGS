@@ -3950,7 +3950,7 @@ def _maximize_evidence(
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
     global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
 
-    With ``first_release`` it returns at the first weight it releases, at the centre of its range. V is a local model about the fixed point,
+    With ``first_release`` it returns at the first weight it releases, which alone has climbed to its best place. V is a local model about the fixed point,
     and every release moves x far: searched on, the model promised 422 nats for five released weights together, of which the fit found
     none, and all five were then held at their edge.
     """
@@ -4052,7 +4052,14 @@ def _maximize_evidence(
                     infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
                     coefficients = trial[0] @ trial[1].coefficients
                     if first_release:
-                        evidence, moved = trial[1], False
+                        # It alone climbs to its best place: a weight can lose to its edge at the centre and win further on.
+                        finite = np.array([index for index in range(len(bounds)) if index not in infinite], dtype=np.int64)
+                        view, allowed = _restricted_prior(prior, infinite)
+                        ends = [np.where(finite == position, end[finite], weights[finite]) for end in (lower, upper)]
+                        weights[finite], evidence = _ascend_evidence(
+                            view, weights[finite], trial[1], cavity, correction, working_bytes, *ends, tolerance, allowed.T @ flat
+                        )
+                        coefficients, moved = allowed @ evidence.coefficients, False
                     break
         if not moved:
             log_smoothing = weights.copy()
