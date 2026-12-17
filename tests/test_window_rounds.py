@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import window_rounds
 from sv_pgs.full_data_fit import _sweep_each
 from sv_pgs.host_sweep import CpuPanelKernels
-from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, cohort_windows, divergence, open_gain, shortened, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, _messages, cohort_windows, divergence, open_gain, shortened, swept, wide_records, wide_rows
 from tests.test_full_data_fit import _two_trait_oracle
 from tests.test_linked_effects import _tile
 
@@ -123,25 +123,30 @@ def _windows_of(records: np.ndarray):
 
 
 @pytest.mark.parametrize("reach", [20, 100, 300])
-def test_the_windows_matrix_is_positive_definite_however_far_ld_goes(monkeypatch: pytest.MonkeyPatch, reach: int) -> None:
+def test_windows_that_move_together_are_held_back_by_their_links(monkeypatch: pytest.MonkeyPatch, reach: int) -> None:
     monkeypatch.setattr(window_rounds, "WINDOW", 20)
-    records = _far_reaching(300, reach, 11)
-    whole = []
-    for reduced in (True, False):
-        if not reduced:
-            monkeypatch.setattr(window_rounds, "_coupled", lambda overlaps: overlaps)
-        windows = _windows_of(records)[0]
-        starts, joint = windows.starts, np.eye(int(windows.ranks.sum()))
-        for window in range(1, windows.ranks.size):
-            rows, columns = slice(starts[1][window - 1], starts[1][window]), slice(starts[1][window], starts[1][window + 1])
-            joint[rows, columns] = windows.beside[starts[2][window]:starts[2][window + 1]].reshape(windows.joined[window], -1)
-            joint[columns, rows] = joint[rows, columns].T
-        whole.append(joint)
-    assert np.linalg.eigvalsh(whole[0])[0] > 0.0
-    if reach == 20:  # no LD past a neighbour but by chance
-        np.testing.assert_allclose(whole[0], whole[1], atol=0.1)
-    else:
-        assert np.linalg.eigvalsh(whole[1])[0] < 0.0
+    windows, generator = _windows_of(_far_reaching(300, reach, 11))[0], np.random.default_rng(13)
+    starts, count = windows.starts, windows.ranks.size
+    own = [slice(starts[1][window], starts[1][window + 1]) for window in range(count)]
+    beside = [windows.beside[starts[2][window]:starts[2][window + 1]].reshape(windows.joined[window], -1).astype(np.float64) for window in range(count)]
+    joint = np.eye(int(windows.ranks.sum()))
+    for first in range(count):
+        between = np.eye(windows.ranks[first])
+        for last in range(first + 1, count):
+            between = between @ beside[last]
+            joint[own[first], own[last]], joint[own[last], own[first]] = between, between.T
+    assert np.linalg.eigvalsh(joint)[0] > -1e-6
+    directions, around = generator.standard_normal(joint.shape[0]), np.empty(joint.shape[0])
+    _messages(np.array([0, count]), windows.ranks, windows.joined, starts[1], starts[2], windows.beside, directions, around)
+    others = joint.copy()
+    for part in own:
+        others[part, part] = 0.0
+    np.testing.assert_allclose(around, others @ directions, atol=1e-5)
+    for colour in range(2):
+        together = np.concatenate([np.arange(own[window].start, own[window].stop) for window in range(colour, count, 2)])
+        held = np.repeat(1.0 + windows.crowding[colour::2], windows.ranks[colour::2])
+        assert np.linalg.eigvalsh(np.diag(held) - joint[np.ix_(together, together)])[0] > -count * window_rounds._LINKED
+    assert (windows.crowding.max() > 1.0) == (reach > 20)
 
 
 @pytest.mark.parametrize("prior", [1e-5, 1e-3, 1e-1])

@@ -51,8 +51,8 @@ _MEANS = 1e-9
 """The share of a mean by which the law found for it may miss it."""
 _ROUNDING = 1e-13
 """The share of the terms' sizes by which two values of the bound may differ from rounding alone."""
-_PIVOT = 1e-3
-"""The least pivot of the windows' joint matrix, in records' worth (``_coupled``)."""
+_LINKED = 0.01
+"""Windows whose directions are linked by less than this, and those behind them, count as unlinked where they move at the same time."""
 _STEPS = 200
 """Steps of the search for a law's shift: several times what halving alone needs, and it ends for a value that is no number."""
 _PASSES, _SWEEPS = 4, 50
@@ -63,8 +63,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 @dataclass
 class CohortWindows:
     """A cohort's records in windows, made once for all its traits: ``edges`` their bounds in the records, ``loadings`` L [records, r] of every window one after
-    the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window; ``_coupled``), ``squares`` x_j'x_j without the covariates'
-    part, and ``left`` the share of it that a record's directions leave. ``remainders``: E'e_j over its window for each record that was
+    the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window), ``squares`` x_j'x_j without the covariates'
+    part, ``left`` the share of it that a record's directions leave, and ``crowding`` a window's links to those that move with it (``_crowding``). ``remainders``: E'e_j over its window for each record that was
     wide in some round."""
 
     edges: I64Array
@@ -74,6 +74,7 @@ class CohortWindows:
     joined: I64Array
     squares: F64Array
     left: F64Array
+    crowding: F64Array
     remainders: dict[int, np.ndarray] = field(default_factory=dict)
 
     @property
@@ -94,26 +95,20 @@ def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray]:
     return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32)
 
 
-def _coupled(overlaps: list[np.ndarray]) -> list[np.ndarray]:
-    """``overlaps``, Z_(w-1)'Z_w for every window w (without a row where a chromosome begins), reduced where windows further apart are linked too.
-
-    The sweeps between two reads know a window's neighbours alone, and windows w and w + 2 move at the same time. With the directions' true products
-    but zeros between windows further apart, the matrix of all directions need not be positive definite, and sweeps on it then have no top to go to. Its
-    block Cholesky factor has the pivots S_w = I - C_w' S_(w-1)^-1 C_w, so each C_w is reduced in the directions where what is taken from I would be above 1,
-    and in no other: where no LD goes past a neighbour nothing changes."""
-    found, pivot = [], np.zeros((0, 0))
-    for overlap in overlaps:
-        if not overlap.shape[0]:
-            found.append(overlap)
-            pivot = np.eye(overlap.shape[1])
-            continue
-        exact = overlap.astype(np.float64)
-        taken, vectors = np.linalg.eigh(exact.T @ np.linalg.solve(pivot, exact))
-        kept = np.minimum(np.maximum(taken, 0.0), 1.0 - _PIVOT)
-        if taken[-1] > kept[-1]:
-            overlap = (exact @ (vectors * np.sqrt(np.divide(kept, taken, out=np.ones_like(taken), where=taken > kept))) @ vectors.T).astype(np.float32)
-        pivot = (vectors * (1.0 - kept)) @ vectors.T
-        found.append(overlap)
+def _crowding(overlaps: list[np.ndarray]) -> np.ndarray:
+    """For each window of a chromosome, whose Z_(w-1)'Z_w are ``overlaps`` (the first without a row): how strongly the windows that move at the same time as it
+    are linked to it, the sum over them of the largest singular value of Z_a'Z_b."""
+    found = np.zeros(len(overlaps))
+    for first in range(len(overlaps) - 2):
+        between = overlaps[first + 1].astype(np.float64)
+        for last in range(first + 2, len(overlaps)):
+            between = between @ overlaps[last]
+            if (last - first) % 2:
+                continue
+            link = float(np.sqrt(max(np.linalg.eigvalsh(between.T @ between)[-1], 0.0)))
+            if link < _LINKED:
+                break
+            found[[first, last]] += link
     return found
 
 
@@ -153,16 +148,16 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
             edges += (start + bounds[1:]).tolist()
     chains = np.flatnonzero([not overlap.shape[0] for overlap in overlaps]).tolist() + [len(overlaps)]
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, host_kernels._blas().limit(limits=1):
-        overlaps = [overlap for chain in pool.map(_coupled, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])]) for overlap in chain]
+        crowding = np.concatenate(list(pool.map(_crowding, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])])))
     square = np.concatenate(squares)
     held = np.concatenate([np.einsum("ij,ij->i", part, part, dtype=np.float64) for part in parts])
     loadings = np.concatenate([(part * np.sqrt(square[low:high, None]).astype(np.float32)).ravel() for part, low, high in zip(parts, edges[:-1], edges[1:])])
     windows = CohortWindows(
         np.array(edges), np.array([part.shape[1] for part in parts]), loadings, np.concatenate([overlap.ravel() for overlap in overlaps]),
-        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0),
+        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding,
     )
     timing(
-        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size,
+        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.max()),
         gb=(loadings.nbytes + windows.beside.nbytes) / 1e9,
     )
     return windows
@@ -250,9 +245,10 @@ def _give(row, step, directions):
 @compiled(nogil=True, error_model="numpy")
 def _visit(
     window, first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
-    products, moved, pushed, shift, mean, variance, third, fourth, normalizer,
+    products, moved, pushed, shift, mean, variance, third, fourth, normalizer, held_back,
 ):
-    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain."""
+    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. In the directions a step counts
+    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one."""
     count, nodes = order.shape[0], grid.shape[1]
     base, conditional, weights = np.empty((count, nodes)), np.empty((count, nodes)), np.empty(nodes)
     for at in range(count):
@@ -281,7 +277,7 @@ def _visit(
             shift[member], mean[member], step = h, new, sign[member] * (new - held)
             if step != 0.0:
                 moved[own] += step
-                _give(loadings[local], root[own] * step, seen)
+                _give(loadings[local], held_back * root[own] * step, seen)
                 if place[own] >= 0:
                     rest = remainders[place[own] : place[own] + loadings.shape[0]]
                     for other in range(loadings.shape[0]):
@@ -292,35 +288,51 @@ def _visit(
         if not gained > _SETTLED * begun:
             break
     for index in range(directions.shape[0]):
-        directions[index] = seen[index] - around[index]
+        directions[index] += (seen[index] - around[index] - directions[index]) / held_back
     return begun
 
 
 @compiled(nogil=True, parallel=True, error_model="numpy")
+def _messages(chains, ranks, joined, direction_starts, beside_starts, beside, directions, around):
+    """What the steps of all other windows of its chromosome take from each window, in its directions.
+
+    Windows further apart are linked by the windows between them, Z_a'Z_c = (Z_a'Z_b)(Z_b'Z_c), as in a chain where each passes on its share: the directions' matrix is then
+    positive semidefinite however far LD goes, and one way along the chromosome and back is all of it."""
+    for task in numba.prange(chains.shape[0] - 1):
+        first, last = chains[np.int64(task)], chains[np.int64(task) + 1]
+        for window in range(first, last):
+            around[direction_starts[window] : direction_starts[window + 1]] = 0.0
+        for window in range(first + 1, last):
+            above, own = direction_starts[window - 1], direction_starts[window]
+            overlap = beside[beside_starts[window] : beside_starts[window + 1]].reshape((joined[window], ranks[window]))
+            for index in range(overlap.shape[0]):
+                _give(overlap[index], around[above + index] + directions[above + index], around[own : direction_starts[window + 1]])
+        passed = np.zeros(ranks[first:last].max())
+        for window in range(last - 2, first - 1, -1):
+            own, below = direction_starts[window], direction_starts[window + 1]
+            overlap = beside[beside_starts[window + 1] : beside_starts[window + 2]].reshape((ranks[window], ranks[window + 1]))
+            given = passed[: ranks[window + 1]] + directions[below : direction_starts[window + 2]]
+            for index in range(ranks[window]):
+                passed[index] = _taken(overlap[index], given)
+                around[own + index] += passed[index]
+
+
+@compiled(nogil=True, parallel=True, error_model="numpy")
 def _sweep(
-    colour, edges, ranks, loading_starts, direction_starts, beside_starts, loadings, beside, joined, order, begins, record, sign, remainders, place, root, left,
-    squares, noise, log_density, grid, log_scale, classes, products, directions, moved, pushed, shift, mean, variance, third, fourth, normalizer, gained,
+    colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, order, begins, record, sign, remainders, place, root, left,
+    squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, normalizer, gained,
 ):
-    """The windows ``colour``, ``colour`` + 2, ... side by side, each given the steps of its neighbours."""
+    """The windows ``colour``, ``colour`` + 2, ... side by side, each given what all others took before (``_messages``).
+
+    Those that move now don't see each other's steps. Each counts its own as many times more as they are linked to it: the sum of the links bounds what the steps
+    can do together, so the bound over the windows' matrix rises, and where nothing is linked nothing is held back."""
     for task in numba.prange((ranks.shape[0] - colour + 1) // 2):
         window = colour + 2 * np.int64(task)
-        rank, first, last = ranks[window], edges[window], edges[window + 1]
-        own = directions[direction_starts[window] : direction_starts[window + 1]]
-        around = np.zeros(rank)
-        if joined[window]:
-            other = directions[direction_starts[window - 1] : direction_starts[window]]
-            overlap = beside[beside_starts[window] : beside_starts[window + 1]].reshape((joined[window], rank))
-            for index in range(overlap.shape[0]):
-                _give(overlap[index], other[index], around)
-        if window + 1 < ranks.shape[0] and joined[window + 1]:
-            other = directions[direction_starts[window + 1] : direction_starts[window + 2]]
-            overlap = beside[beside_starts[window + 1] : beside_starts[window + 2]].reshape((rank, ranks[window + 1]))
-            for index in range(rank):
-                around[index] += _taken(overlap[index], other)
+        first, last, own = edges[window], edges[window + 1], slice(direction_starts[window], direction_starts[window + 1])
         gained[window] = _visit(
             window, first, order[begins[window] : begins[window + 1]], record, sign,
-            loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, rank)), own, around, remainders, place, root, left, squares, noise,
-            log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, normalizer,
+            loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, ranks[window])), directions[own], around[own], remainders, place, root, left,
+            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, normalizer, 1.0 + crowding[window],
         )
 
 
@@ -372,7 +384,8 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
     """The sweeps between two reads, from ``laws``' means with every record's product ``products`` there: the new laws, each record's move, and the visits."""
     count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
     loading_starts, direction_starts, beside_starts = windows.starts
-    moved, pushed, directions = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1]))
+    moved, pushed, directions, around = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1])), np.zeros(int(direction_starts[-1]))
+    chains = np.append(np.flatnonzero(windows.joined == 0), windows.ranks.size)
     wide = wide_records(windows, members, problem, laws).tolist()
     place, sizes = np.full(count, -1, dtype=np.int64), [windows.remainders[record].shape[0] for record in wide]
     place[wide] = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if wide else []
@@ -380,10 +393,11 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
     new, gained, first = Laws(*(values.copy() for values in laws)), np.zeros(windows.ranks.shape[0]), np.inf
     for visit in range(1, _SWEEPS + 1):
         for colour in range(2):
+            launch(_messages, chains, windows.ranks, windows.joined, direction_starts, beside_starts, windows.beside, directions, around)
             launch(
-                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, beside_starts, windows.loadings, windows.beside, windows.joined,
-                members.order, members.begins, members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise,
-                problem.log_density, problem.grid, problem.log_scale, problem.classes, products, directions, moved, pushed, *new, gained,
+                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, members.order, members.begins,
+                members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
+                problem.log_scale, problem.classes, products, directions, around, moved, pushed, *new, gained,
             )
         total = float(gained.sum())
         first = total if visit == 1 else first
