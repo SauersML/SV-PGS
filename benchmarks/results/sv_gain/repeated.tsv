@@ -1,0 +1,13 @@
+scenario	heritability	seed	trained	people	records	variants	method	scored	r2	slope	converged	seconds	peak_gb	cores	commit	tool	python	processor	note	error	causal_svs	sv_share	sv_share_beyond_snps	strength_per_causal
+sv_10_often	0.05	3	all	10000	10000	all	one_density	all	0.80465	0.96089	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.67998	0.21098	6.1595
+sv_10_often	0.05	3	all	10000	10000	all	one_density	EUR	0.81774	0.92301	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.70092	0.17154	6.1595
+sv_10_often	0.05	3	all	10000	10000	all	one_density	AFR_admixed	0.78112	0.95152	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.67184	0.19039	6.1595
+sv_10_often	0.05	3	all	10000	10000	all	one_density	AMR_admixed	0.79957	0.92119	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.71658	0.26048	6.1595
+sv_10_often	0.05	3	all	10000	10000	all	one_density	EAS	0.80476	1.0892	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.70389	0.26427	6.1595
+sv_10_often	0.05	3	all	10000	10000	all	one_density	SAS	0.847	0.98454	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.60637	0.2115	6.1595
+sv_10_often	0.05	3	all	10000	9824	without SVs	one_density	all	0.48834	0.9473	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.67998	0.21098	6.1595
+sv_10_often	0.05	3	all	10000	9824	without SVs	one_density	EUR	0.55585	0.94148	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.70092	0.17154	6.1595
+sv_10_often	0.05	3	all	10000	9824	without SVs	one_density	AFR_admixed	0.43894	0.9434	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.67184	0.19039	6.1595
+sv_10_often	0.05	3	all	10000	9824	without SVs	one_density	AMR_admixed	0.51505	0.89228	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.71658	0.26048	6.1595
+sv_10_often	0.05	3	all	10000	9824	without SVs	one_density	EAS	0.47612	1.0574	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.70389	0.26427	6.1595
+sv_10_often	0.05	3	all	10000	9824	without SVs	one_density	SAS	0.4768	0.94864	yes			16	13864218dace4d5023c68d81420f1e39ffefaf6c		3.12.13	AMD EPYC 7763 64-Core Processor			20	0.60637	0.2115	6.1595
