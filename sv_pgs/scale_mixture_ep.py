@@ -3453,9 +3453,9 @@ def _correction_slopes(
     The corrections are the sum of the directions' line-integral ratios to their Laplace terms, along the
     Schur complement's standardized eigenvectors, which rotate with rho: holding them fixed gave the slope's wrong
     sign where V was then climbing the other way [sim-only, e2e: +0.25 held against +0.04 V's own]. So the slope is
-    V's corrections' own, by central differences in rho_i with x on its first-order path x + h dx/drho_i (the
-    corrections are smooth there, and no inner maximum is re-solved, so no fold can intervene; x's second-order
-    error cancels in the central difference).
+    V's corrections' own, by central differences in rho_i. x takes one Newton step from its first-order path x + h dx/drho_i,
+    by the evidence's own -H, which leaves it an error of order h^3. On the path alone the error is x's second-order term: it cancels in the
+    slope, but not in the second difference, which came out at 25 where V's is 0.1. No inner maximum is searched, so no fold can intervene.
 
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
     rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
@@ -3483,12 +3483,17 @@ def _correction_slopes(
     base = _standardized(view, weights, evidence.coefficients, cavity, working_bytes)
     if base is None:
         return slopes, errors, second
+    free = _split_null(view, evidence.coefficients, evidence.precision)[0]
 
     def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
         """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
+            pull = _penalized_gradient(view, at, coefficients, cavity, working_bytes)
+            coefficients = coefficients + base[1] @ (base[1].T @ pull)
+            if free.shape[1]:
+                coefficients = coefficients + free @ np.linalg.solve(free.T @ evidence.precision @ free, free.T @ pull)
             moved = _standardized(view, at, coefficients, cavity, working_bytes)
             if moved is None:
                 return None
