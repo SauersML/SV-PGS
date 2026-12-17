@@ -104,6 +104,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))
+                sys.stderr.write(
+                    "sv-pgs score: genetic_variance is usually too small. In simulations the score plus or minus 1.64 standard deviations held the "
+                    "true genetic value of 66 to 85% of the people, not of 90% (docs/formats.md).\n"
+                )
         except (InputError, OSError, MemoryError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
             return 1
