@@ -133,12 +133,13 @@ def _signed(codes, records, people, out):
 @compiled(parallel=True, nogil=True)
 def _places(codes, records, people, out):
     for k in numba.prange(records.shape[0]):
-        words, ahead, at = out.words[k].reshape(-1), out.ahead[k], out.first[k]
+        # Numba leaves out what is written to an array it finds in the tuple, so each record's part is taken first.
+        words, ahead, others, at = out.words[k].reshape(-1), out.ahead[k], out.others[out.first[k] : out.first[k + 1]], 0
         line = np.full(words.shape[0] * WORD, -SIGNED_CODE_OFFSET, np.int8)
         stretch(codes, records[k], 0, people, line)
         for w in range(words.shape[0]):
             if w % WARP == 0:
-                ahead[w // WARP] = at - out.first[k]
+                ahead[w // WARP] = at
             word, between, part = np.uint32(0), 0, line[w * WORD : (w + 1) * WORD]
             for i in range(WORD):
                 code = np.int64(part[i]) + SIGNED_CODE_OFFSET
@@ -149,7 +150,7 @@ def _places(codes, records, people, out):
             if between:
                 for i in range(WORD):
                     if _differs(np.int64(part[i]) + SIGNED_CODE_OFFSET, True, 0):
-                        out.others[at] = part[i]
+                        others[at] = part[i]
                         at += 1
 
 
@@ -335,12 +336,14 @@ class SharedCodes:
         blocks, groups = -(-self.people // PEOPLE), -(-self.records // GROUP)
         self._near, self._split, self._rows, self._table = _Growing(np.uint8), _Growing(np.uint16), _Growing(np.uint16), _Growing(np.int8)
         self._person, self._code, self._plain = _Growing(np.uint16), _Growing(np.int8), _Growing(np.int8)
-        self._first, self._few, self._spot, self._edges, self._slot = (_Growing(np.int64) for _ in range(5))
+        self._first, self._few = _Growing(np.int64), _Growing(np.int64)
+        self._spot, self._edges, self._slot = _Growing(np.int64), _Growing(np.int64), _Growing(np.int64)
         self._first.extend(1)
         self._few.extend(1)
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
         self._in_run, self._seat, self._line = np.empty(self.records, np.bool_), np.full(self.records, -1), np.full(self.records, -1)
-        self._base, self.sums, self.squares, self.fractions = (np.empty(self.records, np.int64) for _ in range(4))
+        self._base, self.fractions = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
+        self.sums, self.squares = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
 
     @classmethod
     def of(cls, signed: NDArray[np.int8]) -> SharedCodes:
