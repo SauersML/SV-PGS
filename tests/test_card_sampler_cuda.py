@@ -17,6 +17,7 @@ cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
 
 PEOPLE, PADDED, TRAITS, PASSES = 3_900, 4_096, 2, 2
+NOISE, SIZE = np.array([1.0, 1.3]), 0.7
 
 
 def _problem(records: int, seed: int):
@@ -50,43 +51,55 @@ def _problem(records: int, seed: int):
     return codes, means, scales, covariates, weights, np.stack(residuals), rows
 
 
-def _sampled(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, burn: int, kept: int, beside: int = 1):
-    """``density`` [class][node], ``log_scale`` [record], the classes in turn. Each chain's averages [``SUMS``][record][trait][chain], those of its people's scores and
-    their squares [2][trait][chain][person], and how far r is from what the effects leave of its start."""
+def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, shared: int = 1, beside: int = 1):
+    """``chains`` of each trait, ``shared`` of them to a set of sums, and the residuals without any effect. ``density`` [class][node], ``log_scale`` [record], the
+    classes in turn; a part of every variance is the chains' own size."""
     codes, means, scales, covariates, weights, residuals, rows = problem
 
     def padded(values: np.ndarray) -> object:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
     records, owner = codes.shape[0], np.repeat(np.arange(TRAITS), chains)
-    packed, adjusting = packed_genotypes(cupy, codes), Covariates(cupy, padded(covariates))
+    packed, adjusting, targets = packed_genotypes(cupy, codes), Covariates(cupy, padded(covariates)), padded(np.sqrt(weights) * residuals)
     layouts = [Layout(cupy, PEOPLE, packed, means, scales, adjusting, owner.size, first, beside) for first in (card_sampler.PIECE, card_sampler.PIECE // 2)]
-    state = People(cupy, [adjusting] * TRAITS, padded(weights), padded((np.sqrt(weights) * residuals)[owner]), owner)
+    state = People(cupy, [adjusting] * TRAITS, padded(weights), targets[owner], owner)
     prior = Prior(
-        squares(cupy, layouts[1], state), cupy.asarray(np.tile(log_scale[:, None], TRAITS)), cupy.arange(records, dtype=np.int32) % len(density),
-        cupy.asarray(np.tile(density, (TRAITS, 1, 1)), dtype=np.float32), cupy.asarray(np.tile(np.exp(grid), (TRAITS, 1)), dtype=np.float32), cupy.ones(TRAITS),
+        squares(cupy, layouts[1], state), cupy.asarray(np.tile(log_scale[:, None], TRAITS), dtype=np.float32), cupy.arange(records, dtype=np.int32) % len(density),
+        cupy.asarray(np.tile(density, (TRAITS, 1, 1)), dtype=np.float32), cupy.asarray(np.tile(np.exp(grid - SIZE), (TRAITS, 1)), dtype=np.float32),
     )
     np.testing.assert_allclose(prior.squares.get(), np.stack([np.sum(own**2, axis=1) for own in rows], axis=1), rtol=1e-5)
-    sampler = CardSampler(
-        cupy, layouts, state, prior, cupy.zeros((records, owner.size)), names=np.column_stack([owner, np.tile(np.arange(chains), TRAITS)]), sets=np.arange(owner.size),
-        passes=PASSES, seed=5,
-    )
-    on_card, scores = [cupy.asarray(own, dtype=np.float32) for own in rows], cupy.zeros((2, TRAITS, chains, PEOPLE))
+    return CardSampler(
+        cupy, layouts, state, prior, cupy.zeros((records, owner.size), dtype=np.float32), sizes=np.full(owner.size, SIZE), names=np.column_stack([owner, np.tile(np.arange(chains), TRAITS)]),
+        sets=np.arange(owner.size) // shared, passes=PASSES, seed=5,
+    ), targets
+
+
+def _drift(problem, sampler: CardSampler) -> float:
+    """How far a column's r is from what its effects leave of its start, over that start; the largest."""
+    weights, residuals, rows = problem[-3:]
+    effect, found = sampler.effect.get(), []
+    for column, trait in enumerate(sampler.state.owner.get()):
+        left = sampler.state.residuals[column, :PEOPLE].get() / np.sqrt(weights[trait])
+        found.append(np.linalg.norm(left - (residuals[trait] - effect[:, column] @ rows[trait])) / np.linalg.norm(residuals[trait]))
+    return max(found)
+
+
+def _sampled(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, burn: int, kept: int, beside: int = 1):
+    """Each chain's averages [``SUMS``][record][trait][chain], and those of its people's scores and their squares [2][trait][chain][person]."""
+    sampler, _targets = _chains(problem, density, grid, log_scale, chains, beside=beside)
+    noise, records = np.repeat(NOISE, chains), log_scale.size
+    on_card, scores = [cupy.asarray(own, dtype=np.float32) for own in problem[-1]], cupy.zeros((2, TRAITS, chains, PEOPLE))
     for number in range(burn + kept):
         if number == burn:
             sampler.restart()
-        sampler.read()
+        sampler.read(noise)
         for trait, own in enumerate(on_card if number >= burn else ()):
-            score = sampler.effect[:, trait * chains : (trait + 1) * chains].T.astype(np.float32) @ own
+            score = sampler.effect[:, trait * chains : (trait + 1) * chains].T @ own
             scores[0, trait] += score
             scores[1, trait] += score**2
-    assert sampler.visits.tolist() == [PASSES * kept] * owner.size
-    effect, drift = sampler.effect.get(), []
-    for trait, own in enumerate(rows):
-        column, root = trait * chains, np.sqrt(weights[trait])
-        left = state.residuals[column, :PEOPLE].get() / root
-        drift.append(np.linalg.norm(left - (residuals[trait] - effect[:, column] @ own)) / np.linalg.norm(residuals[trait]))
-    return sampler.sums.get().reshape(len(SUMS), records, TRAITS, chains) / (PASSES * kept), scores.get() / kept, np.array(drift)
+    assert sampler.visits.tolist() == [PASSES * kept] * noise.size
+    assert _drift(problem, sampler) <= 1e-5
+    return sampler.sums.get().reshape(len(SUMS), records, TRAITS, chains) / (PASSES * kept), scores.get() / kept
 
 
 def _off(each: np.ndarray, exact: np.ndarray) -> np.ndarray:
@@ -117,22 +130,21 @@ def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: 
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     records, chains, variance = 1_024, 64, 1e-3
     problem, log_scale = _problem(records, 1), np.random.default_rng(2).normal(0.0, 0.5, records)
-    laws, scores, drift = _sampled(problem, np.ones((1, 1)), np.log([variance]), log_scale, chains, 60, 300, beside)
+    laws, scores = _sampled(problem, np.ones((1, 1)), np.log([variance]), log_scale, chains, 60, 300, beside)
     found = []
     for trait, (own, residual) in enumerate(zip(problem[-1], problem[-2], strict=True)):
         before = np.exp(log_scale) * variance
-        inverse = np.linalg.inv(own @ own.T + np.diag(1.0 / before))
-        mean = inverse @ (own @ residual)
+        inverse = np.linalg.inv(own @ own.T / NOISE[trait] + np.diag(1.0 / before))
+        mean = inverse @ (own @ residual) / NOISE[trait]
         first, second = (np.sqrt(np.mean(_off(each[:, trait], exact) ** 2)) for each, exact in ((laws[0], mean), (laws[1] + laws[2], mean**2 + np.diagonal(inverse))))
         middle, spread = mean @ own, np.einsum("ij,ij->j", own, inverse @ own)
         people = np.mean(scores[1, trait] - 2.0 * middle * scores[0, trait] + middle**2) / np.mean(spread)
         known = np.sum(1.0 - np.diagonal(inverse) / before) * card_sampler.PIECE / records / PEOPLE
-        print("beside", beside, "trait", trait, "means off", first, "second moments off", second, "people's variance over the exact one", people, "known a person", known, "drift", drift[trait])
+        print("beside", beside, "trait", trait, "means off", first, "second moments off", second, "people's variance over the exact one", people, "known a person", known)
         found.append((first, second, people, known))
     for first, second, people, known in found:
         assert first <= 1.2 and second <= 1.2
         assert -0.01 <= people - 1.0 <= 0.01 + 2.0 * (beside - 1) * known
-    assert drift.max() <= 1e-5
 
 
 def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments() -> None:
@@ -140,11 +152,11 @@ def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments()
     chains, grid = 256, np.linspace(-14.0, -4.0, 6)
     density, log_scale = np.array([[0.5, 0.2, 0.1, 0.1, 0.06, 0.04], [0.8, 0.1, 0.05, 0.02, 0.02, 0.01]]), np.array([0.4, -0.3, 0.0, 0.6, -0.5, 0.2])
     problem, classes = _problem(6, 3), np.arange(6) % 2
-    laws, _scores, _drift = _sampled(problem, density, grid, log_scale, chains, 200, 1_000)
+    laws, _scores = _sampled(problem, density, grid, log_scale, chains, 200, 1_000)
     places = np.array(list(itertools.product(range(grid.size), repeat=6)))
     variances, prior = np.exp(grid[places] + log_scale), np.log(density)[classes, places].sum(axis=1)
     for trait, (own, residual) in enumerate(zip(problem[-1], problem[-2], strict=True)):
-        score, gram = own @ residual, own @ own.T
+        score, gram = own @ residual / NOISE[trait], own @ own.T / NOISE[trait]
         inverse = np.linalg.inv(gram + np.eye(6) / variances[:, None, :])
         means = inverse @ score
         weight = prior + 0.5 * np.linalg.slogdet(inverse)[1] - 0.5 * np.log(variances).sum(axis=1) + 0.5 * means @ score
@@ -157,3 +169,30 @@ def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments()
             print("trait", trait, what, "exact", exact, "found", each[:, trait].mean(axis=1), "off in standard errors", off)
             assert np.abs(off).max() <= 4.5
             assert each[:, trait].std(axis=1, ddof=1).max() / np.sqrt(chains) <= 0.03 * np.abs(exact).max()
+
+
+def test_a_stopped_chain_goes_on_to_the_bit_at_the_size_it_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two chains add to each set, and pieces are drawn side by side: the order in which a card is done with them must not show."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, noise, factors = _problem(600, 6), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.7, 1.4, 8)
+    density, grid, log_scale = np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(600)
+    sampler, targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
+    sampler.read(noise)
+    before = sampler.effect.get()
+    sampler.resize(factors, targets)
+    np.testing.assert_allclose(sampler.effect.get(), before * factors, rtol=1e-6)
+    np.testing.assert_allclose(sampler.sizes, SIZE + 2.0 * np.log(factors))
+    assert _drift(problem, sampler) <= 1e-5
+    weights, residuals, rows = problem[-3:]
+    owner, effect = sampler.state.owner.get(), sampler.effect.get()
+    left = np.stack([residuals[trait] - effect[:, column] @ rows[trait] for column, trait in enumerate(owner)])
+    np.testing.assert_allclose(sampler.measured(targets), [np.sum(left**2, axis=1), np.sum(left * residuals[owner], axis=1)], rtol=1e-5)
+    held = sampler.held()
+    other, _targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
+    other.go_on(**held)
+    for one in (sampler, other):
+        for _read in range(3):
+            one.read(noise)
+    for name, values in sampler.held().items():
+        np.testing.assert_array_equal(values, other.held()[name], err_msg=name)
+    assert not np.array_equal(held["effect"], sampler.held()["effect"])
