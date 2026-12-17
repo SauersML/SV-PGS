@@ -52,7 +52,6 @@ variances are those of the genetic value in the test people: what a quantitative
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
 alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
-"""What the table shows: four for accuracy, then the fit's own."""
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
@@ -158,12 +157,6 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
         for name in ("calibration_slope", "score_size"):
             found.pop(name, None)
     return found
-
-
-def finished(cohort: Path, result: Path) -> dict:
-    """What a fit's file says and how accurate its scores are. Older files hold numbers for accuracy too; they are dropped."""
-    run = json.loads(result.read_text())
-    return run if "failed" in run else {key: value for key, value in run.items() if key not in MEASURES[:4]} | measures(cohort, result)
 
 
 def processor() -> str:
@@ -273,7 +266,8 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     for cohort, (ending, (kind, _)) in product(folders, RECORDS.items()):
         for path in sorted(path for path in (out / f"{cohort.name}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
             scenario, seed = path.parent.name.rsplit("_s", 1)
-            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = finished(cohort.with_name(f"{cohort.name}{ending}"), path)
+            run = json.loads(path.read_text())
+            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = run if "failed" in run else run | measures(cohort.with_name(f"{cohort.name}{ending}"), path)
             fits.setdefault((kind, scenario), set()).add((seed, cohort))
     commits = {run["commit"] for (_, _, name), found in runs.items() if name == "svpgs" for run in found.values()}
     if len(commits) > 1:
@@ -355,8 +349,9 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
         for path in sorted((out / cohort.name).glob("*/*.json")):
             if path.stem not in names or not any(fnmatch(path.parent.name, pattern) for pattern in patterns):
                 continue
-            run = finished(cohort, path)
+            run = json.loads(path.read_text())
             reason = run.get("failed", "").strip()
+            run |= {} if reason else measures(cohort, path)
             outcome = traits[path.parent.name][training]
             name, _, seed = path.parent.name.rpartition("_s")
             scenario, _, heritability = name.rpartition("_h") if "_h" in name else (cohort.name, "", None)  # a gene's expression has its own cohort

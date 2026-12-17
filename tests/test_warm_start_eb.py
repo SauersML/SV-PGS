@@ -32,7 +32,7 @@ def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: 
         f"warm start: with_sv cold {cold_eb} empirical Bayes and {cold_mixture} mode mixture sweeps ({cold_orders} orders); from its own saved "
         f"model ({components} components, settled {seed.settled}) {eb} and {mixture} sweeps ({orders} orders)"
     )
-    assert seed.settled and cold_orders > 0 and cold_orders % (fit_model.DRAW_COUNT // 4) == 0
+    assert seed.settled and cold_orders >= fit_model.DRAW_COUNT and cold_orders % fit_model.DRAW_COUNT == 0
     # Each saved component solved once from its earlier state, in fewer sweeps than the cold search's orders from zero
     # took on average (a solve stopped on a plateau goes on into its mode: 5-11 sweeps against 3 when written).
     assert eb <= 10 and orders == 0 and mixture * cold_orders < cold_mixture * (components - 1)

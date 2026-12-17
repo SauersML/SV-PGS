@@ -550,8 +550,7 @@ def test_the_slope_of_a_yes_no_trait_is_the_genetic_scores_and_not_the_covariate
     (tmp_path / "out/trait").mkdir(parents=True)
     for score, slope in ((genetic / 4, 4.0), (np.zeros(40000), None)):
         np.savez(tmp_path / "out/trait/ridge.npz", genetic_mean=score, predictive_mean=1 / (1 + np.exp(1 - covariates[:, 0] - score)))
-        (tmp_path / "out/trait/ridge.json").write_text(json.dumps({"seconds": 1.0, "calibration_slope": 0.88}))  # as older files have it
-        found = contest.finished(tmp_path, tmp_path / "out/trait/ridge.json")
+        found = contest.measures(tmp_path, tmp_path / "out/trait/ridge.json")
         assert "calibration_slope" not in found if slope is None else found["calibration_slope"] == pytest.approx(slope, rel=0.1)
 
 
