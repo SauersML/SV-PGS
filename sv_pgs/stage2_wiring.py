@@ -512,7 +512,7 @@ def _fit_group(
                 targets[:, model] = sites[model].response
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates[own], targets[own, model]) for model, own in enumerate(training.T)]
-    targets = np.where(training, targets, covariates @ np.column_stack([fit.alpha for fit in covariate_fits]))
+    targets = np.where(training, targets, np.column_stack([covariates @ fit.alpha for fit in covariate_fits]))
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.degrees <= 0:
             people = int(np.count_nonzero(training[:, model]))
