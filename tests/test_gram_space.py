@@ -281,7 +281,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
         models[route] = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / route))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
-    assert not any("band route" in reason for reason in models["gram"].refusals) and max(proximal_weights) > 0.0
+    assert not any("band route" in reason for reason in models["gram"].refusals)
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "gram")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
     rows = np.asarray(models["samples"].scoring[0].store_rows)
@@ -289,6 +289,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     predictions = [standardized[held_out][:, rows] @ values for values in coefficients]
     assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.95
     assert np.corrcoef(predictions[1], genetic[held_out])[0, 1] > 0.5
+    # Last, so that the fits are compared wherever the search starts: a round was redone under the proximal minorizer.
+    assert max(proximal_weights) > 0.0
 
 
 def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path: Path) -> None:
