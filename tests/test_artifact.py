@@ -458,6 +458,27 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
 
 
+def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
+    model = _model(np.random.default_rng(9), store_root)
+    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array([True, False])}, refusals=())
+    save_model(tmp_path / "model", model)
+    for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
+        np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
+        assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.tsv")]) == 0
+    header, *lines = [line.split("\t") for line in (tmp_path / "people.tsv").read_text(encoding="utf-8").splitlines()]
+    rows = [dict(zip(header, line, strict=True)) for line in lines]
+    assert {row["status"] for row in rows} == {"experimental"} and {row["type"] for row in rows} == {"snv"}
+    shares = {row["model"]: row for row in rows if row["quantity"] == "share"}
+    assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
+    settled, other = (shares[name] for name in model.model_names)
+    assert float(settled["estimate"]) == float(settled["low"]) == float(settled["high"]) == 1.0
+    assert (other["low"], other["high"], other["says"]) == ("nan", "nan", "the fit did not converge")
+    # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
+    sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
+    assert sized == [{model.model_names[0]}, set(model.model_names)]
+    assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "people.tsv")]) == 1
+
+
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
     model = _model(np.random.default_rng(6), store_root)
     model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))

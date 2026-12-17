@@ -12,16 +12,19 @@ slopes are about where effects come from, so in each draw every variant also has
 adds the luck of which variants were hit."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import sparse
+from scipy import sparse, stats
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.config import VariantClass
+from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
 from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
+from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 SNV, SHORT_INDEL, REPEAT, COPY_NUMBER = VariantClass.SNV.value, "short_indel", VariantClass.STR_VNTR_REPEAT.value, VariantClass.COPY_NUMBER.value
@@ -257,20 +260,81 @@ def finding(quantity: str, draws: F64Array) -> Finding:
     return Finding(float(middle), float(low), float(high), verdict(quantity, float(low), float(high)))
 
 
-def drawn_quantities(
-    law: ProductMixtureDraws, unit: F64Array, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, reliability: F64Array | None, working_bytes: int,
-) -> dict[tuple[str, str], F64Array]:
-    """``quantities`` in every draw of ``law``. ``unit`` turns an effect of a standardized genotype into one per allele in standard deviations
-    of the trait, and ``genotypes(start, stop)`` gives the standardized genotypes [records, people] of some of the law's records."""
-    count, draws = law.shape
-    tally, values = Tally(layout, draws), np.zeros((len(layout.types), people, draws))
-    step = tile_rows(law, working_bytes)
-    for start in range(0, count, step):
-        stop = min(start + step, count)
+def drawn_values(law: ProductMixtureDraws, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int) -> F64Array:
+    """The genetic values [types, people, draws] that each type gives the people in every draw of ``law``; ``genotypes(start, stop)`` gives the
+    standardized genotypes [records, people] of some of the law's records."""
+    values, step = np.zeros((len(layout.types), people, law.shape[1])), tile_rows(law, working_bytes)
+    for start in range(0, law.shape[0], step):
+        stop = min(start + step, law.shape[0])
         effects, codes = law.tile(start, stop), genotypes(start, stop)
         for kind in np.unique(layout.index[start:stop]):
             members = np.flatnonzero(layout.index[start:stop] == kind)
             values[kind] += codes[members].T @ effects[members]
-        square = effects * effects
-        tally.add(start, square, square * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop), None if reliability is None else reliability[start:stop])
-    return quantities(tally, values)
+    return values
+
+
+def drawn_tally(law: ProductMixtureDraws, unit: F64Array, layout: Layout, reliability: F64Array | None, working_bytes: int) -> Tally:
+    """The sums over records in every draw of ``law``. ``unit`` turns an effect of a standardized genotype into one per allele in standard
+    deviations of the trait."""
+    tally, step = Tally(layout, law.shape[1]), tile_rows(law, working_bytes)
+    for start in range(0, law.shape[0], step):
+        stop = min(start + step, law.shape[0])
+        variance = law.tile(start, stop) ** 2
+        tally.add(start, variance, variance * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop), None if reliability is None else reliability[start:stop])
+    return tally
+
+
+def record_lengths(table: VariantTable) -> F64Array:
+    """Each record's length in bases: its ``sv_length`` where the store has one, else by how much its alleles differ in length; NaN for a
+    record other than an SNV where neither says anything."""
+    lengths = np.abs(np.asarray(table.ref_length, dtype=np.float64) - np.asarray(table.alt_length, dtype=np.float64))
+    lengths[(lengths == 0) & (np.asarray(table.variant_class) != VARIANT_CLASS_LEGEND.index(SNV))] = np.nan
+    stated = np.asarray(table.annotations.get("sv_length", lengths), dtype=np.float64)
+    return np.where(np.isfinite(stated), stated, lengths)
+
+
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "low", "high", "says")
+STATUS = "experimental"
+"""What every row says of itself until the intervals are shown to hold (``benchmarks/results/variant_effects``)."""
+
+
+def effect_report(
+    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, converged: BoolArray, store: DosageStore, people: I64Array,
+    prevalence: F64Array | None, working_bytes: int,
+) -> list[tuple[object, ...]]:
+    """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
+    covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, no effects
+    above a size are counted. A model that did not converge has no intervals, as its scores have no variances."""
+    table, reader = store.variant_table, StoreRowReader(store, people)
+    classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
+    lengths = record_lengths(table)
+    frequency = np.asarray(table.sum_code, dtype=np.float64) / (2.0 * CODES_PER_DOSAGE * store.n_samples)
+    quality = table.annotations.get("quality")
+    lines: list[tuple[object, ...]] = []
+    for place, (name, model) in enumerate(zip(model_names, scoring)):
+        rows, law = model.store_rows, model.posterior_draws
+        layout = Layout.of(
+            variant_types(classes[rows], lengths[rows]), np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
+            frequency[rows], lengths[rows],
+        )
+
+        def genotypes(start: int, stop: int) -> NDArray:
+            codes = reader.read(rows[start:stop]).astype(np.float32)
+            return (codes - codes.mean(axis=1, keepdims=True)) / model.signed_scales[start:stop, None].astype(np.float32)
+
+        values = drawn_values(law, layout, genotypes, people.size, working_bytes)
+        if model.trait_type == TraitType.BINARY:
+            cases = np.nan if prevalence is None else float(prevalence[place])
+            size = 1.0 if np.isnan(cases) else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases))
+        else:
+            cases, size = np.nan, 1.0 / np.sqrt(np.median(values.sum(axis=0).var(axis=0)) + noise_variance[place])
+        unit = size * np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
+        tally = drawn_tally(law, unit, layout, None if quality is None else np.asarray(quality, dtype=np.float64)[rows], working_bytes)
+        counts = {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
+        for (group, quantity), draws in quantities(tally, values).items():
+            if quantity.startswith("above_") and model.trait_type == TraitType.BINARY and np.isnan(cases):
+                continue
+            found = finding(quantity, draws)
+            shown = (found.low, found.high, found.verdict) if converged[place] else (np.nan, np.nan, "the fit did not converge")
+            lines.append((name, STATUS, group, counts[group], quantity, found.estimate, *shown))
+    return lines

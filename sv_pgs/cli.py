@@ -9,7 +9,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
 
-from sv_pgs.artifact import write_predictions
+from sv_pgs.artifact import write_effects, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
@@ -46,6 +46,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     score_parser.add_argument("output", help="Output NPZ of model_names, sample_indices and the prediction arrays [n, models]; never overwritten.")
 
+    effects_parser = subparsers.add_parser(
+        "effects",
+        help="Experimental: say how much of the genetic variance each type of variant holds, and how large its effects are.",
+    )
+    effects_parser.add_argument("model", help="Fitted model directory.")
+    effects_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
+    effects_parser.add_argument("people", help="NPZ with sample_indices [n], the people the variance is taken over, and for yes/no traits their prevalence [models].")
+    effects_parser.add_argument("output", help="Output table; never overwritten.")
+
     subparsers.add_parser("version", help="Print sv-pgs package version and git commit sha.")
     return parser
 
@@ -78,11 +87,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"sv-pgs {pkg_ver} commit {git_sha}")
         return 0
 
-    if args.command in ("fit", "score"):
+    if args.command in ("fit", "score", "effects"):
         try:
             if args.command == "fit":
                 write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))
+            elif args.command == "effects":
+                write_effects(args.model, args.store, args.people, args.output, detect_compute_budget())
+                print("effects\t" + str(args.output))
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))

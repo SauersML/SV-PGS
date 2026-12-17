@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn_quantities, finding, partners,
-    quantities, variant_types, verdict,
+    ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn_tally, drawn_values, finding,
+    partners, quantities, record_lengths, variant_types, verdict,
 )
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
@@ -40,6 +42,12 @@ def layout(study: dict[str, np.ndarray]) -> Layout:
     return Layout.of(*(study[name] for name in ("types", "chromosome", "position", "frequency", "length")))
 
 
+def drawn(study: dict[str, np.ndarray], reliability: np.ndarray | None = None, working_bytes: int = 10**9) -> dict[tuple[str, str], np.ndarray]:
+    plan, codes = layout(study), study["codes"]
+    values = drawn_values(study["law"], plan, lambda start, stop: codes[start:stop], PEOPLE, working_bytes)
+    return quantities(drawn_tally(study["law"], study["unit"], plan, reliability, working_bytes), values)
+
+
 def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
     """The partners of ``record`` by looking at every record."""
     level = np.digitize(np.minimum(study["frequency"], 1 - study["frequency"]), FREQUENCY_EDGES[1:-1], right=True)
@@ -50,6 +58,14 @@ def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
 def test_types_by_class_and_length() -> None:
     classes, lengths = np.array([SNV, "deletion", "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]), np.array([1, 49, 50, np.nan, 10, 3_000, 700])
     assert variant_types(classes, lengths).tolist() == [SNV, SHORT_INDEL, "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]
+
+
+def test_lengths_come_from_the_store_or_from_the_alleles() -> None:
+    kinds = [VARIANT_CLASS_LEGEND.index(name) for name in (SNV, "deletion", "insertion", "inversion", "deletion")]
+    table = SimpleNamespace(ref_length=np.array([1, 80, 1, 600, 1]), alt_length=np.array([1, 1, 5, 600, 1]), variant_class=np.array(kinds, dtype=np.uint8), annotations={})
+    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, np.nan, np.nan])
+    table.annotations["sv_length"] = np.array([np.nan, np.nan, 4, 600, 3_000])
+    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, 600, 3_000])
 
 
 def test_partners_are_the_nearest_small_variants_of_the_same_frequency(study) -> None:
@@ -63,7 +79,7 @@ def test_partners_are_the_nearest_small_variants_of_the_same_frequency(study) ->
 
 def test_shares_are_covariances_and_add_up_to_one(study) -> None:
     law, codes = study["law"], study["codes"]
-    found = drawn_quantities(law, study["unit"], layout(study), lambda start, stop: codes[start:stop], PEOPLE, None, 10**9)
+    found = drawn(study)
     effects = law.tile(0, RECORDS)
     whole = codes.T @ effects
     total = 0.0
@@ -82,7 +98,7 @@ def test_shares_are_covariances_and_add_up_to_one(study) -> None:
 
 def test_an_unreliable_genotype_hides_variance(study) -> None:
     law, codes, reliability = study["law"], study["codes"], study["reliability"]
-    found = drawn_quantities(law, study["unit"], layout(study), lambda start, stop: codes[start:stop], PEOPLE, reliability, 10**9)
+    found = drawn(study, reliability)
     effects = law.tile(0, RECORDS)
     whole, hidden, members = codes.T @ effects, effects**2 * (1 / reliability - 1)[:, None], study["types"] == "deletion"
     part = codes[members].T @ effects[members]
@@ -92,7 +108,7 @@ def test_an_unreliable_genotype_hides_variance(study) -> None:
 
 def test_ratio_and_slopes_by_their_definitions(study) -> None:
     law, types = study["law"], study["types"]
-    found = drawn_quantities(law, study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, None, 10**9)
+    found = drawn(study)
     square, weights = (law.tile(0, RECORDS) * study["unit"][:, None]) ** 2, law.random_weights(0, RECORDS)
     members = [record for record in np.flatnonzero(types == "deletion") if near(study, record).size]
     own = (square * weights)[members].sum(axis=0) / weights[members].sum(axis=0)
@@ -114,7 +130,7 @@ def test_ratio_and_slopes_by_their_definitions(study) -> None:
 
 def test_the_fewest_variants_and_those_above_a_size(study) -> None:
     law, types = study["law"], study["types"]
-    found = drawn_quantities(law, study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, None, 10**9)
+    found = drawn(study)
     effects = law.tile(0, RECORDS)
     for name in (SNV, "deletion", REPEAT):
         members = types == name
@@ -127,8 +143,7 @@ def test_the_fewest_variants_and_those_above_a_size(study) -> None:
 
 
 def test_the_tiles_change_nothing(study) -> None:
-    law, codes = study["law"], study["codes"]
-    whole, tiled = (drawn_quantities(law, study["unit"], layout(study), lambda start, stop: codes[start:stop], PEOPLE, study["reliability"], size) for size in (10**9, 200_000))
+    whole, tiled = (drawn(study, study["reliability"], size) for size in (10**9, 200_000))
     assert whole.keys() == tiled.keys()
     for key in whole:
         np.testing.assert_allclose(tiled[key], whole[key], rtol=1e-9, err_msg=str(key))
