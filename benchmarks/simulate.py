@@ -112,7 +112,7 @@ def recombination_map(length: int, rng: np.random.Generator, still: int = 0):
     return msprime.RateMap(position=edges.astype(float), rate=rate)
 
 
-def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool, still: int, pace: float = 1.0):
+def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool, still: int = 0, pace: float = 1.0):
     """``wanted`` sites of one chromosome: positions, map positions in cM and haplotypes [sites, 2 * people], whose
     people are reordered by ``order``. At least half of the sites have a minor allele frequency of 1% or more. ``pace`` speeds up
     mutation and recombination in the history, not the map."""
