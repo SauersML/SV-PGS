@@ -313,8 +313,7 @@
 "store/variants/chr22/value_origin": ["592491f6f038"],
 "store/variants/chr22/variant_class": ["0d286caa9204"]}},
 "versions": {"cohort": 1, "direct_sv": 5, "effects": 5, "export": 2, "fit": 52, "measurement": 3, "phenotypes of diseases": 2, "phenotypes of traits": 3, "report": 4, "samples": 2, "score": 2, "store": 3, "store of truth_calls": 3}},
-"units": {"held": {"stage0": {"ld/ld_adjacent.f32": ["03d47496babd"],
-"ld/ld_adjacent_square_columns.f64": ["03d47496babd"],
+"units": {"held": {"stage0": {"ld/ld_adjacent_square_columns.f64": ["03d47496babd"],
 "ld/ld_adjacent_square_rows.f64": ["03d47496babd"],
 "ld/ld_blocks.json": ["4c4a9b77ac9f", 343124084.0, 200541329.0],
 "ld/ld_covariate_cross.f64": ["b9399a87b391", 5163.14999, -327.77137],
@@ -344,4 +343,4 @@
 "statistics.npz:tie_kept": ["f4ede58de05e"],
 "statistics.npz:tie_reduced": ["f4ede58de05e"],
 "statistics.npz:tie_signs": ["db16d51b4182", 318.0, 1.29398601]}},
-"versions": {"stage0": 2}}}
+"versions": {"stage0": 3}}}

@@ -150,8 +150,10 @@ def test_cuda_projected_ld_equals_cpu(tmp_path) -> None:
         np.testing.assert_allclose(left.projected_gram, right.projected_gram, rtol=1e-6, atol=1e-6 * SAMPLES)
         np.testing.assert_allclose(left.projected_score, right.projected_score, rtol=1e-10, atol=1e-8)
         np.testing.assert_allclose(left.covariate_cross, right.covariate_cross, rtol=1e-10, atol=1e-8)
-        left_adjacent, right_adjacent = cpu.ld.adjacent_block(block_index), cuda.ld.adjacent_block(block_index)
-        assert (left_adjacent is None) == (right_adjacent is None)
-        if left_adjacent is not None:
-            # both sides round the same exact integers through the same fp64 steps once to float32
-            np.testing.assert_allclose(left_adjacent, right_adjacent, rtol=np.finfo(np.float32).eps, atol=np.finfo(np.float32).eps * SAMPLES)
+        assert cpu.ld.has_adjacent(block_index) == cuda.ld.has_adjacent(block_index)
+        if cpu.ld.has_adjacent(block_index):
+            # both sides round the same exact integers through the same fp64 steps once to float32, then square and sum the entries, each
+            # at most SAMPLES in magnitude
+            for sums, entries in (("adjacent_square_rows", cpu.ld.block_width(block_index)), ("adjacent_square_columns", cpu.ld.block_width(block_index - 1))):
+                left_sums, right_sums = getattr(cpu.ld, sums)(block_index), getattr(cuda.ld, sums)(block_index)
+                np.testing.assert_allclose(left_sums, right_sums, rtol=4 * np.finfo(np.float32).eps, atol=4 * np.finfo(np.float32).eps * SAMPLES * np.sqrt(entries * left_sums.max()))

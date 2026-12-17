@@ -248,23 +248,23 @@ def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
         block_correlation = ld.block(block_index).projected_gram * np.float32(1.0 / ld.sample_count)
         assert block_correlation.dtype == np.float32
         np.testing.assert_array_equal(block_correlation, block_correlation.T)
-    # the adjacent blocks' coupling: every intermediate is a sum of at most n + k terms of
-    # standardized products, each at most n in magnitude, then one float32 rounding of the result
+    # the coupling of neighbouring blocks, kept as the sums of its squares: every intermediate of an entry is a sum of at most n + k
+    # terms of standardized products, each at most n in magnitude, then one float32 rounding; a square moves by 2 |entry| of that
     sample_count, covariate_count = standardized.shape[0], covariates.shape[1]
     unit_roundoff = np.finfo(np.float64).eps / 2.0
     fp64_bound = 4 * (sample_count + covariate_count) * unit_roundoff * sample_count
     firsts = 0
     for block_index in range(ld.block_count):
-        adjacent = ld.adjacent_block(block_index)
         block = ld.block(block_index)
         if block_index == 0 or ld.block(block_index - 1).chromosome != block.chromosome:
-            assert adjacent is None
+            assert not ld.has_adjacent(block_index)
             firsts += 1
             continue
         reference = projected_x[:, ld.block(block_index - 1).reduced_columns].T @ projected_x[:, block.reduced_columns]
-        assert adjacent.dtype == np.float32
         bound = np.finfo(np.float32).eps / 2.0 * np.abs(reference) + fp64_bound
-        assert np.all(np.abs(adjacent.astype(np.float64) - reference) <= bound)
+        square, moved = reference * reference, (2.0 * np.abs(reference) + bound) * bound
+        for found, axis in ((ld.adjacent_square_rows(block_index), 1), (ld.adjacent_square_columns(block_index), 0), (ld.adjacent_square_sum(block_index), None)):
+            assert np.all(np.abs(found - square.sum(axis=axis)) <= 2.0 * moved.sum(axis=axis))
     assert firsts == 2
     boundaries = statistics.boundaries
     assert boundaries.block_count == statistics.ld.block_count
@@ -402,10 +402,6 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     assert ld.block_count > 2
     for block in range(ld.block_count):
         np.testing.assert_array_equal(ld.read_gram(block), ld.block(block).projected_gram)
-        if ld.has_adjacent(block):
-            np.testing.assert_array_equal(ld.read_adjacent(block), ld.adjacent_block(block))
-        else:
-            assert ld.adjacent_block(block) is None
     # A read longer than one call moves is taken in pieces, each at most the call's limit.
     widest = max(range(ld.block_count), key=ld.block_width)
     whole = ld.read_gram(widest)

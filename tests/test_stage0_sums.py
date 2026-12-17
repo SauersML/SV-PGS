@@ -48,12 +48,6 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
         square = ld.read_gram(block).astype(np.float64)
         square *= square
         assert np.array_equal(ld.square_columns(block), square.sum(axis=0)) and ld.square_sum(block) == float(square.sum())
-        if ld.has_adjacent(block):
-            coupling = ld.read_adjacent(block).astype(np.float64)
-            coupling *= coupling
-            assert np.array_equal(ld.adjacent_square_rows(block), coupling.sum(axis=1))
-            assert np.array_equal(ld.adjacent_square_columns(block), coupling.sum(axis=0))
-            assert ld.adjacent_square_sum(block) == float(coupling.sum())
 
 
 def test_the_eb_start_s_moments_are_those_of_the_dense_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

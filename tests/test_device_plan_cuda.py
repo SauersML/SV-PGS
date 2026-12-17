@@ -112,7 +112,7 @@ def test_stage0_writes_the_same_bits_on_one_and_two_devices(tmp_path) -> None:
         np.testing.assert_array_equal(left.projected_gram, right.projected_gram)
         np.testing.assert_array_equal(left.projected_score, right.projected_score)
         np.testing.assert_array_equal(left.covariate_cross, right.covariate_cross)
-        adjacent_left, adjacent_right = first.ld.adjacent_block(block_index), second.ld.adjacent_block(block_index)
-        assert (adjacent_left is None) == (adjacent_right is None)
-        if adjacent_left is not None:
-            np.testing.assert_array_equal(adjacent_left, adjacent_right)
+        assert first.ld.has_adjacent(block_index) == second.ld.has_adjacent(block_index)
+        if first.ld.has_adjacent(block_index):
+            for sums in ("adjacent_square_rows", "adjacent_square_columns"):
+                np.testing.assert_array_equal(getattr(first.ld, sums)(block_index), getattr(second.ld, sums)(block_index))
