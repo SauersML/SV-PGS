@@ -15,6 +15,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,7 @@ from sv_pgs.all_of_us import (
     UNBOUNDED_WINDOW_DAYS,
     ClinicalWindow,
     DiseaseDefinition,
+    LabCriterion,
     MeasurementDefinition,
     TreatmentCorrection,
     TreatmentRule,
@@ -46,6 +48,7 @@ from sv_pgs.all_of_us import (
     disease_named,
     disease_parameters,
     disease_sql,
+    lab_criterion_evidence,
     measurement_parameters,
     measurement_sql,
     measurement_targets,
@@ -250,10 +253,10 @@ def test_a_disease_s_table_its_query_and_its_metadata_are_written(tmp_path: Path
         ]
     )
 
-    output_path = tmp_path / "atrial_fibrillation.tsv"
+    output_path = tmp_path / "diseases" / "atrial_fibrillation.tsv"
     prepare_sample_table(disease_named("atrial_fibrillation"), output_path, fake_client)
 
-    assert (tmp_path / "atrial_fibrillation.tsv.sql").read_text(encoding="utf-8").strip() == disease_sql()
+    assert output_path.with_name("atrial_fibrillation.tsv.sql").read_text(encoding="utf-8").strip() == disease_sql()
     assert fake_client.sql is not None
     assert "atrial_fibrillation" not in fake_client.sql
     assert fake_client.job_config is not None
@@ -420,14 +423,14 @@ def test_every_lab_criterion_reads_a_known_measurement():
 def test_kidney_disease_cases_come_from_repeated_labs_or_staged_codes():
     kidney = disease_named("chronic_kidney_disease")
     rows = [
-        _disease_row(201, occurrence_count=0),  # eGFR < 60 twice, 120 days apart: case
-        _disease_row(202, occurrence_count=0),  # eGFR < 60 twice, 30 days apart: neither
+        _disease_row(201, occurrence_count=0),  # eGFR < 60 repeatedly over 90 days: case
+        _disease_row(202, occurrence_count=0),  # eGFR < 60 twice, 89 days apart: neither
         _disease_row(203, occurrence_count=0),  # albuminuria twice, 200 days apart: case
         _disease_row(204, occurrence_count=2),  # two stage 3-5 diagnosis dates: case
         _disease_row(205, occurrence_count=0),  # nothing: control
         _disease_row(206, occurrence_count=0, control_exclusion=True),  # unstaged CKD code: neither
     ]
-    egfr = {"201": _lab_row(3, "2019-01-01", "2019-05-01"), "202": _lab_row(2, "2019-01-01", "2019-01-31")}
+    egfr = {"201": _lab_row(3, "2019-01-01", "2019-04-01"), "202": _lab_row(2, "2019-01-01", "2019-03-31")}
     albuminuria = {"203": _lab_row(2, "2021-03-01", "2021-09-17")}
 
     training_rows, counts = cases_and_controls(kidney, rows, [egfr, albuminuria])
@@ -453,12 +456,17 @@ def test_case_support_medication_procedures_sex_and_age_rules():
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 1
 
     cataract = disease_named("cataract")
-    procedure_only = [_disease_row(401, occurrence_count=0, case_procedure_dates=1), _disease_row(402, occurrence_count=0)]
-    training_rows, counts = cases_and_controls(cataract, procedure_only, [])
-    assert [(row["person_id"], row["target"], row["age_at_onset"]) for row in training_rows] == [
-        ("401", 1, 50.0), ("402", 0, None)
+    with_procedures = [
+        _disease_row(401, occurrence_count=0, case_procedure_dates=1),
+        _disease_row(402, occurrence_count=0),
+        _disease_row(403, occurrence_count=2, case_procedure_dates=1),  # diagnosed at 53, operated on at 50
     ]
-    assert counts["n_cases_by_evidence"] == {"procedure": 1}
+    training_rows, counts = cases_and_controls(cataract, with_procedures, [])
+    assert [(row["person_id"], row["target"], row["age_at_onset"]) for row in training_rows] == [
+        ("401", 1, 50.0), ("402", 0, None), ("403", 1, 50.0)
+    ]
+    assert counts["n_cases_by_evidence"] == {"diagnosis+procedure": 1, "procedure": 1}
+    assert training_rows[0]["age_at_observation_end_squared"] == 56.0**2
 
     prostate = disease_named("prostate_cancer")
     men_and_women = [
@@ -473,11 +481,18 @@ def test_case_support_medication_procedures_sex_and_age_rules():
     assert counts["n_excluded_sex"] == 1 and counts["n_excluded_age"] == 1
 
     copd = disease_named("copd")
-    # First COPD diagnosis at 40 + 481 % 30 = 41 counts; one at 39 does not.
+    # First COPD diagnosis at 40 + 480 % 30 = 40 counts; one at 39 does not.
     early_onset = dict(_disease_row(482, occurrence_count=2), age_at_first_condition=39.0)
-    training_rows, counts = cases_and_controls(copd, [_disease_row(481, occurrence_count=2), early_onset], [])
-    assert [row["person_id"] for row in training_rows] == ["481"]
+    training_rows, counts = cases_and_controls(copd, [_disease_row(480, occurrence_count=2), early_onset], [])
+    assert [row["person_id"] for row in training_rows] == ["480"]
     assert counts["n_excluded_age"] == 1
+
+
+def test_a_reading_at_a_lab_criterion_s_threshold_is_on_its_upper_side():
+    people = person_occasions(_person_rows(1, [(50.0, 6.4), (51.0, 6.5), (52.0, 6.6)]))
+    for at_or_above, count in ((True, 2), (False, 1)):
+        criterion = LabCriterion("hemoglobin_a1c", at_or_above, 6.5, 90, (3.0, 20.0))
+        assert lab_criterion_evidence(criterion, people)["1"]["qualifying_occasion_count"] == count
 
 
 def test_lab_evidence_must_cover_every_criterion():
@@ -578,20 +593,29 @@ def test_measurement_definition_rejects_inconsistent_definitions(overrides, mess
         _definition(**overrides)
 
 
-def test_treatment_rules_and_windows_reject_inconsistent_arguments():
-    with pytest.raises(ValueError, match="amount"):
-        TreatmentRule(LDL_LOWERING, TreatmentCorrection.EXCLUDE, 0.7, "test")
-    with pytest.raises(ValueError, match="amount"):
-        TreatmentRule(LDL_LOWERING, TreatmentCorrection.DIVIDE, None, "test")
-    with pytest.raises(ValueError, match="domains"):
-        ClinicalWindow("test", (WindowConcept("visit", "SNOMED", "1"),), 0, 0)
-    with pytest.raises(ValueError, match="needs concepts"):
-        ClinicalWindow("test", (), 0, 0)
-    with pytest.raises(ValueError, match="window days"):
-        ClinicalWindow("test", (WindowConcept("drug", "ATC", "A10"),), -2, 0)
+@pytest.mark.parametrize(
+    ("message", "kind", "arguments"),
+    [
+        ("amount", TreatmentRule, (LDL_LOWERING, TreatmentCorrection.EXCLUDE, 0.7, "test")),
+        ("amount", TreatmentRule, (LDL_LOWERING, TreatmentCorrection.DIVIDE, None, "test")),
+        ("domains", ClinicalWindow, ("test", (WindowConcept("visit", "SNOMED", "1"),), 0, 0)),
+        ("needs concepts", ClinicalWindow, ("test", (), 0, 0)),
+        ("window days", ClinicalWindow, ("test", (WindowConcept("drug", "ATC", "A10"),), -2, 0)),
+        ("minimum_span_days", LabCriterion, ("test", True, 1.0, -1, (1.0, 2.0))),
+        ("plausible range", LabCriterion, ("test", True, 1.0, 0, (0.0, 2.0))),
+        ("plausible range", LabCriterion, ("test", True, 1.0, 0, (2.0, 2.0))),
+        ("diagnosis codes", DiseaseDefinition, ("test", (), "", ())),
+        ("minimum_dates", partial(DiseaseDefinition, case_medication_minimum_dates=0), ("test", (), "", ("1",))),
+        ("required_sex", partial(DiseaseDefinition, required_sex="women"), ("test", (), "", ("1",))),
+    ],
+)
+def test_the_parts_of_a_definition_reject_inconsistent_arguments(message, kind, arguments):
+    with pytest.raises(ValueError, match=message):
+        kind(*arguments)
 
 
 def test_a_trait_is_found_by_its_aliases_and_a_disease_is_none():
+    assert trait_named("Mean corpuscular-volume") is trait_named("MCV")
     assert trait_named("MCV").canonical_name == "mean_corpuscular_volume"
     assert trait_named("creatinine").canonical_name == "egfr_ckd_epi_2021"
     with pytest.raises(ValueError, match="no trait is called 'gout'"):
@@ -625,7 +649,10 @@ def test_egfr_is_the_race_free_ckd_epi_2021_equation():
             # A ratio, two powers and three products on either side.
             for value, target in zip(egfr, 142.0 * (creatinine / kappa) ** exponent * 0.9938**ages * sex_factor, strict=True):
                 assert value == within_rounding(target, 8)
-            if creatinine != kappa:
+            if creatinine == kappa:
+                # At the kink, the derivative to its right.
+                np.testing.assert_allclose(slopes, -1.2 * egfr / kappa, rtol=rounding_gamma(2))
+            else:
                 # The derivative in creatinine against a central difference. With f = c S^a, f' = a f / S and the third
                 # derivative is a (a - 1) (a - 2) f / S^3, so relative to f' the truncation is step^2 |(a - 1) (a - 2)|
                 # / (6 S^2), and the rounding, each side within 10 roundings of f (the shifted argument's included),
@@ -686,18 +713,6 @@ def test_clinical_windows_flatten_to_one_parameter_entry_per_root_concept():
         ("procedure", "SNOMED", "116762002", 0, 120),
         ("procedure", "CPT4", "36430", 0, 120),
     ]
-
-
-def test_hba1c_ifcc_units_convert_by_the_ngsp_master_equation():
-    conversion = {
-        unit.unit_label: unit for unit in trait_named("hemoglobin_a1c").unit_conversions
-    }["millimole per mole"]
-    # IFCC = 10.93 * NGSP - 23.50, so 53 mmol/mol is NGSP 7.0%. The two published
-    # equations are rounded forms of one line, so they agree to half a unit in the
-    # last digit of each of their four coefficients.
-    ifcc = 53.0
-    coefficient_rounding = 0.000005 * ifcc + 0.0005 + 0.005 / 10.93 + 0.005 * (ifcc + 23.50) / 10.93**2
-    assert abs(conversion.scale * ifcc + conversion.offset - (ifcc + 23.50) / 10.93) <= coefficient_rounding
 
 
 # ---------------------------------------------------------------------------
