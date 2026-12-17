@@ -1,0 +1,105 @@
+"""The tables of ``results/contest_sizes``: SV-PGS against the other tools at three numbers of people, and the bar its README sets.
+
+A fit that failed counts as 0 in ``r2`` and in the log loss saved, and as endless in time and memory, for every tool. A seed has
+the same effects and noise in the measured trait and its yes/no traits, so over several kinds of trait the unit is the seed.
+"""
+import csv
+from collections.abc import Iterable
+from pathlib import Path
+
+import numpy as np
+from scipy.stats import t as student
+
+LIKE_OURS = "bayesr"
+"""The tool whose time and memory SV-PGS must not exceed."""
+RIDGES = "ridge", "logistic_ridge"
+SIGNAL = 0.01
+"""A ridge has found a signal where its ``r2`` is at least this."""
+STRONG = 0.05
+"""The slope counts where SV-PGS's mean ``r2`` is at least this."""
+SLOPES = 0.9, 1.1
+LEVEL = 0.05
+
+
+def value(row: dict[str, str], column: str, lost: float) -> float:
+    return float(row[column]) if row.get(column) else lost
+
+
+def interval(gaps: np.ndarray, level: float) -> tuple[float, float]:
+    """Where the mean of these differences lies, but for a chance of ``level``."""
+    half = student.ppf(1 - level / 2, gaps.size - 1) * gaps.std(ddof=1) / np.sqrt(gaps.size) if gaps.size > 1 else np.inf
+    return float(gaps.mean() - half), float(gaps.mean() + half)
+
+
+def text(header: str, rows: Iterable[list]) -> str:
+    return "\n".join([header.replace(" ", "\t"), *("\t".join(map(str, row)) for row in rows)]) + "\n"
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: every method on every kind of trait. ``gaps.tsv``: each version of SV-PGS less each other tool, by kind and over
+    all; ``low`` and ``high`` hold for all tools and kinds together, over all kinds for one tool. ``bar.tsv``: the five conditions, one by one."""
+    with (folder / "fits.tsv").open(newline="") as handle:
+        fits = list(csv.DictReader(handle, delimiter="\t"))
+    for row in fits:
+        row["method"] = f"svpgs {row['commit'][:8]}" if row["method"] == "svpgs" else row["method"]
+    summary, gaps, bar = [], [], []
+    for people, heritability in sorted({(int(row["people"]), row["heritability"]) for row in fits}, key=lambda cell: (cell[0], -float(cell[1]))):
+        here = [row for row in fits if (int(row["people"]), row["heritability"]) == (people, heritability)]
+        kinds, seeds = sorted({row["scenario"] for row in here}), sorted({row["seed"] for row in here}, key=int)
+        found = {(row["method"], row["scenario"], row["seed"]): row for row in here}
+        names = sorted({row["method"] for row in here})
+        for kind in kinds:
+            for name in names:
+                rows = [found[name, kind, seed] for seed in seeds if (name, kind, seed) in found]
+                if not rows:
+                    continue
+                scored = [row for row in rows if row["r2"]]
+                r2 = np.array([value(row, "r2", 0.0) for row in rows])
+                slopes = [float(row[column]) for row in scored if row.get(column := "expected_slope" if "_binary_" in kind else "slope")]
+                saved = [value(row, "log_loss_saved", 0.0) for row in rows] if any(row.get("log_loss_saved") for row in rows) else []
+                summary.append([people, heritability, kind, name, len(rows), len(rows) - len(scored), sum(float(row["r2"]) == 0 for row in scored),
+                                sum(row["converged"] == "yes" for row in scored) if name.startswith("svpgs") else "", f"{r2.mean():.4f}",
+                                f"{np.mean(slopes):.3f}" if slopes else "", f"{np.mean(saved):.6f}" if saved else "",
+                                *(f"{np.median([value(row, column, np.inf) for row in rows]):.{digits}f}" for column, digits in (("seconds", 0), ("peak_gb", 1)))])
+        others = [name for name in names if not name.startswith("svpgs")]
+        for ours in (name for name in names if name.startswith("svpgs")):
+            pairs = {(name, kind): np.array([value(found[ours, kind, seed], "r2", 0.0) - value(found[name, kind, seed], "r2", 0.0) for seed in seeds
+                                             if (ours, kind, seed) in found and (name, kind, seed) in found]) for name in others for kind in kinds}
+            pairs = {pair: differences for pair, differences in pairs.items() if differences.size}
+            ahead, sure, higher = [], [], []
+            for name in others:
+                members = [kind for kind in kinds if (name, kind) in pairs]
+                whole = [seed for seed in seeds if all((method, kind, seed) in found for method in (ours, name) for kind in members)]
+                if members and whole:
+                    over_all = np.array([np.mean([value(found[ours, kind, seed], "r2", 0.0) - value(found[name, kind, seed], "r2", 0.0) for kind in members]) for seed in whole])
+                    low, high = interval(over_all, LEVEL)
+                    ahead.append((name, low))
+                    gaps.append([people, heritability, f"all {len(members)}", ours, name, len(whole), f"{over_all.mean():+.4f}", f"{low:+.4f}", f"{high:+.4f}"])
+                for kind in members:
+                    low, high = interval(pairs[name, kind], LEVEL / len(pairs))
+                    mean = pairs[name, kind].mean()
+                    sure += [f"{kind}: {name}"] * (high < 0)
+                    higher += [f"{kind}: {name} {-mean:+.4f}"] * (mean < 0)
+                    gaps.append([people, heritability, kind, ours, name, pairs[name, kind].size, f"{mean:+.4f}", f"{low:+.4f}", f"{high:+.4f}"])
+            mine = {kind: [found[ours, kind, seed] for seed in seeds if (ours, kind, seed) in found] for kind in kinds}
+            strong = {kind: np.mean(slopes) for kind, rows in mine.items() if rows and np.mean([value(row, "r2", 0.0) for row in rows]) >= STRONG
+                      and (slopes := [float(row[column]) for row in rows if row.get(column := "expected_slope" if "_binary_" in kind else "slope")])}
+            wrong = [f"{kind}: {slope:.2f}" for kind, slope in strong.items() if not SLOPES[0] <= slope <= SLOPES[1]]
+            lost = [f"{kind} {row['seed']}" for kind, rows in mine.items() for row in rows if not row["r2"]]
+            empty = [f"{kind} {row['seed']}" for kind, rows in mine.items() for row in rows if row["r2"] and float(row["r2"]) == 0
+                     and any(value(found.get((ridge, kind, row["seed"]), {}), "r2", 0.0) >= SIGNAL for ridge in RIDGES)]
+            spent = {name: [np.median([value(row, column, np.inf) for row in here if row["method"] == name] or [np.nan]) for column in ("seconds", "peak_gb")] for name in (ours, LIKE_OURS)}
+            complete = all((name, kind, seed) in found for name in (ours, *others) for kind in kinds for seed in seeds if name != "logistic_ridge" or "_binary_" in kind)
+            behind = [name for name, low in ahead if not low > 0]
+            for condition, met, words in (
+                ("1 most accurate", bool(ahead) and not behind, f"not surely ahead of {', '.join(behind)}" if behind else ""),
+                ("2 nowhere surely behind", not sure, "; ".join(sure) or (f"another mean is higher: {'; '.join(higher)}" if higher else "")),
+                ("3 right size", bool(strong) and not wrong, "; ".join(wrong) or f"{len(strong)} kinds with enough r2"),
+                ("4 every fit ends", not lost and not empty, "; ".join([*([f"lost: {', '.join(lost)}"] if lost else []), *([f"empty: {', '.join(empty)}"] if empty else [])])),
+                ("5 fast enough", all(own <= other for own, other in zip(spent[ours], spent[LIKE_OURS], strict=True)),
+                 " against ".join(f"{seconds:.0f} s and {gigabytes:.1f} GB" for seconds, gigabytes in spent.values())),
+            ):
+                bar.append([people, heritability, ours, condition, ("met" if met else "missed") if complete else "not all fits are there", words])
+    return {"summary.tsv": text("people heritability scenario method fits lost empty converged r2 slope log_loss_saved median_seconds median_peak_gb", summary),
+            "gaps.tsv": text("people heritability scenario svpgs other pairs svpgs_less_other low high", gaps),
+            "bar.tsv": text("people heritability svpgs condition verdict why", bar)}

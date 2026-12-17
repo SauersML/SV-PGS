@@ -21,7 +21,8 @@
 
 ## The bar
 
-For each size by itself. SV-PGS has met it if all five hold; each is reported by itself, and a missed one as missed.
+`benchmarks/sizes.py` computes it, for each size by itself. The unit over several kinds of trait is the seed, because a seed's five traits share
+their effects and noise. The slope of yes/no traits is that of the true risk's log odds. SV-PGS has met the bar if all five hold; each is reported by itself, and a missed one as missed.
 
 1. **Most accurate:** over the ten kinds of trait together its mean `r2` is higher than that of every other tool, each with the whole 95% interval of the paired difference.
 2. **Nowhere surely behind:** in no kind of trait is another tool better with its whole interval, at 95% for all tools and kinds together (Bonferroni). Every kind in which
