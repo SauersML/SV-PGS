@@ -225,3 +225,17 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     for name, values in sampler.held().items():
         np.testing.assert_array_equal(values, other.held()[name], err_msg=name)
     assert not np.array_equal(held["effect"], sampler.held()["effect"])
+    # Who gathers the laws gets what the sums would have, and no sums are made.
+    gathered = np.zeros_like(sampler.sums.get())
+
+    def gather(layout: Layout, number: int, laws: object) -> None:
+        for column, own in enumerate(np.moveaxis(laws.get(), 1, 0)):
+            gathered[:, layout.members[number].get(), column // 2] += own
+
+    for one in (sampler, other):
+        one.restart()
+    sampler.read(noise)
+    other.read(noise, gather=gather)
+    np.testing.assert_array_equal(other.states(), sampler.states())
+    np.testing.assert_allclose(gathered, sampler.sums.get(), rtol=1e-6)
+    assert "sums" not in other.held() and not other.visits.any()

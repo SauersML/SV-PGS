@@ -56,8 +56,11 @@ def test_a_rare_trait_learns_from_its_relatives_and_unrelated_ones_lose_nothing(
 
     gain = r2(found.halves.mean(axis=0)) - r2(alone.halves.mean(axis=0))
     if shared:
-        assert gain[-2:].min() > 0.15
-        assert gain.min() > -0.01
+        study = Study(score.transpose(0, 2, 1), np.diag(curvature), np.eye(traits), np.empty(0), [])
+        ceiling = shared_effects.told(gram, study, curvature, np.ones(traits), family, shared_effects.one_shared(traits // 2, shared), often, variance, 5)
+        possible = r2(ceiling) - r2(alone.halves.mean(axis=0))
+        assert np.all(gain[-2:] > 0.5 * possible[-2:]), (gain, possible)
+        assert gain.min() > -0.01, gain
     else:
-        assert np.abs(gain).max() < 0.02
-        assert np.abs(found.weight).max() < 0.1
+        assert np.abs(gain).max() < 0.02, gain
+        assert np.abs(found.weight).max() < 0.1, found.weight

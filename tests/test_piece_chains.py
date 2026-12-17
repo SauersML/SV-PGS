@@ -1,6 +1,8 @@
 """The chains over pieces (``piece_chains``) against a posterior that is small enough to be summed over all its nodes."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numba
 import numpy as np
 import pytest
@@ -9,7 +11,8 @@ from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
-from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.piece_sweeps import Part, Pieces
+from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from tests.test_piece_sweeps import Source, made, part_of
 
 
@@ -61,10 +64,17 @@ def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
     }
 
 
-def chains_over(problem: dict, parts: list, traits: list[int], **options) -> PieceChains:
-    """The chains of each of ``parts``, all of one trait."""
+def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Adjusted] | None = None, **options) -> PieceChains:
+    """The chains of each of ``parts``, all of one trait. Each trait number's covariates are its of ``adjusted``, or the problem's."""
     names = [(trait, chain) for trait, part in zip(traits, parts, strict=True) for chain in range(len(part.pieces))]
-    return PieceChains(Source(), problem["group"], problem["sign"], problem["covariates"], parts, names=np.array(names), **options)
+    covariates = [Adjusted.alone(problem["covariates"])] * len(traits) if adjusted is None else [adjusted[trait] for trait in sorted(traits)]
+    return PieceChains(Source(), problem["group"], problem["sign"], covariates, parts, names=np.array(names), **options)
+
+
+def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
+    """``count`` chains of the problem's first model as one that adjusts for ``own``."""
+    given = problem | dict(covariates=own.own, factors=[covariate_whitener(np, own.own)])
+    return chains_of(replace(part_of(given, 0, pieces), columns=(own.columns,)), count)
 
 
 def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int] | None = None) -> np.ndarray:
@@ -110,25 +120,31 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
 
 def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:
     """The first two records follow the same ancestry and are else apart. The last two are alike within each ancestry and follow it in opposite ways, which hides that from the
-    table. A trait without ancestry among its covariates keeps the table's pairs, and each has its own whatever stands beside it."""
+    table. A trait without ancestry among its covariates keeps the table's pairs, and each has its own whatever stands beside it. The third trait has people of one ancestry
+    only, among whom that is no covariate. The table is of everybody all the same, so what ancestry explains there goes off as for the first trait."""
     rng, samples = np.random.default_rng(3), 4_000
     side, alike, draws = np.where(rng.random(samples) < 0.5, -1.0, 1.0), rng.standard_normal(samples), rng.standard_normal((4, samples))
     draws[2:] = np.sqrt(0.6) * alike + np.sqrt(0.4) * draws[2:]
     codes = np.clip(np.rint(20.0 * (draws + np.array([[1.0], [1.0], [0.6], [-0.6]]) * side)), -127, 127).astype(np.int8)
     middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.column_stack([np.ones(samples), side])
+    training = np.column_stack([np.ones((samples, 2), dtype=bool), side > 0.0])
+    adjusted = [own for own, _coefficients in shared_covariates(covariates, np.array([[True, True], [True, False], [True, True]]), training)]
     problem = dict(
         tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 4)], group=np.arange(4), sign=np.ones(4), classes=np.zeros(4, dtype=np.int64), covariates=covariates,
         masks=np.ones((1, samples)), residuals=rng.standard_normal((1, samples)), grid=np.zeros((1, 1, 1)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((4, 1)),
         squares=np.full((4, 1), float(samples)),
     )
     pieces, parts = Pieces([np.arange(4)]), []
-    for count in (2, 1):
-        own = covariates[:, :count]
-        parts.append(chains_of(part_of(problem | dict(covariates=own, factors=[covariate_whitener(np, own)]), 0, pieces), 1))
-    wanted = [{(2, 3)}, {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3)}]
-    for traits in ([0], [1], [0, 1], [1, 0]):
-        chains = chains_over(problem, [parts[trait] for trait in traits], traits, sets=range(len(traits)), passes=1, seed=1)
+    for own, people in zip(adjusted, training.T, strict=True):
+        parts.append(adjusting(problem | dict(masks=people[None].astype(np.float64), residuals=problem["residuals"] * people), own, pieces, 1))
+    wanted = [{(2, 3)}, {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3)}, {(2, 3)}]
+    beside_ancestry = 1.0 - np.corrcoef(side, codes)[0, 1:] ** 2
+    for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
+        chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
+        assert len(chains._left) == len({trait % 2 for trait in traits})
+        for trait, own in zip(sorted(traits), chains._covered, strict=True):
+            np.testing.assert_allclose(chains._left[own], np.ones(4) if trait == 1 else beside_ancestry, rtol=1e-9)
         (linked, ends, bounds, partners), = chains._links.values()
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in partners[bounds[own, j] : bounds[own, j + 1]]}
@@ -257,6 +273,24 @@ def test_a_trait_s_chains_have_the_same_bits_whatever_stands_beside_them_and_on_
         assert_same(run({2: 4, 0: 7, 1: 3}), several)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_a_trait_s_chains_have_the_same_bits_beside_one_with_more_covariates() -> None:
+    problem, rng = linked_problem(2), np.random.default_rng(16)
+    samples = problem["covariates"].shape[0]
+    covariates = np.column_stack([np.ones(samples), rng.standard_normal((samples, 70))])
+    chosen = np.stack([np.arange(71) < 37, np.ones(71, dtype=bool)])
+    adjusted = [own for own, _coefficients in shared_covariates(covariates, chosen, np.ones((samples, 2), dtype=bool))]
+    pieces = Pieces(problem["member_blocks"])
+
+    def run(traits: list[int]) -> PieceChains:
+        parts = [adjusting(problem, adjusted[trait], pieces, 3) for trait in traits]
+        chains = chains_over(problem, parts, traits, adjusted, sets=range(3 * len(traits)), passes=2, seed=9)
+        for _turn in range(2):
+            read(chains, problem, np.repeat(problem["noise"], 3 * len(traits)))
+        return chains
+
+    assert_same(run([0]), run([0, 1]), those=slice(0, 3))
 
 
 def test_a_set_has_the_sums_of_its_chains() -> None:

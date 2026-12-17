@@ -184,11 +184,20 @@ def each(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Law:
     return nodes.acting, numbers[1] + nodes.log_scale, float(np.exp(numbers[2])), numbers[3] + nodes.log_scale
 
 
+def pieces_of(stretches: int) -> int:
+    """How many pieces each of so many stretches gives slopes of its own."""
+    return max(PIECES, int(np.ceil(ENOUGH / stretches)))
+
+
+def borders_of(records: int, pieces: int) -> np.ndarray:
+    """Where each of the ``pieces`` of a region's ``records`` begins, or of fewer where they are few, and the last one's end."""
+    return np.linspace(0, records, max(1, min(pieces, records // FEWEST)) + 1).astype(int)
+
+
 def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray:
     """[halves, pieces, numbers] from ``sampled``'s slopes of one region's records."""
     whole = np.concatenate([parts.transpose(0, 2, 1), parts[:, 0, :, None] * columns, (parts[:, 1] + parts[:, 3])[:, :, None] * columns], axis=2)
-    borders = np.linspace(0, len(columns), max(1, min(pieces, len(columns) // FEWEST)) + 1).astype(int)[:-1]
-    return np.add.reduceat(whole, borders, axis=1)
+    return np.add.reduceat(whole, borders_of(len(columns), pieces)[:-1], axis=1)
 
 
 def information(slopes: list[np.ndarray]) -> np.ndarray:
@@ -372,7 +381,7 @@ class Update:
         share, width = acting if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
         middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
-        self.pieces = max(PIECES, int(np.ceil(ENOUGH / stretches)))
+        self.pieces = pieces_of(stretches)
         self.last, self.stood = [np.zeros(0)] * stretches, np.zeros((stretches, self.numbers.size))
         self.matrix: np.ndarray | None = None
         self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []

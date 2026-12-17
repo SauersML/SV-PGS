@@ -20,8 +20,10 @@ import contextlib
 import json
 import os
 import resource
+import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -35,8 +37,11 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import stage2_wiring
+from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import BlockWork
+from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
@@ -46,7 +51,7 @@ NUMBERS = len(learn_law.TRAIT)
 
 
 class Engine(NamedTuple):
-    """A trait on the package's genotypes. All arrays over records are in the fit's own order of its members."""
+    """Measured traits on the package's genotypes. All arrays over records are in the fit's own order of its members."""
 
     main: Any
     rows: np.ndarray
@@ -56,9 +61,10 @@ class Engine(NamedTuple):
     left: np.ndarray
     """The share of its variance that the covariates leave. A law's variances are per standard deviation of that, the package's per standard deviation of all of it."""
     people: int
-    level: float
-    """An effect's expected variance per standard deviation, from Stage 0's moments."""
-    noise: float
+    levels: np.ndarray
+    """Of each trait, an effect's expected variance per standard deviation, from Stage 0's moments."""
+    noises: np.ndarray
+    """Of each trait, the noise by the same moments."""
 
     @property
     def stretches(self) -> list[np.ndarray]:
@@ -66,26 +72,44 @@ class Engine(NamedTuple):
         return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
 
 
-def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None]) -> None:
-    """``work`` on the package's engine for ``problem`` as Stage 0 leaves it."""
-    ended: list[Exception | None] = []
+def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], values: np.ndarray | None = None) -> None:
+    """``work`` on the package's engine for ``problem`` as Stage 0 leaves it: for its own trait, or for several with these ``values`` [trait][person], all of the same people and covariates.
+    Stage 0 takes them together; the ``main`` of the engine is the first one's."""
+    values = (problem.values[None] if values is None else values)[:, problem.training].T
+    if any(np.isin(own, (0.0, 1.0)).all() for own in values.T):
+        raise ValueError("a yes/no trait has no start here")
+    of_one, of_all, ended = stage2_wiring._target_view, [], []
 
-    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, own: Any, **_rest: Any) -> None:
-        moment, = moment_starts(own[0], np.zeros(own[0].ties.member_count), gaussian.training_counts)
-        main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]))
-        people = int(main.training_counts[0])
+    def seen(statistics: Any, target: int) -> Any:
+        of_all.append(statistics)
+        return of_one(statistics, target)
+
+    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
         try:
+            moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
+            if len(moments) != values.shape[1]:
+                raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
+            main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moments[0].noise]))
+            people = int(main.training_counts[0])
             work(Engine(
-                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64),
-                np.maximum(main.member_squares[:, 0] / people, 1e-9), people, moment.mean_variance, moment.noise,
+                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
+                np.array([moment.mean_variance for moment in moments]), np.array([moment.noise for moment in moments]),
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
             ended.append(error)
         raise Seen
 
-    with replaced(stage2_wiring, fit_empirical_bayes=begun, learned_shift=lambda **_arguments: 0.0), contextlib.suppress(Seen):
-        problem.fitted(seed)
+    covariates = np.column_stack([np.ones(problem.training.size), problem.covariates[problem.training]])
+    with (
+        replaced(stage2_wiring, fit_empirical_bayes=begun, learned_shift=lambda **_arguments: 0.0, _target_view=seen),
+        tempfile.TemporaryDirectory(prefix="learn_on_genotypes_", ignore_cleanup_errors=True) as place, contextlib.suppress(Seen),
+    ):
+        stage2_wiring.fit_models(
+            store=problem.store, store_columns=problem.training, covariates=covariates, covariate_columns=np.ones((values.shape[1], covariates.shape[1]), dtype=bool), targets=values,
+            training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.QUANTITATIVE] * values.shape[1], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place),
+            seed=seed, draw_count=DRAW_COUNT, identity={"store": "this call's"}, first=[0],
+        )
     if not ended:
         raise RuntimeError("the package refused the trait before its fit began")
     if ended[0] is not None:
@@ -102,7 +126,7 @@ def nothing_yet(main: Any) -> Part:
     )
 
 
-def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, range | None]]) -> BlockWork:
+def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None]]) -> BlockWork:
     for chains, noise, pieces in wanted:
         chains.begin(noise, pieces)
 
@@ -119,11 +143,11 @@ class Starts:
     def __init__(self, engine: Engine, columns: np.ndarray, base: np.ndarray, count: int, chains: int, inner: int, seed: int) -> None:
         main, (start, chain) = engine.main, np.divmod(np.arange(count * chains), chains)
         self.engine, self.count, self._each, self._columns, self._base = engine, count, chains, columns, base
-        self.noise, self.seconds, self.stretches = np.full(count, engine.noise), 0.0, engine.stretches
+        self.noise, self.seconds, self.stretches = np.full(count, engine.noises[0]), 0.0, engine.stretches
         self._total, self._visits = np.zeros((count, 2, engine.rows.size)), np.zeros(engine.rows.size)
         # As in ``learn_law.learn``, an eighth of the passes goes before those that count.
         self.moving = PieceChains(
-            main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
+            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main), count * chains)], names=np.column_stack([start, chain]),
             sets=2 * start + 2 * chain // chains, passes=inner, before=inner // 8, numbers=NUMBERS, seed=seed,
         )
 
@@ -138,7 +162,11 @@ class Starts:
         """``hold`` at the laws of these numbers."""
         self.hold([learn_law.nodes_of(own, self._columns, self._base) for own in numbers])
 
-    def read(self, pieces: range | None = None, keep: bool = False) -> None:
+    def rounds(self, share: int) -> list[range]:
+        """The pieces in ``share`` sets, or as many as there are pieces, for rounds in which only one of them moves."""
+        return self.moving.rounds(share)
+
+    def read(self, pieces: Sequence[int] | None = None, keep: bool = False) -> None:
         """The ``pieces`` move, or all; then each start's noise is what its chains leave. ``keep``: the effects' means in this read count for ``means``."""
         self.moving.restart()
         began, main = time.perf_counter(), self.engine.main
@@ -152,7 +180,7 @@ class Starts:
             self._total[:, :, here] += self._found[:, :, SUMS.index("mean"), here]
             self._visits[here] += 1.0
 
-    def slopes(self, moved: range, parts: int) -> list[list[np.ndarray]]:
+    def slopes(self, moved: Sequence[int], parts: int) -> list[list[np.ndarray]]:
         """Of each start, what ``learn_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
         of_starts = []
         for start, found in enumerate(self._found):
@@ -171,27 +199,28 @@ class Starts:
         return found
 
 
-def learned(engine: Engine, columns: np.ndarray, base: np.ndarray, names: list[str], chains: int, inner: int, rounds: int, share: int, seed: int) -> tuple[Starts, list[dict], np.ndarray]:
-    """The chains where they ended, what ``learn_law.learn`` gives of each start, and the effects' means over the last half of the rounds."""
-    began, ways = time.perf_counter(), [[] for _name in names]
-    starts = Starts(engine, columns, base, len(names), chains, inner, seed)
-    updates = [learn_law.Update(name, engine.level, columns.shape[1], len(starts.stretches), rounds, seed) for name in names]
-    sets = starts.moving.rounds(share)
-    for turn in range(rounds):
-        starts.hold_at([update.numbers for update in updates])
-        if turn == 0:
-            starts.read()  # the way from no effects to those of the first law
-        moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
-        starts.read(moved, keep=turn >= rounds - rounds // 2)
-        told = turn % max(rounds // 6, 1) == 0 or turn == rounds - 1
-        for update, slopes, noise, way in zip(updates, starts.slopes(moved, updates[0].pieces), starts.noise, ways, strict=True):
-            gain = update.take(moved, slopes)
-            if told:
-                way.append({"round": turn, "promised": round(gain, 2), "noise": round(float(noise), 5), "numbers": np.round(update.numbers[:NUMBERS], 2).tolist()})
-        if told:
-            print("ROUND", json.dumps({"seconds": round(time.perf_counter() - began, 1), "reading": round(starts.seconds, 1), "peak_gb": peak(), **{name: way[-1] for name, way in zip(names, ways)}}), flush=True)
+def learned(starts: Starts, names: list[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int) -> tuple[list[dict], np.ndarray]:
+    """What ``learn_law.learn`` gives of each law, and the effects' means over the last half of the rounds. Each law begins at a start of ``learn_law``, one of the ``names``, with the expected
+    variance of an effect in ``levels``, and has numbers for that many ``columns``. The ``starts`` may be on a card (``card_law.CardStarts``)."""
+    began, ways, sets = time.perf_counter(), [[] for _name in names], starts.rounds(share)
+    updates = [learn_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        for turn in range(rounds):
+            starts.hold_at([update.numbers for update in updates])
+            if turn == 0:
+                starts.read()  # the way from no effects to those of the first laws
+            moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
+            starts.read(moved, keep=turn >= rounds - rounds // 2)
+            gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
+            if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
+                for update, gain, noise, way in zip(updates, gains, starts.noise, ways, strict=True):
+                    way.append({"round": turn, "promised": round(gain, 2), "noise": round(float(noise), 5), "numbers": np.round(update.numbers[:NUMBERS], 2).tolist()})
+                print("ROUND", json.dumps({
+                    "round": turn, "seconds": round(time.perf_counter() - began, 1), "reading": round(starts.seconds, 1), "promised at most": round(max(gains), 2), "peak_gb": peak(),
+                }), flush=True)
+        found = list(pool.map(learn_law.Update.found, updates))
     seconds = round(time.perf_counter() - began, 1)
-    return starts, [{**update.found(), "way": way, "seconds": seconds} for update, way in zip(updates, ways)], starts.means()
+    return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, ways)], starts.means()
 
 
 def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
@@ -277,8 +306,6 @@ def main(arguments: list[str] | None = None) -> None:
     for trait in given.traits:
         began = time.perf_counter()
         with opened(given.cohort, given.store, trait) as problem:
-            if np.isin(problem.values, (0.0, 1.0)).all():
-                parser.error(f"{trait} is a yes/no trait")
 
             def work(engine: Engine) -> None:
                 ready, (names, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
@@ -286,7 +313,8 @@ def main(arguments: list[str] | None = None) -> None:
                     "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
-                starts, found, late = learned(engine, columns, base, given.starts, given.chains, given.inner, *given.rounds, given.seed)
+                starts = Starts(engine, columns, base, len(given.starts), given.chains, given.inner, given.seed)
+                found, late = learned(starts, given.starts, [engine.levels[0]] * starts.count, columns.shape[1], *given.rounds, given.seed)
                 here = time.perf_counter()
                 starts.hold_at([one["numbers"] for one in found])
                 held = averaged(starts, given.burn, given.kept)

@@ -37,8 +37,11 @@ class Traits:
     linear: np.ndarray
 
     @classmethod
-    def of(cls, matrix: np.ndarray, linear: np.ndarray, numbers: np.ndarray) -> Traits:
-        """From ``learn_law``'s: a trait's own numbers are integrated out, with their wide prior around where it found them."""
+    def of(cls, matrix: np.ndarray, linear: np.ndarray, error: np.ndarray, numbers: np.ndarray) -> Traits:
+        """From ``learn_law``'s. Its b has a sampling error of covariance ``error``, so at the true numbers x it is N(Mx, M + ``error``), and the evidence is flatter than M says; otherwise that noise would
+        look like a difference between traits. A trait's own numbers are integrated out, with their wide prior around where it found them."""
+        seen = matrix @ np.linalg.pinv(matrix + error, hermitian=True)
+        matrix, linear = seen @ matrix, np.einsum("tij,tj->ti", seen, linear)
         shared = np.setdiff1d(np.arange(linear.shape[1]), OWN)
         precision = np.diag(PRIOR_SPREAD[OWN] ** -2.0)
         across = matrix[:, shared][:, :, OWN]
@@ -151,7 +154,7 @@ def main() -> None:
     columns, odd = [str(name) for name in laws[0]["names"]], given.form == "crowd_or_odd"
     if len(set(names)) < len(names) or any(list(law["names"]) != columns for law in laws):
         raise ValueError("every trait has to be there once, and all with the same columns")
-    traits, alone = Traits.of(*(np.stack([law[key] for law in laws]) for key in ("matrix", "linear", "numbers"))), Alone.of(len(columns))
+    traits, alone = Traits.of(*(np.stack([law[key] for law in laws]) for key in ("matrix", "linear", "linear_error", "numbers"))), Alone.of(len(columns))
     kinds = np.array(names if given.without == "trait" else [name.rpartition("_")[0] for name in names])
 
     def chain(left_out: str) -> Crowd:
