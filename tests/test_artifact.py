@@ -473,6 +473,9 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
             assert np.all(scores[name][:, 1] > 0.0) if sampled else np.all(np.isnan(scores[name][:, 1])), name
     *first, warning = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
+    # Only the first has variances that no chains sampled.
+    (narrow,) = [message for message in caplog.messages if "usually too small" in message]
+    assert f"too small for {model.model_names[0]}. In" in narrow
     assert f"its prior still promised a gain of 0.02 nats, and {0.5 / _DRAWS:.2g} is where a fit has converged" in warning
     if untried:
         (said,) = first
@@ -554,7 +557,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     shares = {row["model"]: row for row in rows if row["quantity"] == "share"}
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
-    assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the search for the prior did not settle") and not {"low", "high"} & set(header)
+    assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the fit did not settle") and not {"low", "high"} & set(header)
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]

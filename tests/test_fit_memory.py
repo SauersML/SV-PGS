@@ -32,8 +32,6 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
     ]
     assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
     assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records)
-    # Only chains go by a table of a trait's own people, and a trait whose prior is searched for has none (``learned_bytes``).
-    assert peak_bytes(SIZE._replace(partly=True), 16, on_card=on_card) == least
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
@@ -68,10 +66,11 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
 
 
-def test_tables_of_their_own_take_the_shared_ones_place_once_all_traits_have_them() -> None:
+def test_tables_of_their_own_take_the_shared_ones_place_where_no_trait_goes_by_these() -> None:
     table, three = LAYOUTS * table_bytes(SIZE.records), LEARNING.of(3)
-    assert learned_bytes(SIZE, LEARNING._replace(own=1)) == learned_bytes(SIZE, LEARNING)
-    assert [learned_bytes(SIZE, three._replace(own=own)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, 2 * table]
+    assert learned_bytes(SIZE, LEARNING._replace(own=1, shared=False)) == learned_bytes(SIZE, LEARNING) == learned_bytes(SIZE, LEARNING._replace(own=1)) - table
+    for shared, most in ((False, 2 * table), (True, 3 * table)):
+        assert [learned_bytes(SIZE, three._replace(own=own, shared=shared)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, most]
     # One card has all tables.
     beside_card = SIZE._replace(tables=False)
     assert learned_bytes(beside_card, three._replace(own=3)) == learned_bytes(beside_card, three) == learned_bytes(SIZE, three) - table

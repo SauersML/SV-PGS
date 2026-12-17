@@ -5,6 +5,7 @@ import importlib
 import itertools
 import os
 import sys
+from collections import namedtuple
 from pathlib import Path
 
 import numba
@@ -12,6 +13,7 @@ import numba.core.caching
 import pytest
 from numba.core.dispatcher import Dispatcher
 
+from sv_pgs.compiled import compiled
 from tests.sources import SOURCES
 
 
@@ -101,6 +103,16 @@ def test_a_kernel_is_kept_through_changes_elsewhere_in_its_file_and_compiled_ane
     finally:
         for name in ("helper", "user"):
             sys.modules.pop(name, None)
+
+
+def _first(pair):
+    return pair.first
+
+
+def test_a_named_tuple_with_its_fields_in_another_order_has_a_kernel_of_its_own(tmp_path, monkeypatch):
+    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path))
+    for names in (("first", "second"), ("second", "first")):
+        assert compiled(nogil=True)(_first)(namedtuple("Pair", names)(first=1, second=2)) == 1
 
 
 def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path):

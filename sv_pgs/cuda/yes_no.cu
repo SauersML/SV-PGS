@@ -24,6 +24,7 @@
 #define KINDS 4
 #define FLATTEST 1e-3  // the least bend, per standard error, and the least share, as in yes_no_terms.py
 #define RAREST 1e-6
+#define LEAST_PULL 2.2250738585072014e-308  // the least normal number, for a pull of 0
 
 extern "C" __global__ void terms(
     const double* const sums, const double* const totals, const float* const squares, const int* const members, const float* const means, const float* const scales,
@@ -46,10 +47,19 @@ extern "C" __global__ void terms(
     double pull = 0.0, bend = FLATTEST, share = 0.5;
     if (square > 0.0) pull = (own[3 * kind] - means[record] * totals[3 * traits + trait]) / (scale * sqrt(square));
     if (there) {
-        const double unit = scale * sqrt(square), lean = cube / weighed, peaked = (fourth - 3.0 * leaning_square * leaning_square / none) / weighed;
-        const double steep = sqrt(fmax(fmax(3.0 * lean * lean - 2.0 * peaked, lean * lean), FLATTEST * unit * FLATTEST * unit));
-        bend = (lean < 0.0 ? -steep : steep) / unit;
-        share = fmin(fmax(0.5 * (1.0 - fabs(lean) / steep), RAREST), 0.5);
+        // Per standard error, with what the other covariates take of the curvature: ``_shaped`` says why.
+        const double per = scale * sqrt(square) / weighed, lean = cube / weighed * per, peaked = (fourth - 3.0 * leaning_square * leaning_square / none) / weighed * per * per;
+        const double size = fabs(lean), most = 1.0 / fmax(fabs(pull), LEAST_PULL);
+        const bool towards = (pull < 0.0) == (lean < 0.0);
+        double steep = sqrt(fmax(fmax(3.0 * lean * lean - 2.0 * peaked, lean * lean), FLATTEST * FLATTEST));
+        share = 0.5 * (1.0 - size / steep);
+        // Where the slope would end below the pull, the pull takes the place of the fourth derivative.
+        if (steep * (towards ? share : 1.0 - share) > most) {
+            steep = towards ? size + 2.0 * most : fmax(2.0 * most - size, most);
+            share = towards ? most / steep : 1.0 - most / steep;
+        }
+        bend = lean < 0.0 ? -steep : steep;
+        share = fmin(fmax(share, RAREST), 0.5);
     }
     // Where K's slope is the pull, in standard errors. With cases or controls alone among the carriers that is nowhere: then where the likelihood gets flat, at one expected control or case.
     const double left = 1.0 - share * bend * pull, even = (1.0 - share) / share, whole = 1.0 / (bend * bend * share * (1.0 - share));

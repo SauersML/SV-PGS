@@ -342,7 +342,7 @@ def effect_report(
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    the whole variance is given nor are effects above a size counted. A model whose search for the prior did not settle says so in each line, and one that found
+    the whole variance is given nor are effects above a size counted. A model whose fit did not settle says so in each line, and one that found
     ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -378,6 +378,6 @@ def effect_report(
         for (group, quantity), draws in quantities(tally, covariance, size).items():
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
-            notes = [LOW] * (quantity == "genetic_variance") + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) +["the search for the prior did not settle"] * (not settled[place])
+            notes = [LOW] * (quantity == "genetic_variance") + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
             lines.append((name, STATUS, group, counts[group], quantity, finding(quantity, draws).estimate, "; ".join(notes)))
     return lines
