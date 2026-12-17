@@ -5,7 +5,7 @@ import functools
 import math
 from copy import copy
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 import numpy as np
 
@@ -66,7 +66,7 @@ def far_apart(blocks: int, beside: int) -> list[range]:
 class People:
     """The diseases' weights and the residual r of each column, all [.][person] in float32, with r free of the covariates.
 
-    A column belongs to the disease ``owner`` names. ``curvatures`` [column] is d'X'WXd, less the covariates' part, of the last step d taken from r."""
+    A column belongs to the disease ``owner`` names. ``grams`` are the diseases' C'WC, on the host. ``curvatures`` [column] is d'X'WXd, less the covariates' part, of the last step d taken from r."""
 
     def __init__(self, cupy: Any, covariates: Any, weights: Any, residuals: Any, owner: np.ndarray) -> None:
         people = covariates.shape[1]
@@ -75,8 +75,8 @@ class People:
         design = covariates.astype(np.float64)
         self.weighted = weights.astype(np.float64) @ design.T
         # Of (C'WC)^+: among the people of one disease a covariate can be constant.
-        grams = to_host(cupy.stack([(design * weight) @ design.T for weight in weights]))
-        self.inverses = cupy.asarray(np.linalg.pinv(grams, rcond=people * np.finfo(np.float64).eps, hermitian=True))
+        self.grams = to_host(cupy.stack([(design * weight) @ design.T for weight in weights]))
+        self.inverses = cupy.asarray(np.linalg.pinv(self.grams, rcond=people * np.finfo(np.float64).eps, hermitian=True))
 
     def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
         columns, own = residuals.shape[0], self.covariates.shape[0]
@@ -301,13 +301,14 @@ class CardGenotypes:
             state.curvatures,
         ))
 
-    def squares(self, state: People, out: Any, regressions: Any) -> None:
-        """out [record][disease] = x'Wx without the covariates' part, for every block, 0 where the covariates span a record, and ``regressions``
-        [record][disease][covariate] (float32) of the records' columns on the covariates, both at the weights."""
+    def squares(self, state: People) -> Iterator[tuple[slice, Any, Any]]:
+        """Each group's records, their x'Wx without the covariates' part [record][disease], 0 where the covariates span a record, and the regressions
+        [record][disease][covariate] (float32) of their columns on the covariates, both at the weights. The next group writes over them."""
         cupy, (diseases, _people), own, width = self.cupy, state.weights.shape, state.covariates.shape[0], self.tile.shape[0]
         peaks, totals = state.weights.max(axis=1), state.weights.astype(np.float64).sum(axis=1)
         own_peaks = (peaks[:, None] * cupy.abs(state.covariates).max(axis=1)).ravel()
         first, second, across = cupy.empty(diseases * width), cupy.empty(diseases * width), cupy.empty(diseases * own * width)
+        out, regressions = cupy.empty((width, diseases)), cupy.empty((width, diseases, own), dtype=np.float32)
         for group in self.groups:
             records = np.int32(group.last - group.first)
             for found in (first, second, across):
@@ -319,9 +320,9 @@ class CardGenotypes:
                 self.open_group(group, what)
                 self._weights_back(state, peaks, False, records, second)
             kernel("genotypes", "square_up", COVARIATES=own)((-(-records // _THREADS), diseases), (_THREADS,), (
-                first, second, across, state.weighted, state.inverses, totals, group.means, group.scales, records, np.int32(diseases), out[group.first : group.last],
-                regressions[group.first : group.last],
+                first, second, across, state.weighted, state.inverses, totals, group.means, group.scales, records, np.int32(diseases), out, regressions,
             ))
+            yield slice(group.first, group.last), out[: int(records)], regressions[: int(records)]
 
     def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32, found: Any) -> None:
         """found += the open tile times the weights' columns [disease], or [disease][covariate] in one part."""
@@ -337,14 +338,16 @@ class CardGenotypes:
                 self.sums, peaks, np.int32(start), np.int32(parts), records, np.int32(columns), found,
             ))
 
-    def spread(self, state: People, variance: Any, regressions: Any, out: Any) -> None:
-        """out [disease][person] = the variance of each person's linear predictor, in float64: from the effects' ``variance`` [record][disease] and
-        the covariates' coefficients, with ``regressions`` from ``squares`` at the same weights."""
+    def spread(self, state: People, laws: Callable[[slice], tuple[Any, Any]]) -> Any:
+        """The variance of each person's linear predictor [disease][person], in float64, from the effects and the covariates' coefficients: ``laws`` gives
+        some records' variances [record][disease] and their regressions as ``squares`` found them at the same weights."""
         cupy, diseases, own = self.cupy, state.weights.shape[0], state.covariates.shape[0]
         steps, people, launches = cupy.empty(2 * self.columns * self.tile.shape[0]), np.int32(self.people), -(-self.people // _THREADS)
-        out[...] = 0.0
+        out, moments = cupy.zeros((diseases, self.people)), state.inverses.copy()
         for group in self.groups:
-            records, here = group.last - group.first, slice(group.first, group.last)
+            records = group.last - group.first
+            variance, regressions = laws(slice(group.first, group.last))
+            kernel("spread", "moments", COVARIATES=own)((diseases,), (_THREADS,), (variance, regressions, np.int32(records), np.int32(diseases), moments))
             of_squares = ((_OF_SQUARES, 1, _FINELY),)
             for what, parts in ((_VALUES, ((_OF_MEANS, 1, _FINELY), (_OF_COVARIATES, own, _BRIEFLY))), (_SQUARES, of_squares), *(((_SQUARES_LOW, of_squares),) if group.dosages else ())):
                 self.open_group(group, what)
@@ -353,14 +356,11 @@ class CardGenotypes:
                     for first in range(0, diseases, held):
                         count = min(held, diseases - first)
                         kernel("spread", "spread_steps", COVARIATES=own)((-(-records // _THREADS), count), (_THREADS,), (
-                            variance[here], regressions[here], group.means, group.scales, np.int32(first), np.int32(records), np.int32(diseases), np.int32(part), steps,
+                            variance, regressions, group.means, group.scales, np.int32(first), np.int32(records), np.int32(diseases), np.int32(part), steps,
                         ))
                         self._sums_there(group, steps, count * wide, cutting)
                         kernel("spread", "gather", COVARIATES=own)((launches, count), (_THREADS,), (
                             self.sums, self.moved_peaks, self.centres, state.covariates, np.int32(first), people, np.int32(part), out,
                         ))
-        moments = cupy.empty((diseases, own, own))
-        kernel("spread", "moments", COVARIATES=own)((diseases,), (_THREADS,), (
-            variance, regressions, state.inverses, np.int32(variance.shape[0]), np.int32(diseases), moments,
-        ))
         kernel("spread", "spread_end", COVARIATES=own)((launches, diseases), (_THREADS,), (moments, state.covariates, state.weights, people, out))
+        return out

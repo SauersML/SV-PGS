@@ -12,7 +12,9 @@ from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
+from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
 
@@ -118,6 +120,29 @@ def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
         assert most == 1 and sum(source.reads) == 42
         for job in range(4):
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
+    """Six fits, each with 300 of the 1,000 bytes that are there: three at a time, and none is refused but for what there never is."""
+    three, inside, most, refused = threading.Barrier(3, timeout=60.0), set(), [], []
+
+    def fit(job: int, source) -> None:
+        with source.turn(300):
+            inside.add(job)
+            most.append(len(inside))
+            three.wait()
+            _times(source, np.ones((30, 1)))
+            inside.discard(job)
+        try:
+            with source.turn(1_001):
+                raise AssertionError("there is no such room")
+        except MemoryError:
+            refused.append(job)
+
+    with memory_scope(cpu_budget(1_000)) as broker:
+        side_by_side(_Counted(), range(6), 6, fit)
+        assert broker.held(HOST) == 0 and broker.peak(HOST) == 900
+    assert max(most) == 3 and sorted(refused) == list(range(6))
 
 
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:

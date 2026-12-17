@@ -30,7 +30,6 @@ from all_of_us.store import store_inputs
 from sv_pgs import content_identity
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
-from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.store_converter import tr_loci
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import (  # noqa: F401 (fixtures)
@@ -198,7 +197,7 @@ def test_a_record_spanning_several_repeats_chains_no_unsplittable_group_past_the
     code = {variant_class: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     classes = np.where(is_tr, code[VariantClass.STR_VNTR_REPEAT], np.where(deletion, code[VariantClass.DELETION], code[VariantClass.SNV]))
     group_first = store_group_first(np.full(positions.shape[0], -1), positions, classes, loci.record_locus)
-    validate_cut_allowed(cut_allowed_from_groups(group_first), 40)
+    assert np.diff(np.flatnonzero(np.diff(group_first, prepend=-1, append=-1))).max() <= 40
     assert np.unique(group_first[is_tr]).shape[0] == 3
 
 

@@ -1,10 +1,13 @@
 name: cpu-tests
 run-name: "${{ github.event_name == 'pull_request' && github.event.pull_request.title || format('{0} at {1}', github.ref_name, github.sha) }}"
 
-# A push to main starts nothing. Main is tested every two hours if it has moved, and at once by hand:
+# Changes go to main untested, so every push to main asks for a test. One run goes at a time and only the newest push waits,
+# so main is tested without a break, each time as it is then. By hand:
 #   gh workflow run cpu-tests.yml
 # A run's name has the commit it tested. What broke a red one came between it and the last green one.
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "23 */2 * * *"
   workflow_dispatch:
