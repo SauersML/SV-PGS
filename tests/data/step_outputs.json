@@ -120,7 +120,7 @@
 "comparison.tsv": ["f215df90e626", 0.418694918, -0.053818371],
 "effects_by_class.tsv": ["ae70710dc5ab"],
 "genetic_variance.tsv": ["927e0dba64b8", 1.08428667, -0.844337957]},
-"fit": 51{"models/snv_indel/atrial_fibrillation/_COMPLETE.json": ["6a3991c42da6"],
+"fit": {"models/snv_indel/atrial_fibrillation/_COMPLETE.json": ["6a3991c42da6"],
 "models/snv_indel/total_bilirubin/_COMPLETE.json": ["2e64227cad40"],
 "models/with_sv/atrial_fibrillation/_COMPLETE.json": ["696a9d8a7670"],
 "models/with_sv/total_bilirubin/_COMPLETE.json": ["e433dbb83fee"]},
