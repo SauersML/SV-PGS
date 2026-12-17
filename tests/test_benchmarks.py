@@ -495,6 +495,19 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
 
 
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
+def test_an_unread_fit_keeps_its_scores_and_calculates_no_accuracy(tmp_path, monkeypatch, capsys):
+    def measures(cohort, target):
+        raise AssertionError("an accuracy was calculated")
+
+    monkeypatch.setattr(methods, "run_method", lambda *_: ({"seconds": 2.0, "peak_gb": 1.0}, {"score": np.arange(3.0)}))
+    monkeypatch.setattr(contest, "measures", measures)
+    contest.fit_one(tmp_path / "c", "elastic", "trait000", 60.0, None, tmp_path, unread=True)
+    assert capsys.readouterr().out == "c trait000 elastic: seconds 2.0000, peak_gb 1.0000\n"
+    with np.load(tmp_path / "c/trait000/elastic.npz") as stored:
+        np.testing.assert_array_equal(stored["score"], np.arange(3.0))
+
+
 def test_a_block_cap_that_changes_nothing_is_an_error(tmp_path):
     with pytest.raises(SystemExit, match="a cap of 512 changes nothing"):
         run_commit.whole(tmp_path, tmp_path, "10", "512", "all", "quantitative")
