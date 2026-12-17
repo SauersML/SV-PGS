@@ -1,0 +1,7 @@
+first	second	measure	per
+exact, true prior	exact, averages	r2	r2_base
+exact, true prior	exact, averages	r2_svs	r2_svs_base
+exact, true prior	exact, averages	r2_small	
+exact, annotations	exact, averages	r2	r2_base
+exact, annotations	exact, averages	r2_svs	r2_svs_base
+exact, annotations	exact, averages	r2_small	

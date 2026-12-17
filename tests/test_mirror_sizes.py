@@ -6,10 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from all_of_us import mirror
+from all_of_us import mirror, run
 from all_of_us.run import COMPLETE_FILE, STEP_NAMES
 from launcher.workspace import mirror_sizes
-from tests.directory_remote import DirectoryRemote
 
 
 def _object(name: str, size: int, crc: str, date: str) -> dict:
@@ -37,10 +36,10 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
 
 
 def test_the_script_s_layout_is_the_pipeline_s_and_the_mirror_s() -> None:
-    assert mirror_sizes.STEP_NAMES == STEP_NAMES and mirror_sizes.COMPLETE_FILE == COMPLETE_FILE
-    assert mirror_sizes.STORE == mirror.STORE and mirror_sizes.BASES == mirror.BASES
-    assert mirror.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
-    assert mirror.Base(DirectoryRemote(Path(".")), "gs://ops/svpgs/base/run").reference == f"{mirror.BASES}/ops/svpgs/base/run"
+    assert mirror_sizes.STEPS == STEP_NAMES and mirror_sizes.COMPLETE == COMPLETE_FILE and mirror_sizes.PREPARED == run.CARRIED
+    assert mirror_sizes.STORE == mirror.STORE and mirror_sizes.BASES == run.BASES
+    assert run.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
+    assert run.base_reference("gs://ops/svpgs/base/run") == f"{run.BASES}/ops/svpgs/base/run"
 
 
 def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once() -> None:
@@ -48,14 +47,16 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
     # A run whose direct_sv store differs, and one with only a store step partway: neither shares a payload.
     objects += _whole_genome_run("gout", "2026-10-19", final_crc="other==")
     objects += [_object("ldl/run/store/_KEY", 1, "k==", "2026-10-18"), _object("ldl/run/store/store/dosage/half0/chr1/c/0", 7 * 10**9, "l==", "2026-10-18")]
+    # A store that its run made again: the copy set aside is no job's to read.
+    objects.append(_object("ldl/run/store.superseded-0123456789abcdef/store/dosage/half0/chr1/c/0", 3 * 10**9, "s==", "2026-10-17"))
     text = mirror_sizes.report(objects, 0.02, datetime.date(2026, 10, 20))
     rows = {line.split()[0]: line.split() for line in text.splitlines()[1:5]}
-    # idle days, TB, $/month, then restored, linked stores, partial, staged, logs, and the completed steps
+    # idle days, TB, $/month, then finished, replaced, partial, staged, logs, and the completed steps
     assert rows["hypertension"][1] == "1" and rows["asthma"][1] == "30"
     assert rows["hypertension"][2] == "0.907" and rows["hypertension"][4:9] == ["0.500", "0.400", "0.002", "0.005", "0.000"]
     assert rows["hypertension"][9] == "store,direct_sv"
     assert float(rows["hypertension"][3]) == round(sum(entry["size"] for entry in objects if entry["name"].startswith("svpgs/hypertension/")) / 2**30 * 0.02, 2)
-    assert rows["ldl"][4:9] == ["0.000", "0.000", "0.007", "0.000", "0.000"] and rows["ldl"][9] == "-"
+    assert rows["ldl"][4:9] == ["0.000", "0.003", "0.007", "0.000", "0.000"] and rows["ldl"][9] == "-"
     assert "all runs" in text
     shared = [line for line in text.splitlines() if "held" in line]
     # The store step's payload is alike in all three runs, the direct_sv one in two of them.
@@ -65,14 +66,14 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
 
 
 def test_a_base_mirror_is_named_with_the_runs_it_carries_and_flagged_once_it_holds_no_completed_step() -> None:
-    """A run whose mirror a base carries steps for names it under run/.bases/ (mirror.Base.reference)."""
+    """A run whose mirror a base carries steps for names it under run/.bases/ (all_of_us.run.base_reference)."""
     named = lambda run, base: _object(f"{run}/run/.bases/workspace/svpgs/{base}/run", 0, "AAAAAA==", "2026-10-19")
     objects = _whole_genome_run("hypertension", "2026-10-19") + [_object("ldl/run/fit/_KEY", 1, "k==", "2026-10-19")]
     objects += [named("ldl", "hypertension"), named("gout", "hypertension"), named("asthma", "pruned")]
     text = mirror_sizes.report(objects, 0.02, datetime.date(2026, 10, 20))
     assert text.split("base mirrors that carry other runs' completed steps (keep each while those runs are kept):\n")[1].splitlines() == [
         "  hypertension: carries gout, ldl",
-        "  pruned: carries asthma  HOLDS NO COMPLETED STEP: their next restores make those steps again",
+        "  pruned: carries asthma  HOLDS NO COMPLETED STEP: their next jobs make those steps again",
     ]
 
 

@@ -28,20 +28,20 @@ except ImportError:  # run as a script, from its own directory
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 """``all_of_us.run.STEP_NAMES``, in order (tests/test_round_timeline.py checks they agree); the log's analysis does
 not import sv_pgs."""
-ARM_PARTS = ("score", "effects")
-"""``all_of_us.run.ARM_PARTS``: after a fit of its own arm, the only steps its run passes, each doing its arm's part
-(the report is the finishing run's)."""
+ARM_PARTS = ("fit", "score", "effects")
+"""``all_of_us.run.ARM_PARTS``: the only steps that a driver of one arm passes from its fit on, each doing its arm's part; the report is
+the finishing driver's."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
-GROUP_PHASES = ("stage0", "far_field", "summary_band")
-"""The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
+GROUP_PHASES = ("stage0", "directions")
+"""The phases each fitted group runs once: its Stage 0 and its people's directions (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
-"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the band route's form, the
+"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
@@ -52,19 +52,14 @@ step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")
 """A scoring batch (its models loaded, read with the store and committed) and an arm's whole (its batches made or read
 back, ``all_of_us.score._arm_scores``)."""
-OTHER_PHASES = ("store_restore", "tree_digest")
-"""The job's restore (run_step.sh, before the driver's first step) and a store's digest (a fit's, a score's)."""
-JOB_PHASES = ("store_restore",)
-"""The phases of a job, not of its driver's steps: the restore before the driver."""
-KNOWN_PHASES = frozenset((*ENGINE_PHASES, *FIT_PHASES, *KEY_PHASES, *SCORE_PHASES, *OTHER_PHASES, *JOB_PHASES, *(STEP + name for name in STEP_NAMES)))
+OTHER_PHASES = ("fetch", "tree_digest")
+"""A finished step brought from a mirror by the step that reads it (``all_of_us.run.fetch_step``) and a store's digest (a fit's, a
+score's)."""
+KNOWN_PHASES = frozenset((*ENGINE_PHASES, *FIT_PHASES, *KEY_PHASES, *SCORE_PHASES, *OTHER_PHASES, *(STEP + name for name in STEP_NAMES)))
 GROUP_LINE = re.compile(r"^stage2 wiring: group \d+ of \d+: ")
 RESUMED_LINE = re.compile(r"^stage2 wiring: resumed completed models ")
 COUNTED_EXTRAS = {"mean_field_solve": "sweeps", "eb": "rounds", "score_batch": "models"}
 """The extra each phase's lines sum into its count of work: a solve's sweeps, a loop's rounds, a batch's models."""
-FIXTURE_ROUTE = (0.0, float("inf"))
-"""The fixture's pass costs (``gram_space.pass_costs``: seconds over the samples, over the summary band), so its fit
-takes the full-data route over the samples on every machine: the engine picks the cheaper pass by timing one, which a
-fast or a loaded machine could flip, and the fixture's counts must repeat."""
 
 
 @dataclass
@@ -90,8 +85,6 @@ class Timeline:
     phases: list
     outside: list
     """The phases after the last step line (a driver that stopped mid-step), or of a log without step lines."""
-    job: list
-    """The job's own phases (JOB_PHASES), which belong to no step."""
 
     def drivers(self) -> list:
         """The steps by driver run: a run passes the steps in STEP_NAMES' order, so a step at or before the one logged
@@ -112,7 +105,7 @@ def read(lines) -> Timeline:
     profile = profile_log.parse(lines)
     # profile_log keeps the timing lines in the order written; the same filter here walks them alongside the group lines.
     phases = iter(profile.phases)
-    steps, pending, job, groups, resumed = [], [], [], 0, 0
+    steps, pending, groups, resumed = [], [], 0, 0
     for line in lines:
         stamp, message = profile_log.STAMP.search(line), profile_log.MESSAGE.match(line.rstrip("\n"))
         if stamp is None or message is None:
@@ -124,14 +117,12 @@ def read(lines) -> Timeline:
             resumed += 1
         elif profile_log.TIMING.match(text) and not text.startswith("resources: "):
             phase = next(phases)
-            if phase.name in JOB_PHASES:
-                job.append(phase)
-            elif not phase.name.startswith(STEP):
+            if not phase.name.startswith(STEP):
                 pending.append(phase)
             else:
                 steps.append(Step(phase.name[len(STEP):], phase.extra.get("state", "?"), phase, pending, groups, resumed))
                 pending, groups, resumed = [], 0, 0
-    return Timeline(steps, profile.phases, pending, job)
+    return Timeline(steps, profile.phases, pending)
 
 
 def problems(timeline: Timeline) -> list:
@@ -144,11 +135,10 @@ def problems(timeline: Timeline) -> list:
             continue
         order = list(STEP_NAMES)
         if any(step.name == "fit" and step.state == "part" for step in run):
-            fit = STEP_NAMES.index("fit")
-            order = [*STEP_NAMES[:fit + 1], *(name for name in STEP_NAMES[fit + 1:] if name in ARM_PARTS)]
+            order = [*STEP_NAMES[:STEP_NAMES.index("fit")], *ARM_PARTS]
         first = order.index(names[0]) if names[0] in order else 0
         # A driver passes every step from the first (a region's run, from its fit), each with its line; an arm's run
-        # passes only ARM_PARTS after its fit's part.
+        # passes only ARM_PARTS from its fit on.
         if names[0] not in ("samples", "fit") or names != order[first:first + len(names)]:
             found.append(f"a driver run logged {' '.join(names)}: a step between these has no line")
     for phase in timeline.phases:
@@ -247,11 +237,11 @@ def report(timeline: Timeline, baseline: dict | None = None) -> str:
 def run_fixture(directory: Path) -> str:
     """The pipeline from samples to export, run twice in ``directory``, the second time reusing every step; its progress log. The
     measurement model, engine and scorer are the real ones and the inputs tests/test_workspace_pipeline.py's, with one model per trait
-    and arm. It repeats exactly: one thread, fixed seeds and a pinned route (``FIXTURE_ROUTE``)."""
+    and arm. It repeats exactly: one thread and fixed seeds."""
     import dataclasses
     import os
 
-    from sv_pgs import all_of_us, gram_space, stage2_wiring
+    from all_of_us import phenotypes
     from all_of_us.config import WorkspaceConfig, workspace_bindings
     from all_of_us.pipeline import run_pipeline
     from tests.oracles import fit_at_exponent
@@ -263,7 +253,6 @@ def run_fixture(directory: Path) -> str:
         _write_inputs,
     )
 
-    assert stage2_wiring.pass_costs is gram_space.pass_costs
     synthetic = _write_inputs(Path(directory) / "inputs")
     client = _FakeBigQuery(*_omop_rows(_persons()))
     raw = dict(
@@ -274,18 +263,17 @@ def run_fixture(directory: Path) -> str:
     bindings = dataclasses.replace(workspace_bindings(), bigquery_client=lambda: client)
     patched = {"GOOGLE_PROJECT": "billing-project", "WORKSPACE_CDR": "aou_workspace.cdr_dataset"}
     saved_environment = {name: os.environ.get(name) for name in patched}
-    saved = (all_of_us.fit_occasion_model, stage2_wiring.pass_costs)
+    saved = phenotypes.fit_occasion_model
     log = io.StringIO()
     os.environ.update(patched)
-    # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run), and the pinned route.
-    all_of_us.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
-    stage2_wiring.pass_costs = lambda band, source, array_module: FIXTURE_ROUTE
+    # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
+    phenotypes.fit_occasion_model = lambda occasions: fit_at_exponent(occasions, 1.0)
     try:
         with contextlib.redirect_stderr(log):
             run_pipeline(config, bindings, BUDGET)
             run_pipeline(config, bindings, BUDGET)
     finally:
-        all_of_us.fit_occasion_model, stage2_wiring.pass_costs = saved
+        phenotypes.fit_occasion_model = saved
         for name, value in saved_environment.items():
             if value is None:
                 os.environ.pop(name, None)

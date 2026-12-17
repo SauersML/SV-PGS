@@ -11,9 +11,10 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs import artifact, fit_model, measurement_model
-from sv_pgs.all_of_us import resolve_disease_definition, resolve_measurement_definition
-from sv_pgs.cohort import LONG_READ_SOURCE
+from all_of_us import measurement_model
+from all_of_us.cohort import LONG_READ_SOURCE
+from all_of_us.phenotypes import disease_named, trait_named, workspace_client
+from sv_pgs import artifact, fit_model
 from sv_pgs.dosage_store import Codec, chromosome_number
 
 ARMS = ("snv_indel", "with_sv")
@@ -292,7 +293,7 @@ class WorkspaceConfig:
         values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
 
         phenotypes = values["diseases"] + values["traits"]
-        for names, definition in ((values["diseases"], resolve_disease_definition), (values["traits"], resolve_measurement_definition)):
+        for names, definition in ((values["diseases"], disease_named), (values["traits"], trait_named)):
             for name in names:
                 if definition(name).canonical_name != name:
                     raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
@@ -371,9 +372,9 @@ class WorkspaceBindings:
 
 
 def workspace_bindings() -> WorkspaceBindings:
-    """The real ones. For BigQuery that is None, from which ``sv_pgs.all_of_us`` makes the workspace's own client (GOOGLE_PROJECT)."""
+    """The real ones."""
     return WorkspaceBindings(
-        bigquery_client=lambda: None,
+        bigquery_client=workspace_client,
         group_measurement_model=measurement_model.group_measurement_model,
         pooled_measurement_model=measurement_model.pooled_measurement_model,
         load_measurement_model=measurement_model.MeasurementModel.load,

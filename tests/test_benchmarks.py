@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, profile_log, rivals, simulate, speed
+from benchmarks import compare_commits, contest, methods, profile_log, rivals, run_commit, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -124,9 +124,9 @@ def test_a_side_that_ends_badly_is_a_fault_and_the_other_is_kept(tmp_path, capsy
     assert all(each["score_rms_change_sd"] == 0.0 and each["gains"] == {"r2": 0.0, "genetic_r2": 0.0} for each in result["differences"].values())
     assert "FAULT" not in capsys.readouterr().out
     result, rows = compared(_Stub("new"), _Stub("bad", ending))
-    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending == "another route" else ("band", "samples"))]
+    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending in ("no route", "another route") else ("band", "samples"))]
     assert sorted(result["faults"]) == sorted(row["fault"] for row in rows if "fault" in row) == sorted(bad)
-    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending == "another route" else [])]
+    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending in ("no route", "another route") else [])]
     assert capsys.readouterr().out.count("FAULT") == len(bad)
 
 
@@ -467,6 +467,11 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
     assert {ridge[name] for name in profile_log.ROW} == {""}
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
+
+
+def test_a_block_cap_that_changes_nothing_is_an_error(tmp_path):
+    with pytest.raises(SystemExit, match="a cap of 512 changes nothing"):
+        run_commit.whole(tmp_path, tmp_path, "10", "512", "all", "quantitative")
 
 
 def test_a_method_multiplies_on_the_cores_that_its_row_names(tmp_path, monkeypatch):

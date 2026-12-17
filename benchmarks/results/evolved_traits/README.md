@@ -1,0 +1,110 @@
+# Does the score hold for traits that evolved?
+
+*Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The
+program was tried on regions that aren't part of this study. The guesses below were written before those trials and stay as they were, though the
+trials spoke against the first one: in three of four traits SV-PGS didn't converge and stayed near ridge regression. Two of the three were fitted
+again with a newer version of SV-PGS; both converged, with an r2 of .32 instead of .11 and .30 instead of .08. The study uses the newer one.*
+
+**Question.** In our other simulations we set the effects: which share of the variants acts, how large an effect is, and how it depends on
+the frequency. Here nobody sets that. Mutations arise, damage genes and regulatory elements, and selection decides which of them become
+common. Does the prior learn the relation of size and frequency that comes out, for each type of variant, and what are structural variants
+(SVs) worth then?
+
+## The regions
+
+`benchmarks/evolve.slim` runs forward in time with SLiM 5.1.
+
+| Part | What it is | Source |
+|---|---|---|
+| People | Africans, Europeans, East Asians and an admixed group, with growth in the last 205 generations. East Asians grow as Europeans do, which is our assumption. | Browning et al. 2018, Tennessen et al. 2012 |
+| Time | The history was estimated for 2.36e-8 mutations a base and generation, and people have about 1.25e-8. One simulated generation therefore stands for 1.89 real ones, with so much more mutation, recombination and selection. | Gravel et al. 2011 |
+| Region | 2 Mb with about 14 genes of nine exons and 540 regulatory elements, 8% of the sequence | Rands et al. 2014 |
+| Small variants | 1.4e-8 a base and generation, a ninth of them indels | |
+| SVs | .29 a birth in the whole genome; deletions and duplications with a heavy tail up to 500 kb, insertions of 300, 1,500 and 6,000 bases | Collins et al. 2020 |
+| Harm | A mutation takes away a share of a unit's work, and pays that share of what losing the unit costs. An SV hits every unit it removes, so its harm grows with what it removes. A second copy of a whole unit does a quarter of the opposite. | |
+| Traits | Three in each region, which depend on .3%, 1% and 4% of the sequence (`few`, `some`, `many`). A unit's squared effect on a trait is proportional to the cost of losing it, and a mutation's effect is the share it takes away times that. | targets: Zeng et al. 2021, Simons et al. 2025 |
+| Selection | Direct, through the harm, and stabilizing on each trait around the group's own mean | |
+| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`), 1 (`strong`) or 5 (`harsh`) | |
+| Recombination | That of random stretches of the human genome, without its gaps | Beagle's maps for GRCh38 |
+
+**What decides the strengths.** Not a score. Effects per allele grow with rarity as (2p(1 - p))^alpha. Published: alpha -.38, with a standard
+deviation of .08 between 25 traits, and 8.9% of the variance of common and rare small variants below a frequency of 1% (Schoech et al. 2019); a
+median of -.58 over 44 traits, and -.74 in coding sequence (Zeng et al. 2021). A first set of regions had -.36 at a strength of .2, -.67 at 1 and
+-.96 at 5, so .05, .2 and 1 were taken. With larger effects, which bring the variance to that of a real trait, they came out closer together (next
+section), and `harsh` was added for the upper end, after the first fits of the other strengths. For SVs: 7,439 in a genome, half of all seen
+only once among 14,891 people, 92% rarer than 1% (Collins et al. 2020). `python -m benchmarks.evolve census` compares these with what evolved.
+
+## How large effects are at each frequency
+
+True effects, 24 regions at each strength, the three traits together, standard errors from leaving out one region at a time (`shape.tsv`).
+
+| | `weak` | `middle` | `strong` |
+|---|---|---|---|
+| Power of h = 2p(1 - p), small variants | -.36 (.04) | -.34 (.05) | -.48 (.04) |
+| The same for SVs | -.29 (.26) | -.72 (.10) | -.95 (.20) |
+| Curvature, small variants; 0 is a straight line | -.04 (.03) | -.09 (.03) | -.10 (.03) |
+| The h where it turns from flat to steep | .063 (.017) | .063 (.018) | .029 (.007) |
+
+So one power is too simple for small variants at `middle` and `strong`: up to a frequency of about 3% the variance per allele falls slowly, and
+beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
+187 causal SVs a strength; about their curvature it says nothing.
+
+## The heritability
+
+A trait with a heritability of .5 spread over 2,900 Mb has .00034 in 2 Mb. Nobody finds anything there with 10,000 people. What counts for a
+variant is people times explained variance, so the region gets more: .0034 makes 10,000 people worth 100,000 in the whole genome, and .0172
+makes them worth 500,000. All effects of a trait are multiplied by one number, so their relation to frequency and type stays as it evolved.
+The genetic value counts every variant, also those too rare to be given to a method.
+
+## The comparison
+
+- **The traits:** as they evolved; `shuffled`, the same effects dealt out again among the records of the same type, which breaks only the
+  relation to frequency; and `drawn`, as our other simulations set them (1% of the variants and 10% of the SVs act, an SV with ten times the
+  variance).
+- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2 and MegaPRS, each as usual on variants with a frequency of 1% or more and once more on all; and the best possible
+  score, the exact posterior mean under the true relation, once with and once without its dependence on frequency. The true relation comes from
+  the other regions, never from the one scored.
+- **Trained on** 10,000 Europeans, and for the middle strength also on 5,000, on 30,000, and on 2,500 of each group. Scored in people held
+  out, in each group by itself.
+- **Yes/no traits:** the 200, 1,000 or 5,000 people with the highest liability among 10,000 are the cases.
+
+## Guesses
+
+r2 is with the true genetic value in held-out Europeans, for the middle strength, the trait `some` and 10,000 people worth 500,000, unless it
+says otherwise.
+
+1. **Size against frequency.** SV-PGS .54, with the true relation given .56, the best possible score .57. Without the dependence on frequency
+   the best possible score loses .01, for `strong` .02, for `weak` less than .005. The prior learns the slope of small letters and not that of
+   SVs: one region has too few of them, so they stay near the shared curve.
+2. **What SVs add.** In evolved traits .01, in `drawn` ones .03. SVs that do much are rare here because they are harmful; the gain comes from a
+   few regions with one common SV in a regulatory element.
+3. **Yes/no.** .12 with 200 cases, .32 with 1,000, .45 with 5,000. With 200 cases ridge regression is within .02 of SV-PGS, and LDpred2 and
+   MegaPRS are too.
+4. **Other groups.** r2 as a share of that in Europeans: East Asians .8, admixed .8, Africans .5. The SVs' part of the score loses more than the
+   small variants' part, because harmful variants are young and stay in one group; for `strong` more than for `weak`.
+5. **Learned effect sizes.** The variance per allele that the prior gives to small letters, averaged over the records, is within 20% of the true
+   one, for indels within a factor of two. For SVs it is wrong by a factor of three or more, and mostly too small.
+6. **Against the others.** SV-PGS beats ridge regression by .06 and LDpred2 and MegaPRS by .015 each. The largest risk of a loss is `few` with
+   `weak` selection: one or two common variants carry nearly everything there, and MegaPRS and LDpred2 are good at that.
+
+**The bar**, set after the trials and before the study's first fit. A loss is an r2 more than .03 below MegaPRS, in the better of its two runs for
+that trait, which is a choice that nobody could make in practice. SV-PGS passes if it loses in at most 1 of 10 traits at each strength, 24 regions
+with three traits each, and isn't behind on average. A fit that ends without a result or without having converged counts as it is; none is left
+out. Every loss is listed with its seed.
+
+**The bar was missed.** The first 42 traits with all scores, 25 at `middle` and 17 at `strong`, had 12 losses where 4 were allowed: 8 at `middle`,
+4 at `strong`. On average SV-PGS was ahead (r2 .466 against .415), and behind where many small effects act (`many` at `middle`: .350 against .383, 5 of
+7 lost). The other traits of the plan wait, and there will be no second bar.
+
+**Where it loses.** In 13 of the 42 the learned prior ended at "every variant has a small effect", close to ridge regression: the sum of the expected
+squared effects before the data was less than 1.5 times that after them, a line drawn after seeing the numbers. Nine of the 12 losses are there.
+
+| r2, means | Traits | Losses | SV-PGS | True relation given | MegaPRS, better run | Ridge |
+|---|---|---|---|---|---|---|
+| Prior ended near ridge | 13 | 9 | .284 | .362 | .317 | .265 |
+| All others | 29 | 3 | .547 | .543 | .459 | .210 |
+
+Ten of the 13 said that they had converged. Those at `middle` were fitted at commit 64ce801d and those at `strong` at 78ae7313.
+
+**The test set** for repairs is these 13 and 6 of the other 29, drawn at random (`random.Random(17).sample` from the list sorted by strength, seed and
+trait) before any result of a repair was seen: `middle` 13, 16 and 20 `few`, `middle` 21 `some`, `strong` 12 `some` and `strong` 13 `few`.

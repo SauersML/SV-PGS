@@ -53,6 +53,7 @@ SIZES = {
     "large": Size(training=40_000, test=5_000, records=300_000, chromosomes=10, megabases=20.0, causal=2_000, heritability=0.5),
     # speed.py: 100,000 people take 40 GB of memory and 10 minutes to simulate; 2,000 people have the same records a megabase.
     "2k": Size(training=2_000, test=500, records=4_000, chromosomes=1, megabases=1.4, causal=40, heritability=0.05),
+    "5k": Size(training=5_000, test=2_000, records=20_000, chromosomes=1, megabases=7.0, causal=200, heritability=0.05, early_migration=False),  # results/forty_cases
     "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, early_migration=False),
     # Its still stretch has about 17,000 records in LD, more than two blocks of 8,192.
     "linked": Size(training=30_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, still_megabases=6.0),
@@ -166,9 +167,14 @@ def principal_components(dosages: np.ndarray, count: int, rng: np.random.Generat
     return scores.astype(np.float64) * np.sqrt(centred.shape[1])
 
 
+def causal_weight(kind: np.ndarray, in_exon: np.ndarray) -> np.ndarray:
+    """How likely each record is to be causal, relative to the others."""
+    return CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
+
+
 def causal_effects(kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, count: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     """``count`` causal records, structural ones and exons enriched, and their effects per allele before a trait's scale."""
-    weight = CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
+    weight = causal_weight(kind, in_exon)
     chosen = rng.choice(kind.size, size=count, replace=False, p=weight / weight.sum())
     return chosen, rng.normal(size=count) * EFFECT_SCALE[kind[chosen]] * (2 * frequency[chosen] * (1 - frequency[chosen])) ** (FREQUENCY_POWER / 2)
 

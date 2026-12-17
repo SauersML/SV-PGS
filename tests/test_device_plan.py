@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget, check_visible_devices, exposed_device_count
+from sv_pgs.compute_budget import ComputeBudget, exposed_device_count
 from sv_pgs.device_plan import devices_for_blocks, plan_blocks
 from tests.budgets import cpu_budget
 from tests.oracles import reassociation_bound
@@ -53,18 +53,10 @@ def test_the_plan_refuses_empty_devices_and_empty_blocks() -> None:
         plan_blocks((0,), [3, 0], 1)
 
 
-@pytest.mark.parametrize(
-    ("visible", "device_ids", "raises"),
-    [("0,1", (0, 1), False), ("0,1", (0,), True), ("0", (), True), ("", (), False), ("-1", (), False)],
-)
-def test_every_exposed_device_must_be_usable(monkeypatch, visible, device_ids, raises) -> None:
+@pytest.mark.parametrize(("visible", "count"), [("0,1", 2), ("0", 1), ("GPU-8932f937, MIG-2", 2), ("", 0), ("-1", 0), ("NoDevFiles", 0)])
+def test_the_exposed_devices_are_the_visible_ones(monkeypatch, visible, count) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
-    assert exposed_device_count() == len([entry for entry in visible.split(",") if entry not in ("", "-1")])
-    if raises:
-        with pytest.raises(RuntimeError, match="exposed"):
-            check_visible_devices(_budget(device_ids))
-    else:
-        check_visible_devices(_budget(device_ids))
+    assert exposed_device_count() == count
 
 
 def test_two_summation_orders_differ_within_the_reassociation_bound() -> None:
@@ -81,8 +73,7 @@ def test_two_summation_orders_differ_within_the_reassociation_bound() -> None:
 
 def test_a_sharded_read_runs_every_shards_read_to_its_end() -> None:
     """A shard's read records its completion only past its last block (``StoreGenotypeBlockSource.iter_tiles``: its
-    resident genotype codes serve the reads after a complete one), so ``blocks`` runs every shard's read to its end, as
-    ``map_reduce``'s strict zip does."""
+    resident genotype codes serve the reads after a complete one), so ``blocks`` runs every shard's read to its end."""
     from sv_pgs.device_plan import ShardedDualSource
 
     class Shard:
@@ -105,9 +96,9 @@ def test_a_sharded_read_runs_every_shards_read_to_its_end() -> None:
 
 def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
     """``native_blocks`` hands the sweep each block's own tile with its device (the batched sweep reads the codes where
-    they are), runs every shard's read to its end as ``blocks`` does, and places a one-device source's blocks on the
-    current device; ``block_devices`` is the same placement without a read."""
-    from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
+    they are) and runs every shard's read to its end as ``blocks`` does; ``block_devices`` is the same placement without a
+    read, on the current device for a one-device source."""
+    from sv_pgs.device_plan import ShardedDualSource, block_devices
 
     class Shard:
         def __init__(self, count: int) -> None:
@@ -121,7 +112,7 @@ def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
     shards = [Shard(plan.blocks_on(position).shape[0]) for position in range(2)]
     bounds = [(0, 5), (5, 14), (14, 18), (18, 21)]
     sharded = ShardedDualSource(shards, plan, bounds, 10, np)
-    native = list(native_blocks(sharded, np))
+    native = list(sharded.native_blocks())
     devices = [plan.device_ids[int(position)] for position in plan.block_devices]
     assert [(start, stop) for start, stop, _tile, _device in native] == bounds
     assert [device for _start, _stop, _tile, device in native] == devices == block_devices(sharded, np)
@@ -133,11 +124,6 @@ def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
     class Source:
         block_bounds = bounds
 
-        def blocks(self):
-            for start, stop in bounds:
-                yield start, stop, (start, stop)
-
-    assert [(tile, device) for _start, _stop, tile, device in native_blocks(Source(), np)] == [(bound, 0) for bound in bounds]
     assert block_devices(Source(), np) == [0] * len(bounds)
 
 
@@ -233,7 +219,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     """Stage 2's reads are sharded over a budget's CUDA devices by LD block (``stage2_wiring.stage2_source``), on a model's
     training samples. Checked on the host: numpy stands in for CuPy and each device's shard is a host source,
     so the plan, the sample selection, the peer tiles and the
-    threads of ``map_reduce`` run as on two devices. Every block's products are the streamed source's bit for bit, a
+    threads of a read run as on two devices. Every block's products are the streamed source's bit for bit, a
     read summed over the devices is within the reassociation bound of the streamed one, and a mean-field fit is the
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
@@ -272,8 +258,18 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     def work(start, stop, tile, shared, rows, image):
         image += tile.matmat(rows["right"] * tile.rmatmat(shared["left"]))
 
-    total = sharded.map_reduce(work, {"left": left}, {"right": right}, tuple(left.shape))
-    sequential = streamed.map_reduce(work, {"left": left}, {"right": right}, tuple(left.shape))
+    visited = []
+
+    def visit(start, _stop, tile, _shared, _rows):
+        visited.append((start, tile.variant_count))
+
+    # One read carries both works: on two devices the sum over all blocks at once, and the visits in the blocks' order.
+    works = [
+        dual_solve.BlockWork(block=work, shared={"left": left}, rows={"right": right}, images=(2,), answers=list),
+        dual_solve.BlockWork(block=visit, answers=list, in_order=True),
+    ]
+    ((total,), nothing), ((sequential,), _nothing) = sharded.read(works), streamed.read(works)
+    assert nothing == [] and visited == 2 * [(start, stop - start) for start, stop in sharded.block_bounds]
     assert np.all(np.abs(total - sequential) <= reassociation_bound(images, np))
 
     # A mean-field fit on each source: the sharded one's reads differ from the streamed one's only by the order a read's
@@ -283,6 +279,6 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
         gaussian = dual_solve.DualGaussian(
             source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], covariates=problem.covariates[training],
         )
-        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
+        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 26, seed=13)
         means.append(fit.member_mean[:, 0])
     assert np.corrcoef(*means)[0, 1] > 0.999

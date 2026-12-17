@@ -1,5 +1,5 @@
 """Stage 0's kept training codes (``sv_pgs.training_codes``): kept from Stage 0's own tiles, they are the store's codes
-bit for bit, Stage 2's reads (the block source's tiles, the devices' resident codes, the far field's columns) take them
+bit for bit, Stage 2's reads (the block source's tiles, the devices' resident codes) take them
 without reading the store, a read whose codes are evicted takes the blocks left from the store, and a fit is the fit
 without them, bit for bit."""
 from __future__ import annotations
@@ -19,7 +19,7 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.budgets import cpu_budget, cuda_budget, pin_route
+from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
@@ -40,25 +40,17 @@ def _saved(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
         return metadata, {name: archive[name] for name in archive.files}
 
 
-def _models(work_dir: Path) -> dict[str, tuple[dict, dict[str, np.ndarray]]]:
-    """Each finished model kept under ``work_dir`` by its folder's name, with its values and arrays."""
-    found = {}
-    for path in sorted((work_dir / "restart" / "models").glob("*/model.npz")):
-        with np.load(path) as archive:
-            found[path.parent.name] = (json.loads(str(archive["fit"])), {name: archive[name] for name in archive.files if name != "fit"})
-    return found
-
-
-def _same(left: dict[str, np.ndarray], right: dict[str, np.ndarray]) -> None:
-    assert sorted(left) == sorted(right)
-    for name in left:
-        np.testing.assert_array_equal(left[name], right[name], err_msg=name)
-
-
 def _signed(codes: np.ndarray) -> np.ndarray:
     """The host's signed codes of store codes: the int8 view less SIGNED_CODE_OFFSET, two's complement."""
     out = np.empty(codes.shape, dtype=np.int8)
     np.subtract(np.ascontiguousarray(codes).view(np.int8), np.int8(SIGNED_CODE_OFFSET), out=out)
+    return out
+
+
+def _taken(codes: TrainingCodes, rows: np.ndarray) -> np.ndarray:
+    """The kept codes of the store rows ``rows``, taken as a fit takes them."""
+    out = np.empty((rows.shape[0], codes.codes.shape[1]), dtype=np.int8)
+    assert codes.copy_rows(codes.positions(rows), out)
     return out
 
 
@@ -112,32 +104,31 @@ def _no_read(*_arguments, **_keywords):
     raise AssertionError("a read from the kept codes touched the store")
 
 
-def test_a_kept_code_is_the_signed_code_the_reads_make_and_undoes_to_the_store_s() -> None:
+def test_a_kept_code_is_the_signed_code_the_reads_make() -> None:
     """Every one of the 256 codes is kept as the host's subtraction (and the device's gather) narrows it, two's
-    complement, and ``unsigned`` gives the store's own code back; a column subset keeps its columns in order."""
+    complement, and taken back so; a column subset keeps its columns in order."""
     tile = np.arange(256, dtype=np.uint8).reshape(4, 64)
     codes = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), np.arange(64, dtype=np.int64))
     codes.capture(np.array([2, 3, 5, 9], dtype=np.int64), tile)
     assert codes.off is None and np.array_equal(codes.codes, _signed(tile))
-    np.testing.assert_array_equal(codes.unsigned(np.array([2, 3, 5, 9])), tile)
-    np.testing.assert_array_equal(codes.unsigned(np.array([5])), tile[2:3])
+    np.testing.assert_array_equal(_taken(codes, np.array([2, 3, 5, 9])), _signed(tile))
+    np.testing.assert_array_equal(_taken(codes, np.array([5])), _signed(tile[2:3]))
     columns = np.array([0, 7, 8, 63], dtype=np.int64)
     subset = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
     subset.capture(np.array([2, 3], dtype=np.int64), tile[:2])
     subset.capture(np.array([5, 9], dtype=np.int64), tile[2:])
-    np.testing.assert_array_equal(subset.unsigned(np.array([2, 3, 5, 9])), tile[:, columns])
+    np.testing.assert_array_equal(_taken(subset, np.array([2, 3, 5, 9])), _signed(tile[:, columns]))
     # A row that is no candidate, or one no tile filled, is not served.
-    assert subset.positions(np.array([4])) is None and subset.unsigned(np.array([10])) is None
+    assert subset.positions(np.array([4])) is None and subset.positions(np.array([10])) is None
     unfilled = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
     unfilled.capture(np.array([2, 3], dtype=np.int64), tile[:2])
     assert unfilled.positions(np.array([2, 3])) is not None and unfilled.positions(np.array([3, 5])) is None
 
 
-def test_a_tile_the_codes_cannot_take_turns_them_off_and_never_fails_stage0(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_tile_whose_rows_do_not_follow_each_other_among_the_candidates_is_refused() -> None:
     codes = TrainingCodes(np.arange(10, dtype=np.int64), np.arange(4, dtype=np.int64))
-    codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
-    assert codes.off is not None and codes.positions(np.array([3])) is None
-    assert "training codes: off: a Stage 0 tile could not be kept" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="not consecutive candidates"):
+        codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
 
 
 def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_codes(tmp_path: Path) -> None:
@@ -163,7 +154,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
         np.testing.assert_array_equal(tee.ld.read_gram(block), plain.ld.read_gram(block))
     assert codes.off is None and bool(np.all(codes.filled))
     np.testing.assert_array_equal(codes.positions(candidates), np.arange(candidates.shape[0]))
-    np.testing.assert_array_equal(codes.unsigned(candidates), store.read_codes(0, store.n_variants)[candidates][:, training])
+    np.testing.assert_array_equal(_taken(codes, candidates), _signed(store.read_codes(0, store.n_variants)[candidates][:, training]))
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
@@ -226,39 +217,14 @@ def test_codes_that_are_not_the_source_s_are_never_read(tmp_path: Path, capsys: 
     store.close()
 
 
-def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``far_field_scale`` given the kept codes reads no record from the store and measures the same scale, error and
-    pairs, bit for bit."""
-    from sv_pgs.gram_space import far_field_scale
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = np.arange(TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
-    candidates = np.arange(store.n_variants, dtype=np.int64)
-    codes = TrainingCodes(candidates, training)
-    statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "ld",
-    )
-    ld = statistics.ld
-    starts = np.asarray(ld.block_boundaries, dtype=np.int64)
-    linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
-    plain = far_field_scale(store, training, covariates, statistics, starts, linked, 16, 3)
-    monkeypatch.setattr(store, "read_codes", _no_read)
-    assert far_field_scale(store, training, covariates, statistics, starts, linked, 16, 3, codes=codes) == plain
-    assert plain[2] > 0
-
-
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A fit with the codes kept is bit for bit the fit on a machine without room for them: every oracle
-    call's ELBO, noise and hyperparameters, the finished model it keeps and its saved model. And with them
-    kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the far field's columns),
-    where without them both read it."""
-    from sv_pgs import dosage_store, fit_model, full_data_fit, stage2_wiring
+def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fit with the codes kept is bit for bit the fit on a machine without room for them, every number of its saved
+    model. And with them kept, nothing after Stage 0 reads the store in the group's fit, where without them
+    the block source reads it."""
+    from sv_pgs import dosage_store, fit_model, stage2_wiring
     from sv_pgs.artifact import save_model
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     # The phase of the group's fit each store read was made in.
@@ -271,7 +237,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         return read_codes(self, *arguments, **keywords)
 
     monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
-    statistics_of = stage2_wiring.compute_genotype_statistics
+    statistics_of = stage2_wiring.compute_product_statistics
     group_fit = stage2_wiring._fit_group
 
     def stage0(*arguments, **keywords):
@@ -286,46 +252,25 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         finally:
             phase[0] = "after"
 
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", stage0)
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", stage0)
     monkeypatch.setattr(stage2_wiring, "_fit_group", fit_group)
-    trajectory: list[list[np.ndarray]] = []
-    call = full_data_fit._FullDataMeanField.__call__
-
-    def traced(self, hyperparameters):
-        points = call(self, hyperparameters)
-        trajectory.append([np.array(self.elbo, copy=True), np.array(self.noise, copy=True)] + [
-            np.array(values, copy=True) for hyper in hyperparameters for values in (hyper.coefficients, hyper.log_smoothing)
-        ])
-        return points
-
-    monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", traced)
 
     def no_room(*_arguments: object) -> TrainingCodes:
         raise MemoryError("no room")
 
     def fitted(name: str, codes: Callable[..., TrainingCodes]):
         monkeypatch.setattr(stage2_wiring, "TrainingCodes", codes)
-        trajectory.clear()
         reads.clear()
         model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / name, seed=5))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _models(tmp_path / name), _saved(tmp_path / f"{name}_model"), "stage2" in reads
+        return *_saved(tmp_path / f"{name}_model"), "stage2" in reads
 
-    plain = fitted("plain", no_room)
-    assert plain[3]
-    kept = fitted("kept", TrainingCodes)
-    assert not kept[3]
-    assert len(kept[0]) == len(plain[0]) >= 2
-    for kept_call, plain_call in zip(kept[0], plain[0]):
-        assert len(kept_call) == len(plain_call)
-        for left, right in zip(kept_call, plain_call):
-            np.testing.assert_array_equal(left, right)
-    assert plain[1] and sorted(kept[1]) == sorted(plain[1])
-    for path, (metadata, arrays) in plain[1].items():
-        assert kept[1][path][0] == metadata
-        _same(kept[1][path][1], arrays)
-    assert kept[2][0] == plain[2][0]
-    _same(kept[2][1], plain[2][1])
+    metadata, arrays, read_in_stage2 = fitted("plain", no_room)
+    kept_metadata, kept_arrays, kept_read_in_stage2 = fitted("kept", TrainingCodes)
+    assert read_in_stage2 and not kept_read_in_stage2
+    assert kept_metadata == metadata and sorted(kept_arrays) == sorted(arrays)
+    for name, values in arrays.items():
+        np.testing.assert_array_equal(kept_arrays[name], values, err_msg=name)
 
 
 def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -> None:
@@ -368,7 +313,7 @@ def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest
     store.close()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
@@ -390,7 +335,7 @@ def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Pa
     store.close()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path: Path) -> None:
     """On a device too, codes evicted between two blocks of the fill leave the blocks left to the store: the resident
     set is still filled whole, and the image of a later read is the store-filled set's."""
@@ -418,7 +363,7 @@ def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path
     store.close()
 
 
-@pytest.mark.skipif(cupy is None or cupy.cuda.runtime.getDeviceCount() < 2, reason="needs two CUDA devices")
+@pytest.mark.cuda(2)
 def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On two devices, ``stage2_source`` from the kept codes and its ``fill`` leave every shard's resident codes whole
     without a read of the store, and every block's products are the store-read source's."""
@@ -446,7 +391,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
         assert np.array_equal(_bits(left), _bits(read))
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_restart_fills_from_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
