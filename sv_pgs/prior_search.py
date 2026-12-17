@@ -1454,8 +1454,6 @@ def fit_hyperparameters(
     # (whose floor is x's decrement there) is what stops the certificate and no re-certification lowers it to the
     # share the rest leaves (``decide``): x then polishes further, to that share.
     polish_tolerances = [tolerance] * count
-    # The weights at which a polish was last asked for the state's error, and that error (``sharper``).
-    blurred: list[tuple[bytes, float]] = [(b"", np.inf)] * count
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
@@ -1631,29 +1629,6 @@ def fit_hyperparameters(
             return None
         return _OuterTrial(trial, step, remaining, False, newton=newton, proposal=proposal, radius=radius, polishes=polishes)
 
-    def sharper(model: int, state: _State, share: float) -> _State:
-        """``state`` with its error at ``share`` where certifying it again brings it there; otherwise a tighter polish is asked of x.
-
-        What certifying leaves is x's distance from its maximum: its decrement, and the determinant's and the corrections' first-order move
-        over that distance, which falls only with the decrement's square root. A state polished to a decrement of .007 had an error of .081.
-        So the decrement is asked down by the square of what the error has to fall by. An error that the last polish at these weights
-        didn't lower isn't x's, and no further one is asked for it."""
-        if state.error <= share:
-            return state
-        resolved = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
-        if resolved is not None:
-            # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
-            # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
-            # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
-            # derived refstate arm, 177 cycles a minute for over an hour).
-            state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-        weights = hyperparameters[model].log_smoothing.tobytes()
-        before = blurred[model][1] if blurred[model][0] == weights else np.inf
-        if share < state.error < before and state.decrement > 0.0:
-            blurred[model] = weights, state.error
-            polish_tolerances[model] = min(polish_tolerances[model], state.decrement * (share / state.error) ** 2)
-        return state
-
     def decide(model: int, state: _State, step: HyperStep) -> tuple[_State, HyperStep, float, float]:
         """The certificate at the state and its step: (state, step, predicted, remaining), each resolvable piece
         tightened where they, not the decision's fixed part, stop it.
@@ -1674,12 +1649,6 @@ def fit_hyperparameters(
         except where x's own decrement is over its share: x polishes first there, and a finer C changes nothing."""
         fixed = remainders[model] + unjudged[model]
         predicted = step.evidence - state.value
-        if state.polished and tolerance < predicted < np.inf:
-            # The trial is accepted where its gain less the errors of both its ends is above the tolerance (``_rises``). One that realizes all
-            # of the prediction leaves them this much together, so from a place known less well than its half none is judged. No place is asked
-            # for more than a certificate asks of one of its four pieces (below).
-            state = sharper(model, state, max(0.5 * (predicted - tolerance), 0.25 * tolerance))
-            predicted = step.evidence - state.value
         pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
         resolvable = float(sum(pieces))
         remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
@@ -1691,7 +1660,20 @@ def fit_hyperparameters(
         if state.decrement <= theta * state.error:
             corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
         if state.error > 0.0:
-            state = sharper(model, state, theta * state.error)
+            share = theta * state.error
+            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
+            if resolved_state is not None:
+                # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
+                # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
+                # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
+                # derived refstate arm, 177 cycles a minute for over an hour).
+                state = replace(resolved_state, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
+            if state.error > share and state.decrement > share:
+                # The state's error cannot reach its share by re-certification alone: its floor is x's own decrement
+                # there (on ENSG00000254709.8 [real] a polished state's error 0.0029 was its decrement, and the
+                # certificate, needing it twice with the step's, stood at 0.0096 against the tolerance 0.0078).
+                # x polishes further, to the share (the refused-trial chain below re-opens the polish).
+                polish_tolerances[model] = min(polish_tolerances[model], share)
         if step.evidence_error > 0.0 and step.resolve is not None:
             resolved_step = step.resolve(theta * step.evidence_error, corrections[model])
             if resolved_step is not None:
@@ -2062,9 +2044,7 @@ def fit_hyperparameters(
                         rises = _rises(gain, resolution, trial_state, tolerance)
                         report("accepted" if rises else "refused", trial_state, resolution)
                         if rises:
-                            # A new state: its polish starts from its own Cauchy radius (as at an entered trial), and goes as far as
-                            # any place's until its own plan asks for more (``sharper``).
-                            polish_tolerances[model] = tolerance
+                            # A new state: its polish starts from its own Cauchy radius (as at an entered trial).
                             hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
                             displaced[model], pending[model], radii[model] = False, None, None
                             inner_gains[model] = []
