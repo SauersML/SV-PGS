@@ -96,3 +96,18 @@ def test_a_records_own_term_is_the_sum_over_its_people():
             reach = far / np.sqrt(information[record]) * apart[record]
             exact = float((np.log1p(chance * np.expm1(reach)) - chance * reach).sum())
             assert abs(yes_no.lost(bend[record], far) - exact) < 0.01 * max(exact, 0.1)
+
+
+def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_they_do_not_act():
+    """Two linked records with the same product and chance to act. Their small variances differ by e^6, both far below what the points are apart, so nothing tells the records from each other."""
+    count, products, small = 8, np.zeros(8), np.full(8, -30.0)
+    gram = 1000.0 * np.eye(count, dtype=np.float32)
+    gram[0, 1] = gram[1, 0] = 950.0
+    products[:2], small[1] = 3.0 * np.sqrt(1000.0), -24.0
+    slopes, _field, _means = yes_no.sampled(
+        gram, products, products, np.full(count, 1000.0), 1.0, np.full(count, 0.1), np.full(count, np.log(0.009)), 0.5, small, np.array([[0, 1]]),
+        np.ones((count, yes_no.KNOTS), dtype=np.float32), np.zeros(count), 41_000, 1_000, 5,
+    )
+    acting = 0.1 + slopes[:, 0, :2].mean(axis=0)
+    assert acting.min() > 0.2
+    assert abs(acting[0] - acting[1]) < 0.05
