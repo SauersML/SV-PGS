@@ -37,7 +37,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
-from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import DIRECT_MODELS, PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
@@ -481,11 +481,13 @@ class _Swept:
 
 def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
     """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order share
-    their sweeps' launches."""
-    orders: dict[bytes, list[int]] = {}
-    for position, (oracle, _requests) in enumerate(asked):
-        orders.setdefault(oracle.visits, []).append(position)
-    begun = [(positions, _begun_together(source, [asked[position] for position in positions])) for positions in orders.values()]
+    their sweeps' launches, those with few models (``PanelSweeps``' ``direct``) and those with more apart."""
+    orders: dict[tuple[bytes, bool], list[int]] = {}
+    for position, (oracle, requests) in enumerate(asked):
+        orders.setdefault((oracle.visits, len(requests) * source.fits <= DIRECT_MODELS), []).append(position)
+    begun = [
+        (positions, _begun_together(source, [asked[position] for position in positions], direct)) for (_visits, direct), positions in orders.items()
+    ]
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
         for _positions, held in begun:
@@ -503,7 +505,7 @@ def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, M
     return BlockWork(block=block, answers=answers, in_order=True)
 
 
-def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
+def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]], direct: bool) -> list[_Swept]:
     """The sweeps of these oracles' models, begun: the ones the oracles hold, where they go on, or else new ones."""
     oracles, xp = [oracle for oracle, _requests in asked], source.array_module
     held = [oracle._swept for oracle in oracles]
@@ -535,7 +537,7 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             mean=np.column_stack([oracle.mean[:, model] for oracle, model, _hyperparameters in rows]),
             covariate_factors=[oracle.regressions[model][1] for oracle, model, _hyperparameters in rows],
             regressions=[oracle.regressions[model][0] for oracle, model, _hyperparameters in rows],
-            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL),
+            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL), node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows], direct=direct,
             every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows),
         )
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
