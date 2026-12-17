@@ -7,7 +7,8 @@ has a curvature, or in the mode search of a yes/no trait, where every model has 
 ``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its columns
 (``full_data_fit.turn_bytes``).
 
-A trait whose law is learned from samples has no such search. Its peak is where the chains that learned the law stand beside those that sample its posterior (``learned_bytes``)."""
+A trait whose law is learned from samples has no such search. Its peak is where the chains that learned the law stand beside those that sample its posterior (``learned_bytes``), also on
+cards, which have all these chains where there are any (``learned_on_card_bytes``)."""
 
 from __future__ import annotations
 
@@ -18,18 +19,20 @@ from typing import NamedTuple
 import numpy as np
 
 from sv_pgs.band_solve import RANK
+from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes
+from sv_pgs.compute_budget import LIBRARIES_BYTES
 from sv_pgs.dosage_store import VariantTable
 from sv_pgs.effect_law import SPREAD
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
-from sv_pgs.law_learning import laws_bytes
+from sv_pgs.law_learning import NUMBERS, laws_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
-from sv_pgs.piece_chains import explained_bytes
+from sv_pgs.piece_chains import averaging_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
-from sv_pgs.posterior_chains import sampling_bytes
+from sv_pgs.posterior_chains import _HALVES, sampling_bytes
 from sv_pgs.shared_rows import sums_bytes
 
-_FLOAT_BYTES = np.dtype(np.float64).itemsize
+_FLOAT_BYTES, _SINGLE_BYTES = (np.dtype(kind).itemsize for kind in (np.float64, np.float32))
 
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
@@ -72,6 +75,8 @@ _POINTS = ("where it stands", "where a weight was released", "where a polish lef
 """The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
 _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliability", "a column on its way to its place")
 """What a set's columns of its laws take while they are filled, beside themselves (``annotation_design.LawColumns.at``)."""
+_TOLD_LAW_ARRAYS = ("its scale", "its chance to act", "an effect's variance", "its mean over half of the chains", "over the other half")
+"""What the host holds a record of each law that was learned on cards."""
 
 
 
@@ -177,15 +182,18 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
-def learned_bytes(size: FitSize, learning: Learning) -> int:
-    """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
+def learned_bytes(size: FitSize, learning: Learning, on_card: bool = False) -> int:
+    """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads. ``on_card`` the host has no chains and no tables, and of the chains there what they tell:
+    all their effects as they stand, the sums of their halves, and their laws."""
     records, people = size.records, size.people
-    shared = size._replace(annotations=learning.columns + 1)  # the columns, and each record's own scale
-    laws = laws_bytes(learning.starts, learning.chains, records, people)
-    sampled = sampling_bytes(learning.sampling, records, people, 1 + SPREAD.size)
+    shared = size._replace(tables=size.tables and not on_card, annotations=learning.columns + 1)  # the columns, and each record's own scale
+    if on_card:
+        chains = (_SINGLE_BYTES * learning.sampling + _FLOAT_BYTES * len(_TOLD_LAW_ARRAYS) * learning.starts) * records + averaging_bytes(_HALVES, records)
+    else:
+        chains = laws_bytes(learning.starts, learning.chains, records, people) + sampling_bytes(learning.sampling, records, people, 1 + SPREAD.size)
     # While a piece is drawn each trait can have a table of its own people's correlations.
-    drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0
-    traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled + drawn)
+    drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if shared.tables else 0
+    traits = learning.traits * (fit_bytes(records, people, _covariates(size, on_card), 1, on_card) + chains + drawn)
     known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
@@ -194,9 +202,26 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     return once_bytes(shared, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
-def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
-    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit``."""
-    while learning.traits > 1 and learned_bytes(size, learning) > limit:
+def learned_on_card_bytes(size: FitSize, learning: Learning, cards: int) -> int:
+    """The bytes on each of so many ``cards`` of fits whose laws are learned there, ``learning.traits`` of them in the same reads (``card_fits``), beside genotypes that give way, as if
+    some people lacked every trait. The most is held while the chains that sample are copied from those that learned, or later, when they have their sums."""
+    people, records, laws = size.people, size.records, learning.starts * learning.traits
+
+    def chains(each: int, summed: int, numbers: int = 0) -> int:
+        return sampler_bytes(people, records, size.covariates, laws, each, summed, numbers=numbers, lacked=laws, cards=cards)
+
+    sampling, means = learning.sampling // learning.starts, 2 * _SINGLE_BYTES * laws * records
+    copying = chains(learning.chains, 0, NUMBERS) + means + chains(sampling, 0)
+    # A law goes by the frequencies among its trait's own people, so each set of people has columns of its own, and each record's scale.
+    columns = _SINGLE_BYTES * min(size.sets, learning.traits) * (learning.columns + 1) * records
+    on_their_way = 2 * PIECE * people // 4  # two pieces of the genotypes, a quarter of a byte each
+    laid_out = laid_out_bytes(people, records, size.covariates, learning.traits * max(learning.starts * learning.chains, learning.sampling), cards)
+    return laid_out + columns + on_their_way + 2 * LIBRARIES_BYTES + max(copying, chains(sampling, 1))
+
+
+def learned_within(size: FitSize, limit: int, learning: Learning, cards: int = 0, on_each: int = 0) -> Learning:
+    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit`` on the host and below ``on_each`` of so many ``cards``."""
+    while learning.traits > 1 and (learned_bytes(size, learning, cards > 0) > limit or cards and learned_on_card_bytes(size, learning, cards) > on_each):
         learning = learning.of(learning.traits - 1)
     return learning
 
@@ -213,9 +238,9 @@ def require(size: FitSize, orders: int, free: int, on_card: bool = False) -> Non
     _within(size, peak_bytes(size, orders, on_card=on_card), free, "the host's memory beside the card" if on_card else "memory")
 
 
-def require_learned(size: FitSize, learning: Learning, free: int) -> None:
+def require_learned(size: FitSize, learning: Learning, free: int, on_card: bool = False) -> None:
     """TooLittleMemory where not even one trait at a time fits into ``free`` bytes of the host while its law is learned and its posterior sampled."""
-    _within(size, learned_bytes(size, learning.of(1)), free, "memory")
+    _within(size, learned_bytes(size, learning.of(1), on_card), free, "the host's memory beside the card" if on_card else "memory")
 
 
 def _within(size: FitSize, needed: int, free: int, whose: str) -> None:
