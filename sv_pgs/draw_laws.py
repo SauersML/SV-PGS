@@ -42,6 +42,7 @@ _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
 WEIGHT_STREAM = 2
+LEVEL_STREAM = 3
 
 
 @compiled(nogil=True)
@@ -90,8 +91,9 @@ class ProductMixtureDraws:
     """The mean-field mixture's law (module docstring). Per member j: ``class_index`` and ``log_scale`` log u_j; per
     class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``; per component c: ``shift`` h_c and
     ``omega`` omega_c = ||x_j||^2 / sigma_c^2 in the component's own metric (components x members: a binary model's
-    components each have their own sites), ``weights`` w_cb (components x places) and each member's ``place`` b; ``key`` the Philox key
-    and ``draw_count`` K. Row j of the law is member j."""
+    components each have their own sites), ``level`` the log of what multiplies every prior variance in it, ``weights`` w_cb (components x
+    places) and each member's ``place`` b; ``key`` the Philox key and ``draw_count`` K. Row j of the law is member j. The components of a level
+    have one weight together, the same at every place, and a draw has one level everywhere."""
 
     class_index: I64Array
     log_scale: F64Array
@@ -99,6 +101,7 @@ class ProductMixtureDraws:
     log_variance_grid: F64Array
     shift: F64Array
     omega: F64Array
+    level: F64Array
     weights: F64Array
     place: I64Array
     key: tuple[int, int]
@@ -119,8 +122,13 @@ class ProductMixtureDraws:
             raise ValueError("every member's place must be one the weights have.")
         if np.shape(self.shift) != (components, members) or np.shape(self.omega) != (components, members):
             raise ValueError("shift and omega must be components x members.")
+        if np.shape(self.level) != (components,) or not np.all(np.isfinite(self.level)):
+            raise ValueError("level needs one finite entry per component.")
         if np.any(weights < 0.0) or not np.allclose(weights.sum(axis=0), 1.0, rtol=components * np.finfo(np.float64).eps, atol=0.0):
             raise ValueError("each place's component weights must be a probability vector.")
+        shares = self._level_weights(weights)
+        if np.any(np.abs(shares - shares[:, :1]) > components * np.finfo(np.float64).eps):
+            raise ValueError("a level must have the same weight at every place.")
         density = np.asarray(self.log_density)
         if density.ndim != 2 or density.shape[1] != np.shape(self.log_variance_grid)[0] or int(np.max(self.class_index, initial=-1)) >= density.shape[0]:
             raise ValueError("log_density must be classes x nodes on log_variance_grid, with a row for every member's class.")
@@ -134,13 +142,19 @@ class ProductMixtureDraws:
         return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
 
     def components_of_draws(self, places: I64Array) -> I64Array:
-        """c_bk ~ Categorical(w_b) for each of ``places`` and each draw k (places x draws), by inverse CDF of its counter's uniform."""
-        draws = np.arange(int(self.draw_count), dtype=np.uint64)
-        uniform = _uniforms(np.asarray(places, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0]
-        cumulative = np.cumsum(np.asarray(self.weights, dtype=np.float64)[:, places], axis=0)
-        return np.stack([
-            np.minimum(np.searchsorted(cumulative[:, index], uniform[index], side="right"), cumulative.shape[0] - 1) for index in range(len(places))
-        ]).astype(np.int64)
+        """c_bk for each of ``places`` and each draw k (places x draws): the draw's level, and at every place a component of that level by the
+        weights there, each by inverse CDF of a uniform of its own counter."""
+        draws, weights = np.arange(int(self.draw_count), dtype=np.uint64), np.asarray(self.weights, dtype=np.float64)
+        level = _drawn(self._level_weights(weights)[:, :1], _uniforms(np.zeros(1, dtype=np.uint64), draws, LEVEL_STREAM, self.key)[0])[0]
+        uniform, components = _uniforms(np.asarray(places, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0], np.empty((len(places), draws.size), dtype=np.int64)
+        for one in np.unique(level):
+            own, here = np.flatnonzero(self.level == np.unique(self.level)[one]), level == one
+            components[:, here] = own[_drawn(weights[np.ix_(own, places)], uniform[:, here])]
+        return components
+
+    def _level_weights(self, weights: F64Array) -> F64Array:
+        """Each level's weight at each place (levels, by size, x places)."""
+        return np.stack([weights[self.level == value].sum(axis=0) for value in np.unique(self.level)])
 
     def tile_row_bytes(self) -> int:
         """A tile row's working bytes: the kernel rows' node-wide intermediates (``scale_mixture_ep._ROW_INTERMEDIATES``
@@ -167,7 +181,7 @@ class ProductMixtureDraws:
                 local = np.flatnonzero((classes == cls) & (own > 0.0))
                 members, weight = rows[local], own[local]
                 shift = np.asarray(self.shift)[component, members]
-                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members],
+                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members] + self.level[component],
                                     np.asarray(self.log_variance_grid), np.asarray(self.omega)[component, members], shift)
                 conditional = terms.conditional_variance
                 means = shift[:, None] * conditional
@@ -205,7 +219,7 @@ class ProductMixtureDraws:
                 for class_position in np.unique(classes[here]):
                     members = np.flatnonzero(classes[here] == class_position)
                     terms = _components(
-                        np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[here[members]]], grid, omega[members], shift[members]
+                        np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[here[members]]] + self.level[component], grid, omega[members], shift[members]
                     )
                     nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
                     sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
@@ -226,7 +240,7 @@ class ProductMixtureDraws:
             "class_index": np.asarray(self.class_index, dtype=np.int64), "log_scale": np.asarray(self.log_scale, dtype=np.float64),
             "omega": np.asarray(self.omega, dtype=np.float64), "log_density": np.asarray(self.log_density, dtype=np.float64),
             "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift, dtype=np.float64),
-            "weights": np.asarray(self.weights, dtype=np.float64), "place": np.asarray(self.place, dtype=np.int64),
+            "level": np.asarray(self.level, dtype=np.float64), "weights": np.asarray(self.weights, dtype=np.float64), "place": np.asarray(self.place, dtype=np.int64),
             "key": np.asarray(self.key, dtype=np.uint64), "draw_count": np.asarray(int(self.draw_count), dtype=np.int64),
             "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
@@ -244,8 +258,16 @@ class ProductMixtureDraws:
         return ProductMixtureDraws(
             class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[selected],
             omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
-            shift=np.asarray(self.shift)[:, selected], weights=self.weights, place=np.asarray(self.place)[selected], key=self.key, draw_count=self.draw_count, row_ids=ids,
+            shift=np.asarray(self.shift)[:, selected], level=self.level, weights=self.weights, place=np.asarray(self.place)[selected], key=self.key, draw_count=self.draw_count, row_ids=ids,
         )
+
+
+def _drawn(weights: F64Array, uniform: F64Array) -> I64Array:
+    """Categories by inverse CDF: ``weights`` are categories x rows, of any sum, and ``uniform`` rows x draws."""
+    cumulative = np.cumsum(weights, axis=0)
+    return np.stack([
+        np.minimum(np.searchsorted(own, values * own[-1], side="right"), np.flatnonzero(share)[-1]) for own, share, values in zip(cumulative.T, weights.T, uniform)
+    ]).astype(np.int64)
 
 
 def tile_rows(law: ProductMixtureDraws, working_bytes: int) -> int:

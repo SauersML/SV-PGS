@@ -19,7 +19,7 @@ from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory, write_column
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _FullDataMeanField
+from sv_pgs.full_data_fit import _FullDataMeanField, at_level
 from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
@@ -77,10 +77,10 @@ def test_a_component_s_mean_is_its_fixed_point_s() -> None:
     law = ProductMixtureDraws(
         class_index=np.asarray(prior.class_index, dtype=np.int64), log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-        shift=shift, omega=omega, weights=np.array([[0.25], [0.75]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
+        shift=shift, omega=omega, level=np.array([0.0, 0.7]), weights=np.array([[0.25], [0.75]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     for component in range(2):
-        expected = tilted_moments(prior, hyperparameters, Cavity(precision=omega[component], shift=shift[component]), _WORKING_BYTES, np).mean
+        expected = tilted_moments(at_level(prior, law.level[component]), hyperparameters, Cavity(precision=omega[component], shift=shift[component]), _WORKING_BYTES, np).mean
         # Five rows a tile: the same means.
         for working_bytes in (_WORKING_BYTES, 5 * (law.tile_row_bytes() + 8 * law.shape[1])):
             np.testing.assert_allclose(warm_seeds.component_mean(law, working_bytes, component), expected, rtol=1e-12, atol=1e-15)
@@ -95,7 +95,7 @@ def test_a_saved_law_gives_each_component_its_own_noise() -> None:
     law = ProductMixtureDraws(
         class_index=np.asarray(prior.class_index, dtype=np.int64), log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-        shift=np.zeros((3, 12)), omega=squares / noises[:, None], weights=np.array([[0.6], [0.4], [0.0]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
+        shift=np.zeros((3, 12)), omega=squares / noises[:, None], level=np.zeros(3), weights=np.array([[0.6], [0.4], [0.0]]), place=np.zeros(12, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     np.testing.assert_allclose(warm_seeds.component_noises(law, 0.516), noises, rtol=1e-12)
 
@@ -111,7 +111,7 @@ def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch:
         class_index=generator.integers(0, 3, members), log_scale=generator.normal(-9.0, 1.0, members),
         log_density=log_density - np.log(np.exp(log_density).sum(axis=1, keepdims=True)), log_variance_grid=np.linspace(-6.0, 4.0, nodes),
         shift=generator.standard_normal((count, members)) * 3.0, omega=generator.uniform(10.0, 4000.0, (count, members)),
-        weights=np.full((count, 1), 1.0 / count), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=4,
+        level=generator.normal(size=count), weights=np.full((count, 1), 1.0 / count), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=4,
     )
     working = 700 * (law.tile_row_bytes() + 8 * law.shape[1])
     alone = np.stack([warm_seeds.component_mean(law, working, component) for component in range(count)])

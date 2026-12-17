@@ -52,6 +52,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
+from sv_pgs.linked_effects import cohort_links
 from sv_pgs.phase_timer import timing
 from sv_pgs.piece_sweeps import table_bytes
 from sv_pgs.product_statistics import BLOCK_RECORDS, compute_product_statistics
@@ -218,7 +219,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         coefficients=np.zeros(0),
         posterior_draws=ProductMixtureDraws(
             class_index=np.zeros(0, dtype=np.int64), log_scale=np.zeros(0), log_density=np.zeros((0, 1)), log_variance_grid=np.zeros(1),
-            shift=np.zeros((1, 0)), omega=np.zeros((1, 0)), weights=np.ones((1, 1)), place=np.zeros(0, dtype=np.int64), key=(0, 0), draw_count=draw_count,
+            shift=np.zeros((1, 0)), omega=np.zeros((1, 0)), level=np.zeros(1), weights=np.ones((1, 1)), place=np.zeros(0, dtype=np.int64), key=(0, 0), draw_count=draw_count,
         ),
         alpha=covariate_fit.alpha,
         trait_type=TraitType.QUANTITATIVE,
@@ -561,6 +562,7 @@ def _fit_group(
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
     directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
+    links = cohort_links(source, covariates, directions)
     missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     # On a device one at a time: its memory isn't in ``fit_bytes``.
     seats, room, orders_beside = 1, share, 1
@@ -582,12 +584,12 @@ def _fit_group(
         )
         modes = {}
         if mode_orders is not None and not binary:
-            means, noises = start_components(
+            means, noises, levels = start_components(
                 () if mode_seeds is None else mode_seeds[genetic[column]], member_rows, np.asarray(statistics.scales, dtype=np.float64),
                 int(np.asarray(table.variant_class).shape[0]), draw_count,
             )
             if noises.size:
-                modes["mixture_start"] = MixtureStart(means=tuple(means[:, :, None]), noises=tuple(noises[:, None]), counts=np.array([noises.size]))
+                modes["mixture_start"] = MixtureStart(means=tuple(means[:, :, None]), noises=tuple(noises[:, None]), levels=tuple(levels.tolist()), counts=np.array([noises.size]))
             else:
                 log(f"stage2 wiring: {label} has no mode start: the seeded search runs from the ridge start and its orders alone")
 
@@ -622,7 +624,7 @@ def _fit_group(
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=view, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
+                sites=[own_sites], directions=directions, links=links, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
         nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))

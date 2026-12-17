@@ -123,7 +123,7 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     members = mean.shape[0]
     return ProductMixtureDraws(
         class_index=np.zeros(members, dtype=np.int64), log_scale=2.0 * np.log(deviation), log_density=np.zeros((1, 1)), log_variance_grid=np.zeros(1),
-        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones((1, 1)), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=draw_count,
+        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), level=np.zeros(1), weights=np.ones((1, 1)), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=draw_count,
     )
 
 

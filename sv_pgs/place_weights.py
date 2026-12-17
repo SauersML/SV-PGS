@@ -64,15 +64,15 @@ class Solutions:
 
 class PlaceWeights(NamedTuple):
     """``weights`` (solutions x places) and each member's ``place``; the average's ``variance`` within a solution (members); its ``move``
-    Xp (m - m_0) and the variance ``spread`` of Xp beta between the solutions (samples); and ``error``, the squared length of
-    Xp times the error of the average that comes from which orders were tried: their jackknife, NaN for fewer than two."""
+    Xp (m - m_0) and the variance ``spread`` of Xp beta between the solutions (samples); and ``without``, that move for the average without each
+    order (samples x orders)."""
 
     weights: F64Array
     place: I64Array
     variance: F64Array
     move: F64Array
     spread: F64Array
-    error: float
+    without: F64Array
 
 
 @compiled(nogil=True)
@@ -219,10 +219,7 @@ class _Reading:
 
     def ended(self) -> PlaceWeights:
         self._close()
-        move, without = self.averages[:, 0], self.averages[:, 1:]
-        orders = without.shape[1]
-        error = float(np.sum((without - without.mean(axis=1, keepdims=True)) ** 2)) * (orders - 1) / orders if orders > 1 else np.nan
-        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, move, self.spread, error)
+        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, self.averages[:, 0], self.spread, self.averages[:, 1:])
 
 
 def weigh_places(source: Any, wanted: list[Solutions]) -> BlockWork:
