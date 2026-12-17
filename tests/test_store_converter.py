@@ -27,6 +27,7 @@ from sv_pgs.store_converter import (
     NO_LOCUS,
     ExpectedSites,
     assemble_half,
+    background_milli,
     core_spans,
     decode_batch,
     decode_called_batch,
@@ -37,10 +38,10 @@ from sv_pgs.store_converter import (
     refalt_digest,
     tr_loci,
     unbreakable_group_first,
-    value_matched_background,
     write_store_manifest,
 )
-from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks
+from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks, _remove_background
+from tests.oracles import without_background
 
 
 def test_core_spans_cover_the_changed_reference_bases() -> None:
@@ -56,7 +57,7 @@ def test_core_spans_cover_the_changed_reference_bases() -> None:
     assert ends.tolist() == [100, 204, 301, 403]
 
 
-def test_value_matched_background_zeroes_only_predicted_backgrounds() -> None:
+def test_only_the_backgrounds_a_site_predicts_are_removed() -> None:
     dosage_milli = np.array(
         [
             [0, 1, 2, 3, 1000],  # single path (K = 1, m = 1): backgrounds 1 and 2
@@ -65,24 +66,19 @@ def test_value_matched_background_zeroes_only_predicted_backgrounds() -> None:
         ],
         dtype=np.uint16,
     )
+    kept, carrying = np.array([1, 10, 10]), np.array([1, 2, 0])
+    expected = without_background(dosage_milli, kept, carrying)
 
-    corrected = value_matched_background(dosage_milli, np.array([1, 10, 10]), np.array([1, 2, 0]))
+    counts = [_remove_background(row, *background) for row, background in zip(dosage_milli, background_milli(kept, carrying))]
 
-    np.testing.assert_array_equal(
-        corrected.dosage_milli,
-        [[0, 0, 0, 3, 1000], [1, 0, 0, 5, 10], [1, 2, 3, 4, 5]],
-    )
-    assert corrected.dosage_milli.dtype == np.uint16
-    assert corrected.zeroed.tolist() == [2, 2, 0]
-    assert corrected.unmatched_low.tolist() == [1, 2, 5]
+    assert dosage_milli.tolist() == expected.tolist() == [[0, 0, 0, 3, 1000], [1, 0, 0, 5, 10], [1, 2, 3, 4, 5]]
+    assert counts == [(2, 1), (2, 2), (0, 5)]  # removed, and left below one stored code step
 
 
-def test_value_matched_background_rejects_impossible_path_counts() -> None:
-    dosage = np.zeros((1, 3), dtype=np.int32)
+@pytest.mark.parametrize("kept, carrying", [(2, 3), (11, 1), (2, -1)])
+def test_impossible_path_counts_are_refused(kept: int, carrying: int) -> None:
     with pytest.raises(ValueError, match="carrying paths"):
-        value_matched_background(dosage, np.array([2]), np.array([3]))
-    with pytest.raises(ValueError, match="integer dosage thousandths"):
-        value_matched_background(dosage.astype(np.float64), np.array([1]), np.array([1]))
+        background_milli(np.array([kept]), np.array([carrying]))
 
 
 def test_tr_loci_hold_the_records_their_interval_contains_and_no_bridge() -> None:
@@ -283,7 +279,7 @@ def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
     sums, squares = assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.zeros(5, dtype=np.int64), _fill_of(batches), codec="raw", threads=1)
 
     dosage_milli = np.rint(np.hstack([np.asarray(dosages) for dosages in _BATCH_DOSAGES]) * 1000).astype(np.uint16)
-    corrected = value_matched_background(dosage_milli, expected.kept_paths, expected.carrying_paths).dosage_milli
+    corrected = without_background(dosage_milli, expected.kept_paths, expected.carrying_paths)
     expected_codes = encode_dosage_milli(corrected)
     # Single-path snv1 loses its 1 and 2 milli backgrounds; ins1 (K = 10, m = 2) its 2 and 4;
     # snv2's paths were never kept (m = 0), so its 1 and 3 milli stay.

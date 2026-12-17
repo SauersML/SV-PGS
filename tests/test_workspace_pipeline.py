@@ -87,11 +87,11 @@ from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.output_tables import check_exportable, read_table
-from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
+from sv_pgs.store_converter import refalt_digest, tr_loci
 from sv_pgs.units import RECORD, Unit, facts, read_record
 from tests.budgets import cpu_budget
 from tests.directory_remote import DirectoryRemote
-from tests.oracles import fit_at_exponent, normal_law
+from tests.oracles import fit_at_exponent, normal_law, without_background
 
 CHROMOSOMES = ("chr21", "chr22")
 # (POS, REF, ALT, n_paths, n_paths_total, SVLEN) per popped record, the same layout on each chromosome.
@@ -577,7 +577,7 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
         milli = np.rint(np.column_stack([synthetic.dosages[("chr21", _research_of(name))] for name in names]) * 1000).astype(np.uint16)
         kept = np.array([min(10, record[4]) for record in RECORDS])
         carrying = np.array([1, 2, 2, 1, 1, 8, 1, 1, 1])
-        np.testing.assert_array_equal(stored, encode_dosage_milli(value_matched_background(milli, kept, carrying).dosage_milli))
+        np.testing.assert_array_equal(stored, encode_dosage_milli(without_background(milli, kept, carrying)))
         truth_codes = store.read_codes(0, len(RECORDS), np.arange(store.n_samples - len(TRUTH), store.n_samples))
         called = np.column_stack([synthetic.genotypes[("chr21", person)] for person in TRUTH]) * 127
         # 7002's no-call at the first record is filled with its group's measured mean; every call is its ALT count.
