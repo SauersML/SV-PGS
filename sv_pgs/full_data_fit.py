@@ -134,22 +134,11 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     covariate_count = statistics.covariate_rank
     fitted = statistics.covariate_target.T @ statistics.covariate_gram_pseudo_inverse @ statistics.covariate_target
     target_square = np.diag(statistics.target_gram) - np.diag(fitted)
-    score_square = np.zeros(target_square.shape[0])
-    near = np.zeros(ties.group_count)  # the sum of G_kk over the block's columns k
-    gram_trace = 0.0
-    gram_square = 0.0
-    weighted_diagonal = 0.0
-    stored_diagonal = (statistics.diagonal * statistics.sample_count).astype(np.float32).astype(np.float64)
-    for block in statistics.blocks():
-        score_square += np.sum(np.square(statistics.score[block]), axis=0)
-        diagonal = stored_diagonal[block]
-        block_trace = float(diagonal.sum())
-        gram_trace += block_trace
-        near[block] += block_trace
-        weighted_diagonal += float(weights[block] @ diagonal)
-        gram_square += float(statistics.square_columns[block].sum())
-    weighted_square = float(weights @ statistics.square_columns)
-    spread = stored_diagonal * near / statistics.sample_count
+    score_square = np.sum(np.square(statistics.score), axis=0)
+    diagonal = statistics.diagonal * statistics.sample_count
+    gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
+    gram_square, weighted_square = float(statistics.square_columns.sum()), float(weights @ statistics.square_columns)
+    spread = diagonal * gram_trace / statistics.sample_count
 
     def start(target: int, count: int) -> MomentStart:
         share = count / statistics.sample_count
@@ -1399,6 +1388,13 @@ class _FullDataMeanField:
         self._check_residuals(models)
         return [outcomes[model] for model in models]
 
+    @part("onward")
+    def _onward(self, model: int, tolerance: float) -> float:
+        """How much further the ELBO rises from where ``model``'s last sweep left it, its state moved there if that may be more than the ``tolerance``
+        (``PieceSweeps.onward``). A card's sweeps don't look."""
+        swept = self._swept
+        return swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance) if isinstance(swept.sweeps, PieceSweeps) else 0.0
+
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
     ) -> Generator[None, tuple[float, float, float, float], None]:
@@ -1406,8 +1402,8 @@ class _FullDataMeanField:
         sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded, so the sweeps end. That says nothing about when: a solve is refused at its call's
-        last sweep (``_solved``). The remainder is an estimate, no bound: a solve can end on its way past a saddle, where the
-        gains shrink before they grow again.
+        last sweep (``_solved``). The remainder is an estimate, no bound: on the way past a saddle the gains shrink before they
+        grow again. So a solve ends only where a look beyond (``_onward``) finds no more than the tolerance either, and else goes on from there.
 
         Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
         seem to lose, the state is valued in double. If what they are off by has moved by more than a solve may leave since the last time, in this solve
@@ -1510,6 +1506,12 @@ class _FullDataMeanField:
                     continue
                 self.mean_move[model] += 2.0 * unlike
                 rounding += unlike
+            onward = self._onward(model, tolerance)
+            elbo = self.elbo[model] = value = value + onward
+            if onward > tolerance:
+                # The noise that waits is the best one of the state before.
+                previous_gain, pending_noise = None, None
+                continue
             model_sites = self.sites[model]
             if model_sites is None:
                 return

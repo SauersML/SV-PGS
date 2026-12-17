@@ -182,6 +182,8 @@ class Pair(NamedTuple):
     r2: tuple[float, float]
     lost: tuple[int, int]
     """How many traits' signals each lost, those without a score among them."""
+    unseen: int
+    """How many traits' signals no version in the store finds. They count as lost by neither."""
     ended: tuple[int, int]
     log_loss: float | None
     """What NEW adds, as a share of BASE's."""
@@ -201,7 +203,7 @@ def pairs(held: Fits, base: str, new: str, studies: Iterable[Study]) -> list[Pai
         loss, auc = mean("expected_log_loss"), mean("expected_auc")
         lost = tuple(sum(not hunt.scored(fit) or top >= FOUND and fit["r2"] < top / 2 for fit, top in zip(fits, best)) for fits in (before, after))
         found.append(Pair(
-            *study, mean("r2") or (0.0, 0.0), lost, tuple(sum(map(hunt.scored, fits)) for fits in (before, after)), loss and loss[1] / loss[0] - 1, auc and auc[1] - auc[0],
+            *study, mean("r2") or (0.0, 0.0), lost, sum(top < FOUND for top in best), tuple(sum(map(hunt.scored, fits)) for fits in (before, after)), loss and loss[1] / loss[0] - 1, auc and auc[1] - auc[0],
             mean("seconds") if lines[0]["run"] == lines[1]["run"] else None))
     return found
 
@@ -301,6 +303,8 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
         (store / f"{run}.tsv").write_text(table, encoding="utf-8")
         lost = [f"{setting} {seed}" for (setting, seed), pair in zip(seen, found) if pair.lost[1] > pair.lost[0]]
         print(table, f"{' against '.join(reversed(trees))}, level {name}: {said.upper()}{', SLOWER' if slower else ''}" + (f"\nlost or without a score only in the new one: {', '.join(lost)}" if lost else ""), sep="\n", flush=True)
+        if strong := [pair.unseen for pair in found if pair.setting == STRONG]:
+            print(f"signals of the {len(strong)} studies with one strong record that no version in the store finds, so that neither counts as losing them: {sum(strong)}", flush=True)
         if between and (said == "worse" or slower):
             first, last = trees.items()
             middle = unpacked(between if len(between) <= STEPS else [between[round(place * (len(between) - 1) / (STEPS - 1))] for place in range(STEPS)])

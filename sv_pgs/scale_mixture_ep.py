@@ -129,6 +129,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, _launch_blas, product as dense_product, row_kernel, workers_for
+from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.phase_timer import part, timing
 from sv_pgs.progress import log
@@ -1281,6 +1282,35 @@ def _condensed(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity)
     return replace(prior, **held[4]), held[5], held[6]
 
 
+# The most that a record's log Z may be off in the table, in nats: 2e-5 in all at ten million records, under a hundredth of what a search
+# resolves.
+_LOOKED_UP = _EPSILON**0.75
+
+
+def _looked_up(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> LookedUpRecords | None:
+    """The records at ``cavity`` in a table (``looked_up_records``), each one's log Z within ``_LOOKED_UP`` nats at every x. None where every
+    record is visited by itself: on a device, outside a plan, which alone asks often enough to pay for a table, and where the table has
+    as many points as there are records, for a point costs what a record does. Settled once for a plan and held in the open cache: the views
+    of one prior share their arrays, and every fixed point has a cavity of its own."""
+    cache = _STEP_CACHE.get()
+    if cache is None or (prior.scale_size and _DEVICE.get() is not np):
+        return None
+    given = cavity, prior.class_rows, prior.scale_design, prior.log_variance_offset, prior.log_variance_grid
+    held = cache.get("looked up")
+    if held is None or not all(ours is theirs for ours, theirs in zip(given, held[0], strict=True)):
+        cache.pop("looked up", None)
+        table, precision = None, cavity.precision
+        if np.any(precision > 0.0) and np.all((precision > 0.0) | ((precision == 0.0) & (cavity.shift == 0.0))):
+            theta = _density_and_scale(prior, coefficients)[1]
+            table = LookedUpRecords(
+                prior.class_rows, log_scale(prior, coefficients), prior.scale_design, theta, prior.log_variance_grid, precision, cavity.shift, _LOOKED_UP,
+            )
+            if table.points(theta) >= prior.variant_count:
+                table = None
+        held = cache["looked up"] = given, table
+    return held[1]
+
+
 def _class_terms(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int
 ) -> Iterator[tuple[int, I64Array, _Components]]:
@@ -1345,6 +1375,9 @@ class _Objective:
     hessian: F64Array
     magnitude: float
     rounding: float
+    # What the records' table adds to the value at most (``_looked_up``), within ``rounding`` too: gradient and Hessian are the exact derivatives of
+    # the table's own sum, but some values that a search compares with this one visit every record. V's error takes it once.
+    looked_up: float = 0.0
 
 
 @compiled(error_model="numpy", inline="always")
@@ -1579,7 +1612,8 @@ def _data_objective(
     and d2/d(scale)2 = (Var_w(g_j) + E_w[dg_j/deta]) d_j d_j'. With ``array_module`` CuPy, by the fused device kernel.
     With ``hessian_too`` false the Hessian is left zero (a gradient's pass: the p x K^2 responsibility products are the
     pass's bulk), on the host path. ``array_module`` None takes the fit's device (``device_scope``), and the host for a prior
-    without a scale design, whose records are few there (``_condensed``)."""
+    without a scale design, whose records are few there (``_condensed``). On the host a plan's many records are read from their
+    table (``_looked_up``)."""
     _spend_pass()
     if array_module is None:
         array_module = _DEVICE.get() if prior.scale_size else np
@@ -1594,6 +1628,14 @@ def _data_objective(
         found = _Objective(
             value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
             rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
+        )
+    elif (table := _looked_up(prior, coefficients, cavity)) is not None:
+        value, error, magnitude, gradient, hessian = table.objective(
+            class_log_density(prior, coefficients), _density_and_scale(prior, coefficients)[1], hessian_too,
+        )
+        found = _Objective(
+            value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
+            rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude + error, looked_up=error,
         )
     elif prior.scale_size:
         found = _host_objective(prior, coefficients, cavity, hessian_too)
@@ -1668,6 +1710,9 @@ def _data_value(
         total, flag = to_host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
         engine_kernels._raise_if_improper(np.array([flag]))
         return float(total)
+    table = _looked_up(prior, coefficients, cavity)
+    if table is not None:
+        return float(table.values(log_density[None], _density_and_scale(prior, coefficients)[1][None])[0][0])
     if prior.scale_size:
         # The log scales move with x: one fused pass per row (``_moving_line_sum`` at a single step), not held rows.
         zero = np.zeros(1)
@@ -2853,6 +2898,9 @@ def _curvature_trace_gradient(
     density_gradient = np.zeros((prior.class_count, grid_size))
     xp = _DEVICE.get()
     log_density = class_log_density(prior, coefficients)
+    table = _looked_up(prior, coefficients, cavity)
+    if table is not None:
+        return -mapping.T @ table.trace_gradient(log_density, _density_and_scale(prior, coefficients)[1], covariance_z)
     density = np.exp(log_density)
     if prior.scale_size and xp is np:
         scales = log_scale(prior, coefficients)
@@ -3289,7 +3337,28 @@ def _moving_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arr
     return values
 
 
+def _looked_up_lines(prior: ScaleMixturePrior, table: LookedUpRecords, origin: F64Array, directions: F64Array) -> _DataLines:
+    """``_DataLines`` without an anchor, where the sums over the moves are zero: every step of every line is a place in the records' table."""
+    density, scale_origin = _density_and_scale(prior, origin)
+    along = [_density_and_scale(prior, direction) for direction in directions.T]
+
+    def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
+        ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
+        out = np.zeros((_LINE_ROWS, ends[-1]))
+        if ends[-1]:
+            log_densities = [_log_normalized(density[None] + steps[:, None, None] * along[column][0][None], axis=2) for column, steps in requests.items()]
+            thetas = [scale_origin[None] + steps[:, None] * along[column][1][None] for column, steps in requests.items()]
+            out[0] = table.values(np.concatenate(log_densities), np.concatenate(thetas))[0]
+        return {column: out[:, ends[at] : ends[at + 1]] for at, column in enumerate(requests)}
+
+    return values
+
+
 def _data_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> _DataLines:
+    # an anchor's sums over the moves visit every record, and its log Z comes with them
+    table = _looked_up(prior, origin, cavity) if prior.anchor is None else None
+    if table is not None:
+        return _looked_up_lines(prior, table, origin, directions)
     return (_moving_lines if prior.scale_size else _fixed_lines)(prior, origin, directions, cavity, working_bytes)
 
 
@@ -4026,8 +4095,8 @@ def _evidence_once(
     return _Evidence(
         value=evidence_value,
         laplace_value=evidence_value,
-        # The inner maximizer, the determinant's rounding, and B's response at the residual its solve reached.
-        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
+        # The inner maximizer, the records' table, the determinant's rounding, and B's response at the residual its solve reached.
+        error=inner_error + objective.looked_up + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
         gradient=evidence_gradient,
         coefficients=coefficients,
         responses=responses,

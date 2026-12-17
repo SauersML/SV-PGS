@@ -235,6 +235,49 @@ def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding
     assert np.all(lengths[0] < 1.0) and np.all((lengths[0] == 0.0) == (correlation < 0.0))  # the whole way would have raised it in each model
 
 
+@pytest.mark.parametrize("wide", [1_000.0, 0.1])
+def test_a_look_leaves_the_place_where_two_copies_share_an_effect(wide: float) -> None:
+    """Two copies of a record, each with half of its effect: no sweep moves them. Where a law has two far modes the objective is much lower with one of them having all of it;
+    with one narrow mode there is nothing to look for."""
+    samples, effect, rare, tolerance = 2_000, 8.0, -8.0, 1.0 / 128.0
+    codes = np.repeat(np.random.default_rng(4).integers(-60, 61, (1, samples)), 2, axis=0)
+    means, scales, share = codes.mean(axis=1), codes.std(axis=1), wide / (1.0 + wide)
+    record = (codes[0] - means[0]) / scales[0]
+    half, high = 0.0, effect
+    for _halving in range(60):  # the mean at which each copy's law, given the other's, has just that mean
+        middle = 0.5 * (half + high)
+        shift = effect - middle
+        found = shift * share / (1.0 + np.exp(-(rare - 0.5 * np.log1p(wide) + 0.5 * share * shift**2)))
+        half, high = (middle, high) if found > middle else (half, middle)
+    part = entering(
+        Pieces([np.arange(2)]), masks=np.ones((1, samples)), residuals=(record * (effect - 2.0 * half))[None].copy(), factors=[np.full((1, 1), samples**-0.5)],
+        log_density=np.array([[[0.0, rare]]]), grid=np.array([[[-40.0, np.log(wide)]]]), log_scale=np.zeros((2, 1)), squares=np.full((2, 1), float(samples)),
+        mean=np.full((2, 1), half), shift=np.zeros((2, 1)),
+    )
+    sweeps = PieceSweeps(Source(), np.arange(2), np.ones(2), np.zeros(2, dtype=np.int64), np.ones((samples, 1)), [part])
+
+    def sweep() -> float:
+        sweeps.begin(np.array([float(samples)]))
+        sweeps.step(0, CodeBlockTile(codes.astype(np.int8), means, scales, np, 1 << 24))
+        (residual,), (totals,) = sweeps.end()
+        return float(residual @ residual + totals[1]) / (2.0 * samples) + float(totals[0])
+
+    first, second = sweep(), sweep()
+    assert abs(first - second) < 1e-9  # by its gains a solve would end here
+    held, residual = sweeps._models.held[0].copy(), sweeps._models.residuals[0].copy()
+    fell = sweeps.onward(0, tolerance)
+    if wide < 1.0:
+        assert fell == 0.0 and sweeps.onward(0, 0.0) == 0.0 and np.array_equal(sweeps._models.held[0], held) and np.array_equal(sweeps._models.residuals[0], residual)
+        return
+    held, residual = sweeps._models.held[0], sweeps._models.residuals[0]
+    now = float(residual @ residual) / (2.0 * samples) + float(np.sum(held[piece_sweeps._KL] + 0.5 * held[piece_sweeps._VARIANCE]))
+    assert fell > tolerance and now == pytest.approx(second - fell, abs=1e-9)
+    assert sweep() <= now + 1e-9
+    for _sweep in range(20):
+        last = sweep()
+    assert last < second - 1.0 and np.ptp(sweeps.moments()["mean"][:, 0]) > 0.9 * effect
+
+
 def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
     members, samples, models, source = 20_000, 2_000, 6, Source()

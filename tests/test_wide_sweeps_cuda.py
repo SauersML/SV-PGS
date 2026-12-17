@@ -3,7 +3,6 @@ joins nor on where the genotypes wait."""
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -81,7 +80,7 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
         host, device = oracle_of("host"), oracle_of("cuda")
         assert all(point is not None for point in host(list(starts)))
         source = device.gaussian.source
-        host.directions = device.directions = full_data_fit.fitted_directions(host.gaussian.source, host.gaussian.covariates, SimpleNamespace(ld=host._ld), 3)
+        host.directions = device.directions = full_data_fit.fitted_directions(host.gaussian.source, host.gaussian.covariates, host.statistics, 3)
         wanted, exact, forms = [], [], []
         for model in (0, 1):
             omega, tau, _live = host._sites(model)

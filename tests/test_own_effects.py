@@ -43,13 +43,31 @@ def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
     ratios, averaged = [], []
     for size in (0.0, 0.2):
         design, grams, outcome, effects = study(np.random.default_rng(6), size)
-        for method in ("unlinked_effects", "own_after_shared", "own_averaged", "own_effects"):
+        for method in ("unlinked_effects", "own_after_shared", "own_averaged", "own_normal", "own_effects"):
             means, learned = own_effects.fitted(method, design, grams, outcome, outcome.size - 1, "test")
             assert learned["converged"]
-            if method == "own_averaged":
+            if "shares" in learned:
                 averaged.append(learned["ratio"])
                 means = np.tensordot(learned["shares"], means, 1)
             np.testing.assert_allclose(means @ combined.T, effects @ combined.T, atol=0.15)
         ratios.append(learned["ratio"])
     assert ratios[0] < 0.2 < ratios[1]
-    assert averaged[0] < 0.2 < averaged[1]
+    assert max(averaged[:2]) < 0.2 < min(averaged[2:])
+
+
+def test_the_normal_regressions_begin_at_the_shared_fit_and_their_evidence_is_the_exact_one():
+    design, grams, outcome, _ = study(np.random.default_rng(6), 0.2)
+    shared, _, _, (_, _, noise, _, cavities) = own_effects.fit(design[:, :1], grams[:, :1, :1], outcome, outcome.size - 1, "test")
+    sizes = own_effects.normal_sizes(shared[:, 0], cavities[:, 0], grams[:, 0, 0] / noise)
+    means, evidence, random = own_effects.normal_solutions(design, sizes, outcome, noise, 1, directions=20, probes=64)
+    np.testing.assert_allclose(means[0, :, 0], shared[:, 0], atol=2e-3 * np.abs(shared).max())
+    exact = []
+    for ratio, found in zip(own_effects.RATIOS, means):
+        columns, spread = design.reshape(-1, outcome.size).astype(np.float64), np.outer(sizes, [1.0, ratio, ratio]).ravel()
+        system = np.eye(outcome.size) + (columns.T * spread) @ columns / noise
+        dual = np.linalg.solve(system, outcome)
+        np.testing.assert_allclose(found.ravel(), spread * (columns @ dual) / noise, atol=1e-3 * np.abs(shared).max())
+        exact.append(-0.5 * outcome @ dual / noise - 0.5 * np.linalg.slogdet(system)[1])
+    errors = (random - random[0]).std(axis=1, ddof=1) / 8
+    assert (np.abs((evidence - evidence[0]) - (np.array(exact) - exact[0])) < 4 * errors + 0.02).all()
+    assert exact[0] < max(exact)
