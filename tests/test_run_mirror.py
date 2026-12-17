@@ -807,9 +807,10 @@ def test_a_direct_sv_chromosome_comes_only_with_its_rows(tmp_path: Path) -> None
     assert not (restored / "chromosomes" / "chr2.json").exists() and not (restored / "store" / "dosage" / "half0" / "chr2").exists()
 
 
-def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: Path) -> None:
+@pytest.mark.parametrize("key", ["old", "new"])
+def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: Path, key: str) -> None:
     """The step is replaced, by one with a file more, while the push lists what the mirror holds. The new record must not
-    vouch there for the old step's files; the next push sends the new step whole."""
+    vouch there for the old step's files. The next push sends the new step whole, or stops where it has another key."""
     run, mirror = tmp_path / "run", tmp_path / "mirror"
     _write(run / "report" / "a.tsv", "old")
     _complete(run / "report", "old")
@@ -818,13 +819,19 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
         def objects(self, prefix: str) -> dict[str, bucket.Object]:
             if prefix == "report/":
                 _write(run / "report" / "b.tsv", "new")
-                _complete(run / "report", "new")
+                _write(run / "report" / KEY_FILE, key)
+                _write(run / "report" / COMPLETE_FILE, json.dumps({"key": key, "finished": "later"}))
             return super().objects(prefix)
 
     push(run, Replacing(mirror))
     assert not (mirror / "report" / COMPLETE_FILE).exists()
-    push(run, DirectoryRemote(mirror))
-    assert _tree(mirror / "report") == _tree(run / "report")
+    if key == "new":
+        with pytest.raises(PushIncomplete, match="under the key old"):
+            push(run, DirectoryRemote(mirror))
+        assert not (mirror / "report" / COMPLETE_FILE).exists()
+    else:
+        push(run, DirectoryRemote(mirror))
+        assert _tree(mirror / "report") == _tree(run / "report")
 
 
 @pytest.mark.parametrize("made_again", [False, True])
@@ -832,13 +839,14 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
 def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path, made_again: bool, lost_there: bool) -> None:
     """Also where the mirror lacks a file of it that is still here, which is sent, and wherever a push before was cut off."""
     run, whole = _run(tmp_path / "run"), tmp_path / "whole"
+    _write(run / "store" / "groups.npy", b"groups")
     push(run, DirectoryRemote(whole))
     pushed = _tree(whole)
     shutil.rmtree(run / "store" / "store")
     if made_again:
         _write(run / "store" / COMPLETE_FILE, '{"key": "b", "finished": "later"}')
     if lost_there:
-        (whole / "store" / KEY_FILE).unlink()
+        (whole / "store" / "groups.npy").unlink()
 
     class CutOff(DirectoryRemote):
         """Loses its connection after ``left`` changes."""
@@ -1093,6 +1101,7 @@ def test_a_push_that_another_job_s_step_overtakes_writes_no_record_over_it(tmp_p
 
 
 def test_a_step_whose_record_was_given_another_key_is_sent_under_that_one(tmp_path: Path) -> None:
+    """The record says a finished step's key, whatever the file of the key it was begun under says, here and there."""
     run, mirror = tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
     _complete(run / "samples", "old")
     _write(run / "samples" / "samples.json", "{}")
@@ -1102,7 +1111,9 @@ def test_a_step_whose_record_was_given_another_key_is_sent_under_that_one(tmp_pa
     mirror.delete(["samples/samples.json"])
     push(run, mirror)
     assert (tmp_path / "mirror/samples/samples.json").read_text() == "{}" and key_at(mirror, "samples") == "new"
-    assert mirror.read(f"samples/{KEY_FILE}") == b"new"
+    empty = DirectoryRemote(tmp_path / "empty")
+    push(run, empty)
+    assert key_at(empty, "samples") == "new" and empty.read(f"samples/{KEY_FILE}") == b"new"
 
 
 def test_a_step_set_aside_on_this_disk_while_it_is_pushed_is_not_recorded_on_the_mirror(tmp_path: Path) -> None:
