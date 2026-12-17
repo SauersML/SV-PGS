@@ -11,13 +11,14 @@ import dataclasses
 import errno
 import os
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, null_fit, prior_search, stage2_wiring, tilted_laws
+from sv_pgs import fit_model, full_data_fit, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -378,9 +379,9 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     seated: list[int] = []
     stopping, most = [True], [1]
 
-    def seats_of(source, jobs, seats, run):
+    def seats_of(source, jobs, seats, run, *more):
         seated.append(min(seats, most[0]))
-        beside(source, jobs, seated[-1], run)
+        beside(source, jobs, seated[-1], run, *more)
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]
