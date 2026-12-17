@@ -50,6 +50,7 @@ SEED = 20261216
 RECORDS, BLOCK, TRAINED, SCORED = 600, 10, 1000, 500
 LATENT_CORRELATION = {"none": 0.0, "strong": 0.98}
 FREQUENCY_POWER = -0.38  # an effect's variance per allele goes as Var(genotype)^power
+RARE = (0.005, 0.02)  # the frequencies of a third of the blocks
 SV_FOLD = 4.0  # and is this much larger for a structural variant,
 SV_EVERY = 1  # of which every block with this distance to the next has one
 NODES = np.arange(-40.0, 1.0, 10.0)  # log variances, evenly spaced as the fit's lattice must be; the first is no effect
@@ -103,7 +104,7 @@ def drawn(setting: Setting, seed: int, extra: Callable[[np.ndarray], np.ndarray]
     people = np.random.default_rng([SEED, seed])
     blocks, count = RECORDS // BLOCK, TRAINED + SCORED
     rare = np.arange(blocks) % 3 == 0
-    frequency = np.where(rare, people.uniform(0.005, 0.02, blocks), people.uniform(0.05, 0.5, blocks)).repeat(BLOCK)
+    frequency = np.where(rare, people.uniform(*RARE, blocks), people.uniform(0.05, 0.5, blocks)).repeat(BLOCK)
     is_sv = np.zeros(RECORDS, dtype=bool)
     is_sv[(np.arange(blocks) * BLOCK + people.integers(BLOCK, size=blocks))[::SV_EVERY]] = True
     shared, dosage = LATENT_CORRELATION[setting.ld], np.zeros((RECORDS, count))
