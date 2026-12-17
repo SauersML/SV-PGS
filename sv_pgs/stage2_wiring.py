@@ -4,7 +4,7 @@ Quantitative models that train on the same rows with the same covariates are one
 ones with the same covariates, each on its own of the group's rows, if none holds out a row that another trains on. Stage 0's
 Grams, the LD blocks and the prior's schema depend on rows, covariates and records, never on a target, so a group shares them;
 each model keeps its own hyperparameters, noise, lattice check and certificate. Quantitative models also share every pass over
-the genotypes.
+the genotypes and the start lattice, which covers them all.
 
 Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
 held. A group's binary models are fitted side by side (``side_by_side``), each on its quadratic sites (``binary_likelihood``),
@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, frequency_slopes, lattice_end, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, lattice_end, scoring_models, stage0_lattice, state_digest
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_buffers import build_sample_layout
@@ -54,17 +54,27 @@ from sv_pgs.genotype_statistics import (
 )
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
+    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, on_lattice, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
 
 _EPSILON = float(np.finfo(np.float64).eps)
+
+
+def _move_lattice(
+    prior: ScaleMixturePrior, hyperparameters: Sequence[MixtureHyperparameters],
+    move: Callable[[ScaleMixturePrior, MixtureHyperparameters], tuple[ScaleMixturePrior, MixtureHyperparameters]],
+    transfer: Callable[[ScaleMixturePrior, ScaleMixturePrior, MixtureHyperparameters], MixtureHyperparameters],
+) -> tuple[ScaleMixturePrior, list[MixtureHyperparameters]]:
+    """Move a group's shared prior once, each other model's own coefficients by ``transfer``, ``move``'s own."""
+    moved, first = move(prior, hyperparameters[0])
+    return moved, [first, *(transfer(prior, moved, item) for item in hyperparameters[1:])]
 
 
 @dataclass(frozen=True)
@@ -369,6 +379,22 @@ def _model_certificate(certificate: FitCertificate, model: int, joint: str) -> F
     return FitCertificate(**values)
 
 
+def _covering_lattice(lattices: Sequence[tuple[F64Array, float, float]]) -> tuple[F64Array, float, float]:
+    """One start lattice for a group's models from each one's (``stage0_lattice``): every one has the spacing
+    ``derived_lattice`` sets from the member count and the tolerance, which the group's models share, so the
+    lowest-starting one continued at that spacing past the highest end covers each one's nodes. Its floor is the lowest
+    (below a model's floor every kernel is flat, so below a lower one too) and its top the highest; the lattice check
+    then tests it at each model's fitted state. A single model's lattice is its own."""
+    nodes = min((entry[0] for entry in lattices), key=lambda values: float(values[0]))
+    spacing = float(nodes[1] - nodes[0])
+    beyond = int(np.ceil((max(float(entry[0][-1]) for entry in lattices) - float(nodes[-1])) / spacing))
+    return (
+        np.concatenate([nodes, nodes[-1] + spacing * np.arange(1, beyond + 1)]),
+        min(float(entry[1]) for entry in lattices),
+        max(float(entry[2]) for entry in lattices),
+    )
+
+
 class _TargetLd:
     """Stage 0's LD store (``genotype_statistics.LdGramStore``) seen with only some of its targets: each block's
     projected scores are those targets' columns, and everything else is the store's own."""
@@ -424,7 +450,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 1}
+UNIT_VERSIONS = {"stage0": 2}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -621,29 +647,24 @@ def _fit_group(
     # A binary model's start is an equal-weight problem (``BernoulliSites.start``).
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
+    ends = [lattice_end(float(start_noise[target]), offsets, model_sites[target] if binary else None) for target in range(count)]
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, ends[target], int(mask[:, target].sum())) for target in range(count)]
 
-    def ends(target: int, measure: F64Array) -> float:
-        return lattice_end(float(start_noise[target]), measure, model_sites[target] if binary else None)
+    def start_prior(columns: Sequence[int]) -> ScaleMixturePrior:
+        """The prior on one start lattice for the models ``columns`` (positions in ``genetic``)."""
+        nodes, floor, top = _covering_lattice([lattices[column] for column in columns])
+        return scale_mixture_prior(
+            class_index=class_index.astype(np.int64),
+            log_variance_offset=offsets,
+            annotation_design=annotations.design,
+            annotation_groups=annotations.groups,
+            nodes=nodes,
+            floor=floor,
+            top=top,
+        )
 
-    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance, ends(0, offsets), int(mask[:, 0].sum()))
-    shared = scale_mixture_prior(
-        class_index=class_index.astype(np.int64),
-        log_variance_offset=offsets,
-        annotation_design=annotations.design,
-        annotation_groups=annotations.groups,
-        nodes=nodes,
-        floor=floor,
-        top=top,
-    )
-
-    def begun(target: int, slope: float) -> ScaleMixturePrior:
-        """The prior whose log variance per allele starts with ``slope`` over log Var(genotype), its offsets still at most 0, on the model's
-        lattice there. The lattice is its own, so its fit doesn't depend on which others share its group."""
-        shift = slope * log_genotype_variance
-        measure = offsets + shift - shift.max()
-        lattice = stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, ends(target, measure), int(mask[:, target].sum()))
-        return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=measure)
-
+    # A binary model's is its own: no other model's data move its lattice.
+    prior = None if binary else start_prior(range(count))
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
@@ -692,18 +713,17 @@ def _fit_group(
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
-        def finish(fit: FullDataFit, fitted_priors: Sequence[ScaleMixturePrior], finished: Sequence[int], open_checks: dict[int, str]) -> None:
-            """The models ``finished`` from ``fit``, each on its own lattice of ``fitted_priors``: their scoring models, noise,
+        def finish(fit: FullDataFit, fitted_prior: ScaleMixturePrior, finished: Sequence[int], open_checks: dict[int, str]) -> None:
+            """The models ``finished`` from ``fit`` on ``fitted_prior``'s lattice: their scoring models, noise,
             hyperparameters, certificates (with the lattice check each one's fit left open) and prior digest."""
             started = time.perf_counter()
-            scoring = scoring_models(fit, fitted_priors, view, [trait_type] * len(columns), draw_count, seed=_seed(seed, 2))
+            scoring = scoring_models(fit, fitted_prior, view, [trait_type] * len(columns), draw_count, seed=_seed(seed, 2))
+            digest = _prior_schema_digest(
+                nodes=fitted_prior.log_variance_grid, floor=np.array([fitted_prior.kernel_floor]), top=np.array([fitted_prior.kernel_top]),
+                class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
+                annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
+            )
             for model in finished:
-                prior = fitted_priors[model]
-                digest = _prior_schema_digest(
-                    nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                    class_index=class_index.astype(np.int64), offsets=prior.log_variance_offset, rows=member_rows, annotations=annotations.design,
-                    annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
-                )
                 certificate = _model_certificate(fit.certificate, model, joint)
                 certificate = dataclasses.replace(certificate, refusals=(*certificate.refusals, *notes))
                 if model in open_checks:
@@ -717,65 +737,58 @@ def _fit_group(
                 # with its length.
                 for name in LOG_SCALE_ANNOTATIONS:
                     record = smooth_shift_record(
-                        prior.scale_design, prior.annotation_groups,
-                        np.asarray(fit.hyperparameters[model].coefficients)[prior.coefficient_size - prior.scale_size :], name,
+                        fitted_prior.scale_design, fitted_prior.annotation_groups,
+                        np.asarray(fit.hyperparameters[model].coefficients)[fitted_prior.coefficient_size - fitted_prior.scale_size :], name,
                         class_index, member_annotations[name], class_labels,
                     ) if name in member_annotations else ""
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
             closing.append(time.perf_counter() - started)
 
-        def solve(fit_priors: Sequence[ScaleMixturePrior], **start) -> EmpiricalBayesFit:
+        def solve(fit_prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
-                gaussian=gaussian, statistics=view, priors=fit_priors, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
+                gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
                 sites=fit_sites, directions=directions, mode_orders=mode_orders, **start,
             )
 
         # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
         # derived from the start's single-variant likelihoods only. Each model whose check passes has its modes searched
-        # there and is finished; a model whose fitted normalizers or moments move on the refined or the extended lattice is
-        # fitted again on its own lattice moved so, and checked there.
-        # A prior without a frequency function (one record, or a study's arm) has no slope over it either.
-        slopes = np.zeros(len(columns)) if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slopes(
-            gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=start_noise[columns],
-            draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=fit_sites,
-        )
-        fit_priors = [begun(column, float(slope)) for column, slope in zip(columns, slopes)]
-        fit = solve(fit_priors, **modes)
+        # there and is finished; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
+        # models are fitted again on the lattice moved for them, and those are checked there.
+        fit_prior = start_prior(columns) if binary else prior
+        fit = solve(fit_prior, **modes)
         pending = list(range(len(columns)))
         while pending:
             # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
             checks = {model: lattice_check(
-                fit_priors[model], fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count,
-                ends(columns[model], fit_priors[model].log_variance_offset),
+                fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count, ends[columns[model]],
             ) for model in pending}
             for model, check in checks.items():
-                log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_priors[model].grid_size} nodes: {check.record()}")
+                log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_prior.grid_size} nodes: {check.record()}")
             moving = [model for model in pending if checks[model].refine or checks[model].extend]
             passed = [model for model in pending if model not in moving]
             if passed:
-                finish(fit.search(passed), fit_priors, passed, {})
+                finish(fit.search(passed), fit_prior, passed, {})
             if not moving:
                 break
-            moved, moved_hyperparameters = list(fit_priors), list(fit.hyperparameters)
-            for model in moving:
-                if checks[model].extend:
-                    moved[model], moved_hyperparameters[model] = extended_lattice(moved[model], moved_hyperparameters[model])
-                if checks[model].refine:
-                    moved[model], moved_hyperparameters[model] = halved_lattice(moved[model], moved_hyperparameters[model])
+            moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
+            if any(checks[model].extend for model in moving):
+                moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice, density_past_top)
+            if any(checks[model].refine for model in moving):
+                moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice, transfer_hyperparameters)
             try:
                 # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                 # penalty weight is another weight: nothing has tried it yet.
-                courses = [dataclasses.replace(course, tried=set(), refused=set()) if model in moving else course for model, course in enumerate(fit.courses)]
+                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
             except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
                 # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
                 # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
                 # the artifact never reads as a passed check.
-                finish(fit.search(moving), fit_priors, moving, {
-                    model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_priors[model].grid_size} nodes stands; the refit on {moved[model].grid_size} nodes failed: {error}"
+                finish(fit.search(moving), fit_prior, moving, {
+                    model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
                     for model in moving
                 })
                 break
@@ -783,13 +796,13 @@ def _fit_group(
             # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
             kept = [model for model in moving if not refit.certified[model]]
             if kept:
-                finish(fit.search(kept), fit_priors, kept, {
-                    model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved[model].grid_size} nodes did not meet its outer criterion; the fit on {fit_priors[model].grid_size} nodes stands"
+                finish(fit.search(kept), fit_prior, kept, {
+                    model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
                     + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
                     for model in kept
                 })
             pending = [model for model in moving if model not in kept]
-            fit_priors, fit = moved, refit
+            fit_prior, fit = moved, refit
         timing("closing", sum(closing), models=len(columns), products=gaussian.count.passes)
 
     def alone(column: int, notes: tuple[str, ...], source: DualTileSource = source) -> None:

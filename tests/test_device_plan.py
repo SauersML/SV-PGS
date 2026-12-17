@@ -279,6 +279,6 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
         gaussian = dual_solve.DualGaussian(
             source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], covariates=problem.covariates[training],
         )
-        fit = fit_full_data(gaussian=gaussian, statistics=statistics, priors=[problem.prior], draw_count=DRAWS, working_bytes=1 << 22, seed=13)
+        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
         means.append(fit.member_mean[:, 0])
     assert np.corrcoef(*means)[0, 1] > 0.999

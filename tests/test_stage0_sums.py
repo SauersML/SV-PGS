@@ -1,12 +1,9 @@
-"""Stage 0's sums for the fit (``genotype_statistics._project_block``): each block's lag profile and its squared Grams'
-sums, taken while Stage 0 holds the block, are what their readers would take from the stored Grams, to the bit; the
-EB start's moments from them are the dense design's; and the summary band laid out from the lag profiles and
-written when needed is, written whole, the band copied out of every block, byte for byte."""
+"""Stage 0's sums for the fit (``genotype_statistics._project_block``): each block's squared Grams' sums, taken while
+Stage 0 holds the block, are what their reader would take from the stored Grams, to the bit; and the EB start's moments from
+them are the dense design's."""
 
 from __future__ import annotations
 
-import filecmp
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,14 +12,11 @@ import pytest
 
 from sv_pgs import full_data_fit
 from sv_pgs.genotype_statistics import compute_genotype_statistics
-from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, summary_band
-from sv_pgs.lag_profiles import LAG_PROFILE_ROWS
 from tests.budgets import cpu_budget
-from tests.stage0_support import InMemoryTileSource, copied_band_store, mosaic_codes, stored_lag_profile
+from tests.stage0_support import InMemoryTileSource, mosaic_codes
 
 _SAMPLES = 160
 _BLOCK_CAP = 1024
-_LEVEL = 1.0 / 64
 
 
 def _inputs():
@@ -47,13 +41,8 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     statistics = _statistics(tmp_path / "ld")
     ld = statistics.ld
     widths = np.diff(ld.block_boundaries)
-    assert widths.max() > LAG_PROFILE_ROWS and ld.block_count >= 3
+    assert ld.block_count >= 3
     assert len(statistics.tie_map.kept_indices) < len(statistics.active_rows)
-    # The lag profiles, as the stored Grams give them.
-    excess, pairs = ld.lag_profiles()
-    for block, width in enumerate(widths):
-        for kept, expected in zip((excess, pairs), stored_lag_profile(ld.read_gram(block), statistics.sample_count)):
-            assert np.array_equal(kept[block, :width], expected) and not kept[block, width:].any()
     # The squared Grams' sums, as the EB start squares them.
     for block in range(ld.block_count):
         square = ld.read_gram(block).astype(np.float64)
@@ -84,7 +73,7 @@ def test_the_eb_start_s_moments_are_those_of_the_dense_design(tmp_path: Path, mo
     offset = np.random.default_rng(32).normal(scale=0.5, size=dosage.shape[1])
     weights = np.bincount(ties.original_to_reduced, np.exp(offset))
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    found = full_data_fit.moment_starts(statistics, [SimpleNamespace(log_variance_offset=offset)] * 2)
+    found = full_data_fit.moment_starts(statistics, SimpleNamespace(log_variance_offset=offset))
     assert len(found) == 2
     for moments, outcome in zip(found, target.T):
         assert moments == pytest.approx(dict(
@@ -94,43 +83,8 @@ def test_the_eb_start_s_moments_are_those_of_the_dense_design(tmp_path: Path, mo
         ), rel=1e-5)
 
 
-@pytest.mark.parametrize("null_scale", [1.0, 1.3])
-def test_the_summary_band_is_written_when_needed_and_whole_is_the_copied_band(tmp_path: Path, null_scale: float) -> None:
-    statistics = _statistics(tmp_path / "ld")
-    ld = statistics.ld
-    band = summary_band(ld, statistics.sample_count, tmp_path / "band", _LEVEL, null_scale)
-    copied = copied_band_store(ld, statistics.sample_count, tmp_path / "copied", _LEVEL, null_scale)
-    assert band.extents == copied.extents and np.array_equal(band.widths, copied.widths)
-    assert any(entry["parts"] > 1 for entry in band.extents) and band.block_count > 2
-    # Only what pass_costs reads is written: part 0's Gram and part 1's Gram with it.
-    assert 0 < band.written_bytes < band.stored_bytes
-    last = band.block_count - 1
-    unopened = BandStore(tmp_path / "band")
-    with pytest.raises(RuntimeError, match="has not written"):
-        unopened.read_gram(last)
-    np.testing.assert_array_equal(band.read_gram(0), copied.read_gram(0))
-    np.testing.assert_array_equal(band.read_adjacent(1), copied.read_adjacent(1))
-    # A read of a part not yet written writes its Stage 0 block's parts first.
-    np.testing.assert_array_equal(band.read_gram(last), copied.read_gram(last))
-    band.complete()
-    assert band.written_bytes == band.stored_bytes
-    for file_name in _BAND_FILES.values():
-        assert filecmp.cmp(tmp_path / "band" / file_name, tmp_path / "copied" / file_name, shallow=False)
-    index = json.loads((tmp_path / "band" / _BAND_INDEX).read_text())
-    copied_index = json.loads((tmp_path / "copied" / _BAND_INDEX).read_text())
-    assert all(index[key] == copied_index[key] for key in copied_index) and index["unwritten"] == []
-    # Opened again from its directory alone, the written band reads as it was written.
-    reopened = BandStore(tmp_path / "band")
-    for part in range(reopened.block_count):
-        np.testing.assert_array_equal(reopened.read_gram(part), copied.read_gram(part))
-        if copied.has_adjacent(part):
-            np.testing.assert_array_equal(reopened.read_adjacent(part), copied.read_adjacent(part))
-
-
 def test_the_cuda_buffer_hands_a_host_array_back_from_to_host() -> None:
-    # Stage 0's lag profile is summed on the host (lag_profiles.lag_profile), and _project_block sends every array it
-    # returns through the buffer's to_host. CuPy's ascontiguousarray refuses a NumPy array, and so
-    # does the fake cupy here.
+    # CuPy's ascontiguousarray refuses a NumPy array, and so does the fake cupy here.
     from sv_pgs.genotype_buffers import CudaGenotypeBuffer
 
     def refuse(array):
