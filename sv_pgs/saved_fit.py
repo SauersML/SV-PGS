@@ -17,7 +17,7 @@ from sv_pgs.content_identity import named_digest
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 
 FORM, ARRAYS = "model.json", "arrays.bin"
 

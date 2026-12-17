@@ -12,7 +12,7 @@ from scipy import stats
 from scipy.special import ndtr
 
 from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms, tile_rows
-from sv_pgs.scale_mixture_ep import _components
+from sv_pgs.tilted_laws import _components
 from sv_pgs.warm_seeds import component_shares
 
 

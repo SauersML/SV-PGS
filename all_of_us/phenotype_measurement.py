@@ -16,7 +16,7 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
   every trait alike: with many repeated readings that is the fit at its maximum, with none the prior speaks.
 - pi is the lattice form of the noise's continuous mixing density g over t = log s: log g is
   a smooth function of t whose third-difference roughness is penalized with a learned weight, on the
-  engine's own one-class prior (``scale_mixture_ep``). A gross error (a typo, a unit confusion) is
+  engine's own one-class prior (``scale_mixture``). A gross error (a typo, a unit confusion) is
   downweighted by the density, not cut at a hand-set range.
 
 The lattice starts where the readings' rounding ends. Recorded values are rounded to a resolution delta (the smallest
@@ -72,17 +72,9 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.scale_mixture_ep import (
-    ROUGHNESS_ORDER,
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    SmoothingBlock,
-    _log_sum_exp,
-    class_log_density,
-    halved_lattice,
-    relattice,
-    scale_mixture_prior,
-    spacing_bound,
+from sv_pgs.scale_mixture import (
+    ROUGHNESS_ORDER, MixtureHyperparameters, ScaleMixturePrior, SmoothingBlock, _log_sum_exp, class_log_density,
+    halved_lattice, relattice, scale_mixture_prior, spacing_bound,
 )
 
 # One posterior standard deviation of the parameters, in nats (module docstring).

@@ -12,7 +12,7 @@ import numpy as np
 from scipy.special import ndtr
 
 from sv_pgs._typing import F64Array
-from sv_pgs.scale_mixture_ep import ScaleMixturePrior, class_log_density, log_scale
+from sv_pgs.scale_mixture import ScaleMixturePrior, class_log_density, log_scale
 
 _EPSILON = float(np.finfo(np.float64).eps)
 VALUE_SPACINGS = 2

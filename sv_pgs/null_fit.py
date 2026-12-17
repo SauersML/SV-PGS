@@ -16,7 +16,7 @@ from sv_pgs.full_data_fit import FitCertificate, state_digest
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.progress import log
 from sv_pgs.saved_fit import ModelFit, prior_schema_digest
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 
 _EPSILON = float(np.finfo(np.float64).eps)
 

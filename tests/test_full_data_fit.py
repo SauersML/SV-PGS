@@ -19,9 +19,10 @@ from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
-from sv_pgs.scale_mixture_ep import scale_mixture_prior
+from sv_pgs.scale_mixture import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.warm_seeds import component_mean
+from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource, DenseMoves
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
@@ -209,14 +210,14 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
 
 
 def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_the_outer_loop_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refused trials can leave the outer loop no certified step, and it raises (``scale_mixture_ep.NoCertifiedProgress``:
+    """Refused trials can leave the outer loop no certified step, and it raises (``prior_curvature.NoCertifiedProgress``:
     B + S indefinite at a state outside every basin, as on ``test_stage2_wiring``'s band-route fixture after 3,524
     sweeps): the fit still returns, at the model's best-ELBO state, uncertified, with the allowance and the loop's error
     among its refusals, where without the allowance the error would have cost the fit."""
     import dataclasses
 
     from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import NoCertifiedProgress
+    from sv_pgs.prior_curvature import NoCertifiedProgress
 
     fit = trait_problem(tmp_path, 7).fit
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
@@ -247,7 +248,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     with the loop's error among its refusals, so the arm is scored and flagged; a continuation raises, for its caller
     to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
     from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import NoCertifiedProgress
+    from sv_pgs.prior_curvature import NoCertifiedProgress
 
     fit = trait_problem(tmp_path, 7).fit
 
@@ -331,7 +332,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
     the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise. The second trait lacks the first ``missing`` people."""
     from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions
-    from sv_pgs.scale_mixture_ep import initial_hyperparameters
+    from sv_pgs.scale_mixture import initial_hyperparameters
 
     store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(3)
@@ -367,7 +368,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
 
 def law_at(prior, hyperparameters, omega, shift) -> tuple[float, np.ndarray, np.ndarray]:
     """sum_j log Z_j and every effect's mean and variance in the cavities (``omega``, ``shift``), summed over the nodes one by one."""
-    from sv_pgs.scale_mixture_ep import class_log_density, log_scale
+    from sv_pgs.scale_mixture import class_log_density, log_scale
 
     variances = np.exp(log_scale(prior, hyperparameters.coefficients)[:, None] + prior.log_variance_grid)
     conditional = 1.0 / (1.0 / variances + omega[:, None])
@@ -438,7 +439,8 @@ def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path
 def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
     """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
     has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
-    from sv_pgs.scale_mixture_ep import fit_place, log_normal_hyperparameters
+    from sv_pgs.prior_search import fit_place
+    from sv_pgs.scale_mixture import log_normal_hyperparameters
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
     lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
@@ -464,7 +466,7 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
 def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``fit_place`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral, to a
     hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it: a slope of anything but that value climbs another function."""
-    from sv_pgs import scale_mixture_ep as engine
+    from sv_pgs import prior_curvature, prior_search
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
     tolerance, searches = 0.5 / DRAWS, []
@@ -477,10 +479,10 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
             assert lowest <= at <= highest
             asked.append((at, *(yield at)))
 
-    monkeypatch.setattr(engine, "_uphill", three_places)
+    patch_engine(monkeypatch, "_uphill", three_places)
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
-        engine.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
+        prior_search.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
     for (low, before, left), (_place, _value, middle), (high, after, right) in searches:
         rises.append(after - before)
@@ -492,7 +494,7 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     """Two oracles, each with one trait at its good prior and the other at hardly any variance: the first takes the other's trait where that one
     stands higher, state, noise and hyperparameters, and keeps its own beside it."""
     from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
-    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+    from sv_pgs.scale_mixture import log_normal_hyperparameters
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
@@ -518,7 +520,7 @@ def test_a_certificate_without_effects_leaves_the_other_start_open(tmp_path: Pat
     """Both searches met their criterion, the first at hardly any variance. The evidence is flat there, so its criterion says nothing about
     priors with effects: the other start's end is taken where it stands higher. One that has effects is kept."""
     from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
-    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+    from sv_pgs.scale_mixture import log_normal_hyperparameters
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
@@ -537,7 +539,7 @@ def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(
     """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
     if the search ended at weights as free: at stiffer ones its roughness costs more than it brings."""
     from sv_pgs.full_data_fit import _ended_fits
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, (start, _other), _statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
@@ -611,7 +613,7 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
     """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
     of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
     from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
-    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -646,7 +648,7 @@ def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeyp
     """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
     fit returns the start, uncertified, and says how much was lost."""
     from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+    from sv_pgs.scale_mixture import log_normal_hyperparameters
 
     fit = trait_problem(tmp_path, 7).fit
     given = []
@@ -709,7 +711,7 @@ def test_a_joint_call_keeps_a_model_at_its_held_fixed_point(tmp_path: Path) -> N
     """A model still at the fixed point the oracle returned for it, asked at the same hyperparameters, keeps that point
     while the call solves the others (a joint fit's outer loop asks every model at each call, one whose fit has ended
     included; fitted alone it is not solved again); a call where every model is so solves them all."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0, 1])
@@ -737,7 +739,7 @@ def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monke
     second model moves. Only the second model takes carried and cold solves, just as if it had been fitted alone.
     A raw snapshot with the same values is not the returned point: identity is required as well as hyperparameters,
     so the reuse cannot silently choose another basin or certify an arbitrary restored candidate."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0, 1])
@@ -807,7 +809,7 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     passes (that solve starts at the cold start), measured again by every cold solve that runs (one more than it used
     where it was abandoned), and the model's 1st, 2nd, 4th, ... budgeted cold solves run whatever their need."""
     from sv_pgs.full_data_fit import _PassBudget
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     skipping, running = oracle_of([0]), oracle_of([0])
@@ -1090,7 +1092,7 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
 def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: int) -> None:
     """At the search's first place as at a later one, which a fit could go on without: its result would then hang on the memory that was free."""
     from sv_pgs.memory_broker import TooLittleMemory
-    from sv_pgs.scale_mixture_ep import fit_hyperparameters
+    from sv_pgs.prior_search import fit_hyperparameters
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     oracle, places = oracle_of([0, 1]), []
@@ -1112,7 +1114,8 @@ def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkey
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A trial of a higher ELBO is the best state only while its curvature can be solved: where it has no solution, the best state is
     the one before it, where ``restore_best`` goes back to."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse
+    from sv_pgs.prior_curvature import NoResponse
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])

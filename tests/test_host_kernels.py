@@ -11,7 +11,9 @@ import pytest
 
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import row_kernel
-from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
+from sv_pgs.line_integrals import _moving_line_rows
+from sv_pgs.scale_mixture import _LOST_BELOW
+from sv_pgs.tilted_laws import _objective_sums
 from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
