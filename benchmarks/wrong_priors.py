@@ -45,9 +45,10 @@ BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
 REACH = {"linked": None, "linked_128": 128, "linked_32": 32}
 """Which pairs of records count: all, or only those at most so many records apart."""
-SOLUTIONS = ("linked_most", "solutions", "unfactored", "variance_most")
+SOLUTIONS = ("linked_most", "nodewise", "nodewise_most", "solutions", "unfactored", "variance_most")
 MEASURES = ("bound", "evidence", *REACH, *SOLUTIONS, "exact", "sampled", "sampled_error", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
+NODE_DRAWS = 64
 RARE = 0.01
 
 
@@ -67,9 +68,12 @@ def widest(law) -> float:
 
 def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     """-1/2 log|I + V^1/2 C V^1/2| in nats: V the effects' posterior variances, C the genotypes' products over the noise with 0 on the diagonal, the
-    covariates taken out. A law of several solutions is weighed by their bounds, so its part is log sum w exp(part); ``linked_most`` is the largest
-    one. None where a matrix isn't positive definite, which can happen where an effect's posterior variance is above the noise over its genotype's
-    square (``variance_most`` > 1; never for a normal prior), and for a law with several priors, which has no one bound."""
+    covariates taken out. A fit's solutions are weighed by their bounds and ``bound`` is the first one's, so the part is log sum (w / w_first) exp(part);
+    ``linked_most`` is the largest summand's log. None where a matrix isn't positive definite, which can happen where an effect's posterior variance is
+    above the noise over its genotype's square (``variance_most`` > 1; never for a normal prior), and for a law with several priors, which has no one
+    bound. ``nodewise`` is the same with the mean part over ``NODE_DRAWS`` draws of every effect's component from its own posterior, V then being the
+    variance given the components: always positive definite, and for each solution bound + part is at most the exact evidence. ``nodewise_most`` is the
+    largest summand's log."""
     law, found = scoring.posterior_draws, dict.fromkeys((*REACH, *SOLUTIONS))
     if getattr(law, "prior", None) is not None:
         return found
@@ -78,7 +82,9 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     products, count = genotypes @ genotypes.T, len(genotypes)
     apart = np.abs(np.subtract.outer(np.arange(count), np.arange(count)))
     parts: dict[str, list[float]] = {name: [] for name in REACH}
-    largest = 0.0
+    largest, nodewise, rng = 0.0, [], np.random.default_rng(draw.seed)
+    variance = np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid))
+    log_density = np.atleast_2d(np.asarray(law.log_density))[np.asarray(law.class_index)]
     held = np.flatnonzero(law.weights)
     for component in held:
         alone = replace(law, shift=law.shift[[component]], omega=law.omega[[component]], weights=np.ones(1))
@@ -93,11 +99,26 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
                 parts[name].append(-float(np.log(np.diag(np.linalg.cholesky(whole if reach is None else np.where(apart <= reach, whole, 0.0)))).sum()))
             except np.linalg.LinAlgError:
                 parts[name].append(np.nan)
-    weights = np.asarray(law.weights)[held]
+        ratio = variance * np.asarray(law.omega)[component][:, None]
+        chance = log_density - 0.5 * np.log1p(ratio) + 0.5 * np.square(np.asarray(law.shift)[component])[:, None] * variance / (1.0 + ratio)
+        chance = np.cumsum(np.exp(chance - chance.max(axis=1, keepdims=True)), axis=1)
+        given = []
+        for _draw in range(NODE_DRAWS):
+            node = np.minimum((chance < rng.random(count)[:, None] * chance[:, -1:]).sum(axis=1), chance.shape[1] - 1)
+            known = np.sqrt(ratio[np.arange(count), node] / (1.0 + ratio[np.arange(count), node]))
+            whole = known[:, None] * products * known
+            np.fill_diagonal(whole, 1.0)
+            given.append(-float(np.log(np.diag(np.linalg.cholesky(whole))).sum()))
+        nodewise.append(float(np.mean(given)))
+    weights = np.asarray(law.weights, dtype=np.float64)[held]
+    above = np.log(weights / law.weights[0])
     for name, values in parts.items():
-        found[name] = float(np.log(weights @ np.exp(values))) if np.all(np.isfinite(values)) else None
+        found[name] = float(np.logaddexp.reduce(above + values)) if np.all(np.isfinite(values)) else None
     factored = np.isfinite(parts["linked"])
-    return found | {"linked_most": max(np.array(parts["linked"])[factored], default=None), "solutions": int(held.size), "unfactored": float(weights[~factored].sum()), "variance_most": largest}
+    return found | {
+        "linked_most": max((above + parts["linked"])[factored], default=None), "nodewise": float(np.logaddexp.reduce(above + nodewise)), "nodewise_most": float((above + nodewise).max()),
+        "solutions": int(held.size), "unfactored": float(weights[~factored].sum()), "variance_most": largest,
+    }
 
 
 def exact_evidence(draw: correctness.Draw, noise: float) -> float:
