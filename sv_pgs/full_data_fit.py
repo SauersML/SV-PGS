@@ -2373,7 +2373,7 @@ def fit_empirical_bayes(
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
-        averaged, without = [model for model in models if binary[model]], []
+        averaged, without = [], []
         if averaged:
             # The place of one variance has the sweeps of a fit of its own.
             allowance[:], allowance_spent[:] = EB_PASSES, False
