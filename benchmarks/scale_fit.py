@@ -161,16 +161,44 @@ def forbidden_share(prior, hyperparameters) -> float:
     return float(np.linalg.norm(coefficients - allowed @ (allowed.T @ coefficients)) / np.linalg.norm(coefficients))
 
 
+def _with_densities(prior, log_smoothing: np.ndarray, densities: np.ndarray) -> np.ndarray:
+    """The coefficients that give ``densities``, among those the infinite weights allow the ones with the least penalty: a shift all
+    classes share can sit in the pooled part or in every class's own, and V is taken where the penalty is least."""
+    from sv_pgs.scale_mixture_ep import _restricted_prior
+
+    _view, allowed = _restricted_prior(prior, frozenset(int(at) for at in np.flatnonzero(log_smoothing == np.inf)))
+    view = prior.coefficient_map @ allowed
+    left, singular, right = np.linalg.svd(view, full_matrices=True)
+    rank = int(np.sum(singular > 1e-10 * singular[0]))
+    one, free = right[:rank].T @ (left[:, :rank].T @ densities / singular[:rank]), right[rank:].T
+    if not np.allclose(view @ one, densities, rtol=0.0, atol=1e-6 * np.abs(densities).max()):
+        raise SystemExit("the kept densities aren't among those the weights allow here: it isn't the same prior")
+    rows = []
+    for weight, block in zip(log_smoothing, prior.smoothing_blocks):
+        if np.isfinite(weight):
+            embedded = np.zeros((block.factor.shape[0], prior.coefficient_size))
+            embedded[:, block.coordinates] = np.exp(0.5 * weight) * block.factor
+            rows.append(embedded @ allowed)
+    if free.shape[1] and rows:
+        penalty = np.vstack(rows)
+        one = one - free @ np.linalg.lstsq(penalty @ free, penalty @ one, rcond=None)[0]
+    return allowed @ one
+
+
 def in_basis(prior, place: dict):
     """The kept place's hyperparameters in this process's basis. One kept without its densities can only be checked, and is refused
     where it was written in another basis."""
     found = place["hyperparameters"]
+    same = None
     if "densities" in place:
-        found = replace(found, coefficients=np.linalg.lstsq(prior.coefficient_map, place["densities"], rcond=None)[0])
+        kept = np.asarray(place["densities"])
+        same = kept.shape[0] == prior.coefficient_map.shape[0] and np.allclose(prior.coefficient_map @ found.coefficients, kept, rtol=0.0, atol=1e-8 * np.abs(kept).max())
+        if not same:
+            found = replace(found, coefficients=_with_densities(prior, np.asarray(found.log_smoothing), kept))
     share = forbidden_share(prior, found)
-    print("PLACE", json.dumps({"kept_with_densities": "densities" in place, "forbidden_share": share}), flush=True)
+    print("PLACE", json.dumps({"kept_with_densities": "densities" in place, "same_basis": same, "forbidden_share": share}), flush=True)
     if share > 1e-6:
-        raise SystemExit("the kept place was written in another basis, on another type of processor: it isn't the same prior here")
+        raise SystemExit("the kept place was written in another basis: it isn't the same prior here")
     return found
 
 
