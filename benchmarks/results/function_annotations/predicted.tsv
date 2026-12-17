@@ -4,10 +4,6 @@ share	0.05	all	10000	all	r2 per r2_base	exact, annotations - exact, averages	0.0
 share, SVs tenfold	0.05	all	10000	all	r2 per r2_base	exact, true prior - exact, averages	0.09	dd9e21c6	0.04	0.18
 share, SVs tenfold	0.05	all	10000	all	r2 per r2_base	exact, annotations - exact, averages	0.06	dd9e21c6	0.02	0.13
 share, SVs tenfold	0.05	all	10000	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	0.12	dd9e21c6	0.03	0.3
-share	0.05	all	10000	all	r2	exact, true size alone - exact, one for all	0.06	f5243ea7	0.03	0.085
-share	0.05	all	10000	all	r2	exact, size alone from annotations - exact, one for all	0.05	f5243ea7	0.02	0.08
-share	0.05	all	10000	all	r2	exact, true size in classes - exact, averages	0.036	ee1f0360	0.018	0.047
-share	0.05	all	10000	all	r2	exact, size in classes from annotations - exact, averages	0.028	ee1f0360	0.012	0.037
 share	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.02	dd9e21c6	0.0	0.05
 share	0.05	all	10000	all	r2	every weight tried, useless - every weight tried, none	-0.0005	dd9e21c6	-0.001	0.0002
 share, 200 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.0	dd9e21c6	-0.02	0.03

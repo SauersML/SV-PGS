@@ -1,10 +1,13 @@
-"""Device buffers of the Stage 0 genotype pass: exact integer genotype products on the processors.
+"""Device buffers of the Stage 0 genotype pass: exact integer genotype products on a CPU or a GPU.
 
-A buffer holds ``s = code - 127`` as int8, one variant per row, its samples in a ``SampleLayout``. Its products are exact: float32
-products over at most ``FLOAT32_EXACT_ROWS`` samples, whose every partial sum is an integer below 2^24, added in float64. The operands are
-stored a chunk of samples at a time, so each is contiguous. Threads take a panel each.
+A buffer holds ``s = code - 127`` as int8, one variant per row, its samples in a ``SampleLayout``. Its products are exact:
 
-``int8_products`` is the exact product of codes on a card (``code_products``). CuPy comes from the caller; nothing here imports it."""
+* CUDA: ``gemmEx`` with int8 inputs and int32 sums over at most ``INT32_EXACT_ROWS`` samples a call, added in int64.
+* Host: float32 products over at most ``FLOAT32_EXACT_ROWS`` samples, whose every partial sum is an integer below 2^24, added in
+  float64. The operands are stored a chunk of samples at a time, so each is contiguous. Threads take a panel each.
+
+Both choose the same LD blocks: the pair weights are ``ld_partition.fixed_point_pair_weights`` on the host and a kernel of the
+same correctly rounded steps on the device. CuPy comes from the caller; nothing here imports it."""
 
 from __future__ import annotations
 
@@ -12,14 +15,14 @@ import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import numpy as np
 from numpy.typing import NDArray
 from threadpoolctl import ThreadpoolController
 
 from sv_pgs.dosage_store import MAXIMUM_CODE
-from sv_pgs.ld_partition import fixed_point_pair_weights
+from sv_pgs.ld_partition import PAIR_WEIGHT_SCALE, fixed_point_pair_weights
 
 SIGNED_CODE_OFFSET = 127
 """``s = code - SIGNED_CODE_OFFSET`` lies in [-127, 127] for every stored code."""
@@ -43,6 +46,8 @@ _HOST_SAMPLE_CHUNK = 1 << (FLOAT32_EXACT_ROWS.bit_length() - 1)
 _HOST_PANEL = 512
 _HOST_CROSS_ROWS = 64
 _CROSS_SAMPLE_CHUNK = 8192
+_CUDA_SAMPLE_CHUNK = INT32_EXACT_ROWS // LAYOUT_ALIGNMENT * LAYOUT_ALIGNMENT
+_CUDA_GRAM_PANEL = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +78,10 @@ class SampleLayout:
 
 def _aligned(count: int) -> int:
     return -(-count // LAYOUT_ALIGNMENT) * LAYOUT_ALIGNMENT
+
+
+def _aligned_rows(count: int) -> int:
+    return -(-count // _ROW_ALIGNMENT) * _ROW_ALIGNMENT
 
 
 def build_sample_layout(columns: NDArray[np.int64], store_width: int, profile_target: int = PROFILE_SAMPLE_TARGET) -> SampleLayout:
@@ -136,6 +145,23 @@ def host_buffer_bytes(layout: SampleLayout, capacity_rows: int, block_cap: int, 
     columns = block_cap * 8 * (8 * cross_columns + 28)
     workers_scratch = workers * (_HOST_PANEL * _HOST_PANEL * (8 + 4) + _HOST_CROSS_ROWS * _CROSS_SAMPLE_CHUNK * 8)
     return buffer + staging + grams + max(sample_rows, projection) + written + columns + workers_scratch + layout.width * cross_columns * 8
+
+
+def cuda_buffer_bytes(layout: SampleLayout, capacity_rows: int, tile_rows: int, block_cap: int, cross_columns: int) -> int:
+    """Device bytes a ``CudaGenotypeBuffer`` holds at its peak."""
+    rows = capacity_rows + _ROW_ALIGNMENT
+    resident = rows * (layout.width + 16) + _STAGING_BUFFERS * tile_rows * layout.store_width + 8 * layout.width
+    band_rows = _aligned_rows(block_cap + tile_rows)
+    band = band_rows * _aligned_rows(tile_rows) * (4 + 8)
+    gram_rows = _aligned_rows(block_cap)
+    gram = gram_rows * gram_rows * (8 + 4 + (8 if layout.width > _CUDA_SAMPLE_CHUNK else 0))
+    # the Gram against the previous block has the same shape bound as the block's own
+    adjacent = gram
+    cross = layout.width * cross_columns * 8 + block_cap * _CROSS_SAMPLE_CHUNK * 8
+    # The projection's squares, live beside the Grams, one float64 and two float32; and for its panel two float64 and two boolean
+    # arrays.
+    projection = gram_rows * gram_rows * (8 + 4 + 4) + _HOST_PANEL * gram_rows * (8 + 8 + 1 + 1)
+    return resident + max(band, gram + adjacent + cross + projection)
 
 
 class HostGenotypeBuffer:
@@ -353,6 +379,54 @@ def _host_exact_products(
     parallel(panel, panels)
 
 
+_CUDA_SHIFT_GATHER = r"""
+extern "C" __global__ void stage0_shift_gather(
+    const unsigned char* __restrict__ codes, const long long code_stride,
+    const long long* __restrict__ source_columns, const int width,
+    signed char* __restrict__ out, const long long out_stride, int* __restrict__ invalid)
+{
+    const int column = blockIdx.x * blockDim.x + threadIdx.x;
+    const long long row = blockIdx.y;
+    if (column >= width) return;
+    const long long source = source_columns[column];
+    signed char value = 0;
+    if (source >= 0) {
+        const int code = codes[row * code_stride + source];
+        if (code > MAXIMUM_CODE) atomicOr(invalid, 1);
+        value = (signed char)(code - SIGNED_CODE_OFFSET);
+    }
+    out[row * out_stride + column] = value;
+}
+""".replace("MAXIMUM_CODE", str(MAXIMUM_CODE)).replace("SIGNED_CODE_OFFSET", str(SIGNED_CODE_OFFSET))
+
+_CUDA_PAIR_WEIGHTS = r"""
+extern "C" __global__ void stage0_pair_weights(
+    const int* __restrict__ band, const int band_lead, const int window_rows, const int tile_rows,
+    const long long* __restrict__ row_sums, const long long* __restrict__ row_squares,
+    const long long* __restrict__ column_sums, const long long* __restrict__ column_squares,
+    const long long profile_count, const double null_value, const int first_distance,
+    const int maximum_distance, long long* __restrict__ weights)
+{
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    const int column = blockIdx.y;
+    if (row >= window_rows) return;
+    const long long row_sum = row_sums[row];
+    const long long column_sum = column_sums[column];
+    const long long row_variance = profile_count * row_squares[row] - row_sum * row_sum;
+    const long long column_variance = profile_count * column_squares[column] - column_sum * column_sum;
+    const int distance = first_distance + column - row;
+    long long weight = 0;
+    if (distance >= 1 && distance <= maximum_distance && row_variance > 0 && column_variance > 0) {
+        const long long numerator = profile_count * (long long)band[(long long)column * band_lead + row] - row_sum * column_sum;
+        const double numerator_float = (double)numerator;
+        const double squared = __ddiv_rn(__dmul_rn(numerator_float, numerator_float),
+                                         __dmul_rn((double)row_variance, (double)column_variance));
+        weight = __double2ll_rn(__dmul_rn(__dsub_rn(squared, null_value), PAIR_WEIGHT_SCALE));
+    }
+    weights[(long long)column * window_rows + row] = weight;
+}
+""".replace("PAIR_WEIGHT_SCALE", repr(PAIR_WEIGHT_SCALE))
+
 _CUDA_R_8I = 3
 _CUDA_R_32I = 10
 _CUBLAS_COMPUTE_32I = 72
@@ -374,3 +448,210 @@ def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
         one.ctypes.data, left.data.ptr, _CUDA_R_8I, max(left.strides[0], depth), right.data.ptr, _CUDA_R_8I, max(right.strides[0], depth),
         zero.ctypes.data, output.data.ptr, _CUDA_R_32I, max(output.strides[0] // output.itemsize, rows), _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
     )
+
+
+class CudaGenotypeBuffer:
+    """The genotype buffer on one CUDA device (see the module docstring).
+
+    Host tiles upload on a copy stream into one of two staging buffers while the previous
+    tile computes on the compute stream.
+    """
+
+    def __init__(
+        self,
+        cupy: ModuleType,
+        device_id: int,
+        layout: SampleLayout,
+        capacity_rows: int,
+        tile_rows: int,
+        cross_product_columns: NDArray[np.float64] | None,
+    ) -> None:
+        self.layout = layout
+        self.array_module = cupy
+        self._cupy = cupy
+        self._device = cupy.cuda.Device(device_id)
+        rows = capacity_rows + _ROW_ALIGNMENT
+        with self._device:
+            self._buffer = cupy.zeros((rows, layout.width), dtype=cupy.int8)
+            self._profile_sums = cupy.zeros(rows, dtype=cupy.int64)
+            self._profile_squares = cupy.zeros(rows, dtype=cupy.int64)
+            self._source_columns = cupy.asarray(layout.source_columns, dtype=cupy.int64)
+            self._staging = [cupy.empty((tile_rows, layout.store_width), dtype=cupy.uint8) for _ in range(_STAGING_BUFFERS)]
+            self._invalid = cupy.zeros(1, dtype=cupy.int32)
+            self._compute = cupy.cuda.Stream(non_blocking=True)
+            self._copy = cupy.cuda.Stream(non_blocking=True)
+            self._staged = [cupy.cuda.Event() for _ in range(_STAGING_BUFFERS)]
+            self._consumed = [cupy.cuda.Event() for _ in range(_STAGING_BUFFERS)]
+            for event in self._consumed:
+                event.record(self._compute)
+            laid_out = _laid_out_columns(layout, cross_product_columns)
+            self._cross = None if laid_out is None else cupy.asarray(laid_out)
+        self._shift_gather = cupy.RawKernel(_CUDA_SHIFT_GATHER, "stage0_shift_gather")
+        self._pair_weights = cupy.RawKernel(_CUDA_PAIR_WEIGHTS, "stage0_pair_weights")
+        self._square_sum = cupy.ReductionKernel(
+            "T value", "int64 total", "(long long)value * value", "a + b", "total = a", "0", "stage0_square_sum"
+        )
+
+    def close(self) -> None:
+        with self._device:
+            self._compute.synchronize()
+            self._copy.synchronize()
+
+    @contextlib.contextmanager
+    def context(self) -> Iterator[None]:
+        """The device and compute stream every array of this buffer belongs to."""
+        with self._device, self._compute:
+            yield
+
+    def parallel_rows(self, function: Callable[[int, int], None], rows: int) -> None:
+        """The rows as panels of ``_HOST_PANEL`` rows, in order on the compute stream, so that ``function``'s temporaries are
+        panel x width, not width x width."""
+        for start in range(0, rows, _HOST_PANEL):
+            function(start, min(start + _HOST_PANEL, rows))
+
+    def to_host(self, array: Any) -> NDArray:
+        """Copy a device array into ordinary (pageable) host memory, complete on return; a host array comes back contiguous.
+
+        Never pinned: CuPy's pinned pool keeps each freed block for its exact size, and the per-block Grams have a new
+        size at nearly every block, so pinned copies would grow without bound and outside the ledger. The fixed-size
+        upload tiles are pinned (``host_tile``)."""
+        if isinstance(array, np.ndarray):
+            return np.ascontiguousarray(array)
+        with self.context():
+            host = self._cupy.ascontiguousarray(array).get(stream=self._compute)
+            self._compute.synchronize()
+        return host
+
+    def host_tile(self, tile_rows: int) -> NDArray[np.uint8]:
+        """A pinned host tile, so its upload runs asynchronously."""
+        size = tile_rows * self.layout.store_width
+        with self._device:
+            memory = self._cupy.cuda.alloc_pinned_memory(size)
+        return np.frombuffer(memory, dtype=np.uint8, count=size).reshape(tile_rows, self.layout.store_width)
+
+    def stage_tile(self, codes: NDArray[np.uint8], staging_index: int) -> None:
+        """Start uploading ``codes`` into staging buffer ``staging_index`` on the copy stream."""
+        _check_tile(codes, self.layout)
+        with self._device:
+            self._copy.wait_event(self._consumed[staging_index])
+            self._staging[staging_index][: codes.shape[0]].set(codes, stream=self._copy)
+            self._staged[staging_index].record(self._copy)
+
+    def release_staged_tile(self, staging_index: int) -> None:
+        """Block until the upload from the host tile of ``staging_index`` finished."""
+        self._staged[staging_index].synchronize()
+
+    def load_staged_tile(self, staging_index: int, rows: int, slot: int) -> None:
+        """Shift and lay out staged rows at ``slot`` and record their profile moments."""
+        cupy = self._cupy
+        with self.context():
+            self._compute.wait_event(self._staged[staging_index])
+            target = self._buffer[slot : slot + rows]
+            threads = 256
+            self._shift_gather(
+                ((self.layout.width + threads - 1) // threads, rows),
+                (threads,),
+                (self._staging[staging_index], np.int64(self.layout.store_width), self._source_columns,
+                 np.int32(self.layout.width), target, np.int64(self.layout.width), self._invalid),
+            )
+            self._consumed[staging_index].record(self._compute)
+            profile = target[:, : self.layout.profile_width]
+            self._profile_sums[slot : slot + rows] = profile.sum(axis=1, dtype=cupy.int64)
+            self._profile_squares[slot : slot + rows] = self._square_sum(profile, axis=1)
+
+    def check_codes(self) -> None:
+        """Raise if any loaded code exceeded the dosage range (code 255 = missing)."""
+        with self._device:
+            if int(self._invalid.get(stream=self._compute)[0]):
+                raise ValueError(f"a dosage code above {MAXIMUM_CODE} (missing) reached Stage 0")
+
+    def pair_weights(
+        self, window_slot: int, tile_slot: int, tile_rows: int, maximum_distance: int
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+        """Row and column sums of the fixed-point pair weights of window ``[window_slot, tile end)``
+        against tile ``[tile_slot, tile_slot + tile_rows)``."""
+        cupy = self._cupy
+        window_rows = tile_slot + tile_rows - window_slot
+        padded_window, padded_tile = _aligned_rows(window_rows), _aligned_rows(tile_rows)
+        with self.context():
+            band = cupy.empty((padded_tile, padded_window), dtype=cupy.int32)
+            profile = self._buffer[:, : self.layout.profile_width]
+            int8_products(cupy, profile[window_slot : window_slot + padded_window], profile[tile_slot : tile_slot + padded_tile], band)
+            weights = cupy.empty((tile_rows, window_rows), dtype=cupy.int64)
+            threads = 256
+            self._pair_weights(
+                ((window_rows + threads - 1) // threads, tile_rows),
+                (threads,),
+                (band, np.int32(padded_window), np.int32(window_rows), np.int32(tile_rows),
+                 self._profile_sums[window_slot:], self._profile_squares[window_slot:],
+                 self._profile_sums[tile_slot:], self._profile_squares[tile_slot:],
+                 np.int64(self.layout.profile_count), np.float64(1.0 / (self.layout.profile_count - 1)),
+                 np.int32(tile_slot - window_slot), np.int32(maximum_distance), weights),
+            )
+            return weights.sum(axis=0).get(stream=self._compute), weights.sum(axis=1).get(stream=self._compute)
+
+    def block_statistics(self, slot: int, rows: int) -> tuple[Any, Any, Any]:
+        """Exact sums ``(rows,)``, Gram ``(rows, rows)`` and cross-products, on the device."""
+        cupy = self._cupy
+        padded, width = _aligned_rows(rows), self.layout.width
+        long = width > _CUDA_SAMPLE_CHUNK
+        with self.context():
+            sums = self._buffer[slot : slot + rows].sum(axis=1, dtype=cupy.int64)
+            gram = cupy.empty((rows, rows), dtype=cupy.int64 if long else cupy.int32)
+            output = cupy.empty((padded, padded), dtype=cupy.int32)
+            total = None
+            for low in range(0, width, _CUDA_SAMPLE_CHUNK):
+                codes = self._buffer[slot : slot + padded, low : low + _CUDA_SAMPLE_CHUNK]
+                for panel_row in range(0, padded, _CUDA_GRAM_PANEL):
+                    int8_products(cupy, codes[panel_row : panel_row + _CUDA_GRAM_PANEL], codes[panel_row:], output[panel_row:, panel_row:])
+                if long:
+                    total = output.astype(cupy.int64) if total is None else total + output
+            lower = (output if total is None else total)[:rows, :rows]
+            index = cupy.arange(rows)
+            # By row panels: a whole block's condition and result (5 bytes a pair) are not in cuda_buffer_bytes, and
+            # beside the AoU chr22 with_sv arm's 29,696-row block they ran the A100 out of memory.
+            for panel_row in range(0, rows, _CUDA_GRAM_PANEL):
+                panel = slice(panel_row, min(panel_row + _CUDA_GRAM_PANEL, rows))
+                gram[panel] = cupy.where(index[panel, None] >= index[None, :], lower[panel], lower.T[panel])
+            cross = None if self._cross is None else self.cross_products(slot, rows)
+        return sums, gram, cross
+
+    def cross_block_gram(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> Any:
+        """The exact Gram between two blocks' rows ``(first_rows, second_rows)``, on the device."""
+        cupy = self._cupy
+        first_padded, second_padded, width = _aligned_rows(first_rows), _aligned_rows(second_rows), self.layout.width
+        with self.context():
+            output = cupy.empty((second_padded, first_padded), dtype=cupy.int32)
+            total = None
+            for low in range(0, width, _CUDA_SAMPLE_CHUNK):
+                codes = self._buffer[:, low : low + _CUDA_SAMPLE_CHUNK]
+                int8_products(cupy, codes[first_slot : first_slot + first_padded], codes[second_slot : second_slot + second_padded], output)
+                if width > _CUDA_SAMPLE_CHUNK:
+                    total = output.astype(cupy.int64) if total is None else total + output
+            return cupy.ascontiguousarray((output if total is None else total)[:second_rows, :first_rows].T)
+
+    def cross_products(self, slot: int, rows: int) -> Any:
+        """``sum_i s_i y_i^T`` ``(rows, columns)`` in fp64 cuBLAS GEMMs, on the device."""
+        cupy = self._cupy
+        if self._cross is None:
+            raise ValueError("the buffer was built without cross-product columns")
+        with self.context():
+            block = self._buffer[slot : slot + rows]
+            result = cupy.zeros((rows, self._cross.shape[1]), dtype=cupy.float64)
+            for low in range(0, self.layout.width, _CROSS_SAMPLE_CHUNK):
+                high = min(low + _CROSS_SAMPLE_CHUNK, self.layout.width)
+                result += block[:, low:high].astype(cupy.float64) @ self._cross[low:high]
+        return result
+
+    def move_rows(self, source_slot: int, target_slot: int, rows: int) -> None:
+        """Copy rows to a lower slot, front to back in pieces that never overlap."""
+        step = source_slot - target_slot
+        if step == 0:
+            return
+        with self.context():
+            for offset in range(0, rows, step):
+                count = min(step, rows - offset)
+                for array in (self._buffer, self._profile_sums, self._profile_squares):
+                    array[target_slot + offset : target_slot + offset + count] = array[
+                        source_slot + offset : source_slot + offset + count
+                    ]

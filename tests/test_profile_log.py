@@ -62,10 +62,10 @@ def _whole_genome_run() -> list[str]:
         _line(7145, "timing: mean_field_solve 600.0 s model=0 outcome=converged sweeps=12 per_sweep=50"),
         _line(7265, "timing: mean_field_solve 120.0 s model=1 outcome=converged sweeps=3 per_sweep=40"),
         _line(7365, "timing: mean_field_solve 100.0 s model=2 outcome=converged sweeps=2 per_sweep=50"),
-        _line(7400, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 20.0 s to 0.1 of 0.2 asked"),
+        _line(7400, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 2.0 s, response 18.0 s"),
         _line(7500, "timing: eb_iteration 955.0 s round=1 solve=820 other=135"),
         _line(7600, "eb outer: model 0 joint trial at fraction 0.5 of a step predicted 1: realized 0.9 (resolution 0.01), trial state error 0.001, decrement 0.1: accepted"),
-        _line(7700, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 20.0 s to 0.1 of 0.2 asked"),
+        _line(7700, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 3.0 s, response 17.0 s"),
         _line(8000, "timing: eb_iteration 500.0 s round=2 solve=400 other=100"),
         _line(8000, "timing: eb 1455.0 s rounds=2 solve=1220"),
         _line(9500, "timing: score_batch 500.0 s models=6 load=50 predict=440"),
@@ -113,7 +113,7 @@ def test_an_eb_loop_splits_into_solves_curvature_the_rest_and_its_line_search() 
     report = profile_log.report(profile_log.parse(_whole_genome_run()))
     (loop,) = [line for line in report.splitlines() if line.startswith("eb loop")]
     assert loop.startswith(
-        "eb loop 1: 1455.0 s from +1:49:05, 2 rounds: solve 1220.0 s, curvature 40.0 s, other 195.0 s; "
+        "eb loop 1: 1455.0 s from +1:49:05, 2 rounds: solve 1220.0 s, curvature 40.0 s (derivatives 5.0 s), other 195.0 s; "
         "line search 1 rounds, 500.0 s; gpu% median 95"
     )
 
@@ -164,9 +164,9 @@ FIT = (
     (30, "timing: stage0 25.0 s blocks=2 ld_gb=1"),
     (40, "timing: mean_field_solve 6.0 s model=0 outcome=converged sweeps=5 per_sweep=1.2"),
     (44, "timing: uploaded_read 2.0 s gb=1"),
-    (48, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 5.0 s to 0.1 of 0.2 asked"),
+    (48, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 1.0 s, response 5.0 s to 0.1 of 0.2 asked"),
     (50, "timing: eb_iteration 18.0 s round=1 solve=8 other=10"),
-    (55, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; 3.0 s to 0.1 of 0.2 asked"),
+    (55, "eb curvature: 3 directions over 1000 variants, 1 classes x 140 nodes; derivatives 1.0 s, form 3.0 s to 0.2 asked"),
     (56, "timing: mean_field_solve 1.0 s model=0 outcome=converged sweeps=2 per_sweep=0.5"),
     (60, "timing: eb_iteration 10.0 s round=2 solve=2 other=8"),
 )
@@ -178,7 +178,7 @@ def _text(*lines: tuple[float, str]) -> str:
 
 def test_a_fit_s_row_splits_its_whole_time() -> None:
     found = profile_log.row(_text(*FIT, (70, "fit: stopped")))
-    # 25 s of Stage 0; the store's read lies inside round 1. Rounds: 28 s, 8 of them the curvature, 10 solves.
+    # 25 s of Stage 0; the store's read lies inside round 1. Rounds: 28 s, 8 of them response or form, 10 solves.
     assert found == {
         "seconds_whole": "70.0", "seconds_data": "25.0", "seconds_curvature": "8.0", "seconds_means": "10.0", "seconds_prior": "10.0", "seconds_modes": "", "seconds_closing": "",
         "seconds_unnamed": "17.0", "rounds": "2", "sweeps": "7", "products": "", "residual_off": "",

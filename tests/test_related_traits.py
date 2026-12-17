@@ -44,14 +44,10 @@ def test_a_relative_is_found_and_traits_of_the_same_people_are_not() -> None:
     alone, added = r2(new), r2(new @ weights.T)
     assert added[0] > alone[0] + 0.1
     assert np.all(added[2:] > alone[2:] - 0.01)
-    # Without the correction, being ill together looks like shared effects.
+    # Without the correction, being ill together is taken for a relation.
+    _weights, plain = combined(related_traits.seen(labels[:people], scores[:people], design, corrected=False), traits)
     couples = np.arange(2, traits)
-
-    def shared(corrected: bool) -> float:
-        seen = related_traits.seen(labels[:people], scores[:people], design, corrected)
-        return float(np.mean(seen.met[couples ^ 1, couples] / np.diag(seen.covariance)[couples ^ 1]))
-
-    assert abs(shared(True)) < 0.05 < 0.1 < shared(False)
+    assert plain[couples, couples ^ 1].mean() > chances[couples, couples ^ 1].mean() + 0.2
 
 
 def test_the_covariates_part_is_fitted_beside_the_score() -> None:

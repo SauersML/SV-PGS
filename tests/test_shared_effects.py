@@ -40,5 +40,5 @@ def test_the_sampler_gives_the_exact_posterior_of_shared_and_own_effects() -> No
         weights = np.exp(np.array(logs) - max(logs))
         expected[own] = (spread @ (weights @ np.array(means) / weights.sum())).reshape(2, 3)
     study = Study(score[None], errors, correlation, np.empty(0), [])
-    found = shared_effects.told(gram.astype(np.float32), study, curvature, slope, family, shared_effects.one_shared(2, part), often, variance, 1, sweeps=400_000)
+    found = shared_effects.told(gram.astype(np.float32), study, curvature, slope, family, part, often, variance, 1, sweeps=400_000)
     assert found[0] == pytest.approx(expected, abs=0.002)

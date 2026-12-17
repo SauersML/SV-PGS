@@ -1,5 +1,7 @@
-"""Several CUDA devices give one device's answer within its certificate."""
+"""Several CUDA devices give one device's answer: Stage 0 bit for bit, Stage 2 within its certificate."""
 from __future__ import annotations
+
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -81,3 +83,35 @@ def test_a_read_sums_every_block_within_the_reassociation_bound() -> None:
         for image in block_images:
             sequential += image
         assert bool(cupy.all(cupy.abs(total - sequential) <= reassociation_bound(block_images, cupy)))
+
+
+def test_stage0_writes_the_same_bits_on_one_and_two_devices(tmp_path) -> None:
+    from sv_pgs.compute_budget import detect_compute_budget
+    from sv_pgs.genotype_statistics import compute_genotype_statistics
+    from tests.test_genotype_statistics import BLOCK_CAP, _statistics_dataset
+
+    budget = detect_compute_budget()
+    one = replace(
+        budget, device_ids=budget.device_ids[:1], device_names=budget.device_names[:1],
+        device_bytes=budget.device_bytes[:1], device_compute_capabilities=budget.device_compute_capabilities[:1],
+    )
+    two = replace(
+        budget, device_ids=budget.device_ids[:2], device_names=budget.device_names[:2],
+        device_bytes=budget.device_bytes[:2], device_compute_capabilities=budget.device_compute_capabilities[:2],
+    )
+    results = []
+    for label, device_budget in (("one", one), ("two", two)):
+        source, training, covariates, targets = _statistics_dataset(21)
+        results.append(compute_genotype_statistics(source, training, covariates, targets, device_budget, BLOCK_CAP, tmp_path / label))
+    first, second = results
+    np.testing.assert_array_equal(first.active_rows, second.active_rows)
+    np.testing.assert_array_equal(first.ld.block_boundaries, second.ld.block_boundaries)
+    for block_index in range(first.ld.block_count):
+        left, right = first.ld.block(block_index), second.ld.block(block_index)
+        np.testing.assert_array_equal(left.projected_gram, right.projected_gram)
+        np.testing.assert_array_equal(left.projected_score, right.projected_score)
+        np.testing.assert_array_equal(left.covariate_cross, right.covariate_cross)
+        adjacent_left, adjacent_right = first.ld.adjacent_block(block_index), second.ld.adjacent_block(block_index)
+        assert (adjacent_left is None) == (adjacent_right is None)
+        if adjacent_left is not None:
+            np.testing.assert_array_equal(adjacent_left, adjacent_right)

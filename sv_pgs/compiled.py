@@ -26,9 +26,8 @@ from numba.core.serialize import dumps
 
 
 # Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
-# Every launch holds this lock and uses every worker anyway. A read for several fits holds it from its first kernel to its last
-# (``side_by_side``): another fit's long kernels between its thousands of short ones would hold it up many times over.
-LAUNCH = threading.RLock()
+# Every launch holds this lock and uses every worker anyway.
+LAUNCH = threading.Lock()
 
 
 def launch(kernel: Any, *arguments: Any) -> Any:

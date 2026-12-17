@@ -10,8 +10,7 @@
 - ``elastic``: LDAK's elastic net on the individuals (Hof and Speed 2025), at its defaults, on every record.
 - ``megaprs``, ``megaprs_annotated``: LDAK's MegaPRS from summary statistics with its default BayesR prior and, as its
   authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler. Of records correlated
-  above r^2 0.98 it keeps one, as it asks for on dense data. With more than 10,000 people the correlations come from
-  5,000 random ones, as it asks for too. With annotations it runs with ``--no-scale``.
+  above r^2 0.98 it keeps one, as it asks for on dense data. With annotations it runs with ``--no-scale``.
 - ``prscs``: PRS-CS (Ge et al. 2019, Nature Communications) on blocks of 4 cM, with its global scale at 1e-4, or
   learned from 100,000 people on, as its authors advise for large samples.
 
@@ -52,8 +51,6 @@ PRUNING = ("--maf", "0.0002", "--indep-pairwise", "1000kb", "0.8")  # Orliac et 
 CHAINS, ITERATIONS, KEPT, THIN = 2, 5_000, 2_000, 5
 MIXTURE = "0 0.00001 0.0001 0.001 0.01 0.1"
 FREQUENCY_BINS = (0.01, 0.05)
-ENOUGH_PEOPLE, SOME_PEOPLE = 10_000, 5_000
-"""From more people than the first LDAK's correlations come from as many random ones as the second, which is what LDAK asks for (CONTEST.md)."""
 LD_SCORE_PEOPLE = 5_000  # enough for a median split of the LD scores
 LD_SCORE_WINDOW = 1_000_000
 GVAMP_WEIGHTS = np.concatenate([[0.97], 0.03 * 0.5 ** np.arange(1, 23) / (0.5 ** np.arange(1, 23)).sum()])
@@ -225,11 +222,8 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
     means, scale = np.empty(count), np.empty(count)
     with tempfile.TemporaryDirectory(prefix="megaprs.", ignore_cleanup_errors=True) as directory:
         folder = Path(directory)
-        behind = np.arange(outcome.size)  # the people behind the correlations, and behind the deviations that LDAK divides by
-        if behind.size > ENOUGH_PEOPLE:
-            behind = np.sort(np.random.default_rng(0).choice(behind, SOME_PEOPLE, replace=False))
-        deviations = write_plink(folder / "all", lambda rows: codes(rows)[:, behind], records, behind.size)
-        write_people(folder / "covariates.txt", covariates[behind])
+        deviations = write_plink(folder / "all", codes, records, outcome.size)
+        write_people(folder / "covariates.txt", covariates)
         with open(folder / "gwas.txt", "w") as gwas:
             gwas.write("Predictor A1 A2 n BETA SE A1Freq\n")
             for start in range(0, count, CHUNK):

@@ -44,9 +44,16 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.column_space import column_space
-from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.data import TieMap
-from sv_pgs.genotype_buffers import HostGenotypeBuffer, SampleLayout, build_sample_layout, host_buffer_bytes
+from sv_pgs.genotype_buffers import (
+    CudaGenotypeBuffer,
+    HostGenotypeBuffer,
+    SampleLayout,
+    build_sample_layout,
+    cuda_buffer_bytes,
+    host_buffer_bytes,
+)
 from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_allowed_from_groups
 from sv_pgs.memory_broker import begin
 from sv_pgs.phase_timer import GB, timing
@@ -156,7 +163,7 @@ class DosageStoreTileSource:
 
 
 class GenotypeBuffer(Protocol):
-    """One device's genotype buffer (``genotype_buffers.HostGenotypeBuffer``)."""
+    """One device's genotype buffer (``genotype_buffers.HostGenotypeBuffer`` or ``CudaGenotypeBuffer``)."""
 
     array_module: ModuleType
 
@@ -241,7 +248,8 @@ def plan_genotype_pass(block_cap: int) -> GenotypePassPlan:
 def largest_block_cap(available_bytes: int, bytes_for_cap: Callable[[int], int]) -> int:
     """The largest block cap (a multiple of ``BLOCK_CAP_STEP``) whose working set fits.
 
-    ``bytes_for_cap`` must grow with the cap (``genotype_buffers.host_buffer_bytes``).
+    ``bytes_for_cap`` must grow with the cap; ``genotype_buffers.host_buffer_bytes`` and
+    ``cuda_buffer_bytes`` model Stage 0, and a caller takes the minimum over its stages.
     """
     if bytes_for_cap(BLOCK_CAP_STEP) > available_bytes:
         raise MemoryError(
@@ -903,7 +911,7 @@ def _project_block(
     inverse_root = xp.where(active, 1.0 / xp.sqrt(xp.where(active, variance_numerator, 1.0)), 0.0)
     # One fp64 square serves the block's square passes in turn: the correlation, then the projected Gram and its
     # coupling to the previous block squared for their sums (a coupling to a wider block gets its own once this one is
-    # freed). It is the one fp64 square the memory estimates count (``host_buffer_bytes``).
+    # freed). It is the one fp64 square the memory estimates count (``cuda_buffer_bytes``, ``host_buffer_bytes``).
     scratch = xp.empty(width * width, dtype=xp.float64)
     correlation = scratch.reshape(width, width)
     screened: list[NDArray[np.int64]] = []
@@ -1022,8 +1030,29 @@ def _project_block(
     return summary, {"gram": host_gram, **{name: buffer.to_host(values) for name, values in arrays.items()}}, totals, state
 
 
+def build_genotype_buffers(
+    budget: ComputeBudget, layout: SampleLayout, plan: GenotypePassPlan, cross_product_columns: NDArray[np.float64] | None
+) -> list[GenotypeBuffer]:
+    """One buffer per CUDA device of ``budget``, or one host buffer on its CPU threads."""
+    if budget.device_kind == "cuda":
+        cupy = _try_import_cupy()
+        if cupy is None:
+            raise RuntimeError("the compute budget names CUDA devices but CuPy cannot be imported")
+        return [
+            CudaGenotypeBuffer(cupy, device_id, layout, plan.capacity_rows, plan.tile_rows, cross_product_columns)
+            for device_id in budget.device_ids
+        ]
+    return [HostGenotypeBuffer(layout, plan.capacity_rows, cross_product_columns, worker_count=budget.cpu_threads)]
+
+
 def stage0_block_cap(budget: ComputeBudget, layout: SampleLayout, cross_product_columns: int) -> int:
     """The largest LD block cap the Stage 0 working set of ``budget`` allows."""
+    if budget.device_kind == "cuda":
+        def device_bytes(cap: int) -> int:
+            plan = plan_genotype_pass(cap)
+            return cuda_buffer_bytes(layout, plan.capacity_rows, plan.tile_rows, cap, cross_product_columns)
+        return largest_block_cap(budget.working_bytes, device_bytes)
+
     def host_bytes(cap: int) -> int:
         plan = plan_genotype_pass(cap)
         return host_buffer_bytes(layout, plan.capacity_rows, cap, cross_product_columns, budget.cpu_threads)
@@ -1075,8 +1104,8 @@ def compute_genotype_statistics(
     summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}
     summaries_lock = threading.Lock()
 
-    buffers = [HostGenotypeBuffer(layout, plan.capacity_rows, store_columns, worker_count=budget.cpu_threads)]
-    log(f"stage0: block cap {block_cap}, {layout.width:,} laid-out samples")
+    buffers = build_genotype_buffers(budget, layout, plan, store_columns)
+    log(f"stage0: {len(buffers)} {budget.device_kind} buffer(s), block cap {block_cap}, {layout.width:,} laid-out samples")
 
     previous_states: dict[str, _AdjacentState] = {}
 

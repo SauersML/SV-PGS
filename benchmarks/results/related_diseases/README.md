@@ -4,7 +4,7 @@
 
 **Answer.** With one common relative whose effects have a correlation of .5, a disease with 200 cases gets an r2 of .044 in place of .005 (gain .040, standard error .003), and one with 500 cases
 .051 in place of .010, just by adding up finished scores. With 50 cases there is as much to gain, but half a genome is too little to find out who the relative
-is: .007 in place of .002. A whole genome is enough: .031. Diseases without relatives lose nothing. These are made-up diseases and exact posteriors, not yet the package's own fits.
+is: .007 in place of .002. Diseases without relatives lose nothing. These are made-up diseases and exact posteriors, not yet the package's own fits.
 
 **Question.** Many diseases are measured on the same people. Some of them are related: the same records have effects on both, mostly in the same
 direction. A disease with 50, 200 or 500 cases may have a relative with thousands. How much better could its score be, how much of that can be
@@ -45,8 +45,6 @@ Knowing only the *place* of the effects was [not worth it](../shared_places). He
 - **Measure:** r2 with the true genetic value within the ancestry groups, in the held-out people; the slope of that value on the score.
 
 ## Results
-
-*These are the first weights and half a genome. The tables in this folder hold the [repaired weights](../shared_effects#repair), and sixty parts of `pair`; the first are in ef3789f6.*
 
 Thirty parts; r2 at 50 / 200 / 500 cases. The last column is the part of the ceiling's gain that was learned.
 
@@ -99,9 +97,6 @@ measure of it, twenty times. r2 of `relatives` at 50 / 200 / 500 cases:
 So a whole genome should bring about two thirds of the gain to a disease with 50 cases and one relative, where half a genome brought a tenth. That number is the least certain: with ten such diseases it
 hangs on a few relations found or not, and the measured .007 is far below the .023 that the forecast gives on average for the same thirty parts. Thirty more parts of `pair` test it.
 
-**The test.** All sixty parts of `pair`, with the weights the forecast was made for, gave .029 / .045 / .052. At 200 and 500 cases the forecast was right. At 50 it promised too much: 56 % of the possible gain and not
-two thirds. With the [repaired weights](../shared_effects#repair) it is .031 / .046 / .052, or 62 / 81 / 71 %.
-
 ## Guesses
 
 r2 at 50 / 200 / 500 cases. `nothing` is known from `shared_places`: .002 / .005 / .010.
@@ -133,5 +128,5 @@ If 1 fails for all three, the page says so and the work stops.
     python -m benchmarks.prior_study.related_diseases join --parts PARTS --out fits.tsv
     python -m benchmarks.prior_study.related_diseases cost
 
-COHORT is the folder `wide/chr22` that `benchmarks.prior_study.cohort` makes. 60462162 made the parts, seeds 0 to 29, and 9854e1f0 joined them first. 72d213c6 made seeds 30 to 59 of `pair`, and the tables here are from ce4e83f8. A part with all scenarios takes about 22 minutes on 16 processors and
+COHORT is the folder `wide/chr22` that `benchmarks.prior_study.cohort` makes. 60462162 made the parts, seeds 0 to 29, and 9854e1f0 joined them. A part with all scenarios takes about 22 minutes on 16 processors and
 12 GB. Part 15 of `group_together` is missing: its job ended at the time limit.

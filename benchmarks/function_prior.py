@@ -8,16 +8,14 @@ are in ``results/function_annotations/README.md``.
     python -m benchmarks.function_prior fit --cohort <cohort/chr22> --function FUNCTION --columns few --people 10000 --traits TRAITS/<trait> ... --out FITS
 
 ``describe`` finds the alleles of the cohort's records again and writes their annotations and the law that the effects follow.
-``limit`` is the best score anybody can make: the exact posterior mean by Gibbs sampling, under each of ``PRIORS``. ``draw`` writes the
+``limit`` is the best score anybody can make: the exact posterior mean by Gibbs sampling, under three priors. ``draw`` writes the
 same traits for the engine, quantitative and yes/no, and ``fit`` fits them with one set of annotations.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 from collections import defaultdict
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -25,12 +23,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from benchmarks.prior_study.arms import Cohort, accuracy, assess, fit_arm, provenance, replaced
+from benchmarks.prior_study.arms import Cohort, accuracy, assess, fit_arm, provenance
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from benchmarks.prior_study.cohort import MINIMUM_DONOR_COUNT, draw_donors, read_founders, record_fields, table_rows
 from benchmarks.prior_study.tagging import SV, all_counts, blocks, products
 from benchmarks.prior_study.traits import ALPHA, COVARIATE_EFFECTS, STUDY_SEED, ZERO_NODE, save
-from sv_pgs import full_data_fit
 from sv_pgs.annotation_design import annotation_design
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
@@ -44,7 +41,7 @@ CAUSAL = 0.01
 LAWS = {"share": 1.0, "share, SVs tenfold": 10.0, "size": 1.0}
 """Whether function raises the share of variants with an effect or the size of their effects, and the variance that an SV has for
 each element, over that of a small variant."""
-PRIORS = ("true", "annotations", "classes", "one", "size, true", "size, annotations", "size in classes, true", "size in classes, annotations")
+PRIORS = ("true", "annotations", "classes")
 CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5}
 """The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
 FEW = ("gene_change", "conservation", "promoters")
@@ -151,20 +148,14 @@ def fitted_mean(design: np.ndarray, values: np.ndarray) -> np.ndarray:
 
 def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotations: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Each prior's probability of an effect and its variance: the truth, its best approximation by a function of the annotations,
-    and what the SVs and the small variants have on average; then ``one`` for all records. ``size`` takes only the variances
-    from the truth or from the annotations, which is all that an annotation can say in the package. The probability is then that
-    of ``one``, or, ``in classes``, the averages of the SVs and of the small variants, which a class of their own can learn."""
+    and what the SVs and the small variants have on average."""
     classes = structural.astype(np.int64)
     of_class = np.eye(2)[classes]
     design = np.column_stack([of_class, annotation_design(annotations, LEGENDS, class_index=classes).design])
-    expected, whole = share * size, np.full(share.size, share.mean())
-    result = {"true": (share, size), "one": (whole, np.full(share.size, expected.mean()) / whole), "size, true": (whole, expected / whole)}
+    result = {"true": (share, size)}
     for name, columns in (("annotations", design), ("classes", of_class)):
-        known, best = np.minimum(fitted_mean(columns, share), 0.99), fitted_mean(columns, expected)
-        result |= {name: (known, best / known), f"size, {name}": (whole, best / whole)}
-    averages = result["classes"][0]
-    for name in ("true", "annotations"):
-        result[f"size in classes, {name}"] = averages, result[name][0] * result[name][1] / averages
+        known = np.minimum(fitted_mean(columns, share), 0.99)
+        result[name] = known, fitted_mean(columns, share * size) / known
     return result
 
 
@@ -250,7 +241,7 @@ def limit(args: argparse.Namespace) -> None:
         return rows
 
     with ThreadPoolExecutor(args.workers) as pool:
-        rows = [row for rows in pool.map(one, [(index, prior) for index in range(len(traits)) for prior in args.priors]) for row in rows]
+        rows = [row for rows in pool.map(one, [(index, prior) for index in range(len(traits)) for prior in PRIORS]) for row in rows]
     table = pd.DataFrame(rows)
     table.insert(1, "people", args.people)
     table.insert(2, "trained_on", "Europeans" if args.european else "everyone")
@@ -312,30 +303,6 @@ def classes_for(name: str, class_names: np.ndarray, structural: np.ndarray) -> n
     return np.where(structural, SV_CLASS, class_names)
 
 
-@contextlib.contextmanager
-def criterion_kept() -> Iterator[list[dict]]:
-    """What the prior's search maximizes, the evidence with its penalties, where each search of one trait ended, in order: also those
-    from a second start, of which the fit keeps one. None where a search ended without it. Two fits' values can be compared."""
-    ends, learn = [], full_data_fit._timed_hyperparameters
-
-    def kept(prior, *arguments, **options):
-        fits = learn(prior, *arguments, **options)
-        for end in fits:
-            value, error = (float(x) if np.isfinite(x) else None for x in (end.evidence, end.evidence_error))
-            ends.append({"annotations": len(prior.annotation_groups), "value": value, "error": error, "certified": bool(end.certified)})
-        return fits
-
-    with replaced(full_data_fit, _timed_hyperparameters=kept):
-        yield ends
-
-
-def followed(log_scale: np.ndarray, expected: np.ndarray, classes: np.ndarray, spread: np.ndarray) -> float:
-    """How much a record's learned log variance rises with the true one, at the same class and allele frequency: 1 is right."""
-    line = np.log(spread)
-    design = np.column_stack([np.log(expected), np.eye(classes.max() + 1)[classes], line, line**2])
-    return float(np.linalg.lstsq(design, log_scale, rcond=None)[0][0])
-
-
 def fit(args: argparse.Namespace) -> None:
     (annotations, counts), cohort = read_function(args.function), Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all")
     structural = cohort.variants["cls"] == SV
@@ -353,16 +320,9 @@ def fit(args: argparse.Namespace) -> None:
             "class_index": structural.astype(np.int64), "class_labels": np.array(["others", "SVs"]),
         }
         seen = replace(cohort, table=table, annotations=chosen, legends=legends)
-        with criterion_kept() as criterion:
-            result, = fit_arm(seen, [folder], "full")
+        result, = fit_arm(seen, [folder], "full")
         out.parent.mkdir(parents=True, exist_ok=True)
-        record = {**assess(seen, result), "columns": args.columns, "trained_on": group, "criterion": criterion, **provenance()}
-        law_found = result["prior"]
-        inside = structural[law_found["rows"]]
-        record["follows_the_true_variance"] = {
-            name: followed(law_found["log_scale"][chosen], (share * size)[law_found["rows"]][chosen], law_found["class_index"][chosen], law_found["deviation"][chosen])
-            for name, chosen in (("all", slice(None)), ("SVs", inside), ("small variants", ~inside))
-        }
+        record = {**assess(seen, result), "columns": args.columns, "trained_on": group, **provenance()}
         out.write_text(json.dumps(record, indent=1))
         print(json.dumps({name: record.get(name) for name in ("columns", "scenario", "train_count", "trained_on", "r2", "slope", "converged", "untried", "fit_seconds", "peak_rss_gb")}), flush=True)
 
@@ -386,7 +346,6 @@ def main() -> None:
         step.add_argument("--european", action="store_true", help="train on Europeans only")
     fourth.add_argument("--columns", choices=COLUMNS, required=True)
     fourth.add_argument("--traits", type=Path, nargs="+", required=True, help="folders that draw wrote; a fit that is there already isn't made again")
-    second.add_argument("--priors", nargs="+", choices=PRIORS, default=list(PRIORS))
     second.add_argument("--sweeps", type=int, default=4_000)
     second.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()

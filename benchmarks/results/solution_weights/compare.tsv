@@ -1,5 +1,22 @@
 first	second	measure	per
+five_shapes	fitted	r2	
+six_shapes_late	fitted	r2	
+six_shapes	fitted	r2	
+level	fitted	r2	
 fitted_term	fitted	r2	
+places	fitted	r2	
+places_term	fitted	r2	
+places_term	places	r2	
+fitted_term	places	r2	
+five_shapes	fitted	people_variance	
+six_shapes_late	fitted	people_variance	
+six_shapes	fitted	people_variance	
+level	fitted	people_variance	
 fitted_term	fitted	people_variance	
+places	fitted	people_variance	
+places_term	fitted	people_variance	
+places_term	places	people_variance	
+fitted_term	places	people_variance	
 fitted	ridge_per_allele	r2	
 fitted_term	ridge_per_allele	r2	
+places_term	ridge_per_allele	r2	

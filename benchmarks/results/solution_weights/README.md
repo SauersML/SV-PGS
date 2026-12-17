@@ -24,11 +24,6 @@ In all three rounds a_j^2 was limited to 1, because the matrix can have a negati
 
 ## What is compared
 
-**Where the rows are.** `fits.tsv` holds the third round's fits by `fitted`, `fitted_term` and `ridge_per_allele`, which the answer rests on. The two earlier rounds and the other methods, 13,000 more rows, are in the
-same file at commit 77d4d209:
-
-    git show 77d4d209:benchmarks/results/solution_weights/fits.tsv
-
 Data sets of `benchmarks/correctness.py`: 600 records in 60 blocks of 10, 1,000 people in training, 500 scored, r2 with the true genetic value. LD within a block none or .98, every record causal or 5 %, h2 .05
 or .2. Each data set is fitted once, and every method weighs solutions made from that fit.
 

@@ -2,14 +2,11 @@
 
     python -m benchmarks.rare_disease prepare --cohort COHORT --people 2000 --cases 0.02 --traits 10 --seed 1 --out ILL
     python -m benchmarks.rare_disease best --cohort ILL --out RESULTS --workers 4
-    python -m benchmarks.rare_disease priors --cohort ILL --out RESULTS --workers 4
 
 ``prepare`` takes a cohort of ``benchmarks/simulate.py``, keeps its first ``people`` in training and everybody held out, and gives
 them diseases with causes of their own (``simulate.other_traits``), and the one the cohort's own quantitative trait makes. ``best`` puts the exact posterior mean under the prior that these
 causes came from beside the scores of ``benchmarks.contest fit``, whose layout ``RESULTS`` has. It is told what no method knows: how
 likely each record is to be causal, how large its effect then is, and that a case is a person whose liability passes a threshold.
-``priors`` asks what SV-PGS loses where: its own solver with that same true prior given, with one variance for every effect, and
-with one density learned from the data. The first against ``best`` is the price of the solver, the others against the first that of the prior.
 """
 from __future__ import annotations
 
@@ -19,15 +16,11 @@ import os
 import platform
 import resource
 import shutil
-import subprocess
-import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from queue import SimpleQueue
-from unittest.mock import patch
 
 import numpy as np
 from scipy.optimize import brentq
@@ -35,8 +28,7 @@ from scipy.optimize import brentq
 from benchmarks import compare_commits, simulate
 from benchmarks.contest import processor, put
 from benchmarks.drivers import BURN, LONGER, SWEEPS, probit_mean
-from benchmarks.prior_study import arms
-from benchmarks.prior_study import traits as study
+from benchmarks.prior_study.arms import accuracy
 from benchmarks.prior_study.ceiling import linked
 
 ALIKE = 0.98
@@ -96,7 +88,7 @@ def best(cohort: Path, out: Path, workers: int) -> None:
             with ThreadPoolExecutor(2) as pair:
                 effects = [mean.astype(np.float32) for mean in pair.map(chain, (0, 1))]
             scores = [mean @ dosages[:, training:] for mean in effects]
-            alike = arms.accuracy(*scores, beside)[0]
+            alike = accuracy(*scores, beside)[0]
             if alike >= ALIKE:
                 break
         put(target.with_suffix(".npz"), lambda path: np.savez(path, genetic_mean=0.5 * (scores[0] + scores[1])))
@@ -109,91 +101,22 @@ def best(cohort: Path, out: Path, workers: int) -> None:
         list(pool.map(one, [name for name in traits.files if not name.startswith("genetic")]))
 
 
-PRIORS = {"true_prior": "oracle", "one_variance": "one_gaussian", "one_density": "one_density"}
-"""What ``priors`` fits with, and its name in ``prior_study/arms.py``."""
-
-
-def study_cohort(cohort: Path, name: str, root: Path) -> arms.Cohort:
-    """The disease ``name`` as a cohort of ``prior_study`` under ``root``, its true prior in the trait's folder on the log odds. That
-    study knows one chromosome: the cohort's stand one after another on it, too far apart for LD."""
-    people, records, drawn = (np.load(cohort / f"{part}.npz") for part in ("people", "records", "traits"))
-    training, covariates, genetic, ill = people["training"], people["covariates"], drawn[f"genetic_{name}"], drawn[name]
-    causal, variance, noise = true_prior(cohort)
-    if simulate.CODES_PER_ALLELE != arms.CODES_PER_DOSAGE or list(people["covariate_names"][:2]) != ["age", "sex"]:
-        raise SystemExit("the cohort is not one of benchmarks/simulate.py")
-    known = genetic - genetic.mean() + 0.2 * covariates[:, 0] + 0.2 * (covariates[:, 1] - 0.5)
-    unit = arms.log_odds_per_liability(known, np.sqrt(noise), float(ill.mean()))
-    shares, group = np.unique(causal, return_inverse=True)
-    nodes = np.arange(study.ZERO_NODE, 5.0, -study.ZERO_NODE / 4.0)
-    weights = np.zeros((shares.size, nodes.size))
-    weights[:, -1], weights[:, 0] = shares, 1 - shares
-    trait = root / "rare_h0_s0"
-    trait.mkdir()
-    np.savez(trait / "truth.npz", phenotype=ill, log_scale=np.log(variance) + 2 * np.log(unit), nodes=nodes, weights=weights, class_index=group)
-    chromosome = np.unique(records["chromosome"], return_inverse=True)[1]
-    apart = int(records["position"].max() + records["ref_length"].max()) + 1_000_000
-    kinds = np.array([str(kind).removeprefix("sv_") for kind in records["class_names"]])
-    return arms.Cohort(
-        root=root, measurement="truth", codes=np.load(cohort / "codes.npy"), quality=np.ones(group.size), covariates=np.column_stack([np.ones(ill.size), covariates]),
-        table={"class_names": kinds[records["kind"]], "class_index": records["kind"].astype(np.int64), "class_labels": records["class_names"]},
-        variants={"pos": records["position"].astype(np.int64) + apart * chromosome, "ref_len": records["ref_length"], "alt_len": records["alt_length"],
-                  "cm": records["centimorgans"] + (records["centimorgans"].max() + 100.0) * chromosome},
-        training=np.flatnonzero(training), test=np.flatnonzero(~training), annotations={},
-    )
-
-
-def prior(cohort: Path, out: Path, trait: str, prior: str) -> None:
-    started, target = time.perf_counter(), out / cohort.name / trait / f"{prior}.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch, patch.object(study, "FIT_ANNOTATIONS", ()):
-        (result,) = arms.fit_arm(study_cohort(cohort, trait, Path(scratch)), [Path(scratch) / "rare_h0_s0"], PRIORS[prior])
-    found = {"commit": compare_commits.git("rev-parse", "HEAD"), "cores": len(os.sched_getaffinity(0)), "python": platform.python_version(), "processor": processor(),
-             "converged": result["meta"]["converged"], "seconds": time.perf_counter() - started, "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20}
-    if result["scores"] is None:
-        found["failed"] = f"no score: {result['meta']['refusals']}"
-    else:
-        put(target.with_suffix(".npz"), lambda path: np.savez(path, genetic_mean=result["scores"][0][:, 0]))
-    put(target, lambda path: path.write_text(json.dumps(found, indent=1)))
-    print(trait, prior, found.get("failed") or compare_commits.evaluate(cohort, trait, dict(np.load(target.with_suffix(".npz")))), flush=True)
-
-
-def priors(cohort: Path, out: Path, workers: int) -> None:
-    """Every disease under every prior, ``workers`` at a time, each in a process and on processors of its own."""
-    places: SimpleQueue[set[int]] = SimpleQueue()
-    for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
-        places.put(set(part.tolist()))
-
-    def one(task: tuple[str, str]) -> int:
-        return subprocess.run([sys.executable, "-m", "benchmarks.rare_disease", "prior", "--cohort", str(cohort), "--out", str(out), "--trait", task[1], "--prior", task[0]], check=False).returncode
-
-    names = [name for name in np.load(cohort / "traits.npz").files if not name.startswith("genetic")]
-    with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
-        tasks = [(prior, name) for prior in PRIORS for name in names]
-        broken = [" on ".join(task) for task, code in zip(tasks, pool.map(one, tasks)) if code]
-    if broken:
-        raise SystemExit(f"{len(broken)} fits ended with an error: {', '.join(broken)}")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
-    for name in ("prepare", "best", "priors", "prior"):
+    for name in ("prepare", "best"):
         step = steps.add_parser(name)
         step.add_argument("--cohort", type=Path, required=True)
         step.add_argument("--out", type=Path, required=True)
-        if name in ("best", "priors"):
-            step.add_argument("--workers", type=int, default=1, help="traits at a time" + (", each on two threads" if name == "best" else ""))
-            continue
-        if name == "prior":
-            step.add_argument("--trait", required=True)
-            step.add_argument("--prior", choices=PRIORS, required=True)
+        if name == "best":
+            step.add_argument("--workers", type=int, default=1, help="traits at a time, each on two threads")
             continue
         step.add_argument("--people", type=int, required=True)
         step.add_argument("--cases", type=float, required=True, help="the share of all people who are ill")
         step.add_argument("--traits", type=int, required=True)
         step.add_argument("--seed", type=int, required=True)
     given = vars(parser.parse_args())
-    {"prepare": prepare, "best": best, "priors": priors, "prior": prior}[given.pop("step")](**given)
+    {"prepare": prepare, "best": best}[given.pop("step")](**given)
 
 
 if __name__ == "__main__":

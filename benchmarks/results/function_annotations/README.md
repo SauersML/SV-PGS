@@ -22,14 +22,6 @@ average variance, once for SVs and once for small variants. In brackets the stan
 **Other ancestries.** Trained on 10,000 Europeans, r2 rises by .026 (.003) in Europeans and by .022 (.004) in admixed Africans. As a share of the r2 without
 annotations that is 3.4% and 4.0%. So the annotations help both about equally, and don't close the gap between them.
 
-**What the package can reach by design.** An annotation in the package shifts a density: it changes how large effects are, and only a class has a density of its own.
-We first asked what is left if every record of a class has the same share of variants with an effect and one size, and the annotations change only that size.
-Over the averages, r2 then rises by .008 (standard error .003), a fifth of the annotations' .037. The true sizes give no more. We had guessed three quarters, and **that was wrong**.
-
-But this is not the package's limit. Its density is broad, and a shift of a broad density also moves how many variants have a noticeable effect. In two of the traits that were
-read by then, fits with the true variance gained more than this prior allows. The right limit takes a density in the package's own form, shifted by the true variance. We tried it once:
-the calculation ran out of time, and its test isn't passed yet, so there is no number for it.
-
 **The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
 other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain
 in Europeans is .85 (.10); expected was 1.5, between 1.0 and 2.5. **That one was wrong:** we thought that the right variant would matter more for them.

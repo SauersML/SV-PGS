@@ -206,9 +206,9 @@ def runtime_key(tree: Path) -> str:
 
 def config_keys(source: str) -> set:
     """The keys a run config may hold, from the text of all_of_us/config.py: WorkspaceConfig's fields, a popped
-    batch's two files as keys of their own and the diseases' definitions in ``diseases``."""
+    batch's two files as keys of their own."""
     config = next(entry for entry in ast.parse(source).body if isinstance(entry, ast.ClassDef) and entry.name == "WorkspaceConfig")
-    return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped", "disease_definitions"} | {"strata_directory", "bubble_split"}
+    return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped"} | {"strata_directory", "bubble_split"}
 
 
 def run_config(base: dict, run_id: str, spec: dict) -> dict:

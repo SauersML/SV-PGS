@@ -148,7 +148,7 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
     assert {step: tuple(upstream[step]) for step in STEPS} == UPSTREAM and STEPS == STEP_NAMES
     assert planner.PREPARED == STEP_NAMES[:STEP_NAMES.index("fit")]
     keys = planner.config_keys(Path(study_config.__file__).read_text(encoding="utf-8"))
-    assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(WorkspaceConfig)} - {"popped", "disease_definitions"} | {
+    assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(WorkspaceConfig)} - {"popped"} | {
         "strata_directory", "bubble_split"}
 
 
