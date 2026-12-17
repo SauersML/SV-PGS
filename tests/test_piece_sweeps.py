@@ -1,0 +1,247 @@
+"""The host's sweeps over pieces (``piece_sweeps``) against the dense sweep on each model's own projected design."""
+from __future__ import annotations
+
+import numba
+import numpy as np
+import pytest
+
+from sv_pgs import piece_sweeps
+from sv_pgs.device_sweep import MOMENTS
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering
+from tests.test_sweep_models import host_reference, sweep_problem
+
+_PIECE = 50  # blocks of 84, 54 and 108 members: pieces of 50 and shorter ones
+
+
+@pytest.fixture(autouse=True)
+def pieces_of_50_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", _PIECE)
+
+
+class Source:
+    """What the tables of correlations are kept for."""
+
+
+def made(seed: int, **options):
+    problem = sweep_problem(np, seed, **options)
+    for tile in problem["tiles"]:
+        tile.host_codes.share = True
+    return problem
+
+
+def part_of(problem, model: int, pieces: Pieces, mean=None, residual=None, nodes=None):
+    members = problem["group"].shape[0]
+    return entering(
+        pieces, masks=problem["masks"][[model]], residuals=(problem["residuals"][model] if residual is None else residual)[None].copy(), factors=[problem["factors"][model]],
+        log_density=problem["log_density"][[model], :, :nodes], grid=problem["grid"][[model], :, :nodes], log_scale=problem["log_scale"][:, [model]],
+        squares=problem["squares"][:, [model]], mean=(np.zeros(members) if mean is None else mean)[:, None],
+    )
+
+
+def sweeps_of(problem, parts, source=None) -> PieceSweeps:
+    return PieceSweeps(source or Source(), problem["group"], problem["sign"], problem["classes"], problem["covariates"], parts)
+
+
+def swept(sweeps, problem, models):
+    sweeps.begin(problem["noise"][list(models)])
+    for (start, _stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+        sweeps.step(start, tile)
+    return sweeps.end()
+
+
+def objective(problem, model, residual, totals) -> float:
+    return float((residual @ residual + totals[1]) / (2.0 * problem["noise"][model]) + totals[0])
+
+
+def dense(problem, model, order, state, residual):
+    """One dense sweep of ``state`` and ``residual``, copies: what it leaves."""
+    state, residual = {name: values.copy() for name, values in state.items()}, residual.copy()
+    host_reference(problem, model, order, state, residual)
+    return state, residual
+
+
+def assert_nothing_left_to_gain(problem, model, moments, residual, within: float) -> None:
+    """A dense sweep from here moves no mean by more than ``within`` of its law's standard deviation."""
+    order = np.concatenate(problem["member_blocks"])
+    state, _residual = dense(problem, model, order, {name: moments[name][order, 0] for name in MOMENTS}, residual)
+    assert np.max(np.abs(state["mean"] - moments["mean"][order, 0]) / np.sqrt(state["variance"])) < within
+
+
+def test_pieces_hold_their_members_in_one_order_whatever_the_visits() -> None:
+    rng = np.random.default_rng(2)
+    blocks = [np.arange(120), np.arange(120, 150), np.arange(150, 150)]
+    visits = [np.concatenate([rng.permutation(run) for run in np.split(members, range(_PIECE, members.size, _PIECE))]) for members in blocks]
+    own, other = Pieces(blocks), Pieces(visits)
+    assert own.key == other.key and own.of_block == [3, 1, 0] and own.bounds.tolist() == [0, 50, 100, 120, 150]
+    np.testing.assert_array_equal(own.members, np.arange(150))
+    for first, last in zip(other.bounds, other.bounds[1:]):
+        np.testing.assert_array_equal(other.members[first:last][other.turns[first:last]], np.concatenate(visits)[first:last])
+    assert Pieces([rng.permutation(120), *blocks[1:]]).key != own.key
+
+
+@pytest.mark.parametrize("samples", [300, 2_500])
+@pytest.mark.parametrize("collinear", [0.0, 1e-6])
+def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, collinear: float) -> None:
+    """There the table is the model's own, but for single precision."""
+    problem = made(3, samples=samples, collinear=collinear, everybody=True)
+    order, pieces = np.concatenate(problem["member_blocks"]), Pieces(problem["member_blocks"])
+    sweeps = sweeps_of(problem, [part_of(problem, model, pieces) for model in (0, 1)])
+    states = [{name: np.zeros(order.size) for name in MOMENTS} for _model in range(2)]
+    dense_residuals = [problem["residuals"][model].copy() for model in range(2)]
+    for _sweep in range(3):
+        residuals, totals = swept(sweeps, problem, (0, 1))
+        for model in range(2):
+            divergence, weighted_variance, residual_square, sizes = host_reference(problem, model, order, states[model], dense_residuals[model])
+            moments = sweeps.moments(slice(model, model + 1))
+            for name in MOMENTS:
+                expected = states[model][name]
+                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-4, atol=1e-5 * np.max(np.abs(expected)), err_msg=name)
+            np.testing.assert_allclose(residuals[model], dense_residuals[model], atol=1e-5 * np.linalg.norm(dense_residuals[model]))
+            assert totals[model] == pytest.approx([divergence, weighted_variance, sizes], rel=1e-5)
+
+
+TABLES = {
+    "own": lambda table: table,
+    "none": lambda table: np.eye(table.shape[0], dtype=np.float32),
+    "opposite": lambda table: 2.0 * np.eye(table.shape[0], dtype=np.float32) - table,
+    "too much": lambda table: np.clip(3.0 * table, -1.0, 1.0),
+}
+
+
+@pytest.mark.parametrize("table", sorted(TABLES))
+@pytest.mark.parametrize("model", [0, 2])
+def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_table(monkeypatch: pytest.MonkeyPatch, table: str, model: int) -> None:
+    made_of, shortened = piece_sweeps.correlations, []
+    monkeypatch.setattr(piece_sweeps, "correlations", lambda codes, basis: TABLES[table](made_of(codes, basis)))
+    launched = piece_sweeps.launch
+    monkeypatch.setattr(piece_sweeps, "launch", lambda kernel, *arguments: (shortened.append(kernel is piece_sweeps._shorten), launched(kernel, *arguments))[1])
+    problem = made(5)
+    sweeps = sweeps_of(problem, [part_of(problem, model, Pieces(problem["member_blocks"]))])
+    before = np.inf
+    for _sweep in range(1_500):
+        (residual,), (totals,) = swept(sweeps, problem, (model,))
+        now = objective(problem, model, residual, totals)
+        assert now <= before + 1e-11 * (abs(now) + totals[2])
+        if before - now < 1e-13 * abs(now):
+            break
+        before = now
+    assert_nothing_left_to_gain(problem, model, sweeps.moments(), residual, 1e-5)
+    # The residual carried is that of the means.
+    fitted = problem["projected"][model] @ sweeps.moments()["mean"][:, 0]
+    np.testing.assert_allclose(residual, problem["residuals"][model] - fitted, atol=1e-10 * np.linalg.norm(problem["residuals"][model]))
+    assert any(shortened) or table not in ("none", "opposite")
+
+
+def test_a_fixed_point_of_the_dense_sweep_is_one_here() -> None:
+    problem = made(5)
+    order = np.concatenate(problem["member_blocks"])
+    for model in range(3):
+        state, residual = {name: np.zeros(order.size) for name in MOMENTS}, problem["residuals"][model].copy()
+        for _sweep in range(1_500):
+            before = state["mean"].copy()
+            host_reference(problem, model, order, state, residual)
+            if np.max(np.abs(state["mean"] - before)) < 1e-13:
+                break
+        mean = np.empty(order.size)
+        mean[order] = state["mean"]
+        sweeps = sweeps_of(problem, [part_of(problem, model, Pieces(problem["member_blocks"]), mean=mean, residual=residual)])
+        swept(sweeps, problem, (model,))
+        moments = sweeps.moments()
+        for name in MOMENTS:
+            np.testing.assert_allclose(moments[name][order, 0], state[name], atol=1e-9 * np.max(np.abs(state[name])), err_msg=name)
+
+
+def assert_same(found, expected) -> None:
+    for own, other in zip(found, expected, strict=True):
+        if isinstance(own, dict):
+            assert_same([own[name] for name in MOMENTS], [other[name] for name in MOMENTS])
+        else:
+            np.testing.assert_array_equal(own, other)
+
+
+def runs(problem, chosen, count, source=None):
+    """``count`` sweeps of (model, pieces, nodes) side by side: each one's residual, totals and moments after each."""
+    sweeps = sweeps_of(problem, [part_of(problem, model, pieces, nodes=nodes) for model, pieces, nodes in chosen], source)
+    found = []
+    for _sweep in range(count):
+        residuals, totals = swept(sweeps, problem, [model for model, _pieces, _nodes in chosen])
+        found.append([(residuals[row], totals[row], sweeps.moments(slice(row, row + 1))) for row in range(len(chosen))])
+    return sweeps, found
+
+
+def shuffled(problem, seed: int) -> Pieces:
+    rng = np.random.default_rng(seed)
+    return Pieces([np.concatenate([rng.permutation(run) for run in np.split(np.sort(members), range(_PIECE, members.size, _PIECE))]) for members in problem["member_blocks"]])
+
+
+def test_a_model_is_the_same_to_the_bit_whichever_stand_beside_it_in_whatever_order_and_lattice() -> None:
+    problem = made(7)
+    chosen = [(model, shuffled(problem, seed), nodes) for model, seed, nodes in ((0, 1, None), (2, 2, 31), (1, 3, 24), (2, 4, None), (0, 5, 31), (2, 1, 24), (1, 1, None), (0, 2, None), (2, 9, None))]
+    _sweeps, together = runs(problem, chosen, 3)
+    for row, one in enumerate(chosen):
+        _own, alone = runs(problem, [one], 3)
+        for beside, own in zip(together, alone):
+            assert_same(beside[row], own[0])
+
+
+def test_a_model_goes_on_to_the_bit_beside_others() -> None:
+    problem, source = made(8), Source()
+    chosen = [(model, shuffled(problem, seed), None) for model, seed in ((2, 1), (0, 2), (1, 3))]
+    _whole, expected = runs(problem, chosen, 4, source)
+    first, _found = runs(problem, chosen, 2, source)
+    beside, _found = runs(problem, [(2, shuffled(problem, 6), 24)], 1, source)
+    sweeps = sweeps_of(problem, [beside.part(slice(None)), first.part(slice(2, 3)), first.part(slice(0, 2))], source)
+    for number in (2, 3):
+        residuals, totals = swept(sweeps, problem, (2, 1, 2, 0))
+        for row, at in ((1, 2), (2, 0), (3, 1)):
+            assert_same((residuals[row], totals[row], sweeps.moments(slice(row, row + 1))), expected[number][at])
+
+
+def test_a_sweep_is_the_same_on_any_number_of_threads() -> None:
+    problem, workers = made(9, samples=2_500), numba.get_num_threads()
+    if workers == 1:
+        pytest.skip("needs more than one Numba worker")
+    chosen = [(model, shuffled(problem, model), None) for model in range(3)]
+    _sweeps, several = runs(problem, chosen, 2)
+    numba.set_num_threads(1)
+    try:
+        _sweeps, one = runs(problem, chosen, 2)
+    finally:
+        numba.set_num_threads(workers)
+    for left, right in zip(several, one):
+        for own, other in zip(left, right):
+            assert_same(own, other)
+
+
+def test_a_model_that_is_not_finite_leaves_the_others_alone() -> None:
+    problem = made(10)
+    chosen = [(0, shuffled(problem, 1), None), (1, shuffled(problem, 2), None)]
+    _sweeps, expected = runs(problem, chosen, 1)
+    problem["residuals"][1, 3] = np.inf
+    _sweeps, found = runs(problem, chosen, 1)
+    assert_same(found[0][0], expected[0][0])
+    assert not np.isfinite(found[0][1][0]).all()
+
+
+def test_the_table_has_every_record_s_correlation_without_the_covariates() -> None:
+    problem = made(11, samples=2_500, collinear=1e-9)
+    tile, basis = problem["tiles"][0], np.linalg.qr(problem["covariates"])[0]
+    columns = tile.host_codes.columns(np.arange(70))
+    columns = columns - basis @ (basis.T @ columns)
+    expected = np.corrcoef(columns, rowvar=False)
+    expected[0], expected[:, 0], expected[0, 0] = 0.0, 0.0, 1.0  # the covariates span the first record
+    np.testing.assert_allclose(piece_sweeps.correlations(tile.host_codes, basis), expected, atol=1e-6)
+
+
+def test_blocks_out_of_place_are_refused() -> None:
+    problem = made(12)
+    sweeps = sweeps_of(problem, [part_of(problem, 0, Pieces(problem["member_blocks"]))])
+    sweeps.begin(problem["noise"][:1])
+    with pytest.raises(ValueError, match="where the sweep's pieces place it"):
+        sweeps.step(5, problem["tiles"][0])
+    sweeps.begin(problem["noise"][:1])
+    sweeps.step(0, problem["tiles"][0])
+    with pytest.raises(ValueError, match="before its last block"):
+        sweeps.end()
+    with pytest.raises(ValueError, match="the same pieces"):
+        sweeps_of(problem, [part_of(problem, 0, pieces) for pieces in (Pieces(problem["member_blocks"]), Pieces([np.arange(246)]))])
