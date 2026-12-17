@@ -91,3 +91,20 @@ says otherwise.
 that trait, which is a choice that nobody could make in practice. SV-PGS passes if it loses in at most 1 of 10 traits at each strength, 24 regions
 with three traits each, and isn't behind on average. A fit that ends without a result or without having converged counts as it is; none is left
 out. Every loss is listed with its seed.
+
+**The bar was missed.** The first 42 traits with all scores, 25 at `middle` and 17 at `strong`, had 12 losses where 4 were allowed: 8 at `middle`,
+4 at `strong`. On average SV-PGS was ahead (r2 .466 against .415), and behind where many small effects act (`many` at `middle`: .350 against .383, 5 of
+7 lost). The other traits of the plan wait, and there will be no second bar.
+
+**Where it loses.** In 13 of the 42 the learned prior ended at "every variant has a small effect", close to ridge regression: the sum of the expected
+squared effects before the data was less than 1.5 times that after them, a line drawn after seeing the numbers. Nine of the 12 losses are there.
+
+| r2, means | Traits | Losses | SV-PGS | True relation given | MegaPRS, better run | Ridge |
+|---|---|---|---|---|---|---|
+| Prior ended near ridge | 13 | 9 | .284 | .362 | .317 | .265 |
+| All others | 29 | 3 | .547 | .543 | .459 | .210 |
+
+Ten of the 13 said that they had converged. Those at `middle` were fitted at commit 64ce801d and those at `strong` at 78ae7313.
+
+**The test set** for repairs is these 13 and 6 of the other 29, drawn at random (`random.Random(17).sample` from the list sorted by strength, seed and
+trait) before any result of a repair was seen: `middle` 13, 16 and 20 `few`, `middle` 21 `some`, `strong` 12 `some` and `strong` 13 `few`.
