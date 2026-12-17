@@ -103,7 +103,7 @@ Written on 17 December 2026, before any of these traits was drawn. On three seed
 
 ## Three sizes
 
-SV-PGS and nine other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
+SV-PGS and eight other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
 
 ## Sizes
 
