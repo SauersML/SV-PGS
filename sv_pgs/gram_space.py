@@ -10,7 +10,7 @@ block, R_b, and between genome-adjacent blocks, R_{b,b+1} (``genotype_statistics
 point (``full_data_fit._FullDataMeanField``, ``mean_field``) reads the data only through the fields
 c = s - G mbar (mbar the groups' signed mean sums, ``tie_members``) and the residual's square
 ||y_P - Xp mbar||^2 = y'Py - 2 mbar's + mbar'G mbar, and its responses only through products with G. So with G_band, the
-block-tridiagonal part of G that Stage 0 stores, every sweep, product and solve here costs O(sum_b |b| |band b|) and
+block-tridiagonal part of G that Stage 0 stores, every sweep and product here costs O(sum_b |b| |band b|) and
 reads the band once, never the n samples:
 
 - the sweep (``GramBand.sweep``): at block b, c_b = s_b - R_{b-1,b}' mbar_{b-1} - R_b mbar_b - R_{b,b+1} mbar_{b+1} from
@@ -22,12 +22,9 @@ reads the band once, never the n samples:
 The far field. Whatever LD lies beyond the band (G - G_band: blocks two apart, and other chromosomes) is left out of
 the band. True LD between blocks two apart is what Stage 0's partition cuts at the LD's minimum, and its reach is the
 data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
-field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
-(``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField``):
-the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
-solve in place of one per sweep. The far field's size at the fitted state is logged
-(``far_field_ratio``).
+field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2:
+relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance over sigma^2, whatever n is.
+So no fit sweeps the band.
 
 Memory. The band is read block by block from Stage 0's files, never mapped whole (``LdGramStore.read_gram``); each
 block read is charged to the shared ledger (``memory_broker``) while it lives, and a block is kept for later sweeps
@@ -195,8 +192,6 @@ class GramBand:
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
         self.read_bytes = 0
-        # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
-        self.far_scale = 1.0
 
     # blocks
 
@@ -305,8 +300,7 @@ class GramBand:
         """One coordinate-ascent sweep of Stage 0's target ``target`` over every block's members in ``member_blocks``'
         order, in place on the members' moments (host arrays), on ``xp`` (numpy, or cupy with ``device_sweep``'s panel
         kernel). ``field_shift`` (groups) is added to every field and to the residual square's linear term,
-        s -> s + field_shift: the far field held fixed through a round of the exact refinement
-        (``full_data_fit._GramMeanField``). ``proximal`` lambda > 0 ascends the ELBO less (lambda / 2 sigma^2)
+        s -> s + field_shift: a far field held fixed. ``proximal`` lambda > 0 ascends the ELBO less (lambda / 2 sigma^2)
         ||mbar - anchor||^2 on the groups' signed mean sums instead (that round's minorizer), on the host kernel
         (``_gram_sweep``; the returned residual square is the band's, without the term)."""
         if len(member_blocks) != self.block_count or any(
@@ -458,25 +452,6 @@ class GramBand:
             quadratic_size += size
             del within, field
         return self._finish(divergence, weighted_variance, sizes, cupy.asnumpy(device_grouped), quadratic, quadratic_size)
-
-    # the far field
-
-    def far_variances(self, second_moments: F64Array) -> F64Array:
-        """phi_b = (kappa / n') sum_{k beyond b's band} ||x_k||^2 E beta_k^2 per block: the variance the LD beyond the
-        band adds to each field of block b per unit of its ||x_j||^2, at E beta_g^2 per group. A pair beyond the band
-        has mean r^2 kappa / n' (``far_field_scale``: kappa measured on the store, 1 for chance alone), so the fields'
-        far terms sum_k G_jk E beta_k have that variance."""
-        load = self.squares * np.asarray(second_moments, dtype=np.float64) * float(self.far_scale) / self.residual_dimension
-        per_block = np.array([float(np.sum(load[self.span(block)])) for block in range(self.block_count)])
-        total = float(per_block.sum())
-        near = per_block.copy()
-        near[1:] += np.where(self.linked, per_block[:-1], 0.0)
-        near[:-1] += np.where(self.linked, per_block[1:], 0.0)
-        return np.maximum(total - near, 0.0)
-
-    def far_field_ratio(self, second_moments: F64Array, noise: float) -> float:
-        """max_b phi_b / sigma^2 (``far_variances``): the far field's variance per unit of a field's own noise."""
-        return float(np.max(self.far_variances(second_moments), initial=0.0)) / float(noise)
 
 
 def read_block(ld: Any, kind: str, block: int) -> np.ndarray:
@@ -686,7 +661,7 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
 
     The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
     parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
-    rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
+    rest once the curvature takes the band, so a fit whose solves take none never copies it."""
     from sv_pgs.lag_profiles import extent_from_profile, lag_pairs
 
     directory = Path(directory)
