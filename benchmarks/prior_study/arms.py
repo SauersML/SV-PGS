@@ -586,6 +586,17 @@ def learning_watched() -> Iterator[Watched]:
         yield seen
 
 
+def law_and_stages(captured: list[tuple], effects: np.ndarray) -> tuple:
+    """The prior and the stages of the fit that ended with these ``effects``: a finished fit comes back from its file, so its numbers name it. A fit that
+    failed has no effects and no law."""
+    if not np.any(effects):
+        return None, ()
+    for own, prior, stages in reversed(captured):
+        if np.array_equal(own, effects):
+            return prior, stages
+    raise RuntimeError("a fit ended with effects that no scored fit had")
+
+
 def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
@@ -606,8 +617,9 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     production_scoring = stage2_wiring.scoring_models
 
     def capture(fit, prior, statistics, *arguments, **options):
-        captured.append((fit.hyperparameters, prior, tuple(seen.stages)))
-        return production_scoring(fit, prior, statistics, *arguments, **options)
+        scored = production_scoring(fit, prior, statistics, *arguments, **options)
+        captured.append((np.array(scored[0].coefficients), prior, tuple(seen.stages)))
+        return scored
 
     covariates, near = cohort.covariates[cohort.training], None
     if arm == "full_near_start":
@@ -633,7 +645,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     for index, folder in enumerate(folders):
         scoring = fitted.scoring[index]
         # The prior each model was finished on, and the stages of its fit; a fit that failed has none and is scored as no genetic effect.
-        prior, stages = next(((prior, stages) for learned, prior, stages in reversed(captured) if learned[0] is fitted.hyperparameters[index]), (None, ()))
+        prior, stages = law_and_stages(captured, np.asarray(scoring.coefficients))
         law = scoring.posterior_draws
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
