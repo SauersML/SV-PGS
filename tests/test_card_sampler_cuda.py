@@ -73,7 +73,7 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
         cupy, layouts, state, prior, cupy.zeros((records, owner.size), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(chains), TRAITS)]),
         sets=np.arange(owner.size) // shared, passes=PASSES, seed=5, before=before, numbers=len(more.get("rates", ())),
     )
-    sampler.size[:] = SIZE
+    sampler.sizes[:] = SIZE
     return sampler, targets
 
 
@@ -192,9 +192,10 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     sampler, targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
     sampler.read(noise)
     before = sampler.effect.get()
+    np.testing.assert_array_equal(sampler.states(), before.T)
     sampler.resize(factors, targets)
     np.testing.assert_allclose(sampler.effect.get(), before * factors, rtol=1e-6)
-    np.testing.assert_allclose(sampler.size, SIZE + 2.0 * np.log(factors))
+    np.testing.assert_allclose(sampler.sizes, SIZE + 2.0 * np.log(factors))
     assert _drift(problem, sampler) <= 1e-5
     weights, residuals, rows = problem[-3:]
     owner, effect = sampler.state.owner.get(), sampler.effect.get()
@@ -208,12 +209,12 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     np.testing.assert_array_equal(np.any(sampler.effect.get() != before, axis=1), moved)
     np.testing.assert_array_equal(np.isfinite(sampler.averages()).all(axis=(0, 1)), moved)
     assert _drift(problem, sampler) <= 1e-5
-    held = sampler.standing()
+    held = sampler.held()
     other, _targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
-    other.go_on(held)
+    other.go_on(**held)
     for one in (sampler, other):
         for _read in range(3):
             one.read(noise)
-    for name, values in sampler.standing().items():
-        np.testing.assert_array_equal(values, other.standing()[name], err_msg=name)
-    assert not np.array_equal(held["effect"], sampler.standing()["effect"])
+    for name, values in sampler.held().items():
+        np.testing.assert_array_equal(values, other.held()[name], err_msg=name)
+    assert not np.array_equal(held["effect"], sampler.held()["effect"])
