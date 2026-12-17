@@ -320,6 +320,7 @@ REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "low", 
 STATUS = "experimental, interval not calibrated"
 """What every row says of itself until the intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives no
 ``verdict`` either."""
+TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
 def effect_report(
@@ -364,6 +365,6 @@ def effect_report(
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
             found = finding(quantity, draws)
-            shown = (found.low, found.high, "") if converged[place] else (np.nan, np.nan, "the fit did not converge")
+            shown = (found.low, found.high, TOGETHER if group in SMALL else "") if converged[place] else (np.nan, np.nan, "the fit did not converge")
             lines.append((name, STATUS, group, counts[group], quantity, found.estimate, *shown))
     return lines
