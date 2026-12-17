@@ -32,6 +32,7 @@ from sv_pgs.dosage_store import (
     write_column,
     write_dosage_store,
 )
+from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, search_bytes, set_bytes, unasked_bytes
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
@@ -432,7 +433,7 @@ def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(
     training = np.ones(targets.shape, dtype=bool)
     training[::4, 2] = False
     keep, stage0, kept, passes = stage2_wiring._keep, stage2_wiring.compute_product_statistics, [], []
-    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit)))
+    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit))[1])
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: (passes.append(1), stage0(*arguments, **keywords))[1])
 
     def fit(name: str, **changes):
@@ -488,7 +489,7 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
     for found in (together, turned):
         for model, expected in enumerate(alone):
-            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
                 np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
             np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
 
@@ -518,7 +519,8 @@ def test_yes_no_traits_with_their_own_people_and_covariates_tell_each_other_what
     (group, rows), = fitted.groups
     assert group.tolist() == [0, 1] and [rare in scoring.store_rows for scoring in found.scoring] == [True, False]
     for model, (before, after, people) in enumerate(zip(fitted.scoring, found.scoring, fitted.people)):
-        columns, counts = (codes[before.store_rows][:, rows] - before.signed_means[:, None]) / before.signed_scales[:, None], training[rows, model]
+        signed, counts = codes[before.store_rows][:, rows] - SIGNED_CODE_OFFSET, training[rows, model]
+        columns = (signed - before.signed_means[:, None]) / before.signed_scales[:, None]
         np.testing.assert_allclose(people.genetic, columns.T @ before.coefficients, rtol=0.0, atol=1e-6, err_msg=str(model))
         np.testing.assert_allclose(people.predictor[counts], people.genetic[counts] + design[rows][counts] @ before.alpha, rtol=0.0, atol=1e-6, err_msg=str(model))
         assert not people.weights[~counts].any() and after.draw_spread is not None
@@ -730,24 +732,17 @@ def _founder_segments(root: Path):
     return DosageStore.open(root), covariates, targets
 
 
-def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
     """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
     Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
-    plans = []
-    engine_log = prior_search.log
-
-    def counted(message: str) -> None:
-        engine_log(message)
-        if found := re.match(r"eb outer: model \d+ plan (\d+):", message):
-            plans.append(int(found.group(1)))
-            assert plans[-1] <= 9 + 2 * prior_search.EB_STALL_TRIALS, "the outer loop does not end"
-
-    patch_engine(monkeypatch, "log", counted)
     store, covariates, targets = _founder_segments(tmp_path / "store")
     training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
     budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
     fitted = _fit(store, covariates, targets, training, tmp_path / "work", 4, budget=budget)
-    assert plans and all(np.isfinite(scoring.coefficients).all() for scoring in fitted.scoring)
+    # The searches run in processes of their own, so only what they print is here.
+    plans = [int(plan) for plan in re.findall(r"eb outer: model \d+ plan (\d+):", "".join(capfd.readouterr()))]
+    assert plans and max(plans) <= 9 + 2 * prior_search.EB_STALL_TRIALS
+    assert all(np.isfinite(scoring.coefficients).all() for scoring in fitted.scoring)
 
 
 def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:

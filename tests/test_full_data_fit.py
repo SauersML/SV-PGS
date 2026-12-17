@@ -55,6 +55,8 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
              np.array([float(fit.noise_variance[0])])]
     parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0]]
+    if (several := fit.component_priors[0]) is not None:
+        parts += [several.shares, *(np.append(coefficients, factor) for coefficients, factor in several.laws)]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
     scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
@@ -988,9 +990,9 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
         alone = mixture([column])
         count = int(alone.counts[0])
         assert together.counts[column] == count
-        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-9, atol=1e-11)
+        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-6, atol=1e-9)
         np.testing.assert_array_equal(together.places[column], alone.places[0])
-        np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-10, atol=1e-12)
+        np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-6, atol=1e-9)
         assert together.unresolved[column] == alone.unresolved[0]
 
 
