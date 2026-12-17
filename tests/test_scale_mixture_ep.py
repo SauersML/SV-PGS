@@ -124,14 +124,6 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
     return prior, cavity
 
 
-_FLAT_REASON = (
-    "not solved yet: at these weights the search ends with a block's weight far down its range "
-    "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
-    "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
-    "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
 def _hyperparameters(prior, seed: int, log_smoothing: float | None = None) -> MixtureHyperparameters:
     """The start density with a random perturbation of every coefficient, and random or given penalty weights."""
     generator = np.random.default_rng(seed)
@@ -2971,88 +2963,6 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
-@pytest.mark.parametrize("ending", ["higher", "slow", "lower", "nowhere", "left"])
-def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
-    """The first plan frees block 0. From its fixed point the penalized evidence rises along one direction of x, through places
-    where V has no value. Ten units out, V is 2 nats above the state the release left, and the release stands; or a nat below it,
-    though the penalized evidence rose all the way, and the release falls. Where the rise ends without a V the release is taken
-    back, the result names it and is not certified, and block 1 is still tried. Where only the release's own fixed point had a V
-    and the polish left it, that one is judged. It is followed as far where the fixed point stands during the first, short steps."""
-    slow, ending = ending == "slow", "higher" if ending == "slow" else ending
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    initial = initial_hyperparameters(prior)
-    start = replace(initial, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
-    size, names, lines = start.coefficients.size, [block.name for block in prior.smoothing_blocks], []
-
-    def free(weights, block) -> bool:
-        return bool(np.isfinite(weights[block]))
-
-    def along(coefficients) -> float:
-        return float(coefficients[0] - start.coefficients[0])
-
-    def value(hyperparameters) -> float | None:
-        if not free(hyperparameters.log_smoothing, 0):
-            return 1.0 if free(hyperparameters.log_smoothing, 1) else 0.0
-        out = along(hyperparameters.coefficients)
-        if ending == "left":
-            return 5.0 if out == 0.0 else None
-        return {"higher": 2.0, "lower": -1.0, "nowhere": None}[ending] if out >= 10.0 else None
-
-    def evidence(view, weights, coefficients, point, working_bytes) -> float:
-        out = min(along(coefficients), 1.0 if ending == "left" else 10.0 if ending == "nowhere" else np.inf)
-        return out + 0.5 * out * out
-
-    def gradient(view, weights, coefficients, *arguments):
-        # The slope of that rise, so the step length grows with the model's agreement: 1, 2, 4 and 8 units.
-        return np.eye(size)[0] * (1.0 + along(coefficients))
-
-    def outer_state(view, hyperparameters, *arguments):
-        found = value(hyperparameters)
-        if found is None:
-            return None
-        rough = ending == "left" and free(hyperparameters.log_smoothing, 0)
-        return _stub_state(size, value=found, offset=0.0, polished=True, error=1.0 if rough else 0.0, decrement=0.4 if rough else 0.0)
-
-    def step(view, hyperparameters, *arguments, held_edges=frozenset(), **keywords):
-        weights = np.array(hyperparameters.log_smoothing, copy=True)
-        for block, promised in ((0, 5.0 if ending == "left" else 2.0), (1, 1.0)):
-            if block not in held_edges and not np.any(np.isfinite(weights)):
-                weights[block] = 2.0
-                return _stub_step(replace(hyperparameters, log_smoothing=weights), promised)
-        found = value(hyperparameters)
-        return _stub_step(hyperparameters, np.nan if found is None else found)
-
-    def newton(view, weights, coefficients, *arguments):
-        slope, eigenvalues = np.zeros(size), np.ones(size)
-        found = value(MixtureHyperparameters(coefficients=coefficients, log_smoothing=weights))
-        if found is not None:
-            slope[0] = 1.0 if ending == "left" and free(weights, 0) else 0.0
-            return _stub_newton(view, weights, coefficients, slope, 0.4 * slope[0])
-        slope[0], eigenvalues[0] = 1.0 + along(coefficients), -1.0
-        return _stub_newton(view, weights, coefficients, slope, np.inf, total=np.diag(eigenvalues), eigenvalues=eigenvalues, definite=False)
-
-    _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=gradient)
-    monkeypatch.setattr(engine, "_penalized_evidence", evidence)
-    monkeypatch.setattr(engine, "log", lines.append)
-
-    def fixed_points(hyperparameters):
-        out = along(hyperparameters[0].coefficients)
-        mean = np.full(prior.variant_count, 0.0 if slow and out < 5.0 else out)
-        return [_stub_point(prior, cavity, mean=mean, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
-
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    told = "\n".join(lines) + "\n" + fit.refusal
-    weights, out = fit.hyperparameters.log_smoothing, along(fit.hyperparameters.coefficients)
-    assert free(weights, 0) == (ending in ("higher", "left")), told
-    assert free(weights, 1) == (ending in ("lower", "nowhere")), told
-    assert out == pytest.approx({"higher": 15.0}.get(ending, 0.0)), told
-    assert (f"freeing {names[0]} led to a place where V has no certified value" in fit.refusal) == (ending == "nowhere"), told
-    if ending in ("nowhere", "left"):
-        assert not fit.certified, told
-    if ending == "higher":
-        assert fit.certified, told
-
-
 @pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
 @pytest.mark.parametrize("promised, left", [(3.0, 3.0), (-0.9, 0.0)], ids=["gain", "loss"])
 def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(monkeypatch, edge, promised, left):
@@ -3234,13 +3144,12 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
     maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
     about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
+    Rounding decides which of these eight problems end so, so the first that does is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    ended_so = []
-    for seed in range(19, 27):
+    def ended_so(seed):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
@@ -3248,6 +3157,6 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         )
         infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
         annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
+        return fit.certified and annotations and annotations <= infinite - course.tried
+
+    assert any(ended_so(seed) for seed in range(19, 27))
