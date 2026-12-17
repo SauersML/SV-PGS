@@ -393,7 +393,7 @@ def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liabili
     traits.main()
     cohort, name = arms.Cohort.open(small_cohort, "truth", 600), "cases_10_h0.5_s0"
     drawn = dict(np.load(small_cohort / "study" / name / "truth.npz"))
-    trait = sv_gain.Trait(cohort, drawn["causal"][3:4], None, None, "all", name)
+    trait = sv_gain.Trait(cohort, drawn["causal"][:1], None, None, "all", name)
     unit = arms.log_odds_per_liability(drawn["genetic_value"] + traits.covariate_part(dict(np.load(small_cohort / "samples.npz"))), np.sqrt(0.5), 0.1)
     assert unit > 1.5
     np.save(tmp_path / "scores.npy", unit * drawn["genetic_value"][cohort.test])
