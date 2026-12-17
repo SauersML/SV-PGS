@@ -39,6 +39,10 @@ CLOSE, INNER, WIDE = 0.3, 0.5, 1.0
 a normal density at points one of its deviations apart is right to 1e-8."""
 BEYOND, LAST = 10.0, 5.0
 """The units past the strongest record up to where the points stay that close, and the deviations of the law's widest part up to where they go: the likelihood of a rare record is flat to one side."""
+ENOUGH = 25.0
+"""A visit goes outwards from zero until all that is left on a side is e^-``ENOUGH`` of what it has at zero."""
+PAST = 3.0
+"""The log odds per allele that an effect still counts beyond the place from which its likelihood is flat: a carrier's weight p(1 - p) falls to a twentieth on the way."""
 EVEN, GROW, TOP = 8.0, 1.0 / 80.0, 1000.0
 """The knots of K's table are the same distance apart up to ``EVEN`` units from zero, then each ``GROW`` of its own distance, up to ``TOP`` at least."""
 GAP, INSIDE = EVEN * GROW, round(1.0 / GROW)
@@ -53,7 +57,7 @@ def units(information: np.ndarray) -> np.ndarray:
 
 
 def points(near: float, reach: float) -> tuple[np.ndarray, np.ndarray]:
-    """The points up to ``reach`` and how far each is from the next: steps of one along a smooth scale, on which sums over even steps are as good as integrals. Beyond ``near`` they are further apart
+    """The points from zero up to ``reach``, which stand for both sides, and how far each is from the next: steps of one along a smooth scale, on which sums over even steps are as good as integrals. Beyond ``near`` they are further apart
     again, as there no likelihood has a peak."""
     def apart(far: float) -> float:
         return 1.0 / np.sqrt(1.0 / (CLOSE**2 * (INNER**2 + far * far)) + 1.0 / (WIDE**2 + (CLOSE * max(far - near, 0.0)) ** 2))
@@ -67,9 +71,7 @@ def points(near: float, reach: float) -> tuple[np.ndarray, np.ndarray]:
             third = apart(here + second / 16.0)
             here += (first + 2.0 * second + 2.0 * third + apart(here + third / 8.0)) / 48.0
         far.append(here)
-    half = np.array(far)
-    whole = np.concatenate([-half[:0:-1], half])
-    return whole, np.array([apart(abs(value)) for value in whole])
+    return np.array(far), np.array([apart(value) for value in far])
 
 
 def chances(values: np.ndarray, covariates: np.ndarray, score: np.ndarray | float = 0.0) -> tuple[np.ndarray, np.ndarray]:
@@ -78,14 +80,22 @@ def chances(values: np.ndarray, covariates: np.ndarray, score: np.ndarray | floa
     share, score = values.mean(), score - np.mean(score)
     slopes = np.zeros(design.shape[1])
     slopes[0] = np.log(share / (1.0 - share))
+
+    def loss(slopes: np.ndarray) -> float:
+        reach = score + design @ slopes
+        return float(np.logaddexp(0.0, reach).sum() - values @ reach)
+
     for _step in range(100):
         chance = 1.0 / (1.0 + np.exp(-score - design @ slopes))
         root = np.linalg.cholesky((design * (chance * (1.0 - chance))[:, None]).T @ design)
         half = np.linalg.solve(root, design.T @ (values - chance))
         if half @ half < 1e-16 * len(values):
             return chance, np.linalg.solve(root, design.T).T
-        slopes += np.linalg.solve(root.T, half)
-    raise ValueError("the covariates alone separate cases from controls")
+        step, now = np.linalg.solve(root.T, half), loss(slopes)
+        while loss(slopes + step) > now + 1e-10 * now:
+            step *= 0.5
+        slopes += step
+    raise ValueError("the covariates separate cases from controls")
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -121,8 +131,8 @@ def together(codes, odds):
 
 @compiled(nogil=True, error_model="numpy")
 def bends(counts, information):
-    """K over half the square of the distance in ``units``, at every knot. ``information`` is K's curvature at zero beyond the covariates; the share of K that those other than the constant take is taken to be
-    the same everywhere."""
+    """K over half the square of the distance in ``units``, at every knot. ``information`` is K's curvature at zero beyond the covariates. With r its share of the curvature beyond the constant alone, K is
+    K0(r b) / r, where K0 knows only the constant: that has the curvature, and far out the slope of K0, which the score can't pass. With r K0(b) the likelihood would rise without end where all carriers are cases."""
     found = np.zeros((counts.shape[0], 2 * HALF + 1), np.float32)
     for j in range(counts.shape[0]):
         codes = np.flatnonzero(counts[j, :, 0])
@@ -131,14 +141,14 @@ def bends(counts, information):
         whole = (weight * (codes - middle) ** 2).sum()
         if information[j] <= 0.0 or whole <= 0.0:
             continue
-        scale = max(np.sqrt(information[j]), CODES_PER_ALLELE)
+        scale, ratio = max(np.sqrt(information[j]), CODES_PER_ALLELE), information[j] / whole
         found[j, HALF] = information[j] / scale**2
         for way in (1, -1):
             constant, lean = 0.0, middle
             for knot in range(1, HALF + 1):
                 far = way * PLACES[knot]
-                slope, total = far / scale, 0.0
-                constant -= way * (PLACES[knot] - PLACES[knot - 1]) / scale * lean
+                slope, total = ratio * far / scale, 0.0
+                constant -= way * (PLACES[knot] - PLACES[knot - 1]) * ratio / scale * lean
                 for _step in range(100):
                     total = excess = steep = along = 0.0
                     for at in range(codes.shape[0]):
@@ -160,7 +170,7 @@ def bends(counts, information):
                         break
                     # The curvature changes by no more than its own size for every one of log odds, so a step of this length always goes down.
                     constant -= np.sign(excess) * np.log1p(abs(excess) / steep)
-                found[j, HALF + way * knot] = total * information[j] / whole / (0.5 * far * far)
+                found[j, HALF + way * knot] = total / ratio / (0.5 * far * far)
     return found
 
 
@@ -202,6 +212,19 @@ def summits(bend, pull):
 
 
 @compiled(nogil=True, error_model="numpy")
+def flat_from(bend, pull):
+    """How many units from zero each record's likelihood becomes flat, on whichever side it does so first: from there to the last knot its log changes by less than a half. The last knot where it never does."""
+    found = np.full(pull.size, END)
+    for j in range(pull.size):
+        for way in (1, -1):
+            knot, end = HALF, way * END * pull[j] - 0.5 * END**2 * bend[j, HALF + way * HALF]
+            while knot > 0 and abs(way * PLACES[knot - 1] * pull[j] - 0.5 * PLACES[knot - 1] ** 2 * bend[j, HALF + way * (knot - 1)] - end) < 0.5:
+                knot -= 1
+            found[j] = min(found[j], PLACES[knot])
+    return found
+
+
+@compiled(nogil=True, error_model="numpy")
 def both(bend_j, bend_k, pull_j, pull_k, shift_j, shift_k, onto_j, onto_k, far_j, far_k):
     """The log likelihood of two effects together: one first and then the other, averaged over the two orders. ``onto_j``: how far a unit of k's effect shifts j."""
     first = far_j * pull_j - lost(bend_j, far_j + shift_j) + lost(bend_j, shift_j) + far_k * pull_k - lost(bend_k, far_k + shift_k + onto_k * far_j) + lost(bend_k, shift_k + onto_k * far_j)
@@ -224,38 +247,44 @@ def laid(omega: np.ndarray, scale: np.ndarray, near: float, variance: np.ndarray
 
 @compiled(nogil=True, error_model="numpy")
 def on_points(far, apart, variance, weight, along):
-    """The wide parts of the law of each record's effect as weights of the points ``far``, and the slopes of these weights in the law's four numbers."""
+    """The wide parts of the law of each record's effect as weights of the points ``far``, the same on both sides; the slopes of these weights in the law's four numbers; and the log of all the weight from
+    each point on."""
     count, size, grid = variance.shape[0], variance.shape[1], far.shape[0]
-    mass, parts = np.zeros((count, grid)), np.zeros((count, 4, grid))
+    mass, parts, rest = np.zeros((count, grid)), np.zeros((count, 4, grid)), np.empty((count, grid))
     for j in range(count):
         for m in range(size):
             spread = variance[j, m]
             if spread <= NARROW:
                 continue
             scale = weight[j, m] / np.sqrt(2.0 * np.pi * spread)
-            for k in range(grid // 2 + 1):
+            for k in range(grid):
                 square = far[k] * far[k] / spread
                 here = scale * np.exp(-0.5 * square) * apart[k]
+                if here == 0.0:
+                    break
                 slope = 0.5 * here * (square - 1.0)
-                for side in range(2 if 2 * k + 1 < grid else 1):
-                    at = k if side == 0 else grid - 1 - k
-                    mass[j, at] += here
-                    if m == 0:
-                        parts[j, 3, at] += slope
-                    else:
-                        parts[j, 0, at] += here
-                        parts[j, 1, at] += slope
-                        parts[j, 2, at] += slope * along[m]
-    return mass, parts
+                mass[j, k] += here
+                if m == 0:
+                    parts[j, 3, k] += slope
+                else:
+                    parts[j, 0, k] += here
+                    parts[j, 1, k] += slope
+                    parts[j, 2, k] += slope * along[m]
+        beyond = 0.0
+        for k in range(grid - 1, -1, -1):
+            beyond += mass[j, k]
+            rest[j, k] = np.log(beyond)
+    return mass, parts, rest
 
 
 @compiled(nogil=True, error_model="numpy")
-def sampled(gram, products, scores, noise, pairs, bend, far, omega, scale, chance, along, mass, parts, variance, log_weight, effect, sweeps, burn, seed):
-    """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about."""
+def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale, chance, along, mass, parts, rest, variance, log_weight, effect, sweeps, burn, seed):
+    """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about. An
+    effect further out than ``most`` units counts as being there, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere."""
     np.random.seed(seed)
-    count, size, grid, own = omega.shape[0], variance.shape[1], far.shape[0], np.empty(far.shape[0])
-    field, height, mean, slopes, kept = np.empty(count, np.float32), np.empty(grid), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
-    narrow, tight, weights = np.empty(size), np.empty(size), np.exp(log_weight + 0.5 * np.log(variance))
+    count, size, grid = omega.shape[0], variance.shape[1], far.shape[0]
+    field, height, ends, mean, slopes, kept = np.empty(count, np.float32), np.empty((2, grid)), np.empty(2, np.int64), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
+    narrow, tight, rise, weights = np.empty(size), np.empty(size), np.empty(size), np.exp(log_weight + 0.5 * np.log(variance))
     for turn in range(sweeps):
         if turn % 100 == 0:
             exact = products.copy()
@@ -267,38 +296,56 @@ def sampled(gram, products, scores, noise, pairs, bend, far, omega, scale, chanc
         half = 2 * max(turn - burn, 0) // kept
         for j in range(count):
             pull = scores[j] / scale[j]
-            shift, top, total = ((scores[j] - field[j]) / omega[j] - effect[j]) * scale[j], 0.0, 0.0
-            steep, bent = leaning(bend[j], shift)
-            steep, level = pull - steep, lost(bend[j], shift)
-            for k in range(grid):
-                height[k] = far[k] * pull - lost(bend[j], far[k] + shift) + level
-                top = max(top, height[k])
-            for k in range(grid):
-                own[k] = np.exp(height[k] - top)
-                height[k] = own[k] * mass[j, k]
-                total += height[k]
+            shift = ((scores[j] - field[j]) / omega[j] - effect[j]) * scale[j]
+            (steep, bent), level, lift = leaning(bend[j], shift), lost(bend[j], shift), 0.0
+            steep = pull - steep
             for m in range(size):
-                narrow[m] = 0.0
                 if variance[j, m] <= NARROW:
                     tight[m] = 1.0 / (1.0 + variance[j, m] * bent)
-                    narrow[m] = weights[j, m] * np.sqrt(tight[m]) * np.exp(0.5 * variance[j, m] * tight[m] * steep * steep - top)
-                    total += narrow[m]
+                    rise[m] = 0.5 * variance[j, m] * tight[m] * steep * steep
+                    lift = max(lift, rise[m])
+            total = mass[j, 0] * np.exp(-lift)
+            for m in range(size):
+                narrow[m] = weights[j, m] * np.sqrt(tight[m]) * np.exp(rise[m] - lift) if variance[j, m] <= NARROW else 0.0
+                total += narrow[m]
+            # A log likelihood is concave: once it falls it goes on falling, and what the law has further out can't make up for it.
+            least, top = np.log(total) + lift - ENOUGH, lift
+            for side in range(2):
+                last, k = 0.0, 1
+                while k < grid and mass[j, k] > 0.0:
+                    place = far[k] if side == 0 else -far[k]
+                    here = place * pull - lost(bend[j], place + shift) + level
+                    if here <= last and here + rest[j, k] < least:
+                        break
+                    height[side, k] = last = here
+                    top = max(top, here)
+                    k += 1
+                ends[side] = k
+            lower, zero = np.exp(lift - top), np.exp(-top)
+            total *= lower
+            for side in range(2):
+                for k in range(1, ends[side]):
+                    height[side, k] = np.exp(height[side, k] - top)
+                    total += height[side, k] * mass[j, k]
             if turn >= burn:
-                centre, first, second, third, fourth = 0.0, 0.0, 0.0, 0.0, 0.0
-                for k in range(grid):
-                    centre += height[k] * far[k]
-                    first += own[k] * parts[j, 0, k]
-                    second += own[k] * parts[j, 1, k]
-                    third += own[k] * parts[j, 2, k]
-                    fourth += own[k] * parts[j, 3, k]
+                centre, first, second, third, fourth = 0.0, zero * parts[j, 0, 0], zero * parts[j, 1, 0], zero * parts[j, 2, 0], zero * parts[j, 3, 0]
+                for side in range(2):
+                    for k in range(1, ends[side]):
+                        own = height[side, k]
+                        centre += own * mass[j, k] * (min(far[k], most[j]) if side == 0 else -min(far[k], most[j]))
+                        first += own * parts[j, 0, k]
+                        second += own * parts[j, 1, k]
+                        third += own * parts[j, 2, k]
+                        fourth += own * parts[j, 3, k]
                 for m in range(size):
                     if narrow[m] > 0.0:
-                        centre += narrow[m] * variance[j, m] * tight[m] * steep
-                        slope = 0.5 * narrow[m] * (tight[m] + variance[j, m] * (tight[m] * steep) ** 2 - 1.0)
+                        own = narrow[m] * lower
+                        centre += own * variance[j, m] * tight[m] * steep
+                        slope = 0.5 * own * (tight[m] + variance[j, m] * (tight[m] * steep) ** 2 - 1.0)
                         if m == 0:
                             fourth += slope
                         else:
-                            first += narrow[m]
+                            first += own
                             second += slope
                             third += slope * along[m]
                 mean[j] += centre / (total * scale[j])
@@ -307,17 +354,19 @@ def sampled(gram, products, scores, noise, pairs, bend, far, omega, scale, chanc
                 slopes[half, 2, j] += third / total
                 slopes[half, 3, j] += fourth / total
             reach, m = np.random.random() * total, 0
-            while m < size and reach >= narrow[m]:
-                reach -= narrow[m]
+            while m < size and reach >= narrow[m] * lower:
+                reach -= narrow[m] * lower
                 m += 1
             if m < size:
                 new = (variance[j, m] * tight[m] * steep + np.sqrt(variance[j, m] * tight[m]) * np.random.standard_normal()) / scale[j]
             else:
-                k = 0
-                while k < grid - 1 and reach >= height[k]:
-                    reach -= height[k]
-                    k += 1
-                new = far[k] / scale[j]
+                new, reach = 0.0, reach - zero * mass[j, 0]
+                for side in range(2):
+                    k = 1
+                    while reach >= 0.0 and k < ends[side]:
+                        new = (min(far[k], most[j]) if side == 0 else -min(far[k], most[j])) / scale[j]
+                        reach -= height[side, k] * mass[j, k]
+                        k += 1
             step, row = np.float32((new - effect[j]) / noise), gram[j]
             effect[j] = new
             for i in range(count):
@@ -357,6 +406,8 @@ class YesNo(Products):
     bend: np.ndarray
     strongest: np.ndarray
     """How many units from zero a record's own best effect may be."""
+    most: np.ndarray
+    """How many units from zero a record's effect counts at most."""
     again: Callable[[np.ndarray], YesNo]
     """``read`` about other effects."""
 
@@ -388,8 +439,10 @@ class YesNo(Products):
         weight[there] = np.sqrt(information[there] / (noise * np.diag(gram)[there].astype(np.float64)))
         own = np.where(there, scores, 0.0) / weight
         explained = 0.0 if odds is None else gram @ (odds * noise * weight).astype(np.float32)
-        strongest = summits(bend, np.where(there, scores, 0.0) / units(information)) + np.abs(0.0 if odds is None else odds) * units(information)
-        return cls(**vars(Products.of(gram, own + explained, noise * training.size, training.size, take)), own=own, weight=weight, bend=bend, strongest=strongest, again=partial(cls.read, folder, trait, gram, take, pool))
+        scale, given = units(information), np.zeros(len(gram)) if odds is None else np.abs(odds)
+        pull = np.where(there, scores, 0.0) / scale
+        strongest, most = summits(bend, pull) + given * scale, flat_from(bend, pull) + (given + PAST / CODES_PER_ALLELE) * scale
+        return cls(**vars(Products.of(gram, own + explained, noise * training.size, training.size, take)), own=own, weight=weight, bend=bend, strongest=strongest, most=most, again=partial(cls.read, folder, trait, gram, take, pool))
 
     def noise(self, explained: np.ndarray) -> float:
         return self.square / self.people
@@ -413,7 +466,7 @@ class YesNo(Products):
 
     def step(self, at: int, gram: np.ndarray, products: np.ndarray, noise: float, prior: tuple, effect: np.ndarray, sweeps: int, burn: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         rows = self.stretches[at]
-        return sampled(gram, products, self.own[rows] / noise, noise, self.pairs[at], self.bend[rows], *prior, effect, sweeps, burn, seed)
+        return sampled(gram, products, self.own[rows] / noise, noise, self.pairs[at], self.bend[rows], self.most[rows], *prior, effect, sweeps, burn, seed)
 
     def per_code(self, effect: np.ndarray) -> np.ndarray:
         return effect / self.weight

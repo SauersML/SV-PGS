@@ -94,6 +94,8 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('shared_codes.py', '_TABLES'): ('derived', frozenset({4}), 'tables counted in by turns, so that no count waits for the one before; it changes the time alone'),
     ('shared_codes.py', '_SPREAD'): ('math', frozenset({0x9E3779B97F4A7C15}), '2^64 over the golden ratio, to the nearest odd number (Knuth, The Art of Computer Programming, volume 3, section 6.4)'),
     ('shared_codes.py', '_HALF_WORD'): ('definitional', frozenset({32}), 'half the bits of a word of 64'),
+    ('shared_crosses.py', '_SHARE_BITS'): ('derived', frozenset({16}), 'a code of 8 bits times a share has 24, so with an offset it is exact in 32, and a person with a 65,536th of the largest weight still counts'),
+    ('shared_crosses.py', '_NEXT'): ('math', frozenset({5.0}), 'the golden section (sqrt(5) - 1) / 2, whose multiples lie most evenly between 0 and 1 (Knuth, The Art of Computer Programming, volume 3, section 6.4)'),
     ('shared_rows.py', '_WIDTHS'): ('derived', frozenset({64, 32, 16, 8, 4}), 'columns multiplied at once: whole 64-byte cache lines of float64, or half a line; a column has the same bits in each, so it changes the time alone'),
     ('shared_rows.py', '_TASKS'): ('derived', frozenset({24}), 'about how many sums of its own a product back is cut into: enough that most of 64 threads find work, and few enough that adding them up costs little beside making them; it orders the terms of a sum and changes nothing else'),
     ('shared_rows.py', '_ROOM'): ('derived', frozenset({65_536}), 'rows of 64 columns, 34 MB: the sums of about fifty groups of 512 records, one task each; it orders the terms of a sum and changes nothing else'),
