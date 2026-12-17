@@ -129,7 +129,7 @@ def warm(trees: Mapping[str, str], limit: int) -> None:
         for commit, line in zip(trees, pool.map(lambda commit: [one(study, {commit: trees[commit]}, 4 * limit) for study in ((STRONG, 1_000), ("few_half_cases", 1))], trees)):
             for study in line:
                 for fit in study["engines"][commit]:
-                    print(f'{commit} {study["setting"]}: {json.dumps({name: fit[name] for name in ("r2", "converged", "seconds", "why", "log") if name in fit})}', *fit.get("last", []), sep="\n  ", flush=True)
+                    print(f'{commit} {study["setting"]}: {json.dumps({name: fit[name] for name in ("r2", "converged", "seconds", "why", "log") if name in fit})}', flush=True)
             if broken := [fit["why"] for study in line for fit in study["engines"][commit] if not hunt.scored(fit)]:
                 raise SystemExit(f"{commit} doesn't fit anything: {broken[0]}")
 
