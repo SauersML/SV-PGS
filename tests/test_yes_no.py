@@ -167,14 +167,15 @@ def _own_table(share, people, carriers):
 
 
 def test_strong_and_very_rare_records_keep_their_likelihood_under_a_wide_law():
-    """A common record 45 standard errors from zero, one that keeps its carriers from the disease, and rare ones, down to 5 carriers where one case in 2,000 is expected."""
-    share, carriers, cases, wide = (np.array(values) for values in ((0.5, 0.01, 0.0005, 0.0005, 0.001, 0.05), (40_000.0, 40_000.0, 5.0, 5.0, 100.0, 20.0), (23_486.0, 100.0, 2.0, 2.0, 3.0, 0.0), (0.26, 1.3, 1.0, 3.0, 1.0, 20.0)))
+    """A common record 45 standard errors from zero, one that keeps its carriers from the disease, and rare ones, down to 5 carriers where one case in 2,000 is expected. Another common one, at 60, has
+    a law of three quarters of a standard error, which gives its likelihood's best place no weight that a number could hold."""
+    share, carriers, cases, wide = (np.array(values) for values in ((0.5, 0.01, 0.0005, 0.0005, 0.001, 0.05, 0.5), (40_000.0, 40_000.0, 5.0, 5.0, 100.0, 20.0, 40_000.0), (23_486.0, 100.0, 2.0, 2.0, 3.0, 0.0, 24_650.0), (0.26, 1.3, 1.0, 3.0, 1.0, 20.0, 0.01)))
     information, bend = _own_table(share, 100_000.0, carriers)
     count, scores, scale = carriers.size, 127.0 * (cases - share * carriers), yes_no.units(information)
     prior = yes_no.laid(information, scale, 60.0, np.square(wide / 127.0)[:, None], np.ones((count, 1)), np.zeros(1))
     _slopes, _field, means = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, *prior, np.zeros(count), 20, 0, 5)
     for record in range(count):
-        odds = np.linspace(-9.0, 9.0, 40_001) * wide[record]
+        odds = np.linspace(-35.0, 35.0, 100_001) * wide[record]
         height = odds * scores[record] / 127.0 - _own_term(share[record], 100_000.0, carriers[record], odds) - 0.5 * np.square(odds / wide[record])
         weight = np.exp(height - height.max())
         mean = weight @ odds / weight.sum()
