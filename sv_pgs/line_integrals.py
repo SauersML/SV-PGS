@@ -20,6 +20,7 @@ from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, grantable, piece_rows, to_host
 from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import _Moves, _loss
+from sv_pgs import linked_trial
 from sv_pgs.scale_mixture import (
     _EPSILON, _HALF_PRECISION, _LOST_BELOW, _TINY, ScaleMixturePrior, _density_and_scale, _log_normalized,
     _penalty_matrix, _penalty_value, class_log_density, log_scale,
@@ -61,6 +62,13 @@ _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 
 @recorded
 def _data_value(
+    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None
+) -> float:
+    value = _own_value(prior, coefficients, cavity, working_bytes, array_module)
+    return value if cavity.linked is None else value + linked_trial.value(prior, coefficients, cavity.linked)
+
+
+def _own_value(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None
 ) -> float:
     """sum_j log Z_j alone: a trial point's evaluation; ``array_module`` as in ``_data_objective``."""
@@ -389,6 +397,20 @@ def _looked_up_lines(
 
 
 def _data_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> _DataLines:
+    own, held = _own_lines(prior, origin, directions, cavity, working_bytes), cavity.linked
+    if held is None:
+        return own
+
+    def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
+        found = own(requests)
+        for column, steps in requests.items():
+            found[column][0] += np.array([linked_trial.value(prior, origin + step * directions[:, column], held) for step in steps])
+        return found
+
+    return values
+
+
+def _own_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> _DataLines:
     start = None if prior.anchor is None else prior.anchor.start()
     looked_up = start if isinstance(start, LookedUpMoves) else None
     table = looked_up.table if looked_up is not None else _looked_up(prior, origin, cavity) if start is None else None
