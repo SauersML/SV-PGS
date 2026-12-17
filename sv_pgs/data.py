@@ -47,6 +47,7 @@ def write_archive(handle: BinaryIO, arrays: Mapping[str, NDArray]) -> None:
     with zipfile.ZipFile(handle, "w") as archive:
         for name, values in arrays.items():
             entry = zipfile.ZipInfo(f"{name}.npy")
+            entry.CRC = 0  # as opening it will set it: the header's length is asked before
             field = struct.Struct("<HH")
             filled = -(handle.tell() + len(entry.FileHeader(zip64=True)) + field.size) % np.lib.format.ARRAY_ALIGN
             entry.extra = field.pack(_ALIGNMENT_FIELD, filled) + bytes(filled)
