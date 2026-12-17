@@ -99,7 +99,7 @@ def stage0_lattice(
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another.
+    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance no effect goes past.
     ``rows``: how many of Stage 0's count for the trait, all where None."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
@@ -1791,7 +1791,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
 
 def frequency_slopes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, offsets: F64Array, log_genotype_variance: F64Array, start_noise: F64Array,
-    highest: float, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None],
+    highest: F64Array, draw_count: int, working_bytes: int, seed: int, sites: Sequence[BernoulliSites | None],
 ) -> F64Array:
     """Each model's slope of an effect's log prior variance per allele over log Var(genotype), learned with one variance for every effect
     (``scale_mixture_ep.fit_slope``): the measure its empirical Bayes starts from. ``offsets`` are one variance per allele's.
@@ -1805,7 +1805,7 @@ def frequency_slopes(
     shift = FREQUENCY_SLOPE[0] * log_genotype_variance
     measure = offsets + shift - shift.max()
     lattices = [
-        stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, highest, int(gaussian.training_counts[target])) for target in range(count)
+        stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, float(highest[target]), int(gaussian.training_counts[target])) for target in range(count)
     ]
     nodes, floor, top = lattices[0]
     shared = scale_mixture_prior(
