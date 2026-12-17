@@ -201,6 +201,12 @@ def information(slopes: list[np.ndarray]) -> np.ndarray:
     return 0.5 * (found + found.T)
 
 
+def chance_error(slopes: list[np.ndarray]) -> np.ndarray:
+    """The covariance of the whole slope's sampling error, from what the two halves of the sweeps differ by in each region."""
+    apart = np.stack([(own[0] - own[1]).sum(axis=0) for own in slopes])
+    return 0.25 * apart.T @ apart
+
+
 def positive(matrix: np.ndarray) -> np.ndarray:
     values, vectors = np.linalg.eigh(matrix)
     return (vectors * np.maximum(values, 0.0)) @ vectors.T
@@ -360,12 +366,15 @@ class Update:
         self.pieces = max(PIECES, int(np.ceil(ENOUGH / stretches)))
         self.last, self.stood = [np.zeros(0)] * stretches, np.zeros((stretches, self.numbers.size))
         self.matrix: np.ndarray | None = None
-        self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        self.seen = 0
+        """Stretches that moved in the rounds of ``late``, each time counted."""
 
     def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray]) -> float:
         """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch."""
         for at, own in zip(moved, slopes, strict=True):
             self.last[at], self.stood[at] = own, self.numbers
+            self.seen += self.turn >= self.rounds // 2
         near = np.flatnonzero(np.abs(self.stood - self.numbers).max(axis=1) <= 1.0)
         counted, place, scale = [self.last[at] for at in near], self.stood[near].mean(axis=0), len(self.last) / near.size
         fresh, slope = scale * information(counted), scale * sum(part.sum(axis=1).mean(axis=0) for part in counted)
@@ -374,7 +383,7 @@ class Update:
         step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
         gain = float((slope + whole @ (place - self.numbers)) @ step - 0.5 * step @ whole @ step)
         if self.turn >= self.rounds // 2:
-            self.late.append((place, slope, fresh))
+            self.late.append((place, slope, fresh, scale**2 * chance_error(counted)))
             step *= 0.5
         self.numbers = self.numbers + step * min(1.0, 1.0 / np.abs(step).max())
         self.turn += 1
@@ -382,15 +391,18 @@ class Update:
 
     def found(self) -> dict:
         """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over the second half of the rounds: the trait's log evidence without any prior is
-        -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. ``moved``: how far the numbers' mean over the last
+        -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
+        number's standard deviation, which leaves it out. ``moved``: how far the numbers' mean over the last
         quarter of the rounds is from that over the quarter before, in standard errors."""
-        where, slopes, matrices = (np.stack(values) for values in zip(*self.late))
+        where, slopes, matrices, errors = (np.stack(values) for values in zip(*self.late))
         whole = positive(matrices.mean(axis=0))
         linear = slopes.mean(axis=0) + whole @ where.mean(axis=0)
         found = posterior(whole, linear, self.centre, 2000, self.seed, self.spread)
         half = len(where) // 2
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
-        return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "moved": np.round(moved[:4], 2).tolist()}
+        error, around = errors.mean(axis=0) * len(self.last) / self.seen, np.cov(found.draws.T)
+        chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
+        return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist()}
 
 
 def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1,
@@ -399,15 +411,16 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     began, stretches = time.perf_counter(), len(products.stretches)
     update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
-    effect, explained, way = np.zeros(len(products.gram)), np.zeros(stretches), []
+    effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
     for turn in range(rounds):
         by, first = (1, 0) if turn == 0 else (share, turn % share)
         parts, _means = swept(products, each(update.numbers, columns, base), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
         gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)])
+        promised.append(round(gain, 1))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
             way.append({"round": turn, "promised": round(gain, 2), "noise": round(products.noise(explained), 5), "numbers": np.round(update.numbers[:4], 2).tolist()})
-    return {**update.found(), "way": way, "seconds": round(time.perf_counter() - began, 1)}
+    return {**update.found(), "way": way, "promised": promised, "seconds": round(time.perf_counter() - began, 1)}
 
 
 def offsets(gram: np.ndarray, spread: np.ndarray, left: np.ndarray) -> np.ndarray:
@@ -488,7 +501,7 @@ def factors(found: dict) -> np.ndarray:
 def told(found: dict, names: list[str]) -> dict:
     """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, or for frequency the power per allele, with its 95 % interval, and the chance that the column matters."""
     numbers, errors, count = found["numbers"], found["draws"].std(axis=0), len(names)
-    row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)} | {"moved": found["moved"]}
+    row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)} | {"moved": found["moved"], "chance": np.round(found["chance"], 2).tolist()}
     for name, interval, odds, variance, matters in zip(names, factors(found).T, numbers[4:], numbers[4 + count :], found["matters"]):
         said = {"power": np.round(interval + FREQUENCY_SLOPE[0], 3).tolist()} if name == "frequency" else {"factor": [float(f"{value:.3g}") for value in np.exp(interval)]}
         row[name] = {**said, "odds": round(float(odds), 2), "variance": round(float(variance), 2), "matters": round(float(matters), 2)}
@@ -528,7 +541,7 @@ def write(path: Path, found: dict, names: list[str], columns: np.ndarray, base: 
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
     write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
-              names=np.array(names), low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"])
+              names=np.array(names), low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"], linear_error=found["linear_error"])
 
 
 def schedule(asked: str) -> tuple[int, int]:
@@ -622,7 +635,7 @@ def main() -> None:
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
                 write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
                 print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
-                                                          **told(found, names), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
+                                                          **told(found, names), "way": found["way"], "promised": found["promised"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 
 if __name__ == "__main__":
