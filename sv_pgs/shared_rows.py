@@ -6,6 +6,8 @@ from the record's commonest one: a rare record's genotypes would else be small d
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Any, NamedTuple
 
 import numba
@@ -15,6 +17,7 @@ from numpy.typing import NDArray
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, workers_for
+from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, Shared, SharedCodes, stretch
 
 _WIDTHS = (64, 16, 4, 1)
@@ -356,6 +359,14 @@ def _standardize(form, place, means, scales, out):
             out[r, i] = (np.float64(row[i]) - means[r]) / scales[r]
 
 
+@contextmanager
+def _scratch(count: int) -> Iterator[NDArray[np.float64]]:
+    """Room for ``count`` numbers, asked of the ledger where there is one."""
+    broker = current_broker()
+    with nullcontext() if broker is None else broker.reserve(HOST, np.dtype(np.float64).itemsize * count, "the sums over people who share genotypes"):
+        yield np.empty(count)
+
+
 class SharedRows:
     """The products of the records ``place`` of ``codes`` with their standardized genotypes x = (s - mean) / scale, for the signed codes s [p, n]: a
     block's products on the host. All sums are fp64, in an order that depends neither on the threads nor on the columns beside one."""
@@ -389,6 +400,18 @@ class SharedRows:
         return np.reshape(tiles, (-1, 2)).astype(np.int64)
 
     @staticmethod
+    def _turns(tiles: NDArray[np.int64], rows: int, room: int) -> tuple[list[NDArray[np.int64]], int]:
+        """The tiles in turns, each with as many lanes as keep ``rows`` rows of scratch within ``room`` numbers, but a whole tile's at the least; and the
+        numbers that ``rows`` rows take in the widest turn, or ``room`` if that is more. A column's bits don't depend on the turns."""
+        ends, turns, first = np.cumsum(tiles[:, 1]), [], 0
+        lanes = max(room // max(rows, 1), _WIDTHS[0])
+        while first < tiles.shape[0]:
+            last = int(np.searchsorted(ends, ends[first] - tiles[first, 1] + lanes, side="right"))
+            turns.append(tiles[first:last])
+            first = last
+        return turns, max(room, rows * max((int(turn[:, 1].sum()) for turn in turns), default=0))
+
+    @staticmethod
     def _whole(values: NDArray[np.float64], weights: NDArray[np.float64]) -> NDArray[np.float64]:
         """The sum of the rows of ``values``, each times its weight."""
         whole = np.zeros(values.shape[1])
@@ -398,32 +421,34 @@ class SharedRows:
     def _counted(
         self, left: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], whole: NDArray[np.float64] | None = None,
     ) -> NDArray[np.float64]:
-        """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K]. As many groups of
-        records go at a time as keep the scratch within the size of ``left``."""
+        """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K]. As many columns and
+        groups of records go at a time as keep the scratch within the size of ``left``, or what one group and a wide tile take where that is more."""
         out, tiles, part = np.empty((self.means.shape[0], left.shape[1])), self._tiles(left.shape[1]), self._part
-        lanes, groups, stretches = int(tiles[:, 1].sum()), part.groups.size, -(-self._form.counts.shape[1] // _STRETCH)
-        ahead = part.ahead[part.start] + GROUP * np.arange(groups + 1)  # rows of scratch
-        first, scratch = 0, np.empty(0)
-        with workers_for(self.size * left.shape[1]):
+        groups, stretches = part.groups.size, -(-self._form.counts.shape[1] // _STRETCH)
+        ahead = stretches * (part.ahead[part.start] + GROUP * np.arange(groups + 1))  # rows of scratch
+        turns, room = self._turns(tiles, int(np.diff(ahead).max(initial=0)), left.size)
+        with workers_for(self.size * left.shape[1]), _scratch(min(room, int(ahead[-1] * tiles[:, 1].sum()))) as scratch:
             whole = column_sums(left) if whole is None else whole
-            while first < groups:
-                last = max(first + 1, int(np.searchsorted(ahead, ahead[first] + left.shape[0] // stretches, side="right")) - 1)
-                rows = stretches * int(ahead[last] - ahead[first])
-                scratch = scratch if scratch.size >= rows * lanes else np.empty(rows * lanes)
-                at = rows * (np.cumsum(tiles[:, 1]) - tiles[:, 1])
-                launch(_back, self._form, part, first, last, squared, left, whole, shift, factor, tiles, at, scratch, out)
-                first = last
+            for turn in turns:
+                lanes, first = np.cumsum(turn[:, 1]), 0
+                while first < groups:
+                    last = int(np.searchsorted(ahead, ahead[first] + room // lanes[-1], side="right")) - 1
+                    at = (ahead[last] - ahead[first]) * (lanes - turn[:, 1])
+                    launch(_back, self._form, part, first, last, squared, left, whole, shift, factor, turn, at, scratch, out)
+                    first = last
         return out
 
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
-        """image += ((c + shift) * factor) right, for the codes c counted from each variant's base, or their squares."""
-        tiles = self._tiles(right.shape[1])
-        at = np.cumsum([0, *(self._part.ahead[-1] * tiles[:, 1])])
-        values = np.empty(at[-1])
-        with workers_for(self.size * right.shape[1]):
+        """image += ((c + shift) * factor) right, for the codes c counted from each variant's base, or their squares. As many columns go at a time as keep the
+        values of the runs' rows within the size of ``image``, or a wide tile where they are more."""
+        tiles, rows = self._tiles(right.shape[1]), int(self._part.ahead[-1])
+        turns, room = self._turns(tiles, rows, image.size)
+        with workers_for(self.size * right.shape[1]), _scratch(min(room, rows * int(tiles[:, 1].sum()))) as values:
             whole = self._whole(right, shift * factor)
-            launch(_values, self._form, self._part, squared, right, factor, tiles, at, values)
-            launch(_forward, self._form, self._part, squared, right, whole, factor, tiles, at, values, image)
+            for turn in turns:
+                at = np.cumsum([0, *(rows * turn[:, 1])])
+                launch(_values, self._form, self._part, squared, right, factor, turn, at, values)
+                launch(_forward, self._form, self._part, squared, right, whole, factor, turn, at, values, image)
 
     def back(self, left: Any, whole: NDArray[np.float64] | None = None) -> NDArray[np.float64]:
         """X' left [p, K] for left [n, K], and ``whole`` its columns' sums where the caller has them."""

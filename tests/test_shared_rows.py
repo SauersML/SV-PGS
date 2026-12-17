@@ -99,7 +99,7 @@ def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, impu
     np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
 
 
-def test_people_in_several_stretches_are_added_in_one_order():
+def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
     rng, workers = np.random.default_rng(12), numba.get_num_threads()
     haplotypes = rng.random((1_100, 40)) < 0.3
@@ -110,6 +110,19 @@ def test_people_in_several_stretches_are_added_in_one_order():
     np.testing.assert_allclose(found, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
     np.testing.assert_allclose(shared.back(left, left.sum(axis=0)), expected, rtol=0, atol=1e-12 * np.abs(expected).max())
     np.testing.assert_array_equal(shared.back(left[:, 65:67]), found[:, 65:67])
+    right, image, two, dense_image = rng.standard_normal((950, 70)), np.zeros((17_000, 70)), np.zeros((17_000, 2)), np.zeros((17_000, 70))
+    shared.accumulate(right, image)
+    shared.accumulate(right[:, 65:67], two)
+    dense.accumulate(right, dense_image)
+    np.testing.assert_allclose(image, dense_image, rtol=0, atol=1e-12 * np.abs(dense_image).max())
+    np.testing.assert_array_equal(two, image[:, 65:67])
+    turns, again = SharedRows._turns, np.zeros((17_000, 70))
+    with monkeypatch.context() as patched:  # as where the scratch has no room for more than a wide tile
+        patched.setattr(SharedRows, "_turns", staticmethod(lambda tiles, rows, _room: turns(tiles, rows, 0)))
+        assert len(shared._turns(shared._tiles(70), 1, left.size)[0]) == 2
+        shared.accumulate(right, again)
+        np.testing.assert_array_equal(shared.back(left), found)
+    np.testing.assert_array_equal(again, image)
     try:
         for threads in range(1, workers):
             numba.set_num_threads(threads)

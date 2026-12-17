@@ -111,20 +111,24 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
         """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to ``blocks``.
         Twice: scaling a direction near that limit to length one scales its rounding too, and the recurrence takes both for
-        granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended. M^-1 Q is solved in both passes:
-        carried along from the first it keeps that rounding, and forms over five orders of magnitude missed their bound by up to 27
-        times."""
-        scale, solved = np.eye(columns.shape[1]), solve(columns)
-        for _pass in range(2):
-            for held, share in [(held, cross(held, solved)) for held in blocks]:
-                columns = columns - dense_product(held, share)
+        granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended. Each pass solves the columns it begins with, and the second those
+        it ends with: carried along from the first pass M^-1 Q keeps that rounding, and forms over five orders of magnitude missed their bound by up to 27
+        times. The first pass needs no solve of what it leaves: C'M^-1 C less the shares' squares is near enough for a scale that the second makes exact."""
+        scale = np.eye(columns.shape[1])
+        for last in (False, True):
             solved = solve(columns)
-            square = cross(columns, solved)
+            shares, square = [cross(held, solved) for held in blocks], cross(columns, solved)
+            for held, share in zip(blocks, shares):
+                columns = columns - dense_product(held, share)
+                square = square - cross(share, share)
+            if last:
+                solved = solve(columns)
+                square = cross(columns, solved)
             lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
             seen = lengths > _EPSILON * lengths.shape[0] * max(float(np.max(lengths, initial=0.0)), 0.0)
             roots, axes = np.sqrt(lengths[seen]), axes[:, seen]
-            columns, solved, scale = dense_product(columns, axes / roots), dense_product(solved, axes / roots), roots[:, None] * (axes.T @ scale)
-        return columns, solved, scale
+            columns, scale = dense_product(columns, axes / roots), roots[:, None] * (axes.T @ scale)
+        return columns, dense_product(solved, axes / roots), scale
 
     before = np.zeros((right.shape[0], 0))
     block, direction, scale = orthonormal(right)

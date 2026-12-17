@@ -183,9 +183,6 @@ class _Seat(DualTileSource):
     def together(self, work: Work, request: Any) -> Any:
         return self.meeting.ask(self.seat, work, request)
 
-    def holds_codes(self) -> bool:
-        return self.meeting.source.holds_codes()
-
     @contextlib.contextmanager
     def apart(self, apart: bool = True) -> Iterator[None]:
         before = self.meeting.part(self.seat, apart)
