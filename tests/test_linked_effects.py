@@ -20,9 +20,17 @@ def _records(count: int, seed: int) -> np.ndarray:
     return values - values.mean(axis=0)
 
 
+def _tile(columns: np.ndarray) -> SimpleNamespace:
+    count = columns.shape[1]
+    return SimpleNamespace(
+        codes_of=lambda local: columns[:, np.asarray(local)].T, means=np.zeros(count), scales=np.ones(count), rmatmat=lambda left: columns.T @ left,
+        weighted_column_squares=lambda weights: (columns * columns).T @ weights,
+    )
+
+
 def _windows(records: np.ndarray, blocks: list[int]):
     edges = np.concatenate([[0], np.cumsum(blocks)])
-    tiles = [(int(a), int(b), SimpleNamespace(columns=lambda local, a=a: records[:, a + np.asarray(local)])) for a, b in zip(edges[:-1], edges[1:])]
+    tiles = [(int(a), int(b), _tile(records[:, a:b])) for a, b in zip(edges[:-1], edges[1:])]
     return cohort_windows(SimpleNamespace(blocks=lambda: iter(tiles)), np.ones((PEOPLE, 1)), [0])
 
 
