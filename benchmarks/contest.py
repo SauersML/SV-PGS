@@ -186,7 +186,7 @@ def put(path: Path, write: Callable[[Path], object]) -> None:
         os.replace(Path(own) / path.name, path)
 
 
-def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path) -> None:
+def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path, unread: bool = False) -> None:
     target, cores = out / cohort.name / trait / f"{name}.json", len(os.sched_getaffinity(0))
     if target.exists():
         return
@@ -200,7 +200,7 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
             result["failed"] = str(error)
         else:
             put(target.with_suffix(".npz"), lambda path: np.savez(path, **scores))
-            result, found = result | measured, measures(cohort, target)
+            result, found = result | measured, {} if unread else measures(cohort, target)
         for log in Path(scratch).glob("work.*/fit.log"):
             result |= profile_log.row(log.read_text())
             put(target.with_suffix(".log"), partial(shutil.copy, log))
@@ -208,9 +208,9 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
 
-def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path, final: bool = False) -> None:
+def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path, final: bool = False, unread: bool = False) -> None:
     """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores. The traits
-    of the final comparison are fitted only when ``final`` says so."""
+    of the final comparison are fitted only when ``final`` says so. ``unread`` keeps the scores in their files and calculates no accuracy."""
     chosen, kinds = [], set()
     for cohort in cohorts:
         with np.load(cohort / "traits.npz") as traits:
@@ -236,7 +236,7 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
                 seconds = methods.svpgs(ours, trait, Path(scratch) / "tiny", Path(scratch), limit)[0]["seconds"]
                 print(f"svpgs {ours.sha}: a first fit of a tiny {trait} trait, kernels compiled, took {seconds:.0f} s", flush=True)
         with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
-            list(pool.map(lambda task: fit_one(task[0], task[2], task[1], limit, ours if task[2] == "svpgs" else None, out), chosen))
+            list(pool.map(lambda task: fit_one(task[0], task[2], task[1], limit, ours if task[2] == "svpgs" else None, out, unread), chosen))
     failed = [f"{method} on {trait}" for cohort, trait, method in chosen if "failed" in json.loads((out / cohort.name / trait / f"{method}.json").read_text())]
     print(f"{len(chosen) - len(failed)} of {len(chosen)} fits have a score" + (f"; these failed, and their files say why: {', '.join(failed)}" if failed else ""), flush=True)
 
@@ -472,12 +472,13 @@ def main() -> None:
             step.add_argument("--commit", default="HEAD", help="the commit of SV-PGS to fit with")
             step.add_argument("--limit", type=float, required=True, help="seconds after which a fit is stopped and recorded as failed")
             step.add_argument("--final", action="store_true", help="fit the traits of the final comparison, once, after SV-PGS's commit is fixed")
+            step.add_argument("--unread", action="store_true", help="store the scores and calculate no accuracy, for traits whose results nobody may see yet")
             step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     arguments = parser.parse_args()
     if arguments.step == "prepare":
         prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
-        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out, arguments.final)
+        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out, arguments.final, arguments.unread)
     else:
         print({"table": table, "rows": rows}[arguments.step](arguments.cohort, arguments.out, arguments.methods, arguments.traits))
 
