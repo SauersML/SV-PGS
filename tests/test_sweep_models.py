@@ -1,7 +1,7 @@
 """The batched mean-field sweep of a card (``device_sweep.PanelSweeps``) without one, on kernels in NumPy that stand in for a card's
 (``panel_kernels``): each model's sweep is the dense sweep (``dense_sweep.sweep``) on its own projected design, to
 rounding; a model's sweep is the same to the bit whichever models share it; wrong kernels are found; and the oracle's side-by-side solves
-(``full_data_fit._FullDataMeanField._solve_models``) reach, bit for bit, the states its one-model solves reach. The host's own sweep is test_host_sweep's.
+(``full_data_fit._FullDataMeanField._solve_models``) reach, bit for bit, the states its one-model solves reach. The host's own sweep is test_piece_sweeps'.
 
 numpy stands in for CuPy (``compute_budget._cupy_device_context`` needs no device there), so a layout over two device
 ids runs its blocks, hand-offs and per-device sums as on two GPUs; the CUDA kernels are checked against the same
@@ -34,11 +34,12 @@ _NODES = 37
 
 def sweep_problem(
     xp, seed: int, devices: tuple[int, ...] = (0, 1, 0), samples: int = _SAMPLES, blocks: tuple[int, ...] = _BLOCKS, collinear: float = 0.0,
-    nodes: int = _NODES,
+    nodes: int = _NODES, everybody: bool = False,
 ):
     """Codes, members and three models' metrics, priors and starting residuals; the tiles on ``xp``'s devices
     (``devices`` per block) and each model's dense projected design (host) for the reference. ``collinear`` (if not
-    0) makes the second covariate the first block's first column to within that fraction of its scale."""
+    0) makes the second covariate the first block's first column to within that fraction of its scale. ``everybody``: all
+    samples have weight 1 in the first two models."""
     rng = np.random.default_rng(seed)
     tiles, bounds, member_blocks, groups, signs, dense_columns = [], [], [], [], [], []
     start = member = 0
@@ -71,7 +72,7 @@ def sweep_problem(
     covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 2))])
     if collinear:
         covariates[:, 1] = dense_columns[0][:, 0] + collinear * rng.normal(size=samples)
-    training = rng.random((samples, 2)) < 0.85
+    training = rng.random((samples, 2)) < (1.0 if everybody else 0.85)
     # Two quantitative models' training masks and a binary model's root weights sqrt(omega) on its training rows.
     masks = np.stack([training[:, 0], training[:, 1], np.where(training[:, 0], rng.uniform(0.2, 0.5, samples), 0.0)]).astype(np.float64)
     models = masks.shape[0]
@@ -243,6 +244,7 @@ def test_the_oracle_s_batched_sweeps_are_its_dense_sweeps(tmp_path: Path) -> Non
     projected columns, both models of a group in each batched pass."""
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     host, batched = oracle_of([0, 1]), oracle_of([0, 1])
+    batched._kernels = PlainPanelKernels()
     requests = {0: starts[0], 1: starts[1]}
     for _sweep in range(3):
         expected = {model: oracle_sweep(host, model, hyperparameters) for model, hyperparameters in requests.items()}
@@ -263,7 +265,7 @@ def test_the_oracle_s_batched_sweeps_are_its_dense_sweeps(tmp_path: Path) -> Non
 
 
 def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A solve's second sweep fails on the devices: the host keeps the means and the residual of the solve's start, which
+    """A solve's second sweep fails: the oracle keeps the means and the residual of the solve's start, which
     belong together, and the store's read is closed at once, not when the error's traceback goes."""
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     oracle, reads = oracle_of([0, 1]), []
@@ -275,7 +277,7 @@ def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: P
     def fails(*_arguments) -> None:
         raise FloatingPointError("a launch failed")
 
-    monkeypatch.setattr(full_data_fit, "sweep_block", fails)
+    monkeypatch.setattr(full_data_fit.PieceSweeps, "step", fails)
     with pytest.raises(FloatingPointError, match="a launch failed"):
         oracle._sweeps(requests)
     assert len(reads) == 2 and reads[1].gi_frame is None

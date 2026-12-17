@@ -118,6 +118,10 @@ class DualTileSource(Protocol):
     variant_count: int
     block_bounds: list[tuple[int, int]]
 
+    def kept(self) -> dict[Any, Any]:
+        """What its readers keep for as long as it lives."""
+        return vars(self).setdefault("_kept", {})
+
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
         ...

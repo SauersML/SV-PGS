@@ -21,6 +21,8 @@ _L64, _L16, _L4, _L1 = ((0,) * width for width in _WIDTHS)
 """The numbers of columns the kernels are compiled for. A tuple of that length tells them, so that every inner loop has a fixed length."""
 _FAST = {"contract"}
 """No sum may change its order: a column has the same bits alone and beside others, whatever the number of lanes."""
+_STRETCH = 8
+"""The blocks of people whose sums one task of ``_back`` makes, whatever the number of threads: a few groups of records alone would keep few of them at work."""
 
 
 class Part(NamedTuple):
@@ -143,13 +145,14 @@ def _scale(target, value, source, lanes):
 
 
 @compiled(nogil=True)
-def _back_group(form, part, g, squared, left, whole, shift, factor, column, out, lanes):
-    """out[variant] = its factor times (its codes, or their squares, counted from its base and moved by its shift) times the columns of
-    ``left`` from ``column`` on, for the variants in group ``g`` of the part. ``whole``: the sums of the columns."""
+def _back_group(form, part, g, stretch_of, squared, left, column, scratch, lanes):
+    """What the people of one stretch add to group ``g`` of the part, for the columns of ``left`` from ``column`` on: in ``scratch`` first each record's
+    ``total`` from the lists, then the ``sums`` of the people at each row of the runs' parts."""
     n, width, people, group, mine = left.shape[0], len(lanes), form.people, part.groups[g], part.mine[g]
-    low, before, total = group * GROUP, part.ahead[part.start[g]], np.zeros((GROUP, width))
-    sums, held, tile = np.zeros((part.ahead[part.start[g + 1]] - before, width)), np.empty((people, width)), np.zeros((people, width))
-    for b in range(form.counts.shape[1]):
+    low, before, total, sums = group * GROUP, part.ahead[part.start[g]], scratch[:GROUP], scratch[GROUP:]
+    held, tile = np.empty((people, width)), np.zeros((people, width))
+    scratch[:] = 0.0
+    for b in range(stretch_of * _STRETCH, min((stretch_of + 1) * _STRETCH, form.counts.shape[1])):
         start, stop = b * people, min(n, (b + 1) * people)
         for i in range(stop - start):
             for k in range(min(width, left.shape[1] - column)):
@@ -168,6 +171,17 @@ def _back_group(form, part, g, squared, left, whole, shift, factor, column, out,
             elif mine[j] >= 0:
                 _add_list(form.person[e:end], form.code[e:end], form.in_run[low + j], form.base[low + j], squared, tile, total[j], lanes)
             e = end
+
+
+@compiled(nogil=True)
+def _back_out(form, part, g, squared, whole, shift, factor, column, scratch, out, lanes):
+    """out[variant] = its factor times (its codes, or their squares, counted from its base and moved by its shift) times the columns from ``column``
+    on, for the variants in group ``g`` of the part: the stretches' ``scratch`` [stretch, row, lane] added in their order. ``whole``: the sums of the columns."""
+    width, mine = len(lanes), part.mine[g]
+    low, before, total, sums = part.groups[g] * GROUP, part.ahead[part.start[g]], scratch[0, :GROUP], scratch[0, GROUP:]
+    for s in range(1, scratch.shape[0]):
+        for row in range(scratch.shape[1]):
+            _scale(scratch[0, row], 1.0, scratch[s, row], lanes)
     for r in range(part.start[g], part.start[g + 1]):
         u = part.runs[r]
         for q in range(PARTS):
@@ -180,6 +194,13 @@ def _back_group(form, part, g, squared, left, whole, shift, factor, column, out,
         if mine[j] >= 0:
             for k in range(min(width, out.shape[1] - column)):
                 out[mine[j], column + k] = (total[j, k] + shift[mine[j]] * whole[column + k]) * factor[mine[j]]
+
+
+@compiled(nogil=True)
+def _rows(part, first, g):
+    """The rows of scratch that a stretch of people takes for the groups from ``first`` to before ``g``, and for ``g`` itself."""
+    begin, own = part.ahead[part.start[first]], part.ahead[part.start[g]]
+    return own - begin + (g - first) * GROUP, part.ahead[part.start[g + 1]] - own + GROUP
 
 
 @compiled(nogil=True)
@@ -239,20 +260,36 @@ def _sums(values, weights, sums, whole):
 
 
 @compiled(parallel=True, nogil=True)
-def _back(form, part, squared, left, whole, shift, factor, wide, out):
-    """All groups and tiles of columns, from one start of the threads: those take far longer to come together than to add, where other
-    programs use the processors too. ``wide``: the tiles' first columns for each of the numbers of lanes."""
-    groups = part.groups.shape[0]
-    for task in numba.prange(groups * wide.shape[0]):
-        g, column, width = np.int64(task) // wide.shape[0], wide[np.int64(task) % wide.shape[0], 0], wide[np.int64(task) % wide.shape[0], 1]
+def _back(form, part, first, last, squared, left, whole, shift, factor, wide, at, scratch, out):
+    """The groups ``first`` to ``last`` and all tiles of columns: first the sums of every stretch of people, then what they come to. ``wide``: each tile's
+    first column and lanes. The scratch of a tile, a group and a stretch begins at ``at[tile] + lanes (stretches ahead + stretch) rows``."""
+    tiles, stretches = wide.shape[0], -(-form.counts.shape[1] // _STRETCH)
+    for task in numba.prange((last - first) * tiles * stretches):
+        s, c, g = np.int64(task) % stretches, np.int64(task) // stretches % tiles, first + np.int64(task) // (stretches * tiles)
+        ahead, rows = _rows(part, first, g)
+        column, width = wide[c, 0], wide[c, 1]
+        held = scratch[at[c] + width * (stretches * ahead + s * rows) :][: width * rows]
         if width == len(_L64):
-            _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L64)
+            _back_group(form, part, g, s, squared, left, column, held.reshape((-1, len(_L64))), _L64)
         elif width == len(_L16):
-            _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L16)
+            _back_group(form, part, g, s, squared, left, column, held.reshape((-1, len(_L16))), _L16)
         elif width == len(_L4):
-            _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L4)
+            _back_group(form, part, g, s, squared, left, column, held.reshape((-1, len(_L4))), _L4)
         else:
-            _back_group(form, part, g, squared, left, whole, shift, factor, column, out, _L1)
+            _back_group(form, part, g, s, squared, left, column, held.reshape((-1, 1)), _L1)
+    for task in numba.prange((last - first) * tiles):
+        c, g = np.int64(task) % tiles, first + np.int64(task) // tiles
+        ahead, rows = _rows(part, first, g)
+        column, width = wide[c, 0], wide[c, 1]
+        held = scratch[at[c] + width * stretches * ahead :][: width * stretches * rows]
+        if width == len(_L64):
+            _back_out(form, part, g, squared, whole, shift, factor, column, held.reshape((stretches, -1, len(_L64))), out, _L64)
+        elif width == len(_L16):
+            _back_out(form, part, g, squared, whole, shift, factor, column, held.reshape((stretches, -1, len(_L16))), out, _L16)
+        elif width == len(_L4):
+            _back_out(form, part, g, squared, whole, shift, factor, column, held.reshape((stretches, -1, len(_L4))), out, _L4)
+        else:
+            _back_out(form, part, g, squared, whole, shift, factor, column, held.reshape((stretches, -1, 1)), out, _L1)
 
 
 @compiled(parallel=True, nogil=True)
@@ -334,11 +371,24 @@ class SharedRows:
         launch(_sums, values, weights, np.zeros((-(-values.shape[0] // GROUP), values.shape[1])), whole)
         return whole
 
-    def _counted(self, left: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64]) -> NDArray[np.float64]:
-        """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K]."""
-        out = np.empty((self.means.shape[0], left.shape[1]))
+    def _counted(
+        self, left: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], whole: NDArray[np.float64] | None = None,
+    ) -> NDArray[np.float64]:
+        """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K]. As many groups of
+        records go at a time as keep the scratch within the size of ``left``."""
+        out, tiles, part = np.empty((self.means.shape[0], left.shape[1])), self._tiles(left.shape[1]), self._part
+        lanes, groups, stretches = int(tiles[:, 1].sum()), part.groups.size, -(-self._form.counts.shape[1] // _STRETCH)
+        ahead = part.ahead[part.start] + GROUP * np.arange(groups + 1)  # rows of scratch
+        first, scratch = 0, np.empty(0)
         with workers_for(self.size * left.shape[1]):
-            launch(_back, self._form, self._part, squared, left, self._whole(left, np.broadcast_to(np.ones(1), left.shape[0])), shift, factor, self._tiles(left.shape[1]), out)
+            whole = self._whole(left, np.ones(left.shape[0])) if whole is None else whole
+            while first < groups:
+                last = max(first + 1, int(np.searchsorted(ahead, ahead[first] + left.shape[0] // stretches, side="right")) - 1)
+                rows = stretches * int(ahead[last] - ahead[first])
+                scratch = scratch if scratch.size >= rows * lanes else np.empty(rows * lanes)
+                at = rows * (np.cumsum(tiles[:, 1]) - tiles[:, 1])
+                launch(_back, self._form, part, first, last, squared, left, whole, shift, factor, tiles, at, scratch, out)
+                first = last
         return out
 
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
@@ -351,9 +401,9 @@ class SharedRows:
             launch(_values, self._form, self._part, squared, right, factor, tiles, at, values)
             launch(_forward, self._form, self._part, squared, right, whole, factor, tiles, at, values, image)
 
-    def back(self, left: Any) -> NDArray[np.float64]:
-        """X' left [p, K] for left [n, K]."""
-        return self._counted(self._operand(left, self.samples), False, self._shift, 1.0 / self.scales)
+    def back(self, left: Any, whole: NDArray[np.float64] | None = None) -> NDArray[np.float64]:
+        """X' left [p, K] for left [n, K], and ``whole`` its columns' sums where the caller has them."""
+        return self._counted(self._operand(left, self.samples), False, self._shift, 1.0 / self.scales, whole)
 
     def back_squared(self, weights: Any) -> NDArray[np.float64]:
         """(X * X)' weights [p, K] for weights [n, K]; (c + shift)^2 = c^2 + 2 shift (c + shift / 2)."""

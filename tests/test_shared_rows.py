@@ -89,6 +89,25 @@ def test_products_take_the_records_they_are_given_and_no_others(place):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 
 
+def test_people_in_several_stretches_are_added_in_one_order():
+    """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
+    rng, workers = np.random.default_rng(12), numba.get_num_threads()
+    haplotypes = rng.random((1_100, 40)) < 0.3
+    codes = (127 * (haplotypes[:, rng.integers(0, 40, 17_000)].astype(np.int64) + haplotypes[:, rng.integers(0, 40, 17_000)]) - 127).astype(np.int8)
+    dense, shared = _both(codes, np.arange(100, 1_050))
+    left = rng.standard_normal((17_000, 70))
+    found, expected = shared.back(left), dense.back(left)
+    np.testing.assert_allclose(found, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    np.testing.assert_allclose(shared.back(left, left.sum(axis=0)), expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    np.testing.assert_array_equal(shared.back(left[:, 65:67]), found[:, 65:67])
+    try:
+        for threads in range(1, workers):
+            numba.set_num_threads(threads)
+            np.testing.assert_array_equal(shared.back(left), found)
+    finally:
+        numba.set_num_threads(workers)
+
+
 def test_products_refuse_a_record_twice_or_outside_the_form():
     codes = _cohort(0.0, False)
     for place in ([3, 3], [0, VARIANTS], [-1, 0]):

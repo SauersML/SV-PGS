@@ -76,9 +76,8 @@ def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_pat
             expected = CodeBlockTile(xp.asarray(signed[BLOCK_ROWS[block]][:, selected]), xp.asarray(means[span]),
                                      xp.asarray(scales[span]), xp, WORKSPACE_BYTES)
             right = xp.asarray(rng.normal(size=(tile.variant_count, 2)))
-            # Which records share a run, and so the order of the sums, follows from the records beside them.
-            for own, other in ((tile.rmatmat(left), expected.rmatmat(left)), (tile.matmat(right), expected.matmat(right))):
-                xp.testing.assert_allclose(own, other, rtol=1e-12, atol=1e-12 * float(xp.abs(other).max()))
+            assert np.array_equal(_bits(tile.rmatmat(left)), _bits(expected.rmatmat(left)))
+            assert np.array_equal(_bits(tile.matmat(right)), _bits(expected.matmat(right)))
         assert seen == [0, 1, 2]
 
 

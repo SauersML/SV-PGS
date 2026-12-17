@@ -1,4 +1,4 @@
-"""The mean-field coordinate-ascent sweep of the streamed full-data route on CUDA devices (``host_sweep``: on the host's cores).
+"""The mean-field coordinate-ascent sweep of the streamed full-data route on CUDA devices (``piece_sweeps``: on the host's cores).
 
 Coordinate ascent (``mean_field``) updates each q_j in order from c_j = x_j' r, then moves the residual r by x_j dm_j: two
 passes over the n samples per coordinate. ``PanelSweeps`` runs these updates in the same order, a panel of ``PANEL`` columns

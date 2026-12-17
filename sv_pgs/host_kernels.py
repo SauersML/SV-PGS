@@ -12,6 +12,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import llvmlite.binding
 import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
@@ -120,11 +121,21 @@ _FOUR = 4
 """The variants ``_add4`` adds in one pass over the samples."""
 
 
-def _task_rows(count: int, most: int) -> int:
-    """Rows a task takes, at most ``most``: Numba gives every worker as many tasks, so each takes the same part of a
-    worker's even share."""
-    share = max(1, -(-count // numba.get_num_threads()))
-    return -(-share // -(-share // most))
+@cache
+def _calls_of_eight() -> bool:
+    """Whether the processor has AVX-512. There the library chooses its instructions by a call's whole shape, so a column is the same to the bit
+    whichever stand beside it only in calls of one shape. Elsewhere it is in any call of whole fours."""
+    return bool(llvmlite.binding.get_host_cpu_features().get("avx512f"))
+
+
+def _call_columns(columns: int) -> int:
+    """The columns of each BLAS call that ``columns`` are multiplied in, those past the last with whatever the operand held."""
+    return 2 * _FOUR if _calls_of_eight() else max(1, -(-columns // _FOUR)) * _FOUR
+
+
+_ROWS = 64
+"""The fewest rows a task of the BLAS products takes. No cut goes by the number of threads: the library chooses its instructions by a call's shape,
+and so a product would end in other digits where a restarted fit, or one beside others, has other threads."""
 
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
@@ -275,7 +286,7 @@ def row_sums(place: NDArray[np.int64], weight: NDArray[np.float64], values: NDAr
         raise ValueError(f"{values.shape[0]} rows need a weight and a place below {count} each")
     out = np.empty((count, values.shape[1]))
     with workers_for(values.size):
-        launch(_row_sums, *_by_place(place, count), weight, np.ascontiguousarray(values), _task_rows(count, max(count, 1)), out)
+        launch(_row_sums, *_by_place(place, count), weight, np.ascontiguousarray(values), _ROWS, out)
     return out
 
 
@@ -287,8 +298,8 @@ def cross(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.f
     if not left.size * right.size:  # BLAS takes no operand without columns
         return np.zeros((first, second))
     with workers_for(samples * first * second):
-        # A worker's even share, and no more tasks than keep their parts together within the size of an operand.
-        rows = max(-(-samples // numba.get_num_threads()), first, second, 1)
+        # No more tasks than keep their parts together within the size of an operand.
+        rows = max(_block_side(), first, second)
         parts, out = np.empty((-(-samples // rows), first, second)), np.empty((first, second))
         _launch_blas(_cross, np.ascontiguousarray(left), np.ascontiguousarray(right), rows, parts, out)
     return out
@@ -302,7 +313,7 @@ def add_product(left: NDArray[np.float64], right: NDArray[np.float64], out: NDAr
     if not left.size * right.size:
         return
     with workers_for(left.size * right.shape[1]):
-        _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), _task_rows(out.shape[0], _block_side()), index, out)
+        _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), _ROWS, index, out)
 
 
 def product(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -327,7 +338,7 @@ def complement(
         raise ValueError(f"{columns} columns of {samples} rows need {samples} rows of weights and covariates and a model each")
     out = np.empty_like(values)
     with workers_for(2 * values.size * (width + 1)):
-        rows = max(-(-samples // numba.get_num_threads()), 1)
+        rows = _block_side()
         _launch_blas(
             _complement, values, np.ascontiguousarray(root), np.ascontiguousarray(models), np.ascontiguousarray(covariates), np.ascontiguousarray(factors),
             before, after, rows, _block_side(), np.empty((-(-samples // rows), width, columns)), out,
@@ -345,5 +356,5 @@ def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool 
     out, side = np.empty((height, values.shape[1])), _block_side()
     magnitude = np.empty((height if absolute else 0, values.shape[1]))
     with workers_for(matrix.size * values.shape[1]):
-        _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
+        _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _ROWS, side, out, magnitude)
     return (out, magnitude) if absolute else out
