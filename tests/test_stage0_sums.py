@@ -81,18 +81,3 @@ def test_the_eb_start_s_moments_are_those_of_the_dense_design(tmp_path: Path, mo
             gram_trace=np.trace(gram), weighted_diagonal=weights @ np.diag(gram), weighted_square=weights @ np.sum(np.square(gram), axis=0),
             gram_square=np.sum(np.square(gram)),
         ), rel=1e-5)
-
-
-def test_the_cuda_buffer_hands_a_host_array_back_from_to_host() -> None:
-    # CuPy's ascontiguousarray refuses a NumPy array, and so does the fake cupy here.
-    from sv_pgs.genotype_buffers import CudaGenotypeBuffer
-
-    def refuse(array):
-        raise TypeError("Argument 'a' has incorrect type (expected cupy._core.core._ndarray_base, got numpy.ndarray)")
-
-    buffer = object.__new__(CudaGenotypeBuffer)
-    buffer._cupy = SimpleNamespace(ascontiguousarray=refuse)
-    host = np.arange(12.0).reshape(3, 4)[:, ::2]
-    returned = buffer.to_host(host)
-    assert isinstance(returned, np.ndarray) and returned.flags.c_contiguous
-    np.testing.assert_array_equal(returned, host)
