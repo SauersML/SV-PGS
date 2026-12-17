@@ -955,7 +955,7 @@ def fit_models(
                         log_reliability,
                         budget,
                         group_dir,
-                        # The same for every group: a model's fit depends on its own data, not on who is fitted beside it.
+                        # The same for every group: no model's random numbers depend on who is fitted beside it.
                         seed,
                         draw_count,
                         group,
