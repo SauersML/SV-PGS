@@ -255,14 +255,18 @@ class FitCertificate:
     state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
-    # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
+    # of those, how many stand at infinity (their part of the prior is off) without one trial that gave a value, so
     # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
-    # nats, a stage ended below an earlier place of its own, 0 where none did.
+    # nats, a stage ended below an earlier place of its own, 0 where none did. Then for each of the prior's weights, in its order, what
+    # stands behind it where it is at infinity: at how many places of its range a trial gave a value (-1 for a weight that is not at
+    # infinity), and the most V gained at them, in nats.
     open_stages: I64Array
     penalty_weights: I64Array
     never_tried: I64Array
     refused_releases: I64Array
     fell: F64Array
+    closed_places: tuple[tuple[int, ...], ...]
+    closed_gains: tuple[tuple[float, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -2304,7 +2308,9 @@ def _searched_fit(
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
-            never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
+            never_tried=np.array([sum(not course.tried.get(name, (0,))[0] for name in names) for names, course in zip(infinite, courses)], dtype=np.int64),
+            closed_places=tuple(tuple(course.tried.get(block.name, (0,))[0] if block.name in names else -1 for block in blocks) for names, course in zip(infinite, courses)),
+            closed_gains=tuple(tuple(course.tried.get(block.name, (0, np.nan))[1] if block.name in names else np.nan for block in blocks) for names, course in zip(infinite, courses)),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
         ),

@@ -303,6 +303,8 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         never_tried=np.zeros(1, dtype=np.int64),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
+        closed_places=((),),
+        closed_gains=((),),
     )
     return _ModelFit(
         scoring=scoring,
@@ -872,7 +874,7 @@ def _fit_group(
                 try:
                     # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                     # penalty weight is another weight: nothing has tried it yet.
-                    courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                    courses = [dataclasses.replace(course, tried={}, refused=set()) for course in fit.courses]
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
                     # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
