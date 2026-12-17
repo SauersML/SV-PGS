@@ -266,7 +266,7 @@ def test_the_methods_get_everybodys_correlations_and_the_tuned_ones_the_others_g
         statistics, count = seen[method]
         _, effects, errors, _ = methods.Marginal(lambda rows: train.all_codes[rows][:, people], train.covariates[people], train.phenotype[people])(whole)
         assert count == people.sum() and statistics[40].tolist() == [0.0, 1.0]
-        np.testing.assert_allclose(statistics[whole], np.column_stack([effects, errors]), rtol=1e-5)
+        np.testing.assert_allclose(statistics[whole], np.column_stack([effects, errors]), rtol=1e-5, atol=2e-6)  # an effect can be near zero
     lo, hi = methods.windows(train.centimorgans)
     band = np.split(seen["band"], np.cumsum(hi - lo)[:-1])
     np.testing.assert_array_equal(band[40], (np.arange(lo[40], hi[40]) == 40).astype(np.float32))
