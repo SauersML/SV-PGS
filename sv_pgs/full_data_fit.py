@@ -3,8 +3,8 @@
 ``fit_empirical_bayes`` learns each model's prior (``scale_mixture_ep.fit_hyperparameters``: its evidence, gradient and
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
-noise variance at its stationary value. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
-densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
+noise variance at its stationary value. The priors are nested: one log-normal for every effect first, its place and width where the evidence
+is highest (``fit_place``; not for yes/no traits), then the class densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
@@ -1386,34 +1386,6 @@ class _FullDataMeanField:
         ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
-    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
-        """Each model whose own search missed its criterion with sweeps left where ``other``'s ended, if that met the criterion and has as much evidence
-        (``ended_at``), or missed it too and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995). Returns the fits and which models
-        came from ``other``."""
-        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
-
-        def own(state: _ModelState) -> _ModelState:
-            # Under a number of this oracle's: the other counts its states by itself.
-            self.version += 1
-            return self._charged(replace(state, version=self.version))
-
-        for model, (fit, another) in enumerate(zip(fits, others)):
-            if fit.certified or self.allowance_spent[model]:
-                continue
-            there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
-            taken[model] = there - here > (-tolerance if another.certified else 1.0)
-            log(
-                f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
-                f"{another.certified} against False: {'taken' if taken[model] else 'left'}"
-            )
-            if not taken[model]:
-                continue
-            self._restore_state(own(other._state(model)), model)
-            self.restored[model] = other.restored[model]
-            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
-            kept[model] = another
-        return kept, taken
-
     def restore_best(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model at the best place its search knows: one whose search ended more than ``tolerance`` nats below it is put
         back there, uncertified, and its refusal says so.
@@ -1663,7 +1635,7 @@ def fit_empirical_bayes(
         allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
         allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
-    def one_variance(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
+    def one_log_normal(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
         """The first stage: the oracle at each model's one log-normal, and that (``fit_place``). It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
         timed = TimedOracle(oracle)
@@ -1719,40 +1691,16 @@ def fit_empirical_bayes(
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites)
     else:
-        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
-        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
+        # Nested empirical Bayes: one log-normal first, then the class densities from there. The solves from the start stay from
+        # zero: a narrow one has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
-        own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
         if binary.any():
             # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
-            fixed_points, fits = solve(base, own, noise, None, model_sites)
+            starts = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
+            fixed_points, fits = solve(base, starts, noise, None, model_sites)
         else:
-            fixed_points, starts = one_variance(base)
-            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
+            fixed_points, starts = one_log_normal(base)
             fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
-                # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
-                # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
-                fixed_points._panel_grams.clear()
-                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
-                # Each search has the sweeps and the notes of its own.
-                courses[:], allowance[:], allowance_spent[:] = before
-                failed = ""
-                try:
-                    others, other_fits = solve(base, own, noise, None, model_sites)
-                except (FloatingPointError, np.linalg.LinAlgError) as error:
-                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
-                    log(f"eb starts: the one from one variance stands alone{failed}")
-                    # What it held can be in cycles, and the annotated stage needs the room.
-                    gc.collect()
-                else:
-                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
-                    others._panel_grams.clear()
-                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
-                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
-                for course, fit in zip(courses, fits):
-                    if failed and not fit.certified:
-                        course.open[-1] += failed
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
