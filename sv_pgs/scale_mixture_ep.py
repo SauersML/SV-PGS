@@ -3710,12 +3710,6 @@ def _restricted_prior(prior: ScaleMixturePrior, infinite: frozenset[int]) -> tup
     return view, allowed
 
 
-def _passes_taken() -> str:
-    """How far the plan is in its passes over the records, for the log."""
-    left = _PASSES_LEFT.get()
-    return "" if left is None else f"; {PLAN_PASSES - left[0]} passes"
-
-
 def _ascend_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -3772,7 +3766,6 @@ def _ascend_evidence(
             radius = 2.0 * radius
         # A NaN realized change is no rise (``actual <= 0`` is False on NaN, which accepted it).
         refused = trial is None or not actual > 0.0
-        log(f"eb climb: {weights.size} weights, {'refused' if refused else 'accepted'}, V {actual:+.4g} of {predicted:.4g}, radius {radius:.3g}{_passes_taken()}")
         if trial is None or refused:
             continue
         trial_gradient = trial.gradient
@@ -4085,7 +4078,6 @@ def _maximize_evidence(
                         coefficients = trial[0] @ trial[1].coefficients
                         break
                 found[position] = count, highest - current_value
-                log(f"eb plan: weight {position} of {len(bounds)} {'freed' if moved else 'stays closed'}, {count} places, V {found[position][1]:+.4g}{_passes_taken()}")
                 if moved:
                     break
             if moved and first_release:
