@@ -76,7 +76,8 @@ class Tables:
 
 
 def tables_bytes(people: int, records: int, pieces: int, width: int, covariates: int, traits: int) -> int:
-    """The bytes of ``Tables.make`` and what it makes for so many ``traits`` that some people lack, with this card's ``people``, a group of ``records``, and so many ``pieces`` that it draws."""
+    """The bytes of ``Tables.make``, of what it makes and of the traits' own covariates, for so many ``traits`` that some people lack, with this card's ``people``, a group of ``records``,
+    and so many ``pieces`` that it draws."""
     half, single, double = (np.dtype(kind).itemsize for kind in (np.float16, np.float32, np.float64))
-    each = single * people + double * records * (1 + covariates) + pieces * width**2 * (np.dtype(np.int16).itemsize + np.dtype(np.uint32).itemsize / WORD)
+    each = single * people * (1 + covariates) + double * records * (1 + covariates) + pieces * width**2 * (np.dtype(np.int16).itemsize + np.dtype(np.uint32).itemsize / WORD)
     return int(traits * each) + half * width * people + len(("everybody's", "the trait's")) * double * width**2 if traits else 0

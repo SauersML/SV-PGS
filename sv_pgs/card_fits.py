@@ -20,10 +20,11 @@ import numpy as np
 
 from sv_pgs import effect_law
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.card_genotypes import People
+from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_law import NUMBERS, CardLaws
 from sv_pgs.card_sampler import CardSampler, LaidOut, Own, Prior, drawn_at_once
 from sv_pgs.card_shares import Share
+from sv_pgs.column_space import covariate_basis
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import NO_EFFECT
@@ -58,10 +59,11 @@ class _Asked(NamedTuple):
     seed: int
 
     def beside(self, other: _Asked) -> bool:
-        """Whether one sampler can have both: the same members and covariates, as many columns, and all else but the trait. Its people may be others, if as many pieces are drawn at once."""
+        """Whether one sampler can have both: the same members and covariates, as many columns, and all else but the trait. Its people may be others, if as many pieces are drawn at once. The
+        covariates are compared as everybody has them, for each trait's own are in the basis of its people."""
         def told(own: _Asked) -> tuple[Any, ...]:
             main = own.trait.main
-            return main.ties.group, main.sign, to_host(main.gaussian.covariates)
+            return main.ties.group, main.sign, to_host(main.gaussian.adjusted.everybody)
 
         def at_once(own: _Asked) -> int:
             return drawn_at_once(len(own.base), int(own.trait.main.training_counts[0]))
@@ -109,10 +111,16 @@ class _Shared:
     def __init__(self, source: Any, asked: Sequence[_Asked]) -> None:
         first, cupy = asked[0], source.array_module
         main, count, each, self._count = first.trait.main, first.count, first.chains, first.count
-        covariates = np.asarray(to_host(main.gaussian.covariates), dtype=np.float64)
+        given = np.asarray(to_host(main.gaussian.adjusted.everybody), dtype=np.float64)
+
+        def widened(values: np.ndarray) -> np.ndarray:
+            """With as many columns whoever is among the traits: some people's covariates can span less."""
+            return np.pad(values, ((0, 0), (0, given.shape[1] - values.shape[1])))
+
+        everybody, *adjusted = _once(widened(own) for own in (covariate_basis(given).columns, *(to_host(one.trait.main.gaussian.covariates) for one in asked)))
         self._cupy, self._asked = cupy, asked
         counted = min(int(one.trait.main.training_counts[0]) for one in asked)
-        self.laid = LaidOut(cupy, source.held_records(), main.ties.group, main.sign, covariates, len(asked) * max(count * each, CHAINS), counted)
+        self.laid = LaidOut(cupy, source.held_records(), main.ties.group, main.sign, everybody, len(asked) * max(count * each, CHAINS), counted)
         self._law, chain = np.divmod(np.arange(len(asked) * count * each), each)
         self._learning: list[_Laws | None] = [None] * len(asked)
         self._sampling: list[_Laws | None] = [None] * len(asked)
@@ -126,13 +134,15 @@ class _Shared:
         bases = by_law(lambda one: np.where(one.trait.own, one.base - np.log(one.trait.left), NO_EFFECT))
 
         def seated(share: Share) -> _OnCard:
-            own, layouts = self.laid.on_card[share.number]
+            of_everybody, layouts = self.laid.on_card[share.number]
+            placed = {id(own): of_everybody if own is everybody else Covariates(cupy, share.placed(cupy, own.T)) for own in adjusted}
+            covariates = [placed[id(own)] for own in adjusted for _start in range(count)]
 
             def of_people(values: Callable[[Any], np.ndarray]) -> Any:
                 return share.placed(cupy, np.repeat(np.stack([values(one.trait.main) for one in asked]), count, axis=0))
 
             targets = of_people(lambda main: main.root[:, 0] * main.projected_targets[0])
-            state = People(cupy, [own] * len(targets), of_people(lambda main: main.weights[:, 0]), targets[cupy.asarray(self._law)], self._law, share)
+            state = People(cupy, covariates, of_people(lambda main: main.weights[:, 0]), targets[cupy.asarray(self._law)], self._law, share)
             squares = cupy.repeat(cupy.asarray(np.stack([one.trait.main.member_squares[:, 0] for one in asked], axis=1), dtype=np.float32), count, axis=1)
             learning = CardSampler(
                 cupy, layouts, state, None, cupy.zeros((len(squares), self._law.size), dtype=np.float32), names=np.column_stack([self._law % count, chain]), sets=sets,

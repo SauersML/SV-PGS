@@ -14,6 +14,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.law_learning import CHAINS, PASSES, STARTS, CardStarts, Starts, Trait
 from sv_pgs.memory_broker import memory_scope
+from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.stage2_wiring import stage2_source
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -36,15 +37,19 @@ def _several_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class Made:
     """Three measured traits, as Stage 0 leaves them, with their genotypes ``on`` the host or on cards. Everybody has the first, a twentieth of the people lack the second, and the third was measured
-    in people of one kind only, whom a covariate tells apart."""
+    in people of one kind only, whom a covariate tells apart, which is the same for all of them. As in a fit, each trait's covariates are in the basis that its own people give."""
 
     def __init__(self, root: Path, cards: int) -> None:
         store, covariate, target, self.genetic = trait_store(root, 7, counts=RECORDS)
         noise = np.random.default_rng(3).standard_normal((2, SAMPLES))
         traits = np.column_stack([target, 0.6 * self.genetic - 0.2 * covariate + 0.8 * noise[0], 0.3 * covariate + noise[1]])
-        self.statistics, self.traits = training_statistics(store, covariate, traits), traits[:TRAINING]
-        self.covariates, self.count = np.column_stack([np.ones(TRAINING), covariate[:TRAINING]]), self.statistics.active_rows.size
-        self.counted = np.column_stack([np.ones(TRAINING), noise[0, :TRAINING] < 1.64, covariate[:TRAINING] < 0.3]).astype(np.float64)
+        beside = np.column_stack([covariate, covariate < 0.3])
+        self.statistics, self.traits = training_statistics(store, beside, traits), traits[:TRAINING]
+        self.count = self.statistics.active_rows.size
+        self.counted = np.column_stack([np.ones(TRAINING), noise[0, :TRAINING] < 1.64, beside[:TRAINING, 1]]).astype(np.float64)
+        adjusted = shared_covariates(np.column_stack([np.ones(TRAINING), beside[:TRAINING]]), np.ones((3, 3), dtype=bool), self.counted > 0.0)
+        self.adjusted = [own for own, _coefficients in adjusted]
+        assert [own.columns.size for own in self.adjusted] == [3, 3, 2]
         assert np.all(self.counted.mean(axis=0) > [0.99, 0.9, 0.3]) and self.counted[:, 2].mean() < 0.8
         self.moments, codes = moment_starts(self.statistics, np.zeros(self.count)), TrainingCodes(store, np.arange(store.n_variants), np.arange(TRAINING))
         self.on = {
@@ -55,7 +60,7 @@ class Made:
 
     def main(self, trait: int, source: Any) -> Any:
         own = self.counted[:, [trait]]
-        gaussian = DualGaussian(source=source, training=own, targets=self.traits[:, [trait]] * own, covariates=self.covariates)
+        gaussian = DualGaussian(source=source, training=own, targets=self.traits[:, [trait]] * own, covariates=self.adjusted[trait])
         return _FullDataMeanField(gaussian, self.statistics, None, DRAWS, WORKSPACE_BYTES, 1, np.array([self.moments[trait].noise]))
 
     def starts(self, trait: int, source: Any) -> Starts | CardStarts:
