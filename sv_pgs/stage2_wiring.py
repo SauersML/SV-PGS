@@ -885,9 +885,9 @@ def fit_models(
     codes) are in ``restart``/model<first> and go once its models are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
-    # Stage 0 runs a buffer on every device, and Stage 2's reads are sharded over them by LD block (``stage2_source``).
+    # Stage 0 runs on the processors; Stage 2's reads are sharded over the devices by LD block (``stage2_source``).
     stage2_devices = f"CUDA devices {', '.join(str(device) for device in budget.device_ids)}" if budget.device_kind == "cuda" else "the CPU"
-    log(f"stage2 wiring: Stage 0 and Stage 2's reads run on {stage2_devices}")
+    log(f"stage2 wiring: Stage 0 runs on the CPU, Stage 2's reads run on {stage2_devices}")
     if THREADS_STARTED_TOO_EARLY and budget.device_kind != "cuda":
         log("this fit may be many times slower beside other programs: Numba's threads were running before sv_pgs was imported, and compute "
             "while they wait for each other. Restart the session and import sv_pgs before anything runs on Numba's threads")
