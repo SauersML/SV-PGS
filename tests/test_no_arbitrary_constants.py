@@ -197,6 +197,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('single_precision.py', '_logarithms'): ('definitional', frozenset({23}), 'the mantissa bits of a single-precision number (IEEE 754)'),
     ('settled.py', '(LOSS, DRIFT)'): ('definitional', frozenset({0.002}), 'what settled means: the r2 that may be lost where one of two starts is right and the other is used, and the standard errors that a law may still move'),
     ('settled.py', 'ERRORS'): ('definitional', frozenset({3.0}), 'what settled means: chance alone puts two starts this many standard errors apart in about one trait of 700, for a normal error'),
+    ('settled.py', 'NATS'): ('definitional', frozenset({3.0}), 'what settled means: a trait tells two laws apart from odds of twenty to one on, log 20 = 3.0'),
     ('settled.py', 'CHAINS'): ('derived', frozenset({4}), 'products between the errors of two starts with C chains have (C - 1)^2 degrees of freedom: nine tell their mean square within half of itself, four or one do not'),
     ('settled.py', '_apart'): ('math', frozenset({4.0}), "the variance of |d + e|^2 for a normal e of covariance S is 2 tr S^2 + 4 d'Sd"),
     ('yes_no_terms.py', 'NARROW'): ('derived', frozenset({0.2}), 'a node of .2 standard errors: over 48 laws and 10 records with few cases the likelihood as a parabola across it was off by at most .005 nats'),

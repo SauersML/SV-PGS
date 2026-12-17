@@ -151,7 +151,8 @@ def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_
         for length in (0.03, 0.3, 30.0):
             moved = replace(start, coefficients=start.coefficients + length * way / np.linalg.norm(way))
             expected = point.rise(moved)
-            np.testing.assert_allclose(expected, _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-5, atol=1e-5)
+            dense, _least = _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision)
+            np.testing.assert_allclose(expected, dense, rtol=1e-5, atol=1e-5)
             assert None not in oracle([moved])
             parted.append(abs(float(oracle.elbo[0]) - evidence - expected))
             point.restore()

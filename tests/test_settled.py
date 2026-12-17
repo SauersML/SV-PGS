@@ -6,13 +6,18 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from benchmarks.averages import learn_law, learn_on_genotypes
-from sv_pgs.settled import DRIFT, LOSS, Explained, Verdict, verdict
+from benchmarks.averages import learn_on_genotypes
+from sv_pgs.effect_law import TRAIT
+from sv_pgs.settled import DRIFT, LOSS, NATS, Explained, Verdict, verdict
 from tests.stores import SAMPLES
 from tests.test_learn_on_genotypes import cohort  # noqa: F401
 
-NUMBERS = learn_law.TRAIT
 PEOPLE, RECORDS, CHAINS, READS = 400, 1_600, 4, 25
+
+
+def laws(told: float = 0.0, moved: float = 0.0) -> list[dict]:
+    """Two laws one step from each other that a trait tells apart by ``told`` nats."""
+    return [{"numbers": np.full(len(TRAIT), at), "matrix": np.zeros((len(TRAIT), len(TRAIT))), "linear": np.full(len(TRAIT), told / len(TRAIT)), "moved": [moved] * len(TRAIT)} for at in (0.0, 1.0)]
 
 
 class Known:
@@ -36,21 +41,21 @@ class Known:
         """The scores of new people under that law."""
         return self.beyond @ self.columns.T @ (self.vectors @ (self.vectors.T @ self.target / (self.values + RECORDS * (1.0 - share) / share)))
 
-    def judged(self, first: float, second: float, moved: float = 0.0) -> Verdict:
+    def judged(self, first: float, second: float, told: float = 0.0, moved: float = 0.0) -> Verdict:
         explained = Explained(self.target, 2, CHAINS)
         for read in zip(self.chains(first), self.chains(second)):
             explained.add(np.concatenate(read))
-        return verdict(("few", "wide"), explained, NUMBERS, np.full((2, len(NUMBERS)), moved))
+        return verdict(("few", "wide"), explained, laws(told, moved))
 
 
-@pytest.mark.parametrize("laws", [(0.8, 0.2), (0.5, 0.05), (0.1, 0.01)])
-def test_what_two_starts_are_apart_is_what_new_people_lose(laws: tuple[float, float]) -> None:
+@pytest.mark.parametrize("shares", [(0.8, 0.2), (0.5, 0.05), (0.1, 0.01)])
+def test_what_two_starts_are_apart_is_what_new_people_lose(shares: tuple[float, float]) -> None:
     """Though the people of the fit have their own values in their scores, by a share that the two laws set far apart."""
     found = []
     for seed in range(12):
         trait = Known(seed, 0.5)
-        told = trait.judged(*laws)
-        found.append((told.apart, np.mean(np.square(trait.new(laws[0]) - trait.new(laws[1]))) / np.mean(laws), told.error))
+        told = trait.judged(*shares)
+        found.append((told.apart, np.mean(np.square(trait.new(shares[0]) - trait.new(shares[1]))) / np.mean(shares), told.error))
     apart, lost, error = np.array(found).T
     print("apart", apart.round(4), "lost", lost.round(4), "error", error.round(4))
     assert abs(apart.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.sqrt(np.mean(error**2) / len(found))
@@ -61,34 +66,49 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
     away = np.array([told.apart / told.error for told in found])
     print("in errors: mean", away.mean().round(2), "spread", away.std().round(2), "largest", away.max().round(2))
     assert abs(away.mean()) < 0.4 and 0.6 < away.std() < 1.6
-    assert all(told.settled and not told.reasons for told in found)
+    assert all(told.settled and not told.reasons and not told.remark for told in found)
 
 
 def test_far_scores_are_named_and_so_is_a_number_that_moves() -> None:
-    apart = Known(1, 0.5).judged(0.8, 0.05)
-    assert not apart.settled and len(apart.reasons) == 1 and "few and wide" in apart.reasons[0] and apart.apart > LOSS
+    apart = Known(1, 0.5).judged(0.8, 0.05, told=1.5 * NATS)
+    assert not apart.settled and len(apart.reasons) == 1 and "few and wide" in apart.reasons[0] and apart.apart > LOSS and not apart.remark
     moving = Known(1, 0.5).judged(0.5, 0.5, moved=-2.5 * DRIFT)
-    assert not moving.settled and moving.drift == 2.5 * DRIFT and [NUMBERS[0] in reason and "2.5 standard errors" in reason for reason in moving.reasons] == [True, True]
+    assert not moving.settled and moving.drift == 2.5 * DRIFT and [TRAIT[0] in reason and "2.5 standard errors" in reason for reason in moving.reasons] == [True, True]
+
+
+def test_laws_that_the_trait_allows_alike_have_settled_with_a_remark() -> None:
+    told = Known(1, 0.5).judged(0.8, 0.05, told=-0.5 * NATS)
+    assert told.settled and not told.reasons and told.apart > LOSS and "few and wide" in told.remark and np.isclose(told.evidence, 0.5 * NATS)
+
+
+def test_the_evidence_between_two_laws_is_that_of_the_quadratic_that_tells_them_further_apart() -> None:
+    random, size = np.random.default_rng(4), len(TRAIT)
+    roots = random.standard_normal((2, size, size))
+    two = [{"numbers": random.standard_normal(size), "matrix": root @ root.T, "linear": random.standard_normal(size), "moved": [0.0] * size} for root in roots]
+    values = np.array([[law["linear"] @ at["numbers"] - 0.5 * at["numbers"] @ law["matrix"] @ at["numbers"] for at in two] for law in two])
+    explained = Explained(np.arange(5.0), 2, CHAINS)
+    explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)))
+    assert np.isclose(verdict(("few", "wide"), explained, two).evidence, np.abs(values[:, 0] - values[:, 1]).max())
 
 
 @pytest.mark.parametrize("where", ["a residual", "a number of the law"])
 def test_what_is_no_number_is_never_settled(where: str) -> None:
-    trait, moved = Known(2, 0.5), np.zeros((2, len(NUMBERS)))
+    trait, two = Known(2, 0.5), laws()
     explained, residuals = Explained(trait.target, 2, CHAINS), np.concatenate([trait.chains(0.5), trait.chains(0.5)], axis=1)
     if where == "a residual":
         residuals[3, 5, 7] = np.inf
     else:
-        moved[1, 2] = np.nan
+        two[1]["moved"] = [0.0, 0.0, np.nan, 0.0]
     for read in residuals:
         explained.add(read)
-    told = verdict(("few", "wide"), explained, NUMBERS, moved)
+    told = verdict(("few", "wide"), explained, two)
     assert not told.settled and len(told.reasons) == 1 and "wide" in told.reasons[0] and "finite" in told.reasons[0]
 
 
 def test_a_trait_that_no_effect_reaches_has_settled() -> None:
     explained = Explained(np.arange(5.0), 2, CHAINS)
     explained.add(np.tile(np.arange(5.0), (8, 1)))
-    assert verdict(("few", "wide"), explained, NUMBERS, np.zeros((2, 4))) == Verdict(True, (), 0.0, 0.0, 0.0, 0.0)
+    assert verdict(("few", "wide"), explained, laws()) == Verdict(True, (), "", 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 class Told(learn_on_genotypes.Starts):
@@ -111,8 +131,8 @@ def of_the_learner(folder: Path, values: np.ndarray | None, rounds: int, share: 
             _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
             starts = Told(engine, columns, base, len(names), CHAINS, 10, seed)
             starts.explained = Explained(engine.main.projected_targets[0], len(names), CHAINS)
-            laws, _means = learn_on_genotypes.learned(starts, names, [engine.levels[0]] * len(names), columns.shape[1], rounds, share, seed)
-            told.append(verdict(names, starts.explained, NUMBERS, np.array([law["moved"] for law in laws])))
+            found, _means = learn_on_genotypes.learned(starts, names, [engine.levels[0]] * len(names), columns.shape[1], rounds, share, seed)
+            told.append(verdict(names, starts.explained, found))
 
         learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
     print(told[0])

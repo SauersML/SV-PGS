@@ -1,7 +1,7 @@
 """Whether a trait's learned law of effects and its score have settled, told by the chains of starts that begin far from each other.
 
 A chain's residuals are the trait less what its effects explain, so each read tells every person's score as well, and no other read is needed. Three things keep a trait from being settled:
-two starts whose scores differ by more than chance, a law whose numbers still move, and anything that isn't a finite number.
+two starts whose scores differ by more than chance though the trait tells their laws apart, a law whose numbers still move, and anything that isn't a finite number.
 
 **The score of someone the fit hasn't seen.** A person of the fit has their own value in their score, by the share h that the fitted values' posterior variance is of what the residuals hold. Two laws
 that a weak trait can't tell apart differ in h, and so in these scores, though they would give new people the same. With the person left out the score is, as for a normal law with every h the mean one,
@@ -13,6 +13,12 @@ genetic variance that the starts expect in new people, |c|^2 + V / (1 - h), it i
 how far the chains of a start are from each other (Chen and Qin 2010, Annals of Statistics 38:808). A weak trait has small scores and much chance in them: that makes the error large and the
 difference small, and neither is a reason against it.
 
+**Whether the trait tells the two laws apart** is asked of its log evidence without any prior, as each start has it around its own end: -1/2 x'Mx + b'x at the law's numbers x. Where that hardly changes
+from one end to the other, both laws are answers that the trait allows, neither start is stuck, and the average over them is the remedy: the trait has settled, with a remark on how much its score
+depends on the law. A quadratic holds only near its place, so for ends that are far apart it can be wrong either way.
+
+**What moves** is judged by the numbers that all traits have (``effect_law.TRAIT``), not by those of the columns.
+
 Two starts that are stuck in the same wrong place agree, and nothing here sees that."""
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from typing import NamedTuple
 import numpy as np
 
 from sv_pgs._typing import F64Array
+from sv_pgs.effect_law import TRAIT
 
 LOSS, DRIFT = 0.002, 1.0
 """The r2 that may be lost between two starts, and how many of its standard errors a number of the law may still move from one quarter of the rounds to the next."""
@@ -30,18 +37,24 @@ LOSS, DRIFT = 0.002, 1.0
 ERRORS = 3.0
 """Two starts are apart where they are so by more than ``LOSS`` and this many standard errors."""
 
+NATS = 3.0
+"""The log evidence from which on a trait tells two laws apart: odds of twenty to one."""
+
 CHAINS = 4
 """The fewest chains of a start that say how far chance takes it."""
 
 
 class Verdict(NamedTuple):
-    """``reasons`` are sentences, none where the trait ``settled``. ``apart``: the r2 lost between the two starts that are furthest from each other, with its standard ``error``; ``chance``: the r2 that
-    the average over all chains loses to their own error; ``drift``: how far the law's numbers still moved, the furthest of them, in standard errors."""
+    """``reasons`` are sentences, none where the trait ``settled``; ``remark`` is one where it did though its score depends on which of the laws it allows is taken, else empty. ``apart``: the r2 lost
+    between the two starts that are furthest from each other, with its standard ``error``, and ``evidence`` the nats by which the trait tells their laws apart; ``chance``: the r2 that the average over
+    all chains loses to their own error; ``drift``: how far the law's numbers still moved, the furthest of them, in standard errors."""
 
     settled: bool
     reasons: tuple[str, ...]
+    remark: str
     apart: float
     error: float
+    evidence: float
     chance: float
     drift: float
 
@@ -92,26 +105,35 @@ def _apart(first: F64Array, second: F64Array) -> tuple[float, float]:
     return apart, float(np.sqrt(alike * (2.0 * count / (count - 1) * whole**2 + 4.0 * max(apart, 0.0) * whole)))
 
 
-def verdict(starts: Sequence[str], explained: Explained, numbers: Sequence[str], moved: np.ndarray) -> Verdict:
-    """Whether the trait has settled. ``starts``: their names. ``moved`` [starts, numbers]: how far each of the law's ``numbers``, by name, went from the last quarter but one of the rounds to the last, in
-    its standard errors."""
+def _told(first: dict, second: dict) -> float:
+    """The log evidence between two laws' numbers, by the quadratic of the one that tells them further apart."""
+    went, middle = first["numbers"] - second["numbers"], 0.5 * (first["numbers"] + second["numbers"])
+    return float(np.max([abs((law["linear"] - law["matrix"] @ middle) @ went) for law in (first, second)]))
+
+
+def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -> Verdict:
+    """Whether the trait has settled. ``starts``: their names. ``laws``: what ``effect_law.Update.found`` gives for each."""
     with np.errstate(all="ignore"):
         scores, genetic = explained.unseen()
-    moved = np.abs(np.asarray(moved, dtype=np.float64))
+        pairs = [(one, other, _told(laws[one], laws[other])) for one, other in combinations(range(len(starts)), 2)]
+    moved = np.abs(np.array([law["moved"] for law in laws], dtype=np.float64))
     reasons = [f"the start {name} has scores that are no finite numbers" for name, own, size in zip(starts, scores, genetic, strict=True) if not (np.isfinite(own).all() and np.isfinite(size))]
-    reasons += [f"the start {name} has a law whose {numbers[int(np.argmin(np.isfinite(own)))]} is no finite number" for name, own in zip(starts, moved, strict=True) if not np.isfinite(own).all()]
+    reasons += [f"the start {name} has a law whose {TRAIT[int(np.argmin(np.isfinite(own)))]} is no finite number" for name, own in zip(starts, moved, strict=True) if not np.isfinite(own).all()]
+    reasons += [f"the evidence between the laws of {starts[one]} and {starts[other]} is no finite number" for one, other, told in pairs if not np.isfinite(told)]
     if reasons:
-        return Verdict(False, tuple(reasons), np.nan, np.nan, np.nan, np.nan)
-    size, pairs = float(genetic.mean()), list(combinations(range(len(starts)), 2))
-    lost = [tuple(value / size if size > 0.0 else 0.0 for value in _apart(scores[one], scores[other])) for one, other in pairs]
-    beyond = [apart - ERRORS * error for apart, error in lost]
-    furthest = int(np.argmax(beyond))
-    apart, error = lost[furthest]
-    if beyond[furthest] > LOSS:
-        one, other = (starts[start] for start in pairs[furthest])
-        reasons.append(f"the starts {one} and {other} give different scores: where one is right the other loses {apart:.2g} of r2, {error:.1g} either way, and {LOSS:g} is close enough")
+        return Verdict(False, tuple(reasons), "", np.nan, np.nan, np.nan, np.nan, np.nan)
+    size, remark = float(genetic.mean()), ""
+    found = [(*(value / size if size > 0.0 else 0.0 for value in _apart(scores[one], scores[other])), told, f"{starts[one]} and {starts[other]}") for one, other, told in pairs]
+    # The pair that is furthest apart, and first among those that the trait tells apart.
+    apart, error, told, names = max(found, key=lambda pair: (pair[0] - ERRORS * pair[1] > LOSS and pair[2] >= NATS, pair[0] - ERRORS * pair[1]))
+    if apart - ERRORS * error > LOSS:
+        differ = f"where one is right the other loses {apart:.2g} of r2, {error:.1g} either way"
+        if told >= NATS:
+            reasons.append(f"the starts {names} give different scores: {differ}, and the trait tells their laws apart, by {told:.2g} nats")
+        else:
+            remark = f"the trait allows the laws of {names} alike, {told:.2g} nats apart, and its score depends on which is taken: {differ}"
     for name, own in zip(starts, moved):
         if (most := float(own.max())) > DRIFT:
-            reasons.append(f"the law of the start {name} was still moving: its {numbers[int(np.argmax(own))]} went {most:.2g} standard errors in the last quarter of the rounds, and {DRIFT:g} is little enough")
+            reasons.append(f"the law of the start {name} was still moving: its {TRAIT[int(np.argmax(own))]} went {most:.2g} standard errors in the last quarter of the rounds, and {DRIFT:g} is little enough")
     chance = float(np.sum(np.square(scores - scores.mean(axis=1, keepdims=True)))) / (scores.shape[1] - 1) / (scores.shape[1] * len(starts) ** 2)
-    return Verdict(not reasons, tuple(reasons), apart, error, chance / size if size > 0.0 else 0.0, float(moved.max()))
+    return Verdict(not reasons, tuple(reasons), remark, apart, error, told, chance / size if size > 0.0 else 0.0, float(moved.max()))
