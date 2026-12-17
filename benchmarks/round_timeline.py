@@ -41,9 +41,13 @@ LOOP_PHASES = ("mean_field_solve", "eb")
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-LINE_PHASES = ("line_integrals",)
-"""The integrals along lines that one value of the evidence takes, inside its eb_iteration (``prior_evidence._line_corrections``)."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, *LINE_PHASES, "mode_search", "variance_average", "closing")
+EVIDENCE_PHASES = ("line_integrals", "weight_trial")
+"""Inside an eb_iteration (``prior_evidence``): the integrals along lines that one value of the evidence takes, and a penalty weight moved to
+or from its edge, with the evidence it takes."""
+AROUND_PHASES = ("own_process", "fit_journal")
+"""Beside a group's fit: how long the process that fits it takes to start or to be free again (``own_process``), and what a save of its state
+takes (``fit_journal``)."""
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, *EVIDENCE_PHASES, "mode_search", "prior_average", "closing", *AROUND_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill and the uploaded reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")

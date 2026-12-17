@@ -185,7 +185,7 @@ Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation
 ### What came out
 
 **All three versions were fitted before the repair of V**, the prior's evidence, which can be far too high in each of them. 71 of the 72 traits have every score; five scores of the last one are still to come
-(`fits.tsv`).
+(`scores.tsv`).
 
 | Score | few | some | many | all |
 |---|---|---|---|---|
