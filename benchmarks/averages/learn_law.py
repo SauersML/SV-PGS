@@ -34,7 +34,7 @@ from benchmarks import law_test
 from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
-from sv_pgs.annotation_design import RARE_VARIANCE, law_columns
+from sv_pgs.annotation_design import RARE_VARIANCE, LawColumns
 from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, Update, factors, level_of, nodes_of, slopes_of
 
@@ -380,10 +380,12 @@ def told(found: dict, names: list[str]) -> dict:
 
 
 def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, bend: float) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """``law_columns`` of a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
+    """The names, columns and log scale of ``LawColumns`` for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
-    return law_columns(np.maximum(spread, 1e-12), np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {}, slice(None), bend)
+    variance = np.maximum(spread, 1e-12)
+    law = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {}, bend)
+    return list(law.names), *law.at(slice(None), variance)
 
 
 def known_of(file: Path | None, trait: str, names: list[str]) -> np.ndarray | None:
