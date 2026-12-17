@@ -194,27 +194,32 @@ def haplotype_path(
     return first, np.array(donors), np.array(ancestries)
 
 
-def build(name: str, folder: Path, workers: int = 8) -> Path:
-    """The cohort ``name`` in ``folder``, built unless it is there."""
+def donor_records(files: dict[str, Path], region: tuple[int, int] | None, workers: int) -> tuple[dict[str, np.ndarray], list[str], dict[str, str]]:
+    """The annotated records of the region, or of the whole chromosome, with the donors' ``haplotypes`` [records, 2 * donors]; the
+    donors; and the superpopulation of every founder."""
     from cyvcf2 import VCF
 
-    out, recipe = folder / name, COHORTS[name]
-    if out.exists():
-        return out
-    files = fetch(folder / "public", ["vcf", "index", "ped", "repeats", "refseq"])
     founders = read_founders(files["ped"])
     chosen = draw_donors(founders)
     vcf = VCF(files["vcf"])
     donors = [sample for sample in vcf.samples if sample in chosen]
     if len(donors) < len(chosen):
         raise SystemExit(f"{len(chosen) - len(donors)} donors are not in the VCF")
-    first, last = recipe.region or (1, dict(zip(vcf.seqnames, vcf.seqlens))[CHROMOSOME])
+    first, last = region or (1, dict(zip(vcf.seqnames, vcf.seqlens))[CHROMOSOME])
     edges = np.linspace(first, last + 1, 4 * workers + 1).astype(np.int64)
     regions = [(str(files["vcf"]), CHROMOSOME, int(left), int(right) - 1, donors) for left, right in pairwise(edges)]
     with ProcessPoolExecutor(workers) as pool:
         parts = [part for part in pool.map(read_region, regions) if part["pos"].size]
     records = {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
-    records = annotate(records, files["repeats"], files["refseq"], CHROMOSOME)
+    return annotate(records, files["repeats"], files["refseq"], CHROMOSOME), donors, founders
+
+
+def build(name: str, folder: Path, workers: int = 8) -> Path:
+    """The cohort ``name`` in ``folder``, built unless it is there."""
+    out, recipe = folder / name, COHORTS[name]
+    if out.exists():
+        return out
+    records, donors, founders = donor_records(fetch(folder / "public", ["vcf", "index", "ped", "repeats", "refseq"]), recipe.region, workers)
     if recipe.records is not None and recipe.records < records["cls"].size:
         svs, others = np.flatnonzero(records["cls"] == 3), np.flatnonzero(records["cls"] != 3)
         kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=recipe.records - svs.size, replace=False)]))

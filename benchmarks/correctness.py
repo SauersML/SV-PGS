@@ -283,7 +283,10 @@ def by_the_package(draw: Draw, arm: str) -> dict:
     length = np.where(draw.is_sv, 1000, 1)
     position = 1 + 2000 * np.arange(RECORDS, dtype=np.int64)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        np.savez(Path(folder) / "truth.npz", phenotype=draw.trait, log_scale=draw.log_scale, nodes=draw.nodes, weights=draw.weights, class_index=draw.is_sv.astype(np.int64))
+        # The study reads a trait's kind from its folder's name. None of its scenarios is called this, so the truth stays as drawn: in log odds.
+        trait = Path(folder) / f"correctness_h0_s{draw.seed}"
+        trait.mkdir()
+        np.savez(trait / "truth.npz", phenotype=draw.trait, log_scale=draw.log_scale, nodes=draw.nodes, weights=draw.weights, class_index=draw.is_sv.astype(np.int64))
         cohort = arms.Cohort(
             root=Path(folder), measurement="truth", codes=(draw.dosage * CODES_PER_DOSAGE).astype(np.uint8), quality=np.ones(RECORDS), covariates=draw.covariates,
             table={"class_names": kinds[draw.is_sv.astype(np.int64)], "class_index": draw.is_sv.astype(np.int64), "class_labels": np.array(["snv", "sv"])},
@@ -292,7 +295,7 @@ def by_the_package(draw: Draw, arm: str) -> dict:
         )
         # Put back afterwards: other fits in this process score as they do elsewhere.
         with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep):
-            (result,) = arms.fit_arm(cohort, [Path(folder)], arm)
+            (result,) = arms.fit_arm(cohort, [trait], arm)
     meta = result["meta"]
     shown = {"converged": meta["certified"], "open_gain": meta["remaining_gain"], "noise": meta["noise_variance"] / draw.noise if np.unique(draw.trait).size > 2 else None, "note": "; ".join(meta["refusals"])[:200]}
     if not kept:
@@ -378,6 +381,9 @@ def fits(out: Path, methods: dict[str, str], settings: list[Setting], draws: ran
     for row in rows:
         row["converged"] = {True: "yes", False: "no"}.get(row.get("converged"), "")
     (out / "fits.tsv").write_text(table_text((*FITS, *MEASURES, *profile_log.ROW, "open_gain"), rows))
+    for method in methods:
+        mine = [row for row in rows if row["method"] == method]
+        print(f"{method}: {sum(row.get('people_variance') is not None for row in mine)} of {len(mine)} fits gave a score", file=sys.stderr)
     print(tables(out)["coverage.tsv"])
 
 
