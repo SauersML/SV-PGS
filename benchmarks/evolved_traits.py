@@ -470,6 +470,12 @@ def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> 
     return {part: [float(f"{total:.5g}") for total in np.bincount(group, value, len(TYPES) * (len(FREQUENCY_BINS) + 1))] for part, value in values.items()}
 
 
+def measured(people: People, seed: int, name: str, heritability: float) -> np.ndarray:
+    """Each person's trait value: the genetic value, the covariates' part and the rest."""
+    rest = np.sqrt(1 - heritability) * np.random.default_rng([SEED, seed, 3, *name.encode()]).standard_normal(people.group.size)
+    return people.genetic[name].sum(axis=1) + 0.2 * people.covariates[:, 0] + 0.2 * (people.covariates[:, 1] - 0.5) + rest
+
+
 def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None, done: Set[tuple[str, str]] = frozenset()) -> Iterator[dict[str, object]]:
     """Every score of every trait of one region: one line for each, but for the pairs of trait and method in ``done``."""
     from benchmarks.methods import fit_and_score
@@ -485,9 +491,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
         if name not in people.genetic:
             yield about | {"trait": name, "method": None, "failed": "no variance"}
             continue
-        rng = np.random.default_rng([SEED, seed, 3, *name.encode()])
-        rest = np.sqrt(1 - heritability) * rng.standard_normal(people.group.size)
-        outcome = people.genetic[name].sum(axis=1) + 0.2 * people.covariates[:, 0] + 0.2 * (people.covariates[:, 1] - 0.5) + rest
+        outcome = measured(people, seed, name, heritability)
         noise, factor = 1 - heritability, 1.0
         if cases:
             level = np.sort(outcome[: people.training])[-cases]
@@ -659,6 +663,39 @@ OWN_COLUMNS = ("cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "
 variance in these people, that variance, and the share of it in Europeans that is in variants too rare to be records."""
 
 
+def law_cohort(arguments: argparse.Namespace) -> None:
+    """One region with its three evolved traits as a cohort of ``law_test``: the people in training and the trait values are those of ``fit``'s plan
+    ``main``, and the people outside are Europeans alone. The true law is that of the other regions, once with frequency and once without. The fit gets
+    this region's own annotations; the others that ``law_test`` describes are drawn, and nothing depends on them."""
+    from benchmarks import law_test
+
+    strength, _, seed = arguments.region.partition("_")
+    others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
+    people = region(arguments.genomes / arguments.region, int(seed), PLANS["main"]["train"], OF_500_000)
+    inside = np.arange(people.group.size) < people.training
+    kept, out = inside | (people.group == GROUPS.index(HOME)), arguments.out / arguments.region
+    codes, covariates = people.genotypes[:, kept] * np.uint8(CODES_PER_ALLELE), people.covariates[kept]
+    (out / "work").mkdir(parents=True)
+    np.save(out / "codes.npy", codes)
+    np.savez(out / "records.npz", **law_test.annotated(people.records, np.random.default_rng([SEED, int(seed), 5])) | {"annotation_names": people.records["annotation_names"]})
+    np.savez(out / "people.npz", training=inside[kept], covariates=covariates)
+    spread, left = law_test.spreads(codes, covariates)
+    np.savez(out / "spreads.npz", spread=spread, left=left)
+    traits = {}
+    for trait in TRAITS:
+        full, name = f"{trait}_evolved", f"{arguments.region}_{trait}"
+        if full not in people.genetic:
+            continue
+        traits |= {name: measured(people, int(seed), full, OF_500_000)[kept], f"genetic_{name}": people.genetic[full][kept].sum(axis=1), f"slope_{name}": 1.0}
+        for label, by_frequency in (("true", True), ("no frequency", False)):
+            relation = Relation.of(others, trait, by_frequency)
+            law_test.write_law(out / "laws" / f"{name}.{label.replace(' ', '_')}.npz", relation.weights, relation.at(people.records), np.append(0.0, relation.variances(people.scale[full])),
+                               np.ones(len(codes)), "trait", label=label, commit="true")
+    np.savez(out / "traits.npz", **traits)
+    law_test.shared(out)
+    write_store(out, out / "work")
+
+
 def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """A row of ``fits.tsv`` for each fit and group scored."""
     for line in lines:
@@ -770,6 +807,11 @@ def main() -> None:
     command.add_argument("--people", type=int, default=12_000, help="in training")
     command.add_argument("--out", type=Path, required=True, help="a folder that isn't there yet")
     command.set_defaults(run=cohort)
+    command = commands.add_parser("law_cohort", help="one region as a cohort of law_test, with its three traits")
+    command.add_argument("--genomes", type=Path, required=True)
+    command.add_argument("--region", required=True)
+    command.add_argument("--out", type=Path, required=True, help="the folder in which the region's own is made")
+    command.set_defaults(run=law_cohort)
     arguments = parser.parse_args()
     arguments.run(arguments)
 
