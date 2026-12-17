@@ -69,7 +69,7 @@ def compared(folder):
     law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
     with ThreadPoolExecutor(1) as pool:
         products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool)
-        found = products.per_code(learn_law.means_of(products, law, 1500, 5, pool)) / products.noise(np.zeros(1))
+        found = products.per_code(learn_law.means_of(products, [law], 1500, 5, pool)) / products.noise(np.zeros(1))
     own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * learn_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
     log_weight = np.log(np.concatenate([[0.5], 0.5 * learn_law.SHARES])) - 0.5 * np.log(own)
     error = 1.0 / (products.weight * np.sqrt(np.diag(gram).astype(float) * products.noise(np.zeros(1))))
