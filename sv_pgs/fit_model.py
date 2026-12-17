@@ -78,9 +78,8 @@ def certificate_parts(certificate: FitCertificate, model_count: int) -> Certific
 
 
 def _where_any(names: Sequence[str], people: BoolArray) -> str:
-    """Which of ``names`` hold for any of ``people`` [people, names], and for how many: the first five in words, empty for none."""
-    found = [f"{name!r} for {count} {'person' if count == 1 else 'people'}" for name, count in zip(names, people.sum(axis=0)) if count]
-    return ", ".join(found[:5]) + (f" and of {len(found) - 5} more" if len(found) > 5 else "")
+    """Which of ``names`` hold for any of ``people`` [people, names], and for how many, in words; empty for none."""
+    return ", ".join(f"{name!r} for {count} {'person' if count == 1 else 'people'}" for name, count in zip(names, people.sum(axis=0)) if count)
 
 
 @dataclasses.dataclass(frozen=True)
