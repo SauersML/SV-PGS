@@ -10,7 +10,7 @@ held. A group's binary models are fitted one after the other, each on its quadra
 fails costs no other; a binary model's reported noise variance is that problem's known unit noise, which its predictive never
 reads.
 
-A timed pass chooses between the band and the samples (``pass_costs``); a fit begun on the band ends on the samples.
+A timed pass chooses between the band and the samples (``pass_costs``), once: a restart takes the first start's choice. A fit begun on the band ends on the samples.
 """
 
 from __future__ import annotations
@@ -462,7 +462,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 1, "farfield": 1, "band": 1}
+UNIT_VERSIONS = {"stage0": 1, "farfield": 1, "route": 1, "band": 1}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -507,20 +507,15 @@ def _stage0(
     return unit
 
 
-def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str, make: bool) -> BandStore | None:
-    """The summary band's unit in ``units`` (``gram_space.summary_band``, written whole), made where there is none and
-    ``make`` asks (else None): its facts are the build of the Stage 0 unit it is cut from (whose lag profiles set its extents),
-    the samples, the test's level, kappa and the band's version. Only the band route makes one (``_fit_group``). The sample route
-    prices a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
-    so it neither writes nor mirrors a whole band; a restart lays it out again in seconds from
-    the Stage 0 unit."""
+def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str) -> BandStore:
+    """The summary band's unit in ``units`` (``gram_space.summary_band``, written whole), made where there is none: its facts
+    are the build of the Stage 0 unit it is cut from (whose lag profiles set its extents), the samples, the test's level, kappa
+    and the band's version. Only the band route has one (``_fit_group``)."""
     unit = Unit(units / "band", facts({
         "stage0": stage0, "samples": int(sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],
     }))
     if unit.record() is not None:
         log("stage2 wiring: summary band reused from its restart unit")
-    elif not make:
-        return None
     else:
         log(f"stage2 wiring: making the summary band: {unit.changed()}")
         with unit.make() as folder:
@@ -729,27 +724,31 @@ def _fit_group(
         kappa, kappa_error, pairs = json.loads((far_field.place / "scale.json").read_text(encoding="utf-8"))
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
     if not binary:
-        # The band route's band is read from its restart unit where an earlier run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
-        # pass_costs reads written, and made whole, as its restart unit, only where the band route wins.
-        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=False)
-        laid_out = band_store is None
-        if band_store is None:
-            band_store = summary_band(ld, statistics.sample_count, work_dir / "band", certificate_level(draw_count), kappa)
-        band = GramBand(statistics, share, store=band_store)
-        band.far_scale = kappa
-        sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
-        log(
-            f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
-            f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
-            f"{'band-accelerated full-data' if gram_seconds < sample_seconds else 'full-data'} route"
-        )
-        if not gram_seconds < sample_seconds:
+        # The two routes' fits agree only to the draws' resolution, and a clock chooses between them: the choice is kept, so
+        # that a restart ends where the undisturbed fit does. The band is priced as laid out from Stage 0's lag profiles in the
+        # group's scratch, with only what pass_costs reads written, and made whole, as its restart unit, only where it wins.
+        level = certificate_level(draw_count)
+        route = Unit(units / "route", facts({"stage0": stage0.build, "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["route"]}))
+        record = route.record()
+        if record is not None:
+            on_band = record["values"]["band"]
+        else:
+            band = GramBand(statistics, share, store=summary_band(ld, statistics.sample_count, work_dir / "band", level, kappa))
+            band.far_scale = kappa
+            sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
+            log(
+                f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
+                f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s)"
+            )
             band.release()
             band = None
-        elif laid_out:
-            band.release()
-            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=True)
             discard(work_dir / "band")
+            on_band = bool(gram_seconds < sample_seconds)
+            with route.make(band=on_band):
+                pass
+        log(f"stage2 wiring: {'band-accelerated full-data' if on_band else 'full-data'} route")
+        if on_band:
+            band_store = _band(ld, statistics.sample_count, level, kappa, units, stage0.build)
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's

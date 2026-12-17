@@ -87,7 +87,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
 ) -> None:
     """A request of one model on the band route is preempted at its oracle's eighth call; its units are pushed to a mirror
     and restored into a fresh run directory, where the same request runs again in a fresh work directory: Stage 0, the
-    far field and the band are read, not made, and the fit is the undisturbed one to the last bit. A third run finds the
+    far field, the route and the band are read, not made, whatever a pass would cost by now, and the fit is the undisturbed one to the last bit. A third run finds the
     finished model, and a fit whose engine changed is made again with the change logged.
 
     The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here."""
@@ -120,14 +120,14 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", preempted)
     with pytest.raises(RuntimeError, match="preempted mid-EB"):
         fit(tmp_path / "first", "work")
-    assert there(tmp_path / "first") == ["model0/band", "model0/farfield", "model0/stage0"]
+    assert there(tmp_path / "first") == ["model0/band", "model0/farfield", "model0/route", "model0/stage0"]
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
     restore(tmp_path / "second", remote)
     capsys.readouterr()
 
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
-    for builder in ("compute_genotype_statistics", "summary_band", "far_field_scale"):
+    for builder in ("compute_genotype_statistics", "summary_band", "far_field_scale", "pass_costs"):
         monkeypatch.setattr(stage2_wiring, builder, lambda *args, builder=builder, **kwargs: pytest.fail(f"made {builder} again"))
     resumed = fit(tmp_path / "second", "fresh-work")
     messages = capsys.readouterr().err
