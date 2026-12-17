@@ -55,20 +55,26 @@ With 1% of all variants causal it gains:
 | 10 times | 0.041 ± 0.007 | 0.006 ± 0.006 |
 | 30 times | 0.088 ± 0.014 | 0.012 ± 0.007 |
 
+These gains count only if the fit can win them. With every neighbour there and the signal of a real trait, SVs that are
+10 times as often causal and then have 10 times the variance could still add 0.013 ± 0.006. A fit with one density for
+all variants gained 0.0003 ± 0.0001.
+
 SVs that are guessed from their neighbours, as a reference panel does it, bring less than half of what their true
 genotypes bring: 0.09 of 0.22 where they matter most. SVs that were called in only a quarter of the people bring an
 eighth, 0.013 ± 0.001 of 0.106, and show no effects where there are none. That was measured with a simpler model, one
 variance for each kind of variant.
 
-- **How sure:** shown, on 17 traits for the fit and 64 for each row of the table. The sizes aren't: only one in seven of
-  the SVs' neighbours was there, which makes the gain too large, and the simulated people are mosaics of few haplotypes,
-  which makes it too small.
+- **How sure:** shown, on 17 traits for the fit and 64 for each row of the table. With every neighbour, on 16 traits, it
+  is shown that one density gains no more than 0.0005; that 0.013 could be had is a hint. The sizes in the table aren't
+  sure: only one in seven of the SVs' neighbours was there, which makes the gain too large, and the simulated people are
+  mosaics of few haplotypes, which makes it too small.
 - **What follows:** the rule in [`when_svs_help.md`](when_svs_help.md). Whether real SVs have such effects is being
-  measured on gene expression in [`expression`](../benchmarks/results/expression), and the same traits with every
-  neighbour in [`sv_gain_all_records`](../benchmarks/results/sv_gain_all_records).
+  measured on gene expression in [`expression`](../benchmarks/results/expression). What the default prior gets where
+  every neighbour is there is still running in [`sv_gain_all_records`](../benchmarks/results/sv_gain_all_records).
 - **Where:** [`sv_gain`](../benchmarks/results/sv_gain), [`contest`](../benchmarks/results/contest),
   [`ceilings`](../benchmarks/results/ceilings), [`sv_copies`](../benchmarks/results/sv_copies),
-  [`called_svs`](../benchmarks/results/called_svs).
+  [`called_svs`](../benchmarks/results/called_svs), [`sv_gain_all_records`](../benchmarks/results/sv_gain_all_records),
+  `summary.tsv`.
 
 ## 4. Inside the fit, the learned prior loses the most
 
@@ -133,9 +139,9 @@ yes/no traits of this kind it finds 0.3 to 0.8, and ridge regression that is tol
 
 - **How sure:** likely, on five quantitative and two times four yes/no traits.
 - **What follows:** if you expect thousands of small effects, try ridge regression too. Since these fits were made, the
-  package learns one variance first for quantitative traits, and keeps it unless a richer prior has more evidence. Another repair is being tested
-  that estimates what the fit's bound on the evidence leaves out. It brings the learned variance of yes/no traits to 0.5
-  to 1.5, but r2 rises by only 0.007 ± 0.004 with 50% cases and 0.0005 with 10%.
+  package learns one variance first for quantitative traits, and keeps it unless a richer prior has more evidence.
+  Another repair is being tested that estimates what the fit's bound on the evidence leaves out. It brings the learned
+  variance of yes/no traits to 0.5 to 1.5, but r2 rises by only 0.007 ± 0.004 with 50% cases and 0.0005 with 10%.
 - **Where:** [`contest`](../benchmarks/results/contest), [`binary`](../benchmarks/results/binary).
 
 ## What made little or no difference
@@ -145,6 +151,7 @@ yes/no traits of this kind it finds 0.3 to 0.8, and ridge regression that is tol
 | a better starting density in strong LD ([`prior_starts`](../benchmarks/results/prior_starts)) | -0.001 ± 0.001 |
 | 1,600 Gibbs sweeps instead of 100 in strong LD ([`prior_sweeps`](../benchmarks/results/prior_sweeps)) | below 0.001 |
 | fitting a yes/no trait as numbers ([`binary`](../benchmarks/results/binary)) | +0.001 ± 0.001 in AUC |
+| a rewritten search for the prior ([`prior_loops`](../benchmarks/results/prior_loops)) | -0.004 (95% interval -0.025 to 0.017), on the 6 of 12 traits it finished in time |
 | the default prior instead of one density for all variants, on traits with strong SVs ([`sv_gain`](../benchmarks/results/sv_gain)) | +0.009 ± 0.004 |
 
 The last row says nothing about annotations: every one of these fits that converged had left them untried (the fourth
@@ -167,6 +174,8 @@ long. On two traits it ended higher in one and lower in the other, so it stays o
   the effects at the start.
 - **Trying every part of the prior would win back the loss in strong LD.** It seemed to, by 0.071. Of that 0.020 remain
   when a fit has to keep the end of its search, and even those aren't certain.
+- **More evidence for a prior would mean a better score.** A rewritten search ended up to 1.3 nats higher on six traits.
+  One of them was predicted clearly better, one clearly worse and four the same.
 - **SVs would add more in other ancestries than in the one that trained,** because an SV's effect carries over better
   than its neighbours do. They add less: per unit of their share of the variance 0.18 in admixed Africans against 0.32
   in Europeans. Half of the SV variance there lies in SVs that no European in training carries.
