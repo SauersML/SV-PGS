@@ -287,6 +287,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         open_stages=np.zeros(1, dtype=np.int64),
         penalty_weights=np.zeros(1, dtype=np.int64),
         never_tried=np.zeros(1, dtype=np.int64),
+        untried_weights=np.array([""]),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
     )
