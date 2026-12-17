@@ -29,7 +29,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
 
 
 def test_a_prior_expects_the_heritability_its_draws_have_not_that_of_its_mean_variance() -> None:
@@ -225,7 +225,7 @@ def _yes_no_traits(tmp_path: Path):
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     covariates = np.column_stack([np.ones(SAMPLES), covariate])
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
 
     def oracle(columns: list[int], given=prior) -> _FullDataMeanField:
         chosen = [sites[column] for column in columns]
