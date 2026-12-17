@@ -248,12 +248,16 @@ class PieceChains(PieceSweeps):
         self.effect = np.stack([own[_MEAN].astype(np.float32) for own in held])
         self.node = np.zeros(self.effect.shape, dtype=np.min_scalar_type(nodes - 1))
         self.sums, self.visits = np.zeros((max(sets) + 1, len(SUMS), self.effect.shape[1])), np.zeros(max(sets) + 1, dtype=np.int64)
-        self._sets, self._passes, self._seed, self._reads = np.asarray(sets, dtype=np.int64), passes, seed, 0
+        self._sets, self._passes, self._seed, self.reads = np.asarray(sets, dtype=np.int64), passes, seed, 0
         self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
     def restart(self) -> None:
         """The sums begin again: what came before was the way there."""
         self.sums[:], self.visits[:] = 0.0, 0
+
+    def go_on(self, effect: np.ndarray, node: np.ndarray, residuals: np.ndarray, reads: int) -> None:
+        """The chains stand as others with the same seed did after so many ``reads``, and go on as those would have."""
+        self.effect[:], self.node[:], self._models.residuals[:], self.reads, self._before = effect, node, residuals, reads, None
 
     def begin(self, noise: np.ndarray) -> None:
         """A read begins, each chain at its ``noise``."""
@@ -262,20 +266,24 @@ class PieceChains(PieceSweeps):
     def end(self) -> np.ndarray:
         """After the last block: the residuals [chains, n]."""
         self._close()
-        self._before, self._reads = None, self._reads + 1
+        self._before, self.reads = None, self.reads + 1
         self.visits += self._passes * np.bincount(self._sets, minlength=self.visits.size)
         return self.residuals()
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
-        state, chains = self._models, np.arange(self.model_count)
+        products = genotypes.codes.back(self._carried, self._sums)
+        self._move_by(genotypes, here, np.arange(self.model_count), self._drawn(number, here, genotypes, products))
+
+    def _drawn(self, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
+        """Every chain's passes over a piece: its members' steps [chains, members]."""
+        state = self._models
         if number not in self._links:
             self._links[number] = links(genotypes.table)
-        products = genotypes.codes.back(self._carried, self._sums)
         classes, squares, log_scale = (np.stack([values[here] for values in own]) for own in (state.classes, state.squares, state.log_scale))
         effect, node = np.ascontiguousarray(self.effect[:, here]), np.ascontiguousarray(self.node[:, here])
         steps = effect.astype(np.float64) if self._before is None else np.stack([own[here] for own in self._before])
-        found = np.empty((chains.size, len(SUMS), here.stop - here.start))
-        keys = np.random.default_rng([self._seed, self._reads, number]).integers(2**32, size=chains.size)
+        found = np.empty((self.model_count, len(SUMS), here.stop - here.start))
+        keys = np.random.default_rng([self._seed, self.reads, number]).integers(2**32, size=self.model_count)
         launch(
             _draw, products, genotypes.record, self._signs[here], genotypes.table, *self._links[number], classes, squares, log_scale, state.log_density, state.grid,
             state.node_counts, self._noise, self._passes, keys, effect, node, steps, found,
@@ -283,4 +291,4 @@ class PieceChains(PieceSweeps):
         self.effect[:, here], self.node[:, here] = effect, node
         for own, into in zip(found, self._sets):
             self.sums[into][:, here] += own
-        self._move_by(genotypes, here, chains, steps)
+        return steps

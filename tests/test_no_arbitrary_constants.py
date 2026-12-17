@@ -190,7 +190,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('piece_chains.py', '_SERIES'): ('math', frozenset({6, 24, 120, 720, 5040}), 'the factorials 3! to 7! of the exponential series'),
     ('piece_chains.py', '_exponentials'): ('definitional', frozenset({127, 23}), 'the exponent bias and mantissa bits of a single-precision number (IEEE 754)'),
     ('piece_chains.py', '_lay_out'): ('definitional', frozenset({5}), 'the rows of scratch that piece_sweeps._nodes names'),
-    ('piece_chains.py', 'PieceChains._sweep_piece'): ('definitional', frozenset({32}), 'the bits of the seed that a random generator of the kernels takes'),
+    ('piece_chains.py', 'PieceChains._drawn'): ('definitional', frozenset({32}), 'the bits of the seed that a random generator of the kernels takes'),
     ('device_sweep.py', 'PIECE_COLUMNS'): ('definitional', frozenset({3}), 'the per-member ELBO pieces the host sweep returns: KL term, ||x||^2 v, and the KL pieces sizes'),
     ('code_products.py', '_CUDA_R_8I'): ('spec', frozenset({3}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
     ('code_products.py', '_CUDA_R_32I'): ('spec', frozenset({10}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),

@@ -3,7 +3,7 @@
     python -m benchmarks.averages.at_scale FOLDER WORK TRAIT WIDTH HERITABILITY [--burn 2] [--kept 8] [--chains 8] [--inner 10] [--orders 16] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. The law is one log-normal of WIDTH for all records, placed so that it expects HERITABILITY in all. The fit is the package's own, up to its
-solution under that law; there the chains begin (``in_package.Chains``), and after them the package averages over ``--orders`` orders as usual.
+solution under that law; there the chains begin (``piece_chains.PieceChains``), and after them the package averages over ``--orders`` orders as usual.
 
 After every read a file in WORK holds the chains, their residuals and what the reads have given so far. Started again with the same arguments, a run fits up to the solution and then goes on from
 there. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates."""
@@ -26,6 +26,7 @@ from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_study.arms import replaced
 from sv_pgs import full_data_fit
+from sv_pgs.piece_chains import SUMS, PieceChains
 from sv_pgs.scale_mixture import (
     MixtureHyperparameters,
     ScaleMixturePrior,
@@ -50,49 +51,49 @@ def expecting(prior: ScaleMixturePrior, width: float, variance: float) -> tuple[
     raise ValueError(f"no log-normal of width {width} on this lattice expects {variance}")
 
 
-class Timed(in_package.Chains):
+class Timed(PieceChains):
     """The chains, with the seconds in each part of a read."""
 
-    def __init__(self, *arguments: Any) -> None:
-        super().__init__(*arguments)
+    def __init__(self, *arguments: Any, **options: Any) -> None:
+        super().__init__(*arguments, **options)
         self.seconds = dict.fromkeys(("products", "draws", "residuals"), 0.0)
 
     def _sweep_piece(self, number: int, here: slice, genotypes: Any) -> None:
-        state, models, began = self._models, np.arange(self.model_count), time.perf_counter()
-        products = genotypes.codes.back(self._carried, self._sums)
-        effect, node, sums = (np.ascontiguousarray(values[..., here]) for values in (self.effect, self.node, self.sums))
-        steps, drawing = np.empty(effect.shape), time.perf_counter()
-        in_package.launch(
-            in_package._draw, products, genotypes.record, self._signs[here], genotypes.table, *self._links(number, genotypes.table), state.classes[0][here], state.squares[0][here],
-            state.log_scale[0][here], state.log_density[0], state.grid[0], float(self._noise[0]), self._inner, self._keys.integers(2**31, size=models.size), effect, node, steps, sums,
-        )
-        self.effect[..., here], self.node[..., here], self.sums[..., here] = effect, node, sums
-        moving = time.perf_counter()
-        self._move_by(genotypes, here, models, steps)
-        for part, seconds in (("products", drawing - began), ("draws", moving - drawing), ("residuals", time.perf_counter() - moving)):
-            self.seconds[part] += seconds
+        began, others = time.perf_counter(), self.seconds["draws"] + self.seconds["residuals"]
+        super()._sweep_piece(number, here, genotypes)
+        self.seconds["products"] += time.perf_counter() - began - (self.seconds["draws"] + self.seconds["residuals"] - others)
+
+    def _drawn(self, *arguments: Any) -> np.ndarray:
+        began, steps = time.perf_counter(), super()._drawn(*arguments)
+        self.seconds["draws"] += time.perf_counter() - began
+        return steps
+
+    def _move_by(self, *arguments: Any) -> np.ndarray:
+        began, curvature = time.perf_counter(), super()._move_by(*arguments)
+        self.seconds["residuals"] += time.perf_counter() - began
+        return curvature
 
 
 def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: Path) -> np.ndarray:
     """Each read's conditional means, of each half of the chains [reads, 2, members], in the order of the fit's members."""
     source, noise = main.gaussian.source, np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
     began = time.perf_counter()
-    moving = Timed(source, main, main._part({0: hyperparameters}), given.chains, given.inner, 1)
+    moving = in_package.chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
     kept: list[np.ndarray] = []
     if state.exists():
         with np.load(state) as saved:
-            moving.effect[:], moving.node[:], moving._models.residuals[:] = saved["effect"], saved["node"], saved["residuals"]
             kept = list(saved["means"])
-        moving._keys = np.random.default_rng([1, 3, len(kept)])
+            moving.go_on(saved["effect"], saved["node"], saved["residuals"], len(kept))
     print("CHAINS", json.dumps({"members": int(moving.effect.shape[1]), "nodes": int(moving._models.grid[0].shape[1]), "reads there already": len(kept), "seconds to begin": round(time.perf_counter() - began, 1), "peak_gb": peak()}), flush=True)
     while len(kept) < given.burn + given.kept:
-        moving.sums[:], before, began = 0.0, dict(moving.seconds), time.perf_counter()
-        source.together(in_package._one_read, (moving, noise))
+        before, began = dict(moving.seconds), time.perf_counter()
+        moving.restart()
+        residuals = source.together(in_package._one_read, (moving, noise))
         seconds, means = time.perf_counter() - began, np.empty((2, moving.effect.shape[1]), dtype=np.float32)
-        means[:, main.pieces.members] = np.stack([half.mean(axis=0) for half in np.array_split(moving.sums[:, 0] / given.inner, 2)])
+        means[:, main.pieces.members] = moving.sums[:, SUMS.index("mean")] / moving.visits[:, None]
         kept.append(means)
         saving = time.perf_counter()
-        np.savez(state.with_suffix(".new.npz"), effect=moving.effect, node=moving.node, residuals=moving._models.residuals, means=np.stack(kept))
+        np.savez(state.with_suffix(".new.npz"), effect=moving.effect, node=moving.node, residuals=residuals, means=np.stack(kept))
         os.replace(state.with_suffix(".new.npz"), state)
         print("READ", json.dumps({"read": len(kept), "seconds": round(seconds, 1), **{part: round(value - before[part], 1) for part, value in moving.seconds.items()},
                                   "saving": round(time.perf_counter() - saving, 1), "peak_gb": peak()}), flush=True)
