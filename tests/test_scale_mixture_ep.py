@@ -1017,29 +1017,6 @@ def test_the_second_difference_answers_what_a_weights_path_bends_and_nothing_els
         assert max(tried) > longest and min(tried) <= 1.01 * longest and np.isfinite(bent_errors[position])
 
 
-@pytest.mark.parametrize("seed", (101, 202, 303))
-def test_trials_of_a_closed_weight_start_where_its_penalty_is_seen(monkeypatch, seed):
-    """Whatever the model at the edge promises further down: V often has no value there, and each such trial costs three searches."""
-    prior, cavity = annotated_problem(seed)
-    start = initial_hyperparameters(prior)
-    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
-    seen = np.array([lower for lower, _upper in bounds]) - 0.5 * np.log(np.finfo(np.float64).eps)
-    edge_evidence, tried = engine._edge_evidence, []
-
-    def recorded(view, weights, infinite, *arguments, screen=None, **keywords):
-        if screen is not None:
-            tried.append(weights.copy())
-            keywords["screen"] = screen
-        return edge_evidence(view, weights, infinite, *arguments, **keywords)
-
-    monkeypatch.setattr(engine, "_edge_evidence", recorded)
-    monkeypatch.setattr(engine, "_promised_places", lambda _prior, _weights, _infinite, asked, *arguments: [[float(arguments[3][position])] for position in asked])
-    engine._maximize_evidence(
-        prior, np.full(len(bounds), np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, bounds, _EVIDENCE_TOLERANCE,
-    )
-    assert tried and all(np.all(weights >= seen - 1e-9) for weights in tried)
-
-
 @pytest.mark.parametrize("seen", [True, False], ids=["near the edge", "nowhere"])
 def test_a_trial_without_a_value_goes_on_towards_the_edge(monkeypatch, seen):
     """V has no value at the middle of any weight's range, only in its upper eighth: the weight is judged at the first place there. Where V has
@@ -2567,8 +2544,7 @@ def test_a_closed_weight_is_promised_a_gain_where_the_evidence_of_a_quadratic_ob
     _view, allowed = _restricted_prior(prior, every)
     edge = allowed @ np.linalg.solve(allowed.T @ curvature @ allowed, allowed.T @ slope)
     lower, upper = np.full(count, -8.5), np.full(count, 12.0)
-    middle = 0.5 * (lower + upper)
-    promised = engine._promised_places(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, middle, upper, _EVIDENCE_TOLERANCE)
+    promised = engine._promised_places(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE)
     assert len(promised) == count and any(promised)
     grid = np.linspace(-8.5, 12.0, 2051)
     for position, places in enumerate(promised):
@@ -2587,8 +2563,7 @@ def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
     ))
     lower, upper = np.full(count, -8.0), np.full(count, 12.0)
     promised = engine._promised_places(
-        prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, 0.5 * (lower + upper), upper,
-        _EVIDENCE_TOLERANCE,
+        prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE,
     )
     assert not any(promised)
 
