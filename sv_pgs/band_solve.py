@@ -22,6 +22,7 @@ themselves enters as it is, and is part of the error that the solve returns.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any, Callable, NamedTuple
 
 import numpy as np
@@ -213,6 +214,7 @@ RANK = 150
 def mean_field_curvature(
     moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array],
     noise: tuple[float, F64Array, F64Array] | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]],
+    room: Callable[[int], AbstractContextManager[Any]] = nullcontext,
 ) -> tuple[F64Array, float]:
     """The cavities' part of B at a mean-field fixed point, and its solve's relative error: B is the fixed-cavity curvature plus this k x k matrix.
 
@@ -224,6 +226,7 @@ def mean_field_curvature(
         s = n' - 2 c'R^-1 c - sum_j omega_j^2 (k4 - v^2 - k3^2 / v) / 2,
     the last term the noise's own response; a known noise (None) has none, and nothing else reads k3 and k4. ``inverse_form`` is
     T -> T'R^-1 T and its error, and may write over T. A variant with no variance does not respond.
+    ``room`` holds so many bytes for U while ``moves`` forms it, which may be in another process.
 
     Of many coefficients few move the variants independently (``RANK``). Y'U tells which, to
     float64, and U is held on those alone, the largest array of a fit all the same."""
@@ -238,7 +241,9 @@ def mean_field_curvature(
     lengths, axes = np.linalg.eigh(0.5 * (own + own.T))
     axes = axes[:, lengths > _EPSILON * count * np.max(lengths, initial=0.0)]
     rank = axes.shape[1]
-    columns = moves.columns(axes, inverse, int(noise is not None))
+    beside = int(noise is not None)
+    with room((rank + beside) * inverse.nbytes):
+        columns = moves.columns(axes, inverse, beside)
     if noise is not None:
         columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
     form, error = inverse_form(columns)
