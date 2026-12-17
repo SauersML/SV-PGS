@@ -1125,7 +1125,7 @@ def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_fall
     fell = 0
     for place in nodes[1:-1]:
         start = engine.log_normal_hyperparameters(prior, float(place), spacing)
-        point = _stub_point(cavity)
+        point = _stub_point(prior, cavity)
         newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
         value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
         long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
