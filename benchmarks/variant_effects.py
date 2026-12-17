@@ -27,7 +27,7 @@ from scipy.stats import norm
 from benchmarks import drivers
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
 from sv_pgs.draw_laws import ProductMixtureDraws
-from sv_pgs.effects_by_type import ALL_STRUCTURAL, UNKNOWN, Layout, Tally, drawn_tally, drawn_values, finding, quantities, variant_types
+from sv_pgs.effects_by_type import ALL_STRUCTURAL, UNKNOWN, Layout, Tally, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 500_000_000
 SOURCE = ("ratio_to_small", "slope_with_frequency", "slope_with_length")
@@ -66,7 +66,7 @@ def known(layout: Layout, variance: np.ndarray, square: np.ndarray, values: np.n
     """The quantities where the effects, or their expected squares, are known: ``variance`` and ``square`` as ``Tally.add`` takes them, one
     number for each record, and ``values`` [types, people]."""
     tally = Tally(layout, 1)
-    tally.add(0, variance[:, None], square[:, None], np.ones((variance.size, 1)), None)
+    tally.add(0, variance[:, None], square[:, None], np.ones((variance.size, 1)))
     with np.errstate(divide="ignore", invalid="ignore"):
         return {key: float(found[0]) for key, found in quantities(tally, values[:, :, None]).items()}
 
@@ -99,22 +99,21 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
             liability = outcome.std()
             size = 1.0 / liability
 
-        tally = drawn_tally(law, size * CODES_PER_ALLELE / scales, layout, records["quality"][fitted], WORKING_BYTES)
+
+        def genotypes(start: int, stop: int) -> np.ndarray:
+            codes = study.codes[fitted[start:stop]].astype(np.float32)
+            return (codes - codes[:, :training].mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
+
+        tally, everybody = drawn(law, CODES_PER_ALLELE / scales, layout, genotypes, study.codes.shape[1], WORKING_BYTES, 1)
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
         strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
         about = (trait, bool(line[fit][trait]["converged"]), knobs["sv_variance"] is None, strength, knobs["cases"])
         for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
-            count = study.genotypes[:, chosen].shape[1]
-
-            def genotypes(start: int, stop: int) -> np.ndarray:
-                codes = study.codes[fitted[start:stop], chosen].astype(np.float32)
-                return (codes - codes.mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
-
             values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
             here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
             source = known(layout, expected * study.spread[fitted], expected, values)
-            for (kind, quantity), over_draws in quantities(tally, drawn_values(law, layout, genotypes, count, WORKING_BYTES), size).items():
+            for (kind, quantity), over_draws in quantities(tally, everybody[:, chosen], size).items():
                 if people == "new" and not quantity.startswith(OVER_PEOPLE):
                     continue  # the others are sums over records alone
                 found, truth = finding(quantity, over_draws), (source if quantity in SOURCE else here)[kind, quantity]
