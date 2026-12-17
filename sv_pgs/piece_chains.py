@@ -605,13 +605,15 @@ class PieceChains(PieceSweeps):
     the bit whatever stands beside them. ``adjusted``: each trait's covariates, the traits in rising order. All that is told of members is in the fit's own order, whichever pieces they are in. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
     more, which count. ``laws`` [trait]: at first the ``Part``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read.
 
-    ``yes_no`` [trait]: what the likelihood of each yes/no trait is written about at first. Its ``Part`` has the weights, factors and residuals of this ``Reference``. Its squares come from the reads."""
+    ``yes_no`` [trait]: what the likelihood of each yes/no trait is written about at first. Its ``Part`` has the weights, factors and residuals of this ``Reference``. Its squares come from the reads.
+
+    ``like``: other chains of the same traits on the same genotypes. The tables of the traits' own people, what the covariates explain of each record and the partners beside them are then one for both."""
 
     _KEPT_IN = np.float32
 
     def __init__(
         self, source: Any, group: np.ndarray, sign: np.ndarray, adjusted: Sequence[Adjusted], parts: Sequence[Part], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int,
-        before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None,
+        before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None, like: PieceChains | None = None,
     ) -> None:
         super().__init__(source, group, sign, adjusted[0].values, parts)
         self._source = source
@@ -631,7 +633,6 @@ class PieceChains(PieceSweeps):
         self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
         self._gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
-        self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         # The same covariates are one array for everybody (``shared_covariates``), whoever has the trait.
         people = [mask > 0.0 for mask in state.masks[self._first]]
         named = [(own.tobytes(), id(covariates.everybody)) for own, covariates in zip(people, adjusted)]
@@ -641,13 +642,21 @@ class PieceChains(PieceSweeps):
         self._directions = [adjusted[named.index(name)].directions_among(own) for name, own in zip(different, self._people)]
         self._among = np.array([groups.index(own) for own, _covariates in different], dtype=np.int64)
         members_of = [self._people[int(np.flatnonzero(self._among == group)[0])] for group in range(len(groups))]
-        self._by_people = [self._tables if own.all() else _Tables(self._pieces, own) for own in members_of]
         shape = len(different), self.effect.shape[1]
         self._lanes, broker = np.array([-(-own.shape[1] // _LANES) * _LANES for own in self._directions], dtype=np.int64), current_broker()
         lanes = int(self._lanes.max())
-        if broker is not None:
-            broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
-        self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
+        if like is None:
+            self._by_people = [self._tables if own.all() else _Tables(self._pieces, own) for own in members_of]
+            lease = broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record, and its partners beside them") if broker is not None else None
+            self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
+            self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+            if lease is not None:
+                lease.release_with(self._load)
+        else:
+            for mine, theirs in ((self._people, like._people), (self._directions, like._directions)):
+                if len(mine) != len(theirs) or not all(map(np.array_equal, mine, theirs)):
+                    raise ValueError("chains of other people or covariates have other tables")
+            self._by_people, self._load, self._left, self._links = like._by_people, like._load, like._left, like._links
         self._about, members = dict(yes_no or {}), self.effect.shape[1]
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
         self._asked = dict[int, Asked]()  # while there are others
