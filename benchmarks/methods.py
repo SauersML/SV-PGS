@@ -334,9 +334,9 @@ def logistic_ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarra
     return means, effects, on_the_covariates(covariates, basis @ free)
 
 
-def on_the_covariates(covariates: np.ndarray, log_odds: np.ndarray) -> np.ndarray:
-    """The intercept and the covariates' effects that give these log odds."""
-    return np.linalg.lstsq(np.column_stack([np.ones(covariates.shape[0]), covariates]), log_odds, rcond=None)[0]
+def on_the_covariates(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """The intercept and the covariates' effects that come nearest to these values."""
+    return np.linalg.lstsq(np.column_stack([np.ones(covariates.shape[0]), covariates]), values, rcond=None)[0]
 
 
 def covariates_alone(covariates: np.ndarray, outcome: np.ndarray) -> np.ndarray:
@@ -383,14 +383,19 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
         means, effects, intercept = logistic_ridge(stored[rows, :fitted], covariates, outcome[:fitted])
     else:
         means, effects = ridge(stored[rows, :fitted], covariates, outcome[:fitted], standardized=method == "gblup")
-    score = np.zeros(test_covariates.shape[0])
-    for start in range(0, rows.size, CHUNK):
-        part = slice(start, start + CHUNK)
-        score += effects[part] @ (seen[stored[rows[part], fitted:]] / 127.0 - means[part, None])
+
+    def scores(who: slice) -> np.ndarray:
+        parts = (slice(start, start + CHUNK) for start in range(0, rows.size, CHUNK))
+        return sum((effects[part] @ (seen[stored[rows[part], who]] / 127.0 - means[part, None]) for part in parts), np.zeros(outcome[who].size))
+
+    score = scores(slice(fitted, None))
     result, steepness = {"genetic_mean": score}, 1.0
-    if intercept is None and kind == "binary" and method not in WITHOUT_SCALE:
-        intercept, share = covariates_alone(covariates, outcome[:fitted]), outcome[:fitted].mean()
-        steepness = 1.0 if method == "ldpred2" else 1 / (share * (1 - share))  # what one step in the share of cases is on the log odds
+    if intercept is None and method not in WITHOUT_SCALE:
+        if kind == "binary":
+            intercept, share = covariates_alone(covariates, outcome[:fitted]), outcome[:fitted].mean()
+            steepness = 1.0 if method == "ldpred2" else 1 / (share * (1 - share))  # what one step in the share of cases is on the log odds
+        else:
+            intercept = on_the_covariates(covariates, outcome[:fitted] - scores(slice(fitted)))
     if intercept is not None:
         linear = intercept[0] + test_covariates @ intercept[1:] + steepness * score
         result["predictive_mean"] = 1 / (1 + np.exp(-linear)) if kind == "binary" else linear
