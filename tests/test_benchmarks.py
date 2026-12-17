@@ -2,12 +2,15 @@
 import csv
 import json
 import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, rivals, simulate, speed
+from benchmarks import compare_commits, contest, methods, profile_log, rivals, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -132,6 +135,17 @@ def test_a_step_past_its_time_limit_is_reported_as_unfinished(tmp_path):
         compare_commits.measured(["sh", "-c", "echo begun; exec sleep 20"], tmp_path / "log", tmp_path, {"PATH": "/bin:/usr/bin"}, 1.0)
     with pytest.raises(RuntimeError, match="ended with status 3"):
         compare_commits.measured(["sh", "-c", "exit 3"], tmp_path / "log", tmp_path, {"PATH": "/bin:/usr/bin"}, 10.0)
+
+
+def test_a_commit_finds_a_cohort_named_from_where_the_caller_stands(tmp_path, monkeypatch):
+    commit = compare_commits.Commit.__new__(compare_commits.Commit)
+    commit.python, commit.environment, commit.tree, commit.runner = sys.executable, {}, tmp_path / "tree", tmp_path / "runner.py"
+    for folder in ("tree", "cohort", "work"):
+        (tmp_path / folder).mkdir()
+    commit.runner.write_text("import os, sys\nos.listdir(sys.argv[2])\nopen(os.path.join(sys.argv[3], 'made'), 'w').close()\n")
+    monkeypatch.chdir(tmp_path)
+    commit.run("store", Path("cohort"), Path("work"))
+    assert (tmp_path / "work" / "made").exists()
 
 
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
@@ -394,7 +408,24 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
         result = tmp_path / "out/cohort" / name / f"{method}.json"
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
         assert contest.measures(cohort, result)["genetic_r2"] > 0.05
+        assert (method == "svpgs") == ("open_gain" in stored) == ("best_other" in stored) == (float(stored.get("seconds_whole", 0)) > 0)
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
+def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
+    def stopped(commit, trait, cohort, root, limit):
+        (root / "work.0").mkdir()
+        (root / "work.0" / "fit.log").write_text("".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak 1 MB | 1 MB] {said}\n" for minute, said in enumerate(("fit: begins", "timing: stage0 40.0 s"))))
+        raise RuntimeError(f"fit did not finish in {limit:.0f} s")
+
+    monkeypatch.setattr(methods, "svpgs", stopped)
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "ridge"): 0.25})
+    contest.fit_one(tmp_path / "c", "svpgs", "sparse_h0.05_s0", 60.0, SimpleNamespace(sha="a", python_version="3.12.0"), tmp_path)
+    header, ridge, ours = (line.split("\t") for line in contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines())
+    ridge, ours = dict(zip(header, ridge, strict=True)), dict(zip(header, ours, strict=True))
+    assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
+    assert {ridge[name] for name in profile_log.ROW} == {""}
 
 
 def test_a_result_file_is_put_in_place_whole(tmp_path):
@@ -537,7 +568,8 @@ def test_the_slope_of_a_yes_no_trait_is_the_genetic_scores_and_not_the_covariate
     (tmp_path / "out/trait").mkdir(parents=True)
     for score, slope in ((genetic / 4, 4.0), (np.zeros(40000), None)):
         np.savez(tmp_path / "out/trait/ridge.npz", genetic_mean=score, predictive_mean=1 / (1 + np.exp(1 - covariates[:, 0] - score)))
-        found = contest.measures(tmp_path, tmp_path / "out/trait/ridge.json")
+        (tmp_path / "out/trait/ridge.json").write_text(json.dumps({"seconds": 1.0, "calibration_slope": 0.88}))  # as older files have it
+        found = contest.finished(tmp_path, tmp_path / "out/trait/ridge.json")
         assert "calibration_slope" not in found if slope is None else found["calibration_slope"] == pytest.approx(slope, rel=0.1)
 
 
