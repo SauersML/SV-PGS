@@ -13,7 +13,7 @@ from scipy.special import expit
 
 from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.dual_solve import DualGaussian, PassCount, StreamedDualSource
 from sv_pgs.full_data_fit import (
     _average_priors, _Component, _component, _FullDataMeanField, _law_priors, _mixed, _mode_mixture, _Peak, fit_empirical_bayes, moment_starts, stage0_lattice,
 )
@@ -132,7 +132,7 @@ class _Stub:
         return None
 
     def joint_gain(self, _model):
-        return 0.0
+        return np.zeros(4)
 
     def _cold_state(self, _model):
         self.mean, self.residual = self.start.copy(), [-self.start[:, 0]]
@@ -167,7 +167,7 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance() -> N
     modes = [1, 0, 2]
     own = np.exp([_Stub.evidence(mode, 0.0) for mode in modes])
     held = [
-        _Component(np.eye(3)[:, mode], -np.eye(3)[:, mode], (np.zeros(3), np.ones(3)), np.array([_Stub.evidence(mode, 0.0)]), None, 0.0, 0.0, 1.0, 1.0, 0.0)
+        _Component(np.eye(3)[:, mode], -np.eye(3)[:, mode], (np.zeros(3), np.ones(3)), np.array([_Stub.evidence(mode, 0.0)]), None, 0.0, 0.0, 1.0, 1.0, np.zeros(4))
         for mode in modes
     ]
     plain = _mixed([held], [own / own.sum()], [[None] * 3], np.ones(1), np.zeros(1, dtype=np.int64), (), np.ones(1, dtype=bool))
@@ -197,7 +197,7 @@ def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> No
     _Stub.given = None
 
     def component(size: float) -> _Component:
-        return _Component(size * np.ones(3), -size * np.ones(3), (np.zeros(3), np.ones(3)), np.zeros(1), None, 0.0, 0.0, 1.0, 1.0, 0.0)
+        return _Component(size * np.ones(3), -size * np.ones(3), (np.zeros(3), np.ones(3)), np.zeros(1), None, 0.0, 0.0, 1.0, 1.0, np.zeros(4))
 
     for other, noted in ((-0.9, True), (0.5, False)):
         parts = [component(1.0), component(other)]
@@ -255,14 +255,58 @@ def test_the_joint_gain_is_the_dense_determinant(tmp_path: Path) -> None:
             np.fill_diagonal(joint, 1.0)
             return -0.5 * float(np.linalg.slogdet(joint)[1])
 
-        found, reads = oracle.joint_gain(model), oracle.gaussian.count.passes
-        assert found == pytest.approx(dense(), rel=0.1, abs=1.0 / oracle.draw_count)
+        before = oracle.gaussian.count.passes
+        found, between = oracle.joint_gain(model), oracle.gaussian.count.passes
+        error = float(np.std(found, ddof=1)) / 2.0
+        assert abs(found.mean() - dense()) <= 4.0 * error + 1.0 / oracle.draw_count and error <= 0.2 * dense() + 1.0 / oracle.draw_count
         whole, oracle.working_bytes = oracle.working_bytes, 1
-        assert oracle.joint_gain(model) == pytest.approx(found, abs=1.0 / oracle.draw_count)
-        assert oracle.gaussian.count.passes > reads
+        np.testing.assert_allclose(oracle.joint_gain(model), found, rtol=1e-9)
+        assert oracle.gaussian.count.passes - between > between - before
         oracle.working_bytes = whole
         oracle.variance[:, model] = 2.0 / squares
-        assert found < oracle.joint_gain(model) == pytest.approx(dense(), rel=0.1)
+        assert found.mean() < oracle.joint_gain(model).mean() == pytest.approx(dense(), rel=0.2)
+
+
+def _dense_gain(columns: np.ndarray, determined: np.ndarray, width: int) -> np.ndarray:
+    """``joint_gain`` on dense columns of length one, read in blocks of ``width``."""
+
+    def map_reduce(work, shared, _rows, shape):
+        image, shared = np.zeros(shape), dict(shared)
+        for start in range(0, columns.shape[1], width):
+            block = columns[:, start:start + width]
+            tile = SimpleNamespace(
+                sample_operand=lambda values, _error: values, rmatmat=lambda values, block=block: block.T @ values,
+                accumulate_matmat=lambda values, total, _error, block=block: np.add(total, block @ values, out=total),
+            )
+            work(start, start + block.shape[1], tile, shared, {}, image)
+        return image
+
+    samples, count = columns.shape
+    kept = SimpleNamespace(
+        gaussian=SimpleNamespace(array_module=np, source=SimpleNamespace(map_reduce=map_reduce), count=PassCount()), sign=np.ones(count), seed=3,
+        ties=SimpleNamespace(group=np.arange(count), group_count=count), member_squares=np.ones((count, 1)), variance=determined[:, None], noise=np.ones(1),
+        prior=SimpleNamespace(variant_count=count), draw_count=DRAWS, working_bytes=1 << 30, sample_count=samples, _image=lambda values, _model: columns @ values,
+        models=SimpleNamespace(sample_to_design=lambda values, _columns: values, design_to_sample=lambda values, _columns: values),
+    )
+    return _FullDataMeanField.joint_gain(kept, 0)
+
+
+def test_the_joint_gain_counts_near_copies_once_and_the_pairs_of_different_blocks() -> None:
+    """Two columns with a correlation of .9999, each as wide as the data leave it or wider, gain -1/2 log(1 - r^2). Columns drawn alike for everybody
+    are linked by chance alone, which over many pairs is no small part."""
+    generator = np.random.default_rng(2)
+    basis = np.linalg.qr(generator.standard_normal((50, 3)))[0]
+    near = np.column_stack([basis[:, 0], 0.9999 * basis[:, 0] + np.sqrt(1.0 - 0.9999**2) * basis[:, 1], basis[:, 2]])
+    np.testing.assert_allclose(_dense_gain(near, np.array([1.0, 3.0, 0.5]), 1), -0.5 * np.log(1.0 - 0.9999**2), atol=1.0 / DRAWS)
+    columns = generator.standard_normal((400, 700))
+    columns /= np.linalg.norm(columns, axis=0)
+    determined = generator.uniform(0.1, 0.6, 700)
+    joint = np.sqrt(determined)[:, None] * (columns.T @ columns) * np.sqrt(determined)
+    np.fill_diagonal(joint, 1.0)
+    dense = -0.5 * float(np.linalg.slogdet(joint)[1])
+    inside = -0.5 * sum(float(np.linalg.slogdet(joint[start:start + 100, start:start + 100])[1]) for start in range(0, 700, 100))
+    assert _dense_gain(columns, determined, 100).mean() == pytest.approx(dense, rel=0.05)
+    assert inside < 0.5 * dense
 
 
 def main_scores(oracle: _FullDataMeanField, mixture) -> np.ndarray:

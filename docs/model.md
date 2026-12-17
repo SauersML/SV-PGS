@@ -62,7 +62,7 @@ $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 $$\mathcal E=\mathrm{ELBO}-\tfrac12\log\big|I+\big(a_ia_j(r_{ij}-\delta_{ij})\big)_{ij}\big|,\qquad a_j^2=\min(P_jv_j,1),$$
 
 is the correction above, $r$ being the columns' correlations, weighted for a yes/no trait. Reads of the genotypes give it, by Lanczos steps from
-Hadamard probes, and no table of pairs is kept (`joint_gain`). The ELBO alone treats the effects as independent.
+Hadamard probes, and no table of pairs is kept (`joint_gain`). The fit logs the standard error this leaves in the shares. The ELBO alone treats the effects as independent.
 Where columns are correlated it misses more the larger the prior variances are, so weights from it favour variances that are too small.
 
 ## Empirical Bayes

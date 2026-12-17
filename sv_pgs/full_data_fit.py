@@ -91,6 +91,9 @@ EB_PASSES = 3_000
 work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them."""
 
 SOLVE_PASSES = EB_PASSES
+# The probes of a solution's determinant (``_FullDataMeanField.joint_gain``): sets with signs of their own, whose spread is the noise, and each set's probes.
+JOINT_SETS = 4
+JOINT_PROBES = 16
 """The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
@@ -107,15 +110,18 @@ def stage0_lattice(
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
 
 
-def _tridiagonal(diagonal: Sequence[F64Array], beside: Sequence[F64Array]) -> F64Array:
-    """The symmetric tridiagonal matrix (r x k x k) of each of r columns, from its k diagonal entries and the k - 1 beside them."""
-    steps = len(diagonal)
-    matrix = np.zeros((diagonal[0].shape[0], steps, steps))
-    for step, values in enumerate(diagonal):
-        matrix[:, step, step] = values
-    for step, values in enumerate(beside):
-        matrix[:, step, step + 1] = matrix[:, step + 1, step] = values
+def _tridiagonal(diagonal: F64Array, beside: F64Array) -> F64Array:
+    """The symmetric tridiagonal matrix (r x k x k) of each of r columns, from its k diagonal entries (k x r) and the k - 1 beside them."""
+    steps, columns = diagonal.shape
+    matrix, at = np.zeros((columns, steps, steps)), np.arange(steps)
+    matrix[:, at, at] = diagonal.T
+    matrix[:, at[:-1], at[1:]] = matrix[:, at[1:], at[:-1]] = beside.T
     return matrix
+
+
+def _error(sets: F64Array) -> float:
+    """The standard error of the mean of independent estimates."""
+    return float(np.std(sets, ddof=1) / np.sqrt(sets.size))
 
 
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
@@ -1251,7 +1257,7 @@ class _FullDataMeanField:
             for model, values in zip(sorted(requests), sweeps.residuals()):
                 self.residual[model] = values
 
-    def joint_gain(self, model: int) -> float:
+    def joint_gain(self, model: int) -> F64Array:
         """What the model's ELBO gains where its effects have a joint law: -1/2 log|I + M|, M_ij = a_i a_j (r_ij - [i = j]), with a_j^2 = omega_j v_j and
         r the columns' correlations in the model's metric.
 
@@ -1260,21 +1266,24 @@ class _FullDataMeanField:
         fixed point's linear response, diag(1 / v_j - omega_j) + Xp'Xp / sigma^2, scaled here to a diagonal of ones. An effect between two modes can
         have a variance above the 1 / omega_j the data alone leave it: it counts at a_j = 1, since beyond that the matrix can lose its determinant.
 
-        No table of pairs is formed. tr M = 0, so the gain is -1/2 tr f(M) with f(x) = log(1 + x) - x, and each probe z adds z'f(M) z by the Gauss
-        rule of its Lanczos steps, one read of the store each. Every even derivative of f is negative, so a step only raises the gain, and the steps
-        end where one raises it by less than half of 1 / K nats. The probes are the K columns of a Hadamard matrix (the next power of two) repeated
-        along the members with a random sign each: two members less than K apart add no error, two at a multiple of K do, with mean zero. All
-        components of a fit have the same signs. Probes go in parts where ``working_bytes`` holds no more vectors."""
+        No table of pairs is formed. tr M = 0, so the gain is -1/2 tr f(M) with f(x) = log(1 + x) - x, and each probe z estimates it as -1/2 z'f(M) z,
+        by the Gauss rule of its Lanczos steps, one read of the store each for all probes. Every even derivative of f is negative, so a step only
+        raises the estimate, and a probe's steps end where one raises its own by less than half of 1 / K nats.
+
+        The probes are ``JOINT_SETS`` sets of the ``JOINT_PROBES`` columns of a Hadamard matrix, repeated along the members, each set with its own
+        random sign per member: in a set two members less than ``JOINT_PROBES`` apart add no error, two at a multiple of it do, with mean zero. The
+        result is each set's mean, whose spread is the noise. The signs come from the fit's seed alone, so every solution and every model has the
+        same ones, and how many probes go at once, which ``working_bytes`` decides, changes nothing."""
         started, xp, group = time.perf_counter(), self.gaussian.array_module, self.ties.group
         squares, count = self.member_squares[:, model], self.prior.variant_count
         determined = np.minimum(self.variance[:, model] * squares / self.noise[model], 1.0)
         scale = np.sqrt(np.divide(determined, squares, out=np.zeros(count), where=squares > 0.0))
         signed, members = self.sign * scale, np.argsort(group, kind="stable")
         firsts = np.searchsorted(group[members], np.arange(self.ties.group_count + 1))
-        probes = 1 << (self.draw_count - 1).bit_length()
-        signs = np.random.default_rng([self.seed, 0]).choice([-1.0, 1.0], size=count) / np.sqrt(count)
-        precise, rows = float(np.finfo(np.float32).eps), np.arange(count) % probes
-        width = min(probes, max(1, self.working_bytes // (4 * _FLOAT_BYTES * (count + self.sample_count))))
+        signs = 2 * np.random.default_rng([self.seed, 0]).integers(0, 2, size=(JOINT_SETS, count), dtype=np.int8) - 1
+        table, probes = hadamard(JOINT_PROBES, dtype=np.float64) / np.sqrt(count), JOINT_SETS * JOINT_PROBES
+        precise, rows = float(np.finfo(np.float32).eps), np.arange(count) % JOINT_PROBES
+        width = max(1, self.working_bytes // (4 * _FLOAT_BYTES * (count + self.sample_count)))
 
         def read(image: F64Array, vectors: F64Array) -> tuple[F64Array, F64Array]:
             """(M q, its scaled image Xp D M q) for the vectors q and their scaled images Xp D q."""
@@ -1293,30 +1302,36 @@ class _FullDataMeanField:
             self.gaussian.count.note(vectors.shape[1], precise, "joint-gain")
             return moved, np.asarray(to_host(self.models.design_to_sample(image, columns)), dtype=np.float64)
 
-        gain, reads = 0.0, self.gaussian.count.passes
+        gains, reads = np.full(probes, -np.inf), self.gaussian.count.passes
         for first in range(0, probes, width):
-            vectors = signs[:, None] * hadamard(probes, dtype=np.float64)[rows, first:first + width]
-            image, before = self._image(scale[:, None] * vectors, model), (0.0, 0.0)
-            self.gaussian.count.note(vectors.shape[1], 0.0, "joint-gain")
-            diagonal, beside, off, reached = [], [], np.zeros(vectors.shape[1]), -np.inf
-            while True:
+            going = np.arange(first, min(first + width, probes))
+            vectors = signs[going // JOINT_PROBES].T * table[np.ix_(rows, going % JOINT_PROBES)]
+            image, before, off = self._image(scale[:, None] * vectors, model), (np.zeros((1, going.size)), np.zeros((1, going.size))), np.zeros(going.size)
+            self.gaussian.count.note(going.size, 0.0, "joint-gain")
+            diagonal, beside = np.zeros((0, going.size)), np.zeros((0, going.size))
+            while going.size:
                 moved, moved_image = read(image, vectors)
-                diagonal.append(np.sum(vectors * moved, axis=0))
+                diagonal = np.vstack([diagonal, np.sum(vectors * moved, axis=0)])
                 nodes, axes = np.linalg.eigh(_tridiagonal(diagonal, beside))
-                rule = np.square(axes[:, 0]) * (np.log(np.maximum(1.0 + nodes, _EPSILON)) - nodes)
-                value = -0.5 * count / probes * float(np.sum(rule))
-                if not value - reached > 0.5 / self.draw_count * vectors.shape[1] / probes:
-                    break
-                reached = value
+                values = -0.5 * count * np.sum(np.square(axes[:, 0]) * (np.log(np.maximum(1.0 + nodes, _EPSILON)) - nodes), axis=1)
+                # The steps of a probe have seen all of M once there are as many as members.
+                more = (values - gains[going] > 0.5 / self.draw_count) & (len(diagonal) < count)
+                gains[going] = np.fmax(values, gains[going])
                 moved -= diagonal[-1] * vectors + off * before[0]
                 moved_image -= diagonal[-1] * image + off * before[1]
                 off = np.sqrt(np.sum(np.square(moved), axis=0))
-                beside.append(off)
-                before, inverse = (vectors, image), np.divide(1.0, off, out=np.zeros_like(off), where=off > 0.0)
-                vectors, image = moved * inverse, moved_image * inverse
-            gain += max(value, reached)
-        timing("joint_gain", time.perf_counter() - started, reads=self.gaussian.count.passes - reads, columns=probes)
-        return gain
+                inverse = np.divide(1.0, off, out=np.zeros_like(off), where=off > 0.0)
+                before, vectors, image = (vectors, image), moved * inverse, moved_image * inverse
+                if not more.all():
+                    going, off, before = going[more], off[more], (before[0][:, more], before[1][:, more])
+                    vectors, image = np.ascontiguousarray(vectors[:, more]), np.ascontiguousarray(image[:, more])
+                    diagonal, beside = diagonal[:, more], beside[:, more]
+                beside = np.vstack([beside, off])
+        gains = gains.reshape(JOINT_SETS, JOINT_PROBES).mean(axis=1)
+        timing(
+            "joint_gain", time.perf_counter() - started, reads=self.gaussian.count.passes - reads, probes=probes, gain=float(gains.mean()), error=_error(gains),
+        )
+        return gains
 
     def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:
         """After a device route's solves of ``models``, solved or refused, and on any route at the state a fit returns (``returned``):
@@ -2502,7 +2517,7 @@ class _Mixture:
 class _Component(NamedTuple):
     """One model's fixed point as a mixture's component: its means and residual, (shift h, omega), its ELBO as an array of one, its ``BinaryComponent``
     (None for a quantitative model), its mean move, noise gain and noise variance, the number of effects its data determine there, and its
-    ``_FullDataMeanField.joint_gain``. Components are weighed by their ``evidence``, the ELBO with that gain."""
+    ``_FullDataMeanField.joint_gain`` by each set of probes. Components are weighed by their ``evidence``, the ELBO with those gains' mean."""
 
     mean: F64Array
     residual: F64Array
@@ -2513,11 +2528,11 @@ class _Component(NamedTuple):
     noise_gain: float
     noise: float
     effective: float
-    gain: float
+    gains: F64Array
 
     @property
     def evidence(self) -> float:
-        return float(self.elbo[0]) + self.gain
+        return float(self.elbo[0]) + float(np.mean(self.gains))
 
 
 def _component(oracle: "_FullDataMeanField", model: int) -> _Component:
@@ -2826,9 +2841,13 @@ def _average_priors(
         scale = 1.0 / float(np.sum(main.weights[:, model]))
         spreads, whole = np.sqrt(scale * np.sum(np.square(scores), axis=0)), float(np.sqrt(scale * (centre @ centre)))
         apart = float(np.sqrt(scale * (shares[model] @ np.sum(np.square(scores - centre[:, None]), axis=0))))
-        held = np.bincount(owner, weights=weights, minlength=len(peaks))
+        # The shares by each set of probes alone: their spread is what the determinants' noise leaves open.
+        noise = np.array([point.gains - np.mean(point.gains) for _mass, _given, point in parts])
+        drawn = np.exp(masses[:, None] + noise - np.logaddexp.reduce(masses[:, None] + noise, axis=0))
+        held = [(weights[np.equal(owner, index)].sum(), _error(drawn[np.equal(owner, index)].sum(axis=0))) for index in range(len(peaks))]
         log(
-            f"prior average: model {model}: " + " and ".join(f"{share:.3g} of the posterior on {peak.name}" for share, peak in zip(held, peaks))
+            f"prior average: model {model}: "
+            + " and ".join(f"{share:.3g} (standard error {error:.2g}) of the posterior on {peak.name}" for (share, error), peak in zip(held, peaks))
             + f"; the average score has spread {whole:.3g} and its components lie {apart:.3g} from it; "
             + ", ".join(
                 f"{peaks[owner[index]].name} times {np.exp(0.0 if parts[index][1] is None else parts[index][1][1]):.3g}: {share:.3g}, spread {spread:.3g}"
