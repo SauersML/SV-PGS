@@ -1503,13 +1503,14 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return solved
 
+    def _less_penalty(self, elbo: float, weights: F64Array, coefficients: F64Array) -> float:
+        # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
+        return elbo - _penalty_value(self.prior, np.where(weights == np.inf, -np.inf, weights), coefficients)[0]
+
     def ended_at(self, model: int, fit: OuterFit, tolerance: float) -> float:
         """The most the model's evidence can be where its search ended: its ELBO less the penalty, which a V over an almost flat direction can
         exceed, and its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches."""
-        weights = fit.hyperparameters.log_smoothing
-        # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
-        finite = np.where(weights == np.inf, -np.inf, weights)
-        ended = float(self.elbo[model]) - _penalty_value(self.prior, finite, fit.hyperparameters.coefficients)[0]
+        ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
     def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
@@ -1564,13 +1565,20 @@ class _FullDataMeanField:
 
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
+        ``tolerance``, both less the penalty at the weights it ended at: a freer prior always reaches a higher ELBO, and the loop
+        may have refused it for that. Returns each model's hyperparameters and which models are not where the loop ended, those back at their start
         (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
-            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
-                self._restore_state(best[0], model)
-                chosen[model], restored[model] = best[1], True
+            if best is None:
+                continue
+            ended, (state, visited) = hyperparameters[model], best
+            weights = ended.log_smoothing
+            if np.any((weights == np.inf) & (visited.log_smoothing < np.inf)):
+                continue
+            if self._less_penalty(state.elbo, weights, visited.coefficients) > self._less_penalty(float(self.elbo[model]), weights, ended.coefficients) + tolerance:
+                self._restore_state(state, model)
+                chosen[model], restored[model] = visited, True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
         nothing: list = [None] * self.model_count
         self.best, self._best_factored, self.start = list(nothing), list(nothing), list(nothing)

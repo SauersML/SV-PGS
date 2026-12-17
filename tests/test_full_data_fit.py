@@ -416,6 +416,24 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     assert not restored.any()
 
 
+@pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
+def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(tmp_path: Path, ended: float, taken: bool) -> None:
+    """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
+    if the search ended at weights as free: at stiffer ones its roughness costs more than it brings."""
+    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+
+    oracle_of, (start, _other), _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0])
+    settled = MixtureHyperparameters(coefficients=start.coefficients, log_smoothing=np.full_like(start.log_smoothing, ended))
+    rougher = start.coefficients + 0.01 * np.random.default_rng(2).standard_normal(start.coefficients.size)
+    assert None not in oracle([MixtureHyperparameters(coefficients=rougher, log_smoothing=np.zeros_like(start.log_smoothing))])
+    tried = oracle.best[0]
+    assert None not in oracle([settled])
+    oracle.best[0], tried[0].elbo = tried, float(oracle.elbo[0]) + 5.0
+    (chosen,), restored = oracle.restore_best([settled], 0.5 / DRAWS)
+    assert restored.tolist() == [taken] and chosen is (tried[1] if taken else settled)
+
+
 def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The densities' search from their own start raises before any fixed point: the fit is the one from one variance, and its note of that stage names the failure."""
     from sv_pgs import full_data_fit
