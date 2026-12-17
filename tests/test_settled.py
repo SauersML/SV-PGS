@@ -8,6 +8,7 @@ import pytest
 
 from benchmarks.averages import learn_on_genotypes
 from sv_pgs.effect_law import TRAIT
+from sv_pgs.law_learning import learn
 from sv_pgs.settled import DRIFT, LOSS, NATS, Explained, Verdict, verdict
 from tests.stores import SAMPLES
 from tests.test_learn_on_genotypes import cohort  # noqa: F401
@@ -111,28 +112,14 @@ def test_a_trait_that_no_effect_reaches_has_settled() -> None:
     assert verdict(("few", "wide"), explained, laws()) == Verdict(True, (), "", 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-class Told(learn_on_genotypes.Starts):
-    """The learner's starts, with what their chains explain in the reads whose means are kept."""
-
-    explained: Explained
-
-    def read(self, pieces=None, keep: bool = False) -> None:
-        super().read(pieces, keep)
-        if keep:
-            self.explained.add(self.moving.residuals())
-
-
 def of_the_learner(folder: Path, values: np.ndarray | None, rounds: int, share: int, seed: int) -> Verdict:
     """The verdict on the trait of ``folder``, or on others' ``values`` for it, after that many rounds from two far starts."""
-    names, told = ["few", "wide"], []
+    told = []
     with learn_on_genotypes.opened(folder, folder / "store", "made_up") as problem:
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
-            starts = Told(engine, columns, base, len(names), CHAINS, 10, seed)
-            starts.explained = Explained(engine.main.projected_targets[0], len(names), CHAINS)
-            found, _means = learn_on_genotypes.learned(starts, names, [engine.levels[0]] * len(names), columns.shape[1], rounds, share, seed)
-            told.append(verdict(names, starts.explained, found))
+            told.append(learn(engine.main, engine.moments[0], columns, base, seed=seed, rounds=rounds, share=share).verdict)
 
         learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
     print(told[0])

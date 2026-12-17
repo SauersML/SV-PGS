@@ -1,7 +1,7 @@
 """``learn_law``'s laws on a card, those of many traits and starts at once (``cuda/law.cu``): from their numbers to what ``CardSampler`` draws from, and from its draws to
 the slopes that ``learn_law.Update`` takes. What has an entry for each record stays on the card; numbers go there and slopes by stretch come back.
 
-``CardStarts`` is ``learn_on_genotypes.Starts`` on a card."""
+``CardStarts`` is ``law_learning.Starts`` on a card."""
 from __future__ import annotations
 
 import time
@@ -83,7 +83,7 @@ class CardLaws:
 
 class CardStarts:
     """The chains of many laws side by side, each with the ``values`` [law][person of the fit] of its trait and the ``noise`` [law] that it begins with, with the calls of
-    ``learn_on_genotypes.Starts``. Its stretches are the pieces of the card's first layout, and only that one is read."""
+    ``law_learning.Starts``. Its stretches are the pieces of the card's first layout, and only that one is read."""
 
     def __init__(
         self, engine: Engine, values: np.ndarray, noise: np.ndarray, columns: np.ndarray, base: np.ndarray, chains: int, inner: int, seed: int, beside: int,
