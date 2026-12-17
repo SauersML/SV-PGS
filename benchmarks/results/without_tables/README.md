@@ -1,6 +1,6 @@
 # Does a fit need tables of the correlation between records?
 
-*The fits are handed in. Everything on this page was written before any of them was read.*
+*Everything from "How it will be judged" on, and the first four paragraphs, was written before any fit was read.*
 
 **Question.** Before a quantitative trait is fitted, the package computes the correlations between neighbouring records and stores them. A band cut from
 these tables is one of two ways to update the effects; the other goes through the genotypes, and the fit takes the one it times as faster. Yes/no traits
@@ -25,7 +25,24 @@ The two versions first named here, `63e4bf27` and `4f1055a8`, were replaced befo
 at its first stage, one variance for all records, with nothing else tried. Such fits compare nothing. The new pair is the same two versions on a main where that is
 repaired (`ab7ae9c6`), and every fit reports whether its first step was refused and how many parts of the prior were never tried.
 
-**Answer.** Not known yet.
+**Answer.** No. Over eight traits with 12,000 people and 20,000 records r2 is the same without them (+.0001 on average, standard error .0001, from -.0002 to +.0007), every fit is
+faster (.46 to .92 of the time), and at 400,000 records its memory falls from 191 to 24 GB. Two limits below were missed in single large fits that ended uncertified: r2 is .0027 lower
+at 78,984 records in dense LD, where .002 was allowed, and the slope differs by up to .018, where .01 was.
+
+| Records, one sparse trait | r2 with | r2 without | Seconds with | Seconds without | Memory with | Memory without |
+|---|---|---|---|---|---|---|
+| 20,000 | .7576 | .7585 | 129 and 128 | 97 and 102 | 13.0 GB | 1.5 GB |
+| 78,984 | .4692 | .4665 | 742 and 605 | 355 and 323 | 116.7 GB | 4.8 GB |
+| 400,000 | .1925 | .1940 | 3,582 | 1,631 | 191.0 GB | 23.9 GB |
+
+*The size that missed its limit.* After the stage without annotations both versions stand at the same evidence, -17078.146645 and -17078.146644 nats. They part in the search over the annotations' weights,
+and neither fit ends certified there. That fits a search that stops short and not the tables themselves, but it isn't shown: no pair of these large fits ran to a certified end. At 400,000 records, also
+uncertified, r2 differs the other way (+.0015).
+
+*Decided:* the tables went, for every trait and size. Limit 1 holds on average and not at every size. Limit 2 holds for the scores: the lowest correlation of the scores is .9994, but the slope differs by .013 at
+78,984 and by .018 at 400,000 records, where .01 was allowed; among the eight traits by .003 at most. Limit 3 holds at all three sizes measured here. The machine was busy with other work, so the seconds are rough.
+
+*Not done:* four of the twelve traits gave no pair, because at least one version ran out of its 25 minutes, three of them with neither. The fits at 100,000 records weren't run, and the second fits at 400,000 neither.
 
 ## How it will be judged
 
