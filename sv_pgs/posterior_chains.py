@@ -18,10 +18,9 @@ import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
-from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
-from sv_pgs.piece_sweeps import Part, PieceSweeps
+from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import size_prior
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import OwnPlaces
@@ -45,18 +44,6 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, se
         main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
         sets=every * groups // chains, passes=passes, seed=seed,
     )
-
-
-def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> BlockWork:
-    """A sweep of each of ``wanted`` at its noise, all in one read of the genotypes."""
-    for sweeps, noise in wanted:
-        sweeps.begin(noise)
-
-    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for sweeps, _noise in wanted:
-            sweeps.step(start, tile)
-
-    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
 
 
 def _factor(log_density: Callable[[float], float], random: np.random.Generator) -> float:
@@ -112,7 +99,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
 
 
 def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float], draws: F32Array, seed: int) -> Posterior:
-    source, moving = main.gaussian.source, chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
+    moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
     random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
     draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
     target, measured = np.asarray(main.projected_targets[model], dtype=np.float64), main.sites[model] is None
@@ -122,7 +109,7 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
     for read in range(BURN + READS):
         if read == BURN:
             moving.restart()
-        source.together(one_read, (moving, noise))
+        moving.read(noise)
         rescaled(moving, target, noise, noise if measured else np.full(CHAINS, LOGISTIC_VARIANCE), prior, random)
         if measured:
             # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
@@ -132,10 +119,10 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
         if read >= BURN:
             noises.append(noise)
             sizes.append(moving.sizes.copy())
-            above += np.count_nonzero(moving.effect > 0.0, axis=0)
+            above += moving.above()
         if (number := keeping.get(read)) is not None:
             first = number * CHAINS
-            draws[:, first : first + CHAINS] = moving.effect[: draw_count - first].T
+            draws[:, first : first + CHAINS] = moving.states()[: draw_count - first].T
     averages = moving.averages()
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])

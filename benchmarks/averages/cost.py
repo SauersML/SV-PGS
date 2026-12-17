@@ -26,7 +26,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.piece_chains import SUMS
-from sv_pgs.posterior_chains import chains_from, one_read
+from sv_pgs.posterior_chains import chains_from
 
 GROUPS, INNER = 4, 10
 """The chains are kept in so many groups, and go so often over a piece at each read."""
@@ -45,7 +45,7 @@ class Trace:
         for read in range(reads):
             began = time.perf_counter()
             moving.restart()
-            main.gaussian.source.together(one_read, (moving, noise))
+            moving.read(noise)
             self.seconds.append(time.perf_counter() - began)
             self.means[read] = moving.averages()[:, SUMS.index("mean")]
 

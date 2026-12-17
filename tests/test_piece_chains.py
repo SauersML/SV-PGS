@@ -244,13 +244,13 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert not np.array_equal(chains.effect[0], chains.effect[1])
     # Only some pieces move.
     chains.restart()
-    before, moved = chains.states(), np.isin(np.arange(pieces.members.size), np.concatenate([pieces.members[slice(*pieces.bounds[own : own + 2])] for own in (1, 4)]))
+    before, moved = chains.states().copy(), np.isin(np.arange(pieces.members.size), np.concatenate([pieces.members[slice(*pieces.bounds[own : own + 2])] for own in (1, 4)]))
     assert_residuals(problem, models, chains, read(chains, problem, problem["noise"][models], [1, 4]))
     np.testing.assert_array_equal(chains.effect[:, ~moved], before[:, ~moved])
     assert np.all(chains.effect[:, moved] != before[:, moved])
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
-    before = chains.states()
+    before = chains.states().copy()
     chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()

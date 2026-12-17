@@ -28,7 +28,7 @@ from benchmarks.law_test import commit
 from benchmarks.prior_study.arms import replaced
 from sv_pgs import full_data_fit
 from sv_pgs.piece_chains import SUMS, PieceChains
-from sv_pgs.posterior_chains import chains_from, one_read
+from sv_pgs.posterior_chains import chains_from
 from sv_pgs.scale_mixture import (
     MixtureHyperparameters,
     ScaleMixturePrior,
@@ -78,7 +78,7 @@ class Timed(PieceChains):
 
 def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: Path) -> np.ndarray:
     """Each read's conditional means, of each half of the chains [reads, 2, members]."""
-    source, noise = main.gaussian.source, np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
+    noise = np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
     began = time.perf_counter()
     moving = chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
     kept: list[np.ndarray] = []
@@ -90,7 +90,7 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
     while len(kept) < given.burn + given.kept:
         before, began = dict(moving.seconds), time.perf_counter()
         moving.restart()
-        source.together(one_read, (moving, noise))
+        moving.read(noise)
         seconds, spread = time.perf_counter() - began, float(moving.residuals().var(axis=0, ddof=1).mean())
         kept.append(moving.averages()[:, SUMS.index("mean")].astype(np.float32))
         saving = time.perf_counter()
@@ -103,7 +103,7 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
         others = chains_from(main, main._part({0: hyperparameters}), chains, 1, given.inner, 1, Timed)
         for _read in range(2):
             before, began = dict(others.seconds), time.perf_counter()
-            source.together(one_read, (others, np.repeat(noise[:1], chains)))
+            others.read(np.repeat(noise[:1], chains))
         print("ALSO", json.dumps({"chains": chains, "seconds": round(time.perf_counter() - began, 1), **{part: round(value - before[part], 1) for part, value in others.seconds.items()}, "peak_gb": peak()}), flush=True)
         del others
     return np.stack(kept)
