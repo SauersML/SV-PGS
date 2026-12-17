@@ -1,6 +1,6 @@
 """Which arrays hold the memory of a fit of many yes/no traits, and how much is that for each trait?
 
-    uv run python -m benchmarks.held_memory COHORT OUT [--people 100000] [--records 100000] [--traits 1 5 10] [--orders 16]
+    uv run python -m benchmarks.held_memory COHORT OUT [--people 100000] [--records 100000] [--traits 1 5 10]
         [--told 400] [--sweeps 60] [--plans 400] [--minutes 60] [--plain]
 
 COHORT is a folder of ``benchmarks.panel_cohort``: ``cohort`` with the people and traits, ``store`` with the genotypes. Each number of
@@ -11,7 +11,7 @@ fit holds doesn't depend on how long it searches, but its scores do, so these fi
 
 A thread beside the fit reads twice a second what NumPy has allocated (``tracemalloc``) and what the process holds. Where that is
 the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
-search for the prior), ``modes`` (the mode search) and ``law`` (the law that is scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
+search for the prior), ``posterior`` (its chains) and ``law`` (the draws that are scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
 each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
@@ -183,7 +183,7 @@ class Watch(threading.Thread):
         return dict(found)
 
 
-def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int) -> None:
+def one(cohort: Path, out: Path, people: int, records: int, count: int, sweeps: int, plans: int, plain: int) -> None:
     """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
     if not plain:
         tracemalloc.start(FRAMES)
@@ -210,7 +210,7 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     OwnProcess.call = watched
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
-    full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
+    full_data_fit.sample_posterior = watch.within("posterior", full_data_fit.sample_posterior)
     stage2_wiring.scoring_models = watch.within("law", stage2_wiring.scoring_models)
     made = memory_broker.MemoryBroker.from_budget
 
@@ -229,7 +229,7 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
         store=store, store_columns=rows, covariates=table["covariates"][rows], covariate_names=tuple(map(str, table["covariate_names"])),
         covariate_columns=np.ones((count, table["covariates"].shape[1]), dtype=bool), targets=np.column_stack([traits[name][rows].astype(np.float64) for name in names]),
         training=np.ones((rows.size, count), dtype=bool), model_names=tuple(names), trait_types=(TraitType.BINARY,) * count, research_ids=tuple(f"person{row}" for row in rows),
-        log_variance_offset=reliability, budget=detect_compute_budget(), work_dir=out / "work", seed=1, mode_orders=orders,
+        log_variance_offset=reliability, budget=detect_compute_budget(), work_dir=out / "work", seed=1,
     )
     watch.start()
     try:
@@ -245,7 +245,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
     for count in given.traits:
         folder = out / f"traits_{count}"
         folder.mkdir(parents=True)
-        sizes = [given.people, given.records, count, given.orders, given.sweeps, given.plans, int(given.plain)]
+        sizes = [given.people, given.records, count, given.sweeps, given.plans, int(given.plain)]
         environment = dict(os.environ) | {"RUNQ_MEM_BYTES": str(int(given.told * GB))}
         with (folder / "fit.log").open("w") as text:
             running = subprocess.Popen([sys.executable, "-m", "benchmarks.held_memory", "--one", *map(str, (cohort, folder, *sizes))], env=environment, stderr=text)
@@ -263,14 +263,14 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
             sums = highest["live"], highest["missed"], highest["resident"], highest["planned"], sum(highest["leases"].values()), found["before"]
-            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), f"{found['seconds']:.0f}", end])
+            fits.append([commit, *size, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), f"{found['seconds']:.0f}", end])
             for kind in ("arrays", "leases"):
                 for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
                     file, _, line = name.split(" < ")[0].partition(":")
                     source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
                     held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
         # After every fit: a job that ends early keeps the fits before.
-        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb seconds end".split()
+        header = "commit people records traits told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
         header = "commit people records traits before_gb highest_gb".split()
         (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")
@@ -285,7 +285,6 @@ def main() -> None:
     parser.add_argument("--people", type=int, default=100_000)
     parser.add_argument("--records", type=int, default=100_000)
     parser.add_argument("--traits", type=int, nargs="+", default=[1, 5, 10])
-    parser.add_argument("--orders", type=int, default=16)
     parser.add_argument("--told", type=float, default=400.0)
     parser.add_argument("--sweeps", type=int, default=60)
     parser.add_argument("--plans", type=int, default=400)

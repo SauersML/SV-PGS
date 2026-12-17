@@ -133,43 +133,7 @@ class MemberSplit:
         shared = share * values
         return np.where(reference, share * self._sum(variance * values), variance * (self._sum(shared) - shared))
 
-    def conditional(self, values: F64Array) -> F64Array:
-        """C values, for values (p_members, columns)."""
-        result = np.zeros_like(values)
-        signed = self._sign[:, None] * values[self._members]
-        result[self._members] = self._sign[:, None] * (self._spread[:, None] * signed - self._coupled(signed))
-        return result
-
     def conditional_form(self, values: F64Array) -> F64Array:
         """values' C values, for values (p_members, columns): only tied members have a part in it."""
         signed = self._sign[:, None] * values[self._members]
         return cross(signed, self._spread[:, None] * signed - self._coupled(signed))
-
-    def conditional_variance(self) -> F64Array:
-        """diag(C) (p_members,)."""
-        result = np.zeros(self.weight.size)
-        result[self._members] = self._spread
-        return result
-
-
-def group_sites(ties: TieGroups, precision: F64Array, shift: F64Array) -> tuple[F64Array, F64Array]:
-    """The groups' sites (precision, shift) from the members' (p_members, models): the law of beta_g = sum_j s_j beta_j
-    under them, t_g = 1 / sum_j D_j and nu_g = sum_j s_j w_j nu_j."""
-    splits = [MemberSplit(ties, column) for column in np.asarray(precision).T]
-    shifts = [np.bincount(ties.group, weights=split.weight * column, minlength=ties.group_count) for split, column in zip(splits, np.asarray(shift).T)]
-    return np.column_stack([split.group_precision for split in splits]), np.column_stack(shifts)
-
-
-def member_moments(
-    ties: TieGroups, precision: F64Array, shift: F64Array, group_mean: F64Array, group_variance: F64Array
-) -> tuple[F64Array, F64Array]:
-    """Each member's posterior mean and variance (p_members, models) from its group's (``group_mean``,
-    ``group_variance``: the solver's posterior of beta_g), by conditioning on the sum (module docstring)."""
-    mean, variance = np.empty(np.shape(precision)), np.empty(np.shape(precision))
-    for model in range(mean.shape[1]):
-        split = MemberSplit(ties, precision[:, model])
-        mean[:, model] = split.conditional(shift[:, [model]])[:, 0] + split.weight * group_mean[ties.group, model]
-        variance[:, model] = split.conditional_variance() + np.square(split.weight) * group_variance[ties.group, model]
-    if not (np.all(np.isfinite(mean)) and np.all(np.isfinite(variance))):
-        raise np.linalg.LinAlgError("a tie group's member moments are not finite at these sites")
-    return mean, variance

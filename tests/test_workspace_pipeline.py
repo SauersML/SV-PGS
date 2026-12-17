@@ -614,24 +614,6 @@ def test_the_simpler_prior_reaches_every_fit_call(fitting):
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_mode_orders_reach_every_fit_and_key_it(fitting):
-    """``mode_orders`` is every fit's number of orders in both arms, and in the fit step's key and no earlier step's; a run without it keeps its fit key."""
-    synthetic, client = fitting
-    for wrong in (-1, True, 65):
-        with pytest.raises(ValueError, match="mode_orders"):
-            WorkspaceConfig.from_mapping({**synthetic.raw, "mode_orders": wrong})
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert config.mode_orders is None
-    steps = {step.name: step for step in _STEPS}
-    assert all(not isinstance(value, tuple) or value[:1] != ("mode_search",) for value in steps["fit"].inputs(config))
-    none, two = (WorkspaceConfig.from_mapping({**synthetic.raw, "mode_orders": orders}) for orders in (0, 2))
-    recorder = _Recorder()
-    run_pipeline(two, _bindings(recorder, client), BUDGET, through="fit")
-    assert recorder.fit_calls and all(call.mode_orders == 2 for call in recorder.fit_calls)
-    assert len({repr(steps["fit"].inputs(entry)) for entry in (config, none, two)}) == 3
-    assert all(steps[name].inputs(two) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
-
-
 def test_frozen_probability_calibration_uses_only_reserved_development_families(fitting):
     from all_of_us.probability_calibration import FrozenCalibration
     synthetic, client = fitting

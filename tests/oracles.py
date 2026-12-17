@@ -12,12 +12,14 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.special import ndtr
 
 from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, _State
 from sv_pgs.code_products import DIGIT_BITS
-from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws
-from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
+from sv_pgs.draw_laws import SampledDraws
+from sv_pgs.dual_solve import BlockWork, DualTile, DualTileSource, _checked_bounds, joined, shares
 from sv_pgs.line_integrals import _line_log_integrals, _lines
+from sv_pgs.memory_broker import to_host
 from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CavityMoves, CurvatureCorrection, curvature_correction
 from sv_pgs.prior_search import FixedPoint
 from sv_pgs.scale_mixture import AnnotationGroup, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, class_log_density, log_scale, scale_mixture_prior
@@ -101,26 +103,10 @@ def quadrature_majorant_ratio(
     return total
 
 
-def draws_of(law: ProductMixtureDraws) -> SampledDraws:
-    """The draws of ``law``, which has one prior, as a model holds them, with the law's own moments."""
-    members = law.shape[0]
-    def about(center: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        return law.marginals(0, members, center)
-
-    mean = 0.5 * (about(np.zeros(members))[0] - about(np.ones(members))[0] + 1.0)
-    variance, positive = about(mean)
-    prior = np.exp(law.log_scale) * (np.exp(law.log_density) @ np.exp(law.log_variance_grid))[law.class_index]
-    return SampledDraws(effects=law.tile(0, members).astype(np.float32), mean=mean, variance=variance, positive=positive, prior_variance=prior, key=law.key)
-
-
 def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_count: int) -> SampledDraws:
-    """A model's draws where each member's effect is normal with this ``mean`` and standard ``deviation``: of a law of one
-    component, whose lattice is the one node at which the prior alone has that variance."""
-    members = mean.shape[0]
-    return draws_of(ProductMixtureDraws(
-        class_index=np.zeros(members, dtype=np.int64), log_scale=2.0 * np.log(deviation), log_density=np.zeros((1, 1)), log_variance_grid=np.zeros(1),
-        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones((1, 1)), place=np.zeros(members, dtype=np.int64), key=(1, 2), draw_count=draw_count,
-    ))
+    """A model's draws where each member's effect is normal with this ``mean`` and standard ``deviation``, and its prior variance the square of that."""
+    drawn = mean[:, None] + deviation[:, None] * np.random.default_rng([1, 2]).standard_normal((mean.shape[0], draw_count))
+    return SampledDraws(effects=drawn.astype(np.float32), mean=mean, variance=np.square(deviation), positive=ndtr(mean / deviation), prior_variance=np.square(deviation), key=(1, 2))
 
 
 class DenseMoves:
@@ -318,12 +304,18 @@ class DenseDualSource(DualTileSource):
             yield start, stop, DenseDualTile(self.genotypes[:, start:stop], self.array_module)
 
 
-def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, duals: Any, count: PassCount) -> Any:
-    """mu = m + D Xt' z per model, one read."""
-    array_module = source.array_module
-    left = models.sample_to_design(duals, array_module.arange(models.model_count))
-    mean = prior_mean.copy()
-    for start, stop, tile in source.blocks():
-        mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
-    count.note(int(duals.shape[1]), "mean")
-    return mean
+def transposed_times(source: DualTileSource, samples: Any) -> NDArray[np.float64]:
+    """X' u (groups x r) for u (n x r): one read, u prepared once on each device, to float64's rounding."""
+    return source.together(transposed_products, samples)
+
+
+def transposed_products(source: DualTileSource, wanted: list[Any]) -> BlockWork:
+    samples, error = joined(source.array_module, wanted), 0.5 * float(np.finfo(np.float64).eps)
+    back = np.empty((source.variant_count, samples.shape[1]))
+
+    def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
+        if "operand" not in shared:
+            shared["operand"] = tile.sample_operand(shared["samples"], error)
+        back[start:stop] = to_host(tile.rmatmat(shared["operand"]))
+
+    return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))

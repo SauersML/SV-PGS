@@ -44,7 +44,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals, what_was_left
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its arrays under this name: a mixture's parameters, or a sampled posterior's draws themselves."""
+"""Each scoring model's draw law is saved as its arrays under this name."""
 
 
 @dataclass(frozen=True)
@@ -213,8 +213,7 @@ class FittedModel:
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
-                notes = [what_was_left(self.certificate, index), *notes]
-            notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own if not converged else own + SIZE_OPEN)]
+                notes = [what_was_left(self.certificate, index), *notes, *(reason.removeprefix(own) for reason in self.refusals if reason.startswith(own))]
             if converged and not notes:
                 continue
             LOGGER.warning("%s %s", self.model_names[index], "; ".join((

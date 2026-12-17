@@ -311,7 +311,7 @@ def test_a_curvature_without_room_ends_the_fit_and_refuses_no_trial(tmp_path: Pa
 def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:
     """In the metric its sites moved to."""
     _store, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites])
     start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
     (point,) = oracle([start])
     found = _curvature(prior, start, point, point.curvature)

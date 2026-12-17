@@ -474,7 +474,7 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
         result = tmp_path / "out/cohort" / name / f"{method}.json"
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
         assert contest.measures(cohort, result)["genetic_r2"] > 0.05
-        assert (method == "svpgs") == ("open_gain" in stored) == ("best_other" in stored) == (float(stored.get("seconds_whole", 0)) > 0)
+        assert (method == "svpgs") == ("open_gain" in stored) == (float(stored.get("seconds_whole", 0)) > 0)
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
 
 

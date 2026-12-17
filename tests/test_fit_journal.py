@@ -15,8 +15,9 @@ import pytest
 from sv_pgs import fit_journal
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
-from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
+from sv_pgs.full_data_fit import fit_empirical_bayes
 from sv_pgs.own_process import OwnProcess
+from sv_pgs.posterior_chains import Posterior
 from sv_pgs.saved_values import encode
 from sv_pgs.shared_arrays import place_of
 from sv_pgs.side_by_side import side_by_side
@@ -61,8 +62,8 @@ def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pyt
                 gc.collect()
 
 
-def _large(values: np.ndarray) -> _Component:
-    return _Component(shift=values, omega=values, image=values, elbo=0.0, mean_move=0.0, noise_gain=0.0, noise=0.0, effective=0.0)
+def _large(values: np.ndarray) -> Posterior:
+    return Posterior(mean=values, variance=values, positive=values, prior_variance=values, draws=values, noise=0.0)
 
 
 class _Counter:
@@ -123,7 +124,7 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
             large = kept(lambda: _large(np.full(3, float(counter.count))))
             pause()
         last = once("last", lambda: (large, np.float32(0.1), {"found": (True, None)}), keeps=True)
-        return totals, last[0].image, last[1:], counter.count, counter.noted
+        return totals, last[0].mean, last[1:], counter.count, counter.noted
 
     expected, calculated = course(), sorted(made)
     made.clear()
@@ -183,7 +184,7 @@ def test_a_course_that_asks_for_something_else_says_so(tmp_path: Path) -> None:
             return once(name, lambda: _large(np.ones(2)), keeps=True)
 
     course("first")
-    np.testing.assert_array_equal(course("first").image, np.ones(2))
+    np.testing.assert_array_equal(course("first").mean, np.ones(2))
     with pytest.raises(OtherCourse, match="second in place of first"):
         course("second")
     with keeping(tmp_path, {"inputs": "others"}):
@@ -205,15 +206,15 @@ def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
     stopping = False
     with keeping(tmp_path, FACTS):
         first, second = kept(lambda: None), kept(lambda: None)
-        assert isinstance(first, Gone) and first.image.size == 0
-        np.testing.assert_array_equal(second.image, np.arange(1_000.0))
-        assert place_of(second.image) is not None  # a search in another process has it without a copy
+        assert isinstance(first, Gone) and first.mean.size == 0
+        np.testing.assert_array_equal(second.mean, np.arange(1_000.0))
+        assert place_of(second.mean) is not None  # a search in another process has it without a copy
 
 
 def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_path: Path) -> None:
     made: list[int] = []
 
-    def answer(number: int) -> _Component:
+    def answer(number: int) -> Posterior:
         made.append(number)
         return _large(np.full(2, float(number)))
 
@@ -247,9 +248,9 @@ def _yes_or_no(tmp_path: Path) -> Callable[[], Any]:
 
 
 def _fit(**problem: Any) -> Any:
-    fit = fit_empirical_bayes(**problem, mode_orders=3, orders_beside=2)
-    found = fit.search([0])
-    return dataclasses.replace(fit, search=None), dataclasses.replace(found, gaussian=None)
+    fit = fit_empirical_bayes(**problem)
+    found = fit.sampled()
+    return dataclasses.replace(fit, sampled=None), dataclasses.replace(found, gaussian=None)
 
 
 @pytest.mark.parametrize("problem", [_measured, _yes_or_no])

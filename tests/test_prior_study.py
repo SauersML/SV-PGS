@@ -455,7 +455,7 @@ def test_a_line_past_a_held_density_is_the_objective_itself():
     effect = rng.normal(-1.0, 0.3, 50)
     cavity = tilted_laws.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
     with arms.svs_given(lambda: effect, 0.1):
-        assert own_process._stays(arms.full_data_fit.fit_place)  # another process would not hold the density
+        assert own_process._stays(arms.full_data_fit._timed_hyperparameters)  # another process would not hold the density
         prior = arms.stage2_wiring.prior_over(
             scale_mixture.prior_records(classes, np.zeros((50, 0))), log_variance_offset=np.zeros(50), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
         )

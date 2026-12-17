@@ -344,12 +344,12 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     (runs / "aou-wl5/STAGED_SOURCE").write_text("_rounds/r6\n")
     shutil.copytree(runs / "aou-wl4/source", runs / "_rounds/r6/source")
     (runs / "_rounds/r6/env.tar").write_bytes(b"the round's environment")
-    # An older base's mode_seed_models is no key any more; what else the fit takes from the base's config, the plan says.
-    config = dict(json.loads((runs / "aou-wl5/run_config.json").read_text()), mode_seed_models=["/r6/{arm}/{trait}"], mode_orders=8)
+    # An older base's mode_orders is no key any more; what else the fit takes from the base's config, the plan says.
+    config = dict(json.loads((runs / "aou-wl5/run_config.json").read_text()), mode_orders=8)
     (runs / "aou-wl5/run_config.json").write_text(json.dumps(config))
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
     assert [text for state, text in plan.checks if state == "FAIL"] == []
-    assert "mode_seed_models" not in plan.runs[0]["config"] and plan.runs[0]["config"]["mode_orders"] == 8
+    assert "mode_orders" not in plan.runs[0]["config"]
     assert not any("fit begun" in note for note in plan.notes)
     (runs / "aou-wl5/run/fit").mkdir()
     (runs / "aou-wl5/run/fit/_KEY").write_text("a key")
@@ -357,7 +357,7 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     begun = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
     assert "The fit begun in aou-wl5 is not finished there, and a run based on it fits anew. Only commit 0123abc can go on with that one." in begun.notes
     assert begun.checks == plan.checks
-    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: disease_likelihood \"gaussian_working\", mode_orders 8, fit_memory_gb {\"host\": 28, \"card\": 13}" in plan.notes
+    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: disease_likelihood \"gaussian_working\", fit_memory_gb {\"host\": 28, \"card\": 13}" in plan.notes
     planner.stage(plan, planner.Gcloud(BUCKET, True))
     assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
     run = plan.runs[0]

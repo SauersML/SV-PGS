@@ -288,7 +288,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
         replaced(stage2_wiring, prior_over=prior_with_svs), replaced(ENGINE, _density_and_scale=density_and_scale),
         replaced(ENGINE, required=False, prior_over=prior_with_svs, _lines=lines_from),
         # Beside other fits this would run in another process (``own_process``), which has none of these. What is replaced stays in this one.
-        replaced(full_data_fit, required=False, fit_place=full_data_fit.fit_place),
+        replaced(full_data_fit, required=False, _timed_hyperparameters=full_data_fit._timed_hyperparameters),
     ):
         yield
 
@@ -378,8 +378,6 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
         replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, prior_over=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
-        # The arm's prior alone: a trait isn't averaged with another one.
-        replaced(full_data_fit, required=False, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
     ):
         yield
 
@@ -682,7 +680,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
                 },
                 "bounds": [stage.bounds[0] for stage in stages], "evidence": [stage.evidence[0] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
-                "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
+                "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
             },
         })

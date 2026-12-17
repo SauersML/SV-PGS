@@ -2,7 +2,7 @@
 
 What grows with the people or the records is counted from the names of the arrays, which stand beside the code that makes them. The rest is measured:
 what a process takes for itself, and the most that a curvature's solve has held. The peak comes in the search for the priors, where one model at a time
-has a curvature, or in the mode search of a yes/no trait, where every model has all its solutions and its orders side by side. ``benchmarks.held_memory`` measures it.
+has a curvature, or while the posteriors are sampled, where every model has all its chains. ``benchmarks.held_memory`` measures it.
 
 ``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its columns
 (``full_data_fit.turn_bytes``)."""
@@ -17,7 +17,7 @@ import numpy as np
 
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
+from sv_pgs.full_data_fit import fit_bytes, solve_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import explained_bytes
@@ -129,7 +129,7 @@ def _covariates(size: FitSize, on_card: bool) -> int:
 
 def search_bytes(size: FitSize, on_card: bool = False) -> int:
     """What a model holds while its prior is searched."""
-    return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * (len(_PRIOR_ARRAYS) + len(_POINTS)) * size.records
+    return fit_bytes(size.records, size.people, _covariates(size, on_card), True, on_card) + _FLOAT_BYTES * (len(_PRIOR_ARRAYS) + len(_POINTS)) * size.records
 
 
 def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
@@ -140,33 +140,32 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     return _FLOAT_BYTES * columns * size.records + solve_bytes(size.people, columns + strong, size.products) + sums_bytes(size.people, columns + strong)
 
 
-def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
-    """What a model holds while its posterior is sampled, or a yes/no trait's modes are searched by ``orders``, ``beside`` at a time, whichever is more."""
-    searched = fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
-    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
-    return max(searched, sampled) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
+def posterior_bytes(size: FitSize, on_card: bool = False) -> int:
+    """What a model holds while its posterior is sampled."""
+    sampled = sampling_bytes(size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
+    return fit_bytes(size.records, size.people, _covariates(size, on_card), False, on_card) + sampled + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 
-def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_card: bool = False) -> int:
-    """The most that fits hold at once, ``seats`` of them side by side with ``beside`` orders each at a time. How many come after each other doesn't
+def peak_bytes(size: FitSize, seats: int = 1, on_card: bool = False) -> int:
+    """The most that fits hold at once, ``seats`` of them side by side. How many come after each other doesn't
     matter: a finished one stays in its file (``saved_fit``)."""
     # Beside others on the processors each has a process, for as long as the group runs.
     processes = seats if seats > 1 and not on_card else 0
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * posterior_bytes(size, on_card))
 
 
-def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
-    """``seats`` and ``beside``, or as many fewer as it takes for the peak to stay below ``limit``."""
-    while (seats, beside) != (1, 1) and peak_bytes(size, orders, seats, beside) > limit:
-        seats, beside = (seats, beside - 1) if beside > 1 else (seats - 1, beside)
-    return seats, beside
+def places_within(size: FitSize, limit: int, seats: int) -> int:
+    """``seats``, or as many fewer as it takes for the peak to stay below ``limit``."""
+    while seats > 1 and peak_bytes(size, seats) > limit:
+        seats -= 1
+    return seats
 
 
-def require(size: FitSize, orders: int, free: int, on_card: bool = False) -> None:
+def require(size: FitSize, free: int, on_card: bool = False) -> None:
     """TooLittleMemory where fits one after the other don't fit into ``free`` bytes of the host."""
-    needed, whose = peak_bytes(size, orders, on_card=on_card), "the host's memory beside the card" if on_card else "memory"
+    needed, whose = peak_bytes(size, on_card=on_card), "the host's memory beside the card" if on_card else "memory"
     if needed > free:
         raise TooLittleMemory(
             f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of {whose} for a trait, and {free / GB:.1f} GB are free. "

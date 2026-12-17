@@ -223,7 +223,7 @@ def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]
 
 def _endings(fitted: Any) -> dict[str, list[Any]]:
     """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
-    criterion, its penalty weights and how many were never tried, and how far other random orders would move its scores."""
+    criterion, its penalty weights and how many were never tried."""
     return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
@@ -267,7 +267,7 @@ def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64A
     return FitRequest(
         **_fit_problem(config, cohort), store=store, log_variance_offset=arm_log_reliability(store.variant_table, reliability, arm),
         budget=budget, work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / run.restart(arm),
-        annotated_prior=config.annotated_prior, mode_orders=config.mode_orders,
+        annotated_prior=config.annotated_prior,
     )
 
 

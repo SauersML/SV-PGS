@@ -281,19 +281,16 @@ def test_the_projection_is_the_dense_projector_s_in_either_layout(monkeypatch, s
     rng = np.random.default_rng(samples + columns)
     root, covariates, values = rng.uniform(0.1, 2.0, (samples, 3)), rng.standard_normal((samples, width)), rng.standard_normal((samples, columns))
     models, factors = rng.integers(0, 3, columns), rng.standard_normal((3, width, width))
-    for before in (False, True):
-        for after in (False, True):
-            expected = np.empty((samples, columns))
-            for k, model in enumerate(models):
-                weighted = root[:, model, None] * covariates @ factors[model]
-                start = values[:, k] * root[:, model] ** before
-                expected[:, k] = (start - weighted @ (weighted.T @ start)) * root[:, model] ** after
-            size = 1.0 + np.max(np.abs(expected), initial=0.0)
-            for order in "CF":
-                held = np.array(values, order=order)
-                found = host_kernels.complement(held, root, models, covariates, factors, before, after)
-                assert found.flags.c_contiguous == held.flags.c_contiguous and found.flags.f_contiguous == held.flags.f_contiguous
-                np.testing.assert_allclose(found, expected, rtol=0.0, atol=1e-11 * size)
+    expected = np.empty((samples, columns))
+    for k, model in enumerate(models):
+        weighted = root[:, model, None] * covariates @ factors[model]
+        expected[:, k] = values[:, k] - weighted @ (weighted.T @ values[:, k])
+    size = 1.0 + np.max(np.abs(expected), initial=0.0)
+    for order in "CF":
+        held = np.array(values, order=order)
+        found = host_kernels.complement(held, root, models, covariates, factors)
+        assert found.flags.c_contiguous == held.flags.c_contiguous and found.flags.f_contiguous == held.flags.f_contiguous
+        np.testing.assert_allclose(found, expected, rtol=0.0, atol=1e-11 * size)
 
 
 @pytest.mark.parametrize("side", [8, None])
@@ -322,7 +319,7 @@ def test_no_dense_product_goes_by_the_number_of_threads():
 
     def products():
         return (
-            host_kernels.cross(left, right), host_kernels.product(left, thin), host_kernels.complement(right, root, models, left, factors, True, True),
+            host_kernels.cross(left, right), host_kernels.product(left, thin), host_kernels.complement(right, root, models, left, factors),
             host_kernels.promoted_product(stored, right, transposed=True), host_kernels.promoted_product(stored.T, right), host_kernels.row_sums(place, root[:, 0], right, 700),
         )
 

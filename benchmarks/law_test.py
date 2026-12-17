@@ -469,7 +469,7 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
         fit = stage2_wiring.fit_models(
             store=store, store_columns=training, covariates=design, covariate_columns=np.ones((1, design.shape[1]), dtype=bool), targets=values, training=np.ones(values.shape, dtype=bool),
             trait_types=[TraitType.QUANTITATIVE if trait.cases is None else TraitType.BINARY], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=0,
-            draw_count=DRAW_COUNT, mode_orders=None,
+            draw_count=DRAW_COUNT,
         )
     seconds, prior, hyperparameters = time.perf_counter() - began, kept["prior"], fit.hyperparameters[0]
     count = np.load(folder / "records.npz")["kind"].size

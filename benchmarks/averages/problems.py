@@ -17,30 +17,23 @@ from benchmarks.averages.solvers import Problem
 
 @contextmanager
 def _watched(held: dict):
-    """The package's one solution, its scoring model and the seconds of its average, kept as they pass, on a commit that searches orders or one that samples."""
+    """The package's one solution, its scoring model and the seconds that its posterior took, kept as they pass."""
     from sv_pgs import full_data_fit, stage2_wiring
 
-    search, scoring, sample = full_data_fit._mode_mixture, stage2_wiring.scoring_models, getattr(full_data_fit, "sample_posterior", None)
-    held["search"] = 0.0
+    scoring, sample = stage2_wiring.scoring_models, full_data_fit.sample_posterior
 
-    def searched(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options):
+    def sampled(main, model, hyperparameters, *rest):
         held["first"] = {"mean": main.mean[:, 0].copy(), "shift": main.shift[:, 0].copy(), "noise": float(main.noise[0]), "elbo": float(main.elbo[0]), "residual": np.array(main.residual[0])}
         began = time.perf_counter()
-        result = search(main, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, *rest, **options)
-        held.update(main=main, prior=prior, hyperparameters=hyperparameters[0], mixture=result, search=held["search"] + time.perf_counter() - began)
-        return result
-
-    def sampled(*arguments, **options):
-        began = time.perf_counter()
-        result = sample(*arguments, **options)
-        held["search"] += time.perf_counter() - began
+        result = sample(main, model, hyperparameters, *rest)
+        held.update(main=main, prior=main.prior, hyperparameters=hyperparameters, search=time.perf_counter() - began)
         return result
 
     def scored(*arguments, **options):
         held["scoring"] = scoring(*arguments, **options)
         return held["scoring"]
 
-    with patch.object(full_data_fit, "_mode_mixture", searched), patch.object(stage2_wiring, "scoring_models", scored), patch.object(full_data_fit, "sample_posterior", sampled, create=sample is None):
+    with patch.object(stage2_wiring, "scoring_models", scored), patch.object(full_data_fit, "sample_posterior", sampled):
         yield
 
 
@@ -71,7 +64,7 @@ def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.f
     settled = float(np.abs(pulls - held["first"]["shift"]).max() / np.abs(held["first"]["shift"]).max())
     if max(checks.values()) > 1e-3:
         raise ValueError(f"not the package's problem: {checks}")
-    return problem, {"scored": columns[:, trained:], "package": np.asarray(scoring.coefficients), "solutions": int(held["mixture"].counts[0]), "noise": noise, "rows": rows,
+    return problem, {"scored": columns[:, trained:], "package": np.asarray(scoring.coefficients), "noise": noise, "rows": rows,
                      "search": held["search"], "shifts": settled, **checks}
 
 

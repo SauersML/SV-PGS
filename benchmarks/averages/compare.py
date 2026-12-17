@@ -105,7 +105,7 @@ def one(task: tuple) -> list[dict]:
 
         true_share = float(np.cov(genetic_svs, genetic)[0, 1] / np.var(genetic, ddof=1))
         if label:  # another version of the package, by its own fit: its rows go beside the others'
-            rows.append({**shared, "way": label, **accuracy(rest["package"]), "off": None, "seconds": round(fitted, 3), "search": rest["search"], "solutions": rest["solutions"], "people inside": rest["people inside"]})
+            rows.append({**shared, "way": label, **accuracy(rest["package"]), "off": None, "seconds": round(fitted, 3), "search": rest["search"], "people inside": rest["people inside"]})
             return _kept(out / f"rows {label}" / f"{name}.{seed}.jsonl", rows)
         began = time.time()
         narrow, wide = (solvers.cuts(problem, width) for width in widths)
@@ -123,7 +123,7 @@ def one(task: tuple) -> list[dict]:
             rows.append({**shared, "way": way, **accuracy(mean), "off": off, "seconds": round(seconds, 3), "true_sv_share": true_share, **more})
 
         judged("exact", exact, time.time() - began, {"halves": float(np.sqrt(np.mean((half[0] - half[1]) ** 2)) / 2.0) / unit})
-        judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"], "search": rest["search"], "people inside": rest["people inside"]})
+        judged("package", rest["package"], fitted, {"package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"], "search": rest["search"], "people inside": rest["people inside"]})
         if cohort is None:
             began = time.time()
             variance = np.exp(problem.log_scale[:, None] + problem.nodes[None, :])
@@ -244,7 +244,7 @@ def main() -> None:
         by = {(row["way"], row["setting"], row["seed"]): row for row in rows}
         for (way, name, seed), row in by.items():
             if way == "whole, 64 orders" and abs(row["r2"] - (own := by["package", name, seed])["r2"]) > 0.005:
-                print(f"package {own['r2']:.4f} with {own['solutions']} solutions, its search repeated here {row['r2']:.4f}, exact {by['exact', name, seed]['r2']:.4f}, "
+                print(f"package {own['r2']:.4f}, 64 orders {row['r2']:.4f}, exact {by['exact', name, seed]['r2']:.4f}, "
                       f"squares {own['squares']:.1e}, shifts {own['shifts']:.1e}, converged {own['converged']}: {name} {seed}")
         return
     for folder in ("problems", "problems_true", "rows", "means", *([f"rows {given.package}"] if given.package else [])):

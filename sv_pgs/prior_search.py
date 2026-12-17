@@ -1203,9 +1203,9 @@ def _place_moves(prior: ScaleMixturePrior) -> F64Array:
     return pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (lattice[1] - lattice[0]) ** 2
 
 
-def fit_place(
+def _places(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
-) -> list[MixtureHyperparameters]:
+) -> list[_Highest]:
     """Each model's empirical Bayes over one number: the place of a log-normal one lattice spacing wide, which every class has, from
     the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``). The oracle is left at the fixed points of what is returned.
 
@@ -1214,13 +1214,6 @@ def fit_place(
     weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. A place at the
     lattice's lower end is no effect. The highest place asked for is returned; it lies within ``tolerance`` of the maximum next to
     the start (``_uphill``), and another maximum is not looked for."""
-    return [found.hyperparameters for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
-
-
-def _places(
-    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
-) -> list[_Highest]:
-    """``fit_place``'s search."""
     lattice, move = prior.log_variance_grid, _place_moves(prior)
     spacing = float(lattice[1] - lattice[0])
     # A log-normal's mean is exp(centre + width^2 / 2).
@@ -1252,7 +1245,7 @@ def fit_shift(
     """Each model's coefficient of the log prior variance on the one annotation of the one-class ``prior``: the maximum of the evidence of one
     variance for every effect and the coefficient's own prior, N(0, ``spread``^2).
 
-    The place is found first, at 0 (``fit_place``). The coefficient is then searched along the line on which the effects' summed variance
+    The place is found first, at 0 (``_places``). The coefficient is then searched along the line on which the effects' summed variance
     e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
     for each coefficient. With d_j the annotation, d place / d coefficient = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the
     maximum next to the start, and another one is not looked for."""

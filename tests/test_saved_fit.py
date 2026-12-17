@@ -12,15 +12,14 @@ from sv_pgs.saved_fit import ModelFit
 from sv_pgs.saved_values import read, write
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
-from tests.oracles import draws_of
-from tests.test_draw_laws import _law
+from tests.oracles import normal_law
 from tests.test_fit_model import _certificate
 
 
 def _fit(seed):
     rng = np.random.default_rng(seed)
     scoring = ScoringModel(
-        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), draws_of(_law(rng, rows=3, draws=8)),
+        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), normal_law(rng.normal(size=3), np.ones(3), 8),
         np.zeros(1), TraitType.BINARY, 0.3, 0.7, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return ModelFit(

@@ -185,7 +185,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         if fit == "best":
             settled, law = ending["apart"] <= drivers.APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
             fitted, scales = np.arange(law.shape[0]), np.full(law.shape[0], float(CODES_PER_ALLELE))
-        elif not ending["components"] or ending["found_nothing"] == "yes":
+        elif not ending["fitted"] or ending["found_nothing"] == "yes":
             continue
         else:
             fitted, scales, settled = kept[f"trait{trait}_store_rows"], kept[f"trait{trait}_signed_scales"].astype(np.float64), ending["settled"] == "yes"
@@ -318,9 +318,9 @@ def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
         traits = [trait for fitted in ended for trait in fitted]
         if ended or stopped:
             made.append(dict(zip(COUNTS, (
-                moved, fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits),
-                sum(bool(trait["components"]) and trait["found_nothing"] == "yes" for trait in traits),
-                sum(bool(trait["components"]) and trait["found_nothing"] == "no" and trait["settled"] == "no" for trait in traits),
+                moved, fit, len(ended) + stopped, stopped, len(traits), sum(not trait["fitted"] for trait in traits),
+                sum(trait["fitted"] and trait["found_nothing"] == "yes" for trait in traits),
+                sum(trait["fitted"] and trait["found_nothing"] == "no" and trait["settled"] == "no" for trait in traits),
             ))))
     return made
 

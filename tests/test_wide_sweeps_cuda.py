@@ -116,7 +116,7 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
         variances, given, wanted = rng.gamma(0.1, 0.01, count), [], []
         for trait in range(traits):
             covariates = host.covariates[:, : 1 + trait]
-            models, across = DualModels(weights[:, [trait]], np.zeros((count, 1)), covariates, np), np.empty((count, 1, 1 + trait))
+            models, across = DualModels(weights[:, [trait]], covariates), np.empty((count, 1, 1 + trait))
             squares = column_squares(host.source, models, host.count, across)[:, 0]
             given.append((codes, codes.covariates(covariates), weights[:, trait], models.covariate_factor[0]))
             wanted.append((squares, across[:, 0], covariates @ models.covariate_factor[0]))

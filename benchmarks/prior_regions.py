@@ -1,29 +1,29 @@
 """The prior learned on a sample of the genome's regions, held fixed, and all records solved once with it.
 
     uv run python -m benchmarks.prior_regions traits FOLDER WORK
-    uv run python -m benchmarks.prior_regions fit FOLDER WORK TRAIT FORM ARM... [--people N] [--orders 16]
+    uv run python -m benchmarks.prior_regions fit FOLDER WORK TRAIT FORM ARM... [--people N]
 
 FOLDER holds a cohort of ``simulate.py`` in ``cohort`` and its store in ``store`` (``run_commit.py store``). ``traits`` draws the traits of TRAITS
 on it. ``fit`` fits one trait with the prior of each ARM and prints a row for each; an arm whose row is in WORK already isn't fitted again.
 
 An ARM is SHARE:DRAW, the prior learned on one in SHARE of the REGIONS: every SHARE-th from the start that random draw DRAW gives; ``1:0`` is every region.
-SHARE:DRAW:svs draws regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random orders:
+SHARE:DRAW:svs draws regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random numbers:
 how far two scores are apart by chance. ``normal:PLACE:WIDTH`` learns nothing and gives all records
 that one log-normal, the only form the package's search leaves while every weight is switched off. ``law`` learns nothing either and solves with the law that the trait's effects were drawn from; ``law:exons`` is that law
 with every exon's higher chance of an effect averaged into its class, ``law:classes`` with all classes averaged too, ``law:frequency`` is the law with one variance per
 allele at every frequency, and ``law:flat`` has none of the three parts. All explain the same variance in all.
-``mixture:SHARE`` is ``law:flat`` with SHARE of the records acting, at the same variance explained. ``law:PART:again`` has other random orders. What a part of the law is worth in r2 is the step between two of them.
+``mixture:SHARE`` is ``law:flat`` with SHARE of the records acting, at the same variance explained. ``law:PART:again`` has other random numbers. What a part of the law is worth in r2 is the step between two of them.
 
 FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
 place and width and for each annotation's linear part, where the package begins with all of them switched off. The two numbers a fit starts from, the slope
 over frequency and the structural variants' own variance, are learned on the sample as well, and they are part of the prior that is held. The given laws
 start from neither, but ``normal`` keeps the slope over frequency that both are learned around.
 
-Learning on a sample is the package's own fit of the sampled records alone, without its search for other solutions. The annotations' columns, their
+Learning on a sample is the package's own fit of the sampled records alone. The annotations' columns, their
 centring and the lattice are those of all records (``Whole``), so the learned coefficients mean the same in both. The noise is learned with the prior,
 so it holds what the other regions explain too. The last solve is of all records from zero, with the noise learned anew, and it is the same for every
 arm, ``1:0`` too: two rows of a trait differ in the prior alone. ``r2`` and ``slope`` are with the genetic value of the people outside the fit, beyond the
-covariates; ``r2_single`` is that of the first solution, before the others are averaged in.
+covariates; ``r2_single`` is that of the solution that the chains start from.
 """
 from __future__ import annotations
 
@@ -171,7 +171,7 @@ class Problem:
             unscaled += self.records["effect"][chosen[part]] @ codes.astype(np.float64)
         return float(np.polyfit(unscaled / simulate.CODES_PER_ALLELE, self.genetic[self.test], 1)[0])
 
-    def fitted(self, seed: int, orders: int | None = None) -> stage2_wiring.FittedModels:
+    def fitted(self, seed: int) -> stage2_wiring.FittedModels:
         """The package's fit, with whatever stands in for its parts at the time."""
         covariates = np.column_stack([np.ones(self.training.size), self.covariates[self.training]])
         values = self.values[self.training][:, None]
@@ -179,7 +179,7 @@ class Problem:
             return stage2_wiring.fit_models(
                 store=self.store, store_columns=self.training, covariates=covariates, covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool),
                 targets=values, training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE],
-                log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=seed, draw_count=DRAW_COUNT, mode_orders=orders,
+                log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=seed, draw_count=DRAW_COUNT,
             )
 
 
@@ -361,7 +361,7 @@ def numbers_kept(whole: Whole, seen: dict[str, np.ndarray]) -> Iterator[np.ndarr
 
 def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: int) -> dict:
     """The prior learned on the store rows ``rows``, and what that took."""
-    candidates, search, held = stage2_wiring.stage0_candidates, full_data_fit._mode_mixture, whole
+    candidates, held = stage2_wiring.stage0_candidates, whole
 
     def built(_records, *, nodes, floor, top, **_arguments) -> ScaleMixturePrior:
         nonlocal held
@@ -375,7 +375,6 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
             stage2_wiring, stage0_candidates=lambda *arguments: np.intersect1d(candidates(*arguments), rows), lattice_check=lambda *_arguments: UNMOVED,
             prior_over=built,
         ),
-        replaced(full_data_fit, _mode_mixture=lambda *arguments, **options: search(*arguments, **(options | {"models": ()}))),
     ):
         fit = problem.fitted(seed)
     certificate, stages = fit.certificate, watched.stages
@@ -396,12 +395,12 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
     }
 
 
-def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparameters, orders: int, seed: int, solution: Path) -> dict:
+def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparameters, seed: int, solution: Path) -> dict:
     """All records with the prior held, and how well the people outside the fit are predicted. ``solution`` gets the prior and the effects:
     a record of class c has the variance exp(log_scale + nodes) with the chances exp(log_density[c]), for its effect per standard deviation in
     the training people. ``mean_averaged`` are the effects in the same unit; ``mean``, ``variance``, ``omega`` (x'Wx over the noise, beyond the covariates),
     ``weights`` (W, one per training person, 1 for a measured trait), ``noise`` and ``bound`` are the first solution's, all from one state."""
-    begin, search, lattice_of, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, stage2_wiring.stage0_lattice, {}
+    begin, sample, lattice_of, single = stage2_wiring.fit_empirical_bayes, full_data_fit.sample_posterior, stage2_wiring.stage0_lattice, {}
 
     def built(_records, *, nodes, **_arguments) -> ScaleMixturePrior:
         nonlocal whole, hyperparameters
@@ -414,11 +413,11 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
             hyperparameters = transfer_hyperparameters(learned_on, whole.prior, hyperparameters)
         return whole.prior
 
-    def searched(main, *arguments, **options):
+    def sampled(main, *arguments):
         noise = float(main.noise[0])
         single.update(mean=main.mean[:, 0].copy(), variance=main.variance[:, 0].copy(), omega=main.member_squares[:, 0] / noise, weights=main.weights[:, 0].copy(), noise=noise,
             bound=float(np.ravel(main.elbo)[0]))
-        return search(main, *arguments, **options)
+        return sample(main, *arguments)
 
     begun = time.perf_counter()
     with (
@@ -428,10 +427,9 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
             fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})), learned_shift=lambda **_arguments: 0.0,
             stage0_lattice=lambda statistics, column, noise, _offsets, *rest: lattice_of(statistics, column, noise, whole.prior.log_variance_offset, *rest),
         ),
-        # The package averages a yes/no trait's score over the prior and one variance for every effect; here the prior is held.
-        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched, _average_priors=lambda _main, _statistics, _seed, mixture, *_peaks: mixture),
+        replaced(full_data_fit, _timed_hyperparameters=given_prior, sample_posterior=sampled),
     ):
-        fit = problem.fitted(seed, orders)
+        fit = problem.fitted(seed)
     seconds = time.perf_counter() - begun
     if not np.array_equal(seen["rows"], whole.rows):
         raise ValueError("the last solve has other records than the prior")
@@ -453,11 +451,11 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
 
     return {
         "r2": r2(own[1], truth), "r2_single": r2(own[0], truth), "r2_trait": r2(own[1], outcome), "slope": float(own[1] @ truth / (own[1] @ own[1])) if own[1].any() else float("nan"),
-        "expected_variance": float(prior_second_moment(prior, hyperparameters).sum()), "bound": single["bound"], "noise": float(fit.noise_variance[0]), "solutions": int(fit.certificate.mixture_components[0]), "seconds_last_solve": seconds,
+        "expected_variance": float(prior_second_moment(prior, hyperparameters).sum()), "bound": single["bound"], "noise": float(fit.noise_variance[0]), "seconds_last_solve": seconds,
     }
 
 
-def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people: int | None, orders: int) -> None:
+def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people: int | None) -> None:
     place = work / f"{trait}-{form}"
     place.mkdir(parents=True, exist_ok=True)
     with Problem.open(folder, work, trait, people) as problem:
@@ -467,7 +465,7 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
             if row_file.exists():
                 continue
             share, draw, *how = (*arm.split(":"), "")
-            row = {"trait": trait, "form": form, "arm": arm, "people": int(problem.training.size), "orders": orders}
+            row = {"trait": trait, "form": form, "arm": arm, "people": int(problem.training.size)}
             seed = SEED
             try:
                 if whole is None:
@@ -498,7 +496,7 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                         **{f"shift_{group.name}": (whole.prior.scale_design[:, group.columns] @ theta[group.columns]).astype(np.float32) for group in whole.prior.annotation_groups},
                     )
                     print("LEARNED", json.dumps(row), flush=True)
-                row |= solved(problem, prior, hyperparameters, orders, seed, row_file.with_name(f"{row_file.stem}-solution.npz"))
+                row |= solved(problem, prior, hyperparameters, seed, row_file.with_name(f"{row_file.stem}-solution.npz"))
                 row_file.write_text(json.dumps(row))
             except (ValueError, ArithmeticError, np.linalg.LinAlgError, RuntimeError, MemoryError) as error:  # an arm without a result is a row too, and the others go on
                 traceback.print_exc()
@@ -513,13 +511,12 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("rest", nargs="*", metavar="TRAIT FORM ARM")
     parser.add_argument("--people", type=int)
-    parser.add_argument("--orders", type=int, default=16)
     given = parser.parse_args()
     if given.step == "traits":
         draw_traits(given.folder, given.work)
     else:
         trait, form, *arms = given.rest
-        fit(given.folder, given.work, trait, form, arms, given.people, given.orders)
+        fit(given.folder, given.work, trait, form, arms, given.people)
 
 
 if __name__ == "__main__":

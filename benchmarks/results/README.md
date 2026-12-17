@@ -46,7 +46,7 @@ columns under "Where the time went, and is it right?".
 ### Where the time went, and is it right?
 
 These come from the fit's own log and its saved model. `benchmarks.profile_log.row(text)` gives them as a dictionary, and
-`benchmarks.profile_log.verdict(folder)` gives `converged`, `open_gain` and `best_other`. For one fit by hand:
+`benchmarks.profile_log.verdict(folder)` gives `converged` and `open_gain`. For one fit by hand:
 
     uv run python -m benchmarks.profile_log fit.log --row --model MODEL
 
@@ -54,13 +54,13 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 |---|---|
 | `seconds_whole` | The length of the fit's log. The parts below add up to it, to about a second. |
 | `seconds_data` | Reading the genotypes and making their LD, outside the parts below. |
-| `seconds_curvature`, `seconds_means`, `seconds_prior` | The rounds of the fit: solving for the prior's curvature, solving for the effects' means, and the rest, which is the prior's own work. The average over the prior's overall variance, after the search, counts as the prior's. |
-| `seconds_modes` | The search for other solutions. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
+| `seconds_curvature`, `seconds_means`, `seconds_prior` | The rounds of the fit: solving for the prior's curvature, solving for the effects' means, and the rest, which is the prior's own work. In older fits the average over the prior's overall variance, after the search, counts as the prior's. |
+| `seconds_modes` | Sampling the posterior or, in older fits, the search for other solutions. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
 | `seconds_closing` | Building the scoring models after the search. Empty before 62c9cb66. |
 | `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
 | `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
 | `open_gain` | What the last check still saw to gain, in nats. |
-| `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the prior was learned at a solution that isn't the best one found. That doesn't have to mean a worse score. Empty if it found no other. |
+| `best_other` | Of older fits, which searched for other solutions: how far the best other solution that the search found lies above the fit's own, in nats. Above 0 the prior was learned at a solution that isn't the best one found. That doesn't have to mean a worse score. Empty if it found no other. |
 | `residual_off` | How far the carried residual is from one formed anew, relative to the trait. Empty before 62c9cb66. |
 
 Traits fitted together share one log, so their rows show the time of all of them.

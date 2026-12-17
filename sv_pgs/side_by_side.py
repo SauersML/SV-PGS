@@ -8,7 +8,7 @@ alone its last digits are others than beside them: by up to 1e-8 of an array's l
 A fit is in step but where it works for long by itself, as on its prior. Of those ``apart`` nobody knows when they ask again. So the others wait for
 them no longer than a read takes: the machine is then theirs for up to half of the time, and one that never ends holds nobody up.
 
-A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done. What takes much
+A fit may have jobs of its own: they take its place among the others until the last is done. What takes much
 memory a fit does in its ``turn``: the others go on, and who needs one too waits until there is room for it. Nobody waits for who waits for a turn.
 
 How many sit side by side is decided before the first begins, and can be too many: not every array has a lease. A fit that finds no room beside the others

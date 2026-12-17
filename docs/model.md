@@ -57,18 +57,16 @@ $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_
 For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
 $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
-**A measured trait's posterior is sampled** (`posterior_chains`, `piece_chains`). Between linked columns it has many far modes, and a fixed point is one of
+**The posterior is sampled** (`posterior_chains`, `piece_chains`). Between linked columns it has many far modes, and a fixed point is one of
 them. Gibbs chains start there. Each draws one effect after another given all others, first its node with the weights above and then $\beta_j$, and trades effects
 between linked columns. After every read of the genotypes a chain draws a factor $c$ on all its effects and $c^2$ on all their prior variances, with
 $s=X_P\beta$ from the density
 
 $$e^{(c\,s'y_P-\frac12c^2s's)/\sigma^2}\,\Pi(c^2),$$
 
-$\Pi$ the prior on the heritability that these variances expect (below), and then its own $\sigma^2$ given the residual. The posterior mean is the average of $m_j$ over
+$\Pi$ the prior on the heritability that these variances expect (below), and then its own $\sigma^2$ given the residual. A yes/no trait has the $\omega$ of its fixed point
+and the noise 1. The posterior mean is the average of $m_j$ over
 the chains and their visits, which varies less than that of $\beta_j$. The $K$ draws are whole states of the chains.
-
-**A yes/no trait has a mixture of fixed points** (`full_data_fit._mode_mixture`, `place_weights`). Distinct ones $c$ weigh $w_c\propto e^{\mathrm{ELBO}_c}$ at every
-place of the genome, without the correction above.
 
 ## Empirical Bayes
 
@@ -86,19 +84,9 @@ $$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\t
 with $F$ at fixed $(P_j,h_j)$ and $A$ its curvature there, so that $(P,h,\sigma^2)$ respond to second order. It is zero where $G$ is quadratic.
 Mixed terms between directions are left out.
 
-**A yes/no trait is averaged over priors** (`prior_average`, `full_data_fit`). With few cases $V$ is nearly flat: the learned densities and one
-variance for every effect are often within a nat of each other, while one of them gives a score several times as large as the other's, or none.
-Both are peaks of the evidence for the same prior: one variance is its edge, a log-normal one lattice step wide with every penalty weight at infinity.
-So both are kept, with equal shares beforehand, and each is solved again with every $u_j$ multiplied by a factor $a$. With its solutions $c$
-there, prior $k$ at factor $a$ weighs
-
-$$w_{ka}\propto\Pi_k(a)\sum_c e^{\mathrm{ELBO}_{kac}-\frac12x_k'S_\rho x_k}.$$
-
-$\Pi_k(a)$ is the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\sigma^2)$ over its draws of
+**How large all effects are together** the data can hardly tell with few cases (`prior_average`). $\Pi(a)$ above is the density that the prior on the trait's
+heritability gives the factor $a$ on all prior variances, by the heritability that the learned prior expects there: the mean of $W/(W+\sigma^2)$ over its draws of
 $W=\sum_j\beta_j^2$, with $\sigma^2=\pi^2/3$ for a yes/no trait. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
-Under each prior its solutions have weights of their own at every place of the genome, and a posterior draw takes one prior for all of it.
-Where the priors' scores lie further from their average than the average lies from zero, the
-fit says that the data leave its scores open. Two approximations: the ELBO takes linked effects as independent, and only two shapes are averaged.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at

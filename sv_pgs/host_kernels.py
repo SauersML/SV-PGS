@@ -148,7 +148,7 @@ def _add_product(left, right, rows, index, out):
 
 
 @compiled(parallel=True, nogil=True)
-def _complement(values, root, models, covariates, factors, before, after, rows, span, parts, out):
+def _complement(values, root, models, covariates, factors, rows, span, parts, out):
     """``complement``: each task's rows into its part of A'w, the parts added in the tasks' order, then w less A F F' of the sum."""
     (samples, columns), width = values.shape, covariates.shape[1]
     for task in numba.prange(parts.shape[0]):
@@ -161,8 +161,7 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
             block = held[: (last - first) * columns].reshape((last - first, columns))
             for i in range(last - first):
                 for k in range(columns):
-                    weight = root[first + i, models[k]]
-                    block[i, k] = weight * values[first + i, k] * (weight if before else 1.0)
+                    block[i, k] = root[first + i, models[k]] * values[first + i, k]
             np.dot(covariates[first:last].T, block, part)
             parts[task] += part
     image, thin = np.zeros((width, columns)), np.zeros((width, columns))
@@ -186,9 +185,7 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
             np.dot(covariates[first:last], thin, block)
             for i in range(last - first):
                 for k in range(columns):
-                    weight = root[first + i, models[k]]
-                    projected = values[first + i, k] * (weight if before else 1.0) - weight * block[i, k]
-                    out[first + i, k] = weight * projected if after else projected
+                    out[first + i, k] = values[first + i, k] - root[first + i, models[k]] * block[i, k]
 
 
 @compiled(parallel=True, nogil=True)
@@ -290,11 +287,9 @@ def product(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np
 
 def complement(
     values: NDArray[np.float64], root: NDArray[np.float64], models: NDArray[np.int64], covariates: NDArray[np.float64], factors: NDArray[np.float64],
-    before: bool, after: bool,
 ) -> NDArray[np.float64]:
-    """[W^1/2] (I - A F F' A') [W^1/2] v for each column v of ``values`` [n, K], the outer factors where ``before`` and ``after``
-    ask for them: A = W^1/2 C with ``covariates`` C [n, k], and W^1/2 a column of ``root`` [n, M] and F one of ``factors`` [M, k, k], those
-    of the column's model in ``models`` [K]. The result lies in memory as ``values`` do."""
+    """(I - A F F' A') v for each column v of ``values`` [n, K]: A = W^1/2 C with ``covariates`` C [n, k], and W^1/2 a column of ``root`` [n, M] and F one of
+    ``factors`` [M, k, k], those of the column's model in ``models`` [K]. The result lies in memory as ``values`` do."""
     values, models = np.asarray(values, dtype=np.float64), np.asarray(models, dtype=np.int64)
     if not values.flags.f_contiguous:
         values = np.ascontiguousarray(values)
@@ -306,7 +301,7 @@ def complement(
         rows = _block_side()
         _launch_blas(
             _complement, values, np.ascontiguousarray(root), np.ascontiguousarray(models), np.ascontiguousarray(covariates), np.ascontiguousarray(factors),
-            before, after, rows, _block_side(), np.empty((-(-samples // rows), width, columns)), out,
+            rows, _block_side(), np.empty((-(-samples // rows), width, columns)), out,
         )
     return out
 

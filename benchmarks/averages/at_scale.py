@@ -1,9 +1,9 @@
-"""The sampler inside the package in a fit of real size with the law held fixed: seconds and memory of each part, and r2 after every read, beside the average over orders in the same fit.
+"""The sampler inside the package in a fit of real size with the law held fixed: seconds and memory of each part, and r2 after every read, beside the package's own posterior in the same fit.
 
-    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT WIDTH HERITABILITY [--burn 2] [--kept 8] [--chains 8] [--inner 10] [--orders 16] [--also 8 16] [--people N]
+    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT WIDTH HERITABILITY [--burn 2] [--kept 8] [--chains 8] [--inner 10] [--also 8 16] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. The law is one log-normal of WIDTH for all records, placed so that it expects HERITABILITY in all. The fit is the package's own, up to its
-solution under that law; there the chains begin (``piece_chains.PieceChains``), and after them the package averages over ``--orders`` orders as usual.
+solution under that law; there the chains begin (``piece_chains.PieceChains``), and after them the package samples the posterior as usual.
 
 After every read a file in WORK holds the chains, their residuals and what the reads have given so far. Started again with the same arguments, a run fits up to the solution and then goes on from
 there. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates. ``spread between chains`` is the variance of a person's score from chain to chain after that
@@ -116,26 +116,24 @@ def main() -> None:
     parser.add_argument("trait")
     parser.add_argument("width", type=float)
     parser.add_argument("heritability", type=float)
-    for name, number in (("burn", 2), ("kept", 8), ("chains", 8), ("inner", 10), ("orders", 16)):
+    for name, number in (("burn", 2), ("kept", 8), ("chains", 8), ("inner", 10)):
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--also", type=int, nargs="*", default=[])
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
     given.work.mkdir(parents=True, exist_ok=True)
-    began, search, found = time.perf_counter(), full_data_fit._mode_mixture, {}
+    began, sample, found = time.perf_counter(), full_data_fit.sample_posterior, {}
     name = f"{given.trait}-{given.width}-{given.heritability}-{given.people}-{given.chains}x{given.inner}"
     clock = lambda: round(time.perf_counter() - began)
 
-    def searched(fitted: Any, gaussian: Any, statistics: Any, prior: Any, draws: int, room: int, seed: int, hyperparameters: Any, *rest: Any, **options: Any) -> Any:
-        if "means" in found:
-            return search(fitted, gaussian, statistics, prior, draws, room, seed, hyperparameters, *rest, **options)
+    def sampled(fitted: Any, model: int, hyperparameters: Any, *rest: Any) -> Any:
         print("SOLUTION", json.dumps({"at": clock(), "peak_gb": peak()}), flush=True)
         here = time.perf_counter()
-        found["means"] = chained(fitted, hyperparameters[0], given, given.work / f"{name}-chains.npz")
+        found["means"] = chained(fitted, hyperparameters, given, given.work / f"{name}-chains.npz")
         found["sampling"], here = time.perf_counter() - here, time.perf_counter()
         print("SAMPLED", json.dumps({"seconds": round(found["sampling"], 1), "at": clock()}), flush=True)
-        result = search(fitted, gaussian, statistics, prior, draws, room, seed, hyperparameters, *rest, **options)
-        print("ORDERS", json.dumps({"orders": given.orders, "seconds": round(time.perf_counter() - here, 1), "solutions": int(result.counts[0]), "at": clock(), "peak_gb": peak()}), flush=True)
+        result = sample(fitted, model, hyperparameters, *rest)
+        print("PACKAGE", json.dumps({"seconds": round(time.perf_counter() - here, 1), "at": clock(), "peak_gb": peak()}), flush=True)
         return result
 
     with prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem:
@@ -144,8 +142,8 @@ def main() -> None:
         print("WHOLE", json.dumps({"commit": commit(), "records": int(whole.rows.size), "people": int(problem.training.size), "outside": int(problem.test.size), "processors": len(os.sched_getaffinity(0)),
                                    "place": round(place, 2), "width": given.width, "at": clock(), "peak_gb": peak()}), flush=True)
         solution = given.work / f"{name}-solution.npz"
-        with replaced(full_data_fit, _mode_mixture=searched):
-            row = prior_regions.solved(problem, whole, law, given.orders, prior_regions.SEED, solution)
+        with replaced(full_data_fit, sample_posterior=sampled):
+            row = prior_regions.solved(problem, whole, law, prior_regions.SEED, solution)
         print("FIT", json.dumps(row | {"at": clock(), "peak_gb": peak()}), flush=True)
         with np.load(solution) as own:
             rows, scales, first, averaged = own["store_rows"], own["signed_scales"], own["mean"], own["mean_averaged"]
@@ -158,7 +156,7 @@ def main() -> None:
         truth, scores = beyond(covariates, problem.genetic[problem.test]), np.stack([score_beyond(covariates, score) for score in scores])
         chains = scores[: reads * halves].reshape(reads, halves, -1)
         print("R2", json.dumps({
-            "first solution": round(r2_of(scores[-2:-1], truth), 5), "orders": round(r2_of(scores[-1:], truth), 5), "sampled": round(r2_of(chains[given.burn :].mean(axis=0), truth), 5),
+            "first solution": round(r2_of(scores[-2:-1], truth), 5), "package": round(r2_of(scores[-1:], truth), 5), "sampled": round(r2_of(chains[given.burn :].mean(axis=0), truth), 5),
             "endless chains": round(noiseless(chains[given.burn :].mean(axis=0), truth), 5), "each read": [round(noiseless(read, truth), 4) for read in chains],
             "up to each read": [round(r2_of(chains[min(given.burn, read) : read + 1].mean(axis=0), truth), 5) for read in range(reads)],
         }), flush=True)

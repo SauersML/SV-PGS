@@ -1,4 +1,4 @@
-"""The dual E-step on a CUDA device gives the host's answer."""
+"""The models' columns off their covariates on a CUDA device are the host's."""
 from __future__ import annotations
 
 import numpy as np
@@ -8,80 +8,49 @@ from sv_pgs import dual_solve
 from sv_pgs.compute_budget import _try_import_cupy
 from tests.budgets import cuda_budget
 from tests.oracles import DenseDualSource
-from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _problem, _rank_losing_problem, _solve_bound
+from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _problem, _rank_losing_problem
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
 
 
-def test_cuda_code_tiles_keep_the_certificate() -> None:
-    standardized, codes, means, scales, bounds, covariates, weights, variances, prior_mean, response = _coded_problem(43)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, cupy, 1 << 28))
-    models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
-    right = dual_solve.mean_right_hand_side(models, cupy.asarray(response), cupy.asarray(standardized @ prior_mean))
-    count = dual_solve.PassCount()
-    host_right = cupy.asnumpy(right)
-    bound = cupy.asarray(_solve_bound(host_right))
-    solved, norms = dual_solve.certified_block_cg(source, models, right, cupy.arange(MODEL_COUNT), bound, count, "test")
-    assert bool(cupy.all(norms <= bound))
-    exact = host_right - np.column_stack([
-        _dense_operator(standardized, covariates, weights, variances, model) @ cupy.asnumpy(solved[:, model]) for model in range(MODEL_COUNT)
-    ])
-    assert np.all(np.linalg.norm(exact, axis=0) <= cupy.asnumpy(bound) * (1.0 + standardized.shape[0] * EPS) + standardized.shape[0] * EPS * np.linalg.norm(host_right, axis=0))
-
-
-def _dense_operator(genotypes, covariates, weights, variances, model):
-    from tests.test_dual_solve import _dense
-
-    return _dense(genotypes, covariates, weights, variances, model)[3]
+def test_cuda_code_tiles_give_the_host_s_squares() -> None:
+    _standardized, codes, means, scales, bounds, covariates, weights, *_ = _coded_problem(43)
+    host, device = (
+        dual_solve.column_squares(
+            dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, xp, 1 << 28)), dual_solve.DualModels(xp.asarray(weights), xp.asarray(covariates), xp),
+            dual_solve.PassCount(),
+        ) for xp in (np, cupy)
+    )
+    np.testing.assert_allclose(cupy.asnumpy(device), host, rtol=0.0, atol=codes.shape[1] * np.sqrt(EPS) * host.max())
 
 
 @pytest.mark.parametrize("problem", [_problem, _rank_losing_problem])
-def test_cuda_certified_solve_matches_the_host(problem) -> None:
-    genotypes, bounds, covariates, weights, variances, prior_mean, response = problem(33)
-    results = []
-    for array_module in (np, cupy):
-        source = DenseDualSource(array_module.asarray(genotypes), bounds, array_module)
-        models = dual_solve.DualModels(array_module.asarray(weights), array_module.asarray(variances), array_module.asarray(covariates), array_module)
-        right = dual_solve.mean_right_hand_side(models, array_module.asarray(response), array_module.asarray(genotypes @ prior_mean))
-        count = dual_solve.PassCount()
-        host_right = np.asarray(right.get() if hasattr(right, "get") else right)
-        assert np.all(np.isfinite(host_right))
-        bound = array_module.asarray(_solve_bound(host_right))
-        solved, norms = dual_solve.certified_block_cg(source, models, right, array_module.arange(MODEL_COUNT), bound, count, "test")
-        solution = np.asarray(solved.get() if hasattr(solved, "get") else solved)
-        assert np.all(np.isfinite(solution))
-        results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))
-    (host, host_bound), (device, _device_bound) = results
-    # Both are certified to their bound, so they agree within twice the bound per column.
-    assert np.all(np.linalg.norm(host - device, axis=0) <= 2.0 * host_bound * (1.0 + genotypes.shape[0] * EPS))
+def test_cuda_projections_match_the_host(problem) -> None:
+    genotypes, bounds, covariates, weights, _variances, _prior_mean, response = problem(33)
+    found = []
+    for xp in (np, cupy):
+        models = dual_solve.DualModels(xp.asarray(weights), xp.asarray(covariates), xp)
+        squares = dual_solve.column_squares(DenseDualSource(xp.asarray(genotypes), bounds, xp), models, dual_solve.PassCount())
+        found.append([cupy.asnumpy(values) for values in (squares, models.complement(xp.asarray(response), xp.arange(MODEL_COUNT)))])
+    for host, device in zip(*found, strict=True):
+        np.testing.assert_allclose(device, host, rtol=0.0, atol=genotypes.shape[0] * np.sqrt(EPS) * np.max(np.abs(host)))
 
 
-def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
-    """``apply_operator`` on a device whose ledger leaves six samples x columns arrays beside the columns it is given: no allocation is
-    refused, and S V is the host's (a genome fit's block CG asked 1.87 GB of an A100-40GB with 40.26 GB held, when the
-    complement alone formed seven)."""
+def test_the_projection_runs_inside_a_tight_device_ledger() -> None:
+    """``DualModels.complement`` on a device whose ledger leaves room for two of the array it is given: no allocation is refused, and the result is the host's."""
     from sv_pgs.memory_broker import memory_scope
 
-    genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(47)
-    samples = genotypes.shape[0]
-    generator = np.random.default_rng(48)
-    columns = 400
-    values = generator.standard_normal((samples, columns))
-    column_models = np.arange(columns) % MODEL_COUNT
-    host_models = dual_solve.DualModels(weights, variances, covariates, np)
-    expected = dual_solve.apply_operator(DenseDualSource(genotypes, bounds, np), host_models, values, column_models, dual_solve.PassCount(), "host")
-    source = DenseDualSource(cupy.asarray(genotypes), bounds, cupy)
-    models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
-    device_values = cupy.asarray(values)
-    device_columns = cupy.asarray(column_models)
+    _genotypes, _bounds, covariates, weights, *_ = _problem(47)
+    samples, columns = weights.shape[0], 400
+    values, column_models = np.random.default_rng(48).standard_normal((samples, columns)), np.repeat(np.arange(MODEL_COUNT), columns // MODEL_COUNT)
+    expected = dual_solve.DualModels(weights, covariates).complement(values, column_models)
+    models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(covariates), cupy)
+    device_values, device_columns = cupy.asarray(values), cupy.asarray(column_models)
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
-    held = int(pool.total_bytes())
-    column_bytes = samples * np.dtype(np.float64).itemsize
-    capacity = held + 6 * columns * column_bytes
     # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that would take
-    # the device's held bytes past the capacity: the operator completing is the bound holding.
-    with memory_scope(cuda_budget(capacity)):
-        got = dual_solve.apply_operator(source, models, device_values, device_columns, dual_solve.PassCount(), "device")
+    # the device's held bytes past the capacity: the projection completing is the bound holding.
+    with memory_scope(cuda_budget(int(pool.total_bytes()) + 2 * values.nbytes)):
+        got = models.complement(device_values, device_columns)
     np.testing.assert_allclose(cupy.asnumpy(got), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))

@@ -242,9 +242,8 @@ def _oracle(tmp_path: Path, twin: float | None = None):
     def oracle_of(columns: list[int]):
         oracle = host_oracle_of(columns)
         gaussian = oracle.gaussian
-        shape = gaussian.source.variant_count, gaussian.model_count
-        gaussian.unit_regressions = np.empty((*shape, gaussian.covariates.shape[1]))
-        column_squares(gaussian.source, DualModels(gaussian.training, np.zeros(shape), gaussian.covariates), PassCount(), gaussian.unit_regressions)
+        gaussian.unit_regressions = np.empty((gaussian.source.variant_count, gaussian.model_count, gaussian.covariates.shape[1]))
+        column_squares(gaussian.source, DualModels(gaussian.training, gaussian.covariates), PassCount(), gaussian.unit_regressions)
         oracle._install_metric()
         return oracle
 

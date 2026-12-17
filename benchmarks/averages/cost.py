@@ -96,7 +96,7 @@ def main() -> None:
                 store=store, store_columns=training, covariates=np.column_stack([np.ones(training.size), covariates[training]]),
                 covariate_columns=np.ones((1, 1 + covariates.shape[1]), dtype=bool), targets=trait.values[training][:, None], training=np.ones((training.size, 1), dtype=bool),
                 trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=0,
-                draw_count=DRAW_COUNT, mode_orders=None,
+                draw_count=DRAW_COUNT,
             )
         (law,) = kept.pop("scoring")
         ways["the package"], rows = law.coefficients[None], np.asarray(law.store_rows)

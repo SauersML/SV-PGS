@@ -33,8 +33,8 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
-from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, search_bytes, set_bytes, unasked_bytes
-from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
+from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, once_bytes, posterior_bytes, search_bytes, set_bytes, unasked_bytes
+from sv_pgs.full_data_fit import card_bytes, fit_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.product_statistics import compute_product_statistics
@@ -842,14 +842,14 @@ def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path,
         calls.append("starts" in arguments)
         fit = engine(**arguments)
 
-        def search(models):
-            searched = fit.search(models)
+        def sampled():
+            searched = fit.sampled()
             gain = np.full(np.shape(searched.certificate.remaining_gain), np.inf)
             return dataclasses.replace(searched, certificate=dataclasses.replace(
                 searched.certificate, outer_criterion_met=np.zeros(gain.shape, dtype=bool), remaining_gain=gain, prediction_move=gain,
             ))
 
-        return dataclasses.replace(fit, certified=np.zeros_like(fit.certified), search=search)
+        return dataclasses.replace(fit, certified=np.zeros_like(fit.certified), sampled=sampled)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", missing)
     missed = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "missed", 5)
@@ -946,12 +946,12 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
         fit = engine(**arguments)
         certified = np.full_like(fit.certified, first_certified if len(nodes) == 1 else refit == "certified")
 
-        def search(models):
-            found = fit.search(models)
+        def sampled():
+            found = fit.sampled()
             searched.append(dataclasses.replace(found, certificate=dataclasses.replace(found.certificate, outer_criterion_met=certified)))
             return searched[-1]
 
-        fits.append(dataclasses.replace(fit, certified=certified, search=search))
+        fits.append(dataclasses.replace(fit, certified=certified, sampled=sampled))
         return fits[-1]
 
     def check(*arguments):
@@ -1052,55 +1052,50 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
 
 
-def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> None:
-    """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
-    one model holds, for one model as for many; and half of a model's part is always left to its work, and never less than a piece of its sums. With a card there are two shares to stay within, and
-    a card that has more than enough changes nothing."""
-    orders, alone = 64, 0
+def test_the_fits_stay_within_their_share_of_every_memory() -> None:
+    """What the models side by side hold and the room they work in come to no more than the share, wherever it has twice what one model holds, for one
+    model as for many; and half of a model's part is always left to its work, and never less than a piece of its sums. With a card there are two shares
+    to stay within, and a card that has more than enough changes nothing."""
     for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
-        held = max(HOST_PIECE_BYTES, *(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders)))
-        further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+        held = max(HOST_PIECE_BYTES, *(fit_bytes(members, samples, covariates, searching) for searching in (False, True)))
         on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples, covariates))
         for fits in (1, 3, 100):
-            for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
-                host = host_memory(share, members, samples, covariates, orders)
-                seats, room, beside, _turns = fit_places([host], fits, orders)
-                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)[:3] == (seats, room, beside)
+            for share in (held // 2, held, 2 * held, 7 * held, 1000 * held):
+                host = host_memory(share, members, samples, covariates)
+                seats, room, _turns = fit_places([host], fits)
+                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card)], fits)[:2] == (seats, room)
                 for card in (2 * on_card, 5 * on_card, 40 * on_card):
-                    few, work, orders_beside, _turns = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
-                    assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
-                    assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
-                assert 1 <= seats <= fits and 1 <= beside <= orders and room >= HOST_PIECE_BYTES
+                    few, work, _turns = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card)], fits)
+                    assert 1 <= few <= seats and few * (on_card + work) <= card
+                    assert share < 2 * held or few * (held + work) <= share
+                assert 1 <= seats <= fits and room >= HOST_PIECE_BYTES
                 if share >= 2 * held:
-                    assert seats * (held + (beside - 1) * further + room) <= share
-                    assert room >= share // (2 * seats)
-                    alone += fits == 1 and beside > 1
-    assert alone
+                    assert seats * (held + room) <= share and room >= share // (2 * seats)
 
 
 @pytest.mark.parametrize("sets", [1, 100])
 @pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
 def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int, sets: int) -> None:
     """Whatever the fits side by side hold and work with, each perhaps of other people, the host has room for as many curvatures as share their products."""
-    size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8, sets=sets), 64
+    size = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8, sets=sets)
     several = shared = 0
     for models in (2, 19, 100):
         for free in (10**11, 10**12, 10**13):
-            host = host_beside_card(size, orders, free)
-            seats, room, beside, turns = fit_places([host], models, orders)
+            host = host_beside_card(size, free)
+            seats, room, turns = fit_places([host], models)
             assert 1 <= turns <= seats and (turns == 1 or 4 * turns * host.turn <= host.share)
             if seats > 1:
                 several, shared = several + 1, shared + (turns > 1)
-                fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
+                fits = seats * (max(HOST_PIECE_BYTES, host.model) + room)
                 assert unasked_bytes(size) + fits + turns * curvature_bytes(size, on_card=True) <= free
-                held = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
+                held = max(search_bytes(size, on_card=True), posterior_bytes(size, on_card=True))
                 assert unasked_bytes(size) + design_bytes(size) + min(seats, sets) * set_bytes(size) + seats * (held + room) + turns * curvature_bytes(size, on_card=True) <= free
     assert several and shared
 
 
 def test_the_card_with_less_room_says_how_many_curvatures_share_their_products() -> None:
-    host = Memory(100 << 30, HOST_PIECE_BYTES, 1 << 30, 1 << 30, 1 << 30)
+    host = Memory(100 << 30, HOST_PIECE_BYTES, 1 << 30, 1 << 30)
     for card, turns in ((9, 1), (17, 2), (70, 8), (1_000, 25)):
-        memories = [host, Memory(card << 30, DEVICE_PIECE_BYTES, 1 << 28, 1 << 28, 2 << 30)]
-        assert fit_places(memories, 40, 1)[3] == turns
-        assert fit_places(memories, 3, 1)[3] == min(3, turns)
+        memories = [host, Memory(card << 30, DEVICE_PIECE_BYTES, 1 << 28, 2 << 30)]
+        assert fit_places(memories, 40)[2] == turns
+        assert fit_places(memories, 3)[2] == min(3, turns)

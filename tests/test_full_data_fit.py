@@ -6,11 +6,9 @@ and its held-out scores must carry the simulated signal.
 """
 from __future__ import annotations
 
-import dataclasses
 import re
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,12 +16,12 @@ import pytest
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget
-from tests.oracles import DenseDualSource, DenseMoves
+from tests.oracles import DenseMoves
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
 
 
@@ -258,29 +256,6 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
         fit(starts=ended.hyperparameters, start_noise=np.asarray(ended.noise_variance, dtype=np.float64), start_mean=ended.member_mean)
 
 
-def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) -> None:
-    # ``_ridge_mean`` against the dense posterior mean D Xp' (Xp D Xp' + sigma^2 I)^-1 yp, D = diag(v e^o), on the
-    # covariate-projected training rows, with variants of large prior variance.
-    def offsets(count):
-        values = np.random.default_rng(3).normal(scale=0.5, size=count)
-        values[::20] += 6.0
-        return values
-
-    problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
-    statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
-    moments = moment_starts(statistics, prior.log_variance_offset)
-    mean = _ridge_mean(gaussian, statistics, prior, moments, np.array([moments[0].noise]), DRAWS)[:, 0]
-    covariates = problem.covariates[:TRAINING]
-    projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
-    design, target = projection @ problem.standardized()[:TRAINING], projection @ problem.targets[:TRAINING]
-    prior_variance = float(moments[0].mean_variance) * np.exp(prior.log_variance_offset)
-    expected = prior_variance * (design.T @ np.linalg.solve((design * prior_variance) @ design.T + float(moments[0].noise) * np.eye(TRAINING), target))
-    # The solver's certificate is in the posterior precision's norm, to the draws' resolution.
-    precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
-    difference = mean - expected
-    assert float(difference @ precision @ difference) <= 1.0 / DRAWS
-
-
 def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
     outcome = np.array([1.0, 3.0, 2.0, 6.0, np.nan])[:, None]
     covariates = np.ones((5, 2))
@@ -345,7 +320,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None, missing: int = 
         gaussian = DualGaussian(
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, noise[columns])
 
     return oracle, starts, statistics, prior
 
@@ -423,9 +398,9 @@ def test_a_solve_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path
 
 
 def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
-    """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
+    """``_places``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
     has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
-    from sv_pgs.prior_search import fit_place
+    from sv_pgs.prior_search import _places
     from sv_pgs.scale_mixture import log_normal_hyperparameters
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -439,7 +414,7 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)])
     for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
         oracle = oracle_of([0, 1])
-        found = fit_place(prior, start, oracle, 1 << 22, tolerance)
+        found = [highest.hyperparameters for highest in _places(prior, start, oracle, 1 << 22, tolerance)]
         reached, means = oracle.elbo.copy(), oracle.mean.copy()
         assert np.all(reached >= np.max(evidence, axis=0) - 2.0 * tolerance)
         assert np.all(reached > evidence[0] + 1.0), "the traits have signal"
@@ -450,9 +425,9 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
 
 
 def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fit_place`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral, to a
+    """``_places`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral, to a
     hundredth of it (Simpson's rule), for both traits, below the best place, near it and above it: a slope of anything but that value climbs another function."""
-    from sv_pgs import prior_curvature, prior_search
+    from sv_pgs import prior_search
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
     tolerance, searches = 0.5 / DRAWS, []
@@ -468,7 +443,7 @@ def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path,
     patch_engine(monkeypatch, "_uphill", three_places)
     moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)])
     for factor in np.exp([-4.0, 0.0, 4.0]):
-        prior_search.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
+        prior_search._places(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
     rises = []
     for (low, before, left), (_place, _value, middle), (high, after, right) in searches:
         rises.append(after - before)
@@ -525,7 +500,7 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
     """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
     of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
     from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
-    from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD, _places
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -543,13 +518,13 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
             measure = offsets + shift * column
             shifted = replace(prior, log_variance_offset=measure - measure.max())
             moment, = moment_starts(view, shifted.log_variance_offset)
-            oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, 13, np.array([moment.noise]))
-            fit_place(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
+            oracle = _FullDataMeanField(start.gaussian, view, shifted, DRAWS, 1 << 22, np.array([moment.noise]))
+            _places(shifted, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
             return float(oracle.elbo[0]) - 0.5 * (shift / spread) ** 2
 
         found = learned_shift(
             gaussian=start.gaussian, statistics=view, offsets=offsets, column=column, spread=spread, start_noise=float(start.noise[0]),
-            highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=None,
+            highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, sites=None,
         )
         lost = max(evidence(shift) for shift in spread * np.linspace(-3.0, 3.0, 13)) - evidence(found)
         print(number, found, "lost", lost)
@@ -775,187 +750,6 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     assert skipping.elbo[0] == running.elbo[0] and skipping.noise[0] == running.noise[0]
 
 
-def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The two-trait mixture tries each order once in sequence, even after an order moves nothing, and each model's weights are a probability vector over
-    its own modes at every place. Its orders' sweeps and one read for the weights are its only reads of the store."""
-    from sv_pgs.full_data_fit import MODE_ORDERS, _FullDataMeanField, _mode_mixture
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    initialize, solved = _FullDataMeanField.__init__, _FullDataMeanField._solved
-    orders: list[int] = []
-    solving: list[list[int]] = []
-
-    def recording(self, *arguments, **keywords):
-        if keywords.get("order_seed") is not None:
-            orders.append(int(keywords["order_seed"]))
-        initialize(self, *arguments, **keywords)
-
-    def counted(self, hyperparameters, models):
-        solving.append(list(models))
-        return solved(self, hyperparameters, models)
-
-    main = oracle_of([0, 1])
-    assert all(point is not None for point in main(list(starts)))
-    monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
-    monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
-    monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
-    mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
-    assert orders == list(range(1, MODE_ORDERS + 1)) and solving == [[0, 1]] * MODE_ORDERS
-    for model in range(2):
-        count, weights, place = int(mixture.counts[model]), mixture.averages[model].weights, mixture.averages[model].place
-        np.testing.assert_allclose(weights.sum(axis=0), 1.0, rtol=1e-12)
-        assert np.all(weights >= 0.0) and weights.shape[0] == count and place.max() == weights.shape[1] - 1
-        assert np.all(np.isfinite(mixture.mean[:, model]))
-
-
-def _arrays(values) -> list[np.ndarray]:
-    return [part for own in values for part in _arrays(own)] if isinstance(values, (list, tuple)) else [np.asarray(values)]
-
-
-def assert_the_same_mixture(found, expected) -> None:
-    """Every number of it, to the bit; its ``averages`` hold the same ones."""
-    for field in dataclasses.fields(expected):
-        if field.name == "averages":
-            continue
-        own, other = getattr(found, field.name), getattr(expected, field.name)
-        if field.name == "binaries":
-            own, other = ([dataclasses.astuple(part) for part in parts if part is not None] for parts in (own, other))
-        for left, right in zip(_arrays(own), _arrays(other), strict=True):
-            np.testing.assert_array_equal(left, right, err_msg=field.name)
-
-
-@pytest.fixture
-def reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The reads of the store, each by how many kinds of work it carried."""
-    made, read = [], StreamedDualSource.read
-    monkeypatch.setattr(StreamedDualSource, "read", lambda self, works: (made.append(len(works)), read(self, works))[1])
-    return made
-
-
-def test_the_orders_beside_each_other_give_the_mixture_they_give_one_after_another(tmp_path: Path, reads: list[int]) -> None:
-    """To the bit, whichever order ends first, and in fewer reads of the genotypes."""
-    from sv_pgs.full_data_fit import _mode_mixture
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    main = oracle_of([0, 1])
-    assert all(point is not None for point in main(list(starts)))
-    found, needed = {}, {}
-    for beside in (1, 2, DRAWS):
-        reads.clear()
-        found[beside] = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts), beside=beside)
-        needed[beside] = len(reads)
-    for beside in (2, DRAWS):
-        assert_the_same_mixture(found[beside], found[1])
-    assert needed[DRAWS] < needed[2] < needed[1] and needed[DRAWS] < 0.5 * needed[1]
-
-
-class _Unread:
-    """A likelihood whose genotypes nobody reads."""
-
-    source = DenseDualSource(np.zeros((1, 1)), [(0, 1)])
-
-    def on(self, _source) -> _Unread:
-        return self
-
-
-def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
-    """``_mode_mixture`` of ``oracle`` with ``search``, and each model's components as they were handed to be weighed."""
-    from sv_pgs import full_data_fit
-
-    weighed = []
-
-    def average(main, model, _fitted, priors, _resolution):
-        held, = (one.held for one in priors)
-        weighed.append([(float(component.image[0]), component.elbo) for component in held.components])
-        weights = np.full((len(held.components), 1), 1.0 / len(held.components))
-        return full_data_fit._Average(priors, main.mean[:, model], held.laws, weights, np.zeros(1, dtype=np.int64), None, 1.0, None), None
-
-    monkeypatch.setattr(full_data_fit, "_average", average)
-    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (SimpleNamespace(coefficients=None, log_smoothing=None),) * 2, **search), weighed
-
-
-class _TwoModels:
-    """An oracle of two models with one member each, whose solves end where a subclass says (``ends``: its means and evidences, or None)."""
-
-    model_count = 2
-
-    def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
-        self.order_seed = order_seed
-        self.mean = np.zeros((1, 2)) if start_mean is None else start_mean.copy()
-        self.residual = self._cold_residual = list(-self.mean.T)
-        self.member_squares, self.noise = np.ones((1, 2)), np.ones(2)
-        self.elbo, self.mean_move, self.noise_gain, self.effective = np.zeros(2), np.zeros(2), np.zeros(2), np.ones(2)
-        self.unresolved = np.zeros(2, dtype=np.int64)
-        self.sites = [None, None]
-        self._panel_grams = {}
-        self.shift = self.mean.copy()
-
-    def _solved(self, hyperparameters, solving):
-        self.calls.append((self.order_seed, list(solving)))
-        ended = self.ends()
-        if ended is None:
-            self.unresolved[solving] = 1
-            return {}
-        self.mean[0], self.elbo[:] = ended
-        self.shift, self.residual = self.mean.copy(), list(-self.mean.T)
-        return dict.fromkeys(solving)
-
-    def _sync(self):
-        pass
-
-    def _predictor(self, residual, model):
-        return -residual
-
-    def _in_metric(self, image, models):
-        return image
-
-    def _less_penalty(self, elbo, _weights, _coefficients):
-        return elbo
-
-
-def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component, the one of the higher
-    evidence, but for the main fixed point, which stays. A refused order is counted."""
-    ends = [((2.0, 0.0), (1.0, 5.0)), None, ((2.1, 9.0), (3.0, 0.0)), ((9.0, 0.1), (0.0, 7.0))]
-
-    class Oracle(_TwoModels):
-        calls = []
-
-        def ends(self):
-            return ends[self.order_seed - 1]
-
-    mixture, weighed = _searched(monkeypatch, Oracle(), draws=16, orders=4)
-    assert Oracle.calls == [(order, [0, 1]) for order in range(1, 5)]
-    assert weighed == [[(0.0, 0.0), (2.1, 3.0), (9.0, 0.0)], [(0.0, 0.0), (9.0, 0.0)]]
-    assert mixture.counts.tolist() == [3, 2] and mixture.unresolved.tolist() == [1, 1]
-    # Each model's laws are its own solutions', in their order, and the better of two that repeat each other is the one there.
-    for (shift, omega), modes in zip([average.laws for average in mixture.averages], ([0.0, 2.1, 9.0], [0.0, 9.0]), strict=True):
-        assert shift.tolist() == [[mode] for mode in np.float32(modes)] and omega.tolist() == [[1.0]] * len(modes)
-
-
-def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
-    """The mode mixture of a group's oracle gives each model the mixture it gets alone: its own components, places and
-    weights after all orders."""
-    from sv_pgs.full_data_fit import _mode_mixture
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-
-    def mixture(columns: list[int]):
-        oracle = oracle_of(columns)
-        assert all(point is not None for point in oracle([starts[column] for column in columns]))
-        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
-
-    together = mixture([0, 1])
-    for column in range(2):
-        alone = mixture([column])
-        count = int(alone.counts[0])
-        assert together.counts[column] == count
-        np.testing.assert_allclose(together.averages[column].weights, alone.averages[0].weights, rtol=1e-6, atol=1e-9)
-        np.testing.assert_array_equal(together.averages[column].place, alone.averages[0].place)
-        np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-6, atol=1e-9)
-        assert together.unresolved[column] == alone.unresolved[0]
-
-
 def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A linear algebra failure after the first fixed point keeps the best state and records the failure.
     A continuation leaves its caller the earlier fit, as for no certified progress."""
@@ -1027,9 +821,8 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
     assert oracle.best[0] is first and first[1] is starts[0]
 
 
-def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
-    """Against the standardized training codes X and least squares: ||Xp d||^2 from the residuals a solve starts and ends with,
-    and the covariates' coefficients of y - X m, each over the trait's own people."""
+def test_a_trait_s_covariates_have_the_least_squares_coefficients_beside_its_effects(tmp_path: Path) -> None:
+    """Of y - X m over the trait's own people, against the standardized training codes X."""
     from sv_pgs.dosage_store import DosageStore
 
     missing = 40
@@ -1042,9 +835,5 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
     assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
     for model, first in enumerate((0, missing)):
         own, design = covariates[first:], codes[first:]
-        dense = float(np.sum(((design - own @ np.linalg.lstsq(own, design, rcond=None)[0]) @ oracle.mean[:, model]) ** 2))
-        assert dense > 1.0
-        image = oracle._in_metric(oracle._predictor(oracle.residual[model], model)[:, None], [model])
-        np.testing.assert_allclose(np.sum(np.square(image)), dense, rtol=1e-6)
         alpha = np.linalg.lstsq(own, targets[first:, model] - design @ oracle.mean[:, model], rcond=None)[0]
         np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)

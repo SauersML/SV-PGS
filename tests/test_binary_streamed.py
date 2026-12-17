@@ -66,7 +66,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     moments = moment_starts(statistics, prior.log_variance_offset)
     start = initial_hyperparameters(prior, moments[0].mean_variance)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites])
     (point,) = oracle([start])
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
@@ -98,7 +98,7 @@ def test_a_solve_from_sites_that_are_wrong_about_everybody_ends_where_one_from_t
     wrong = BernoulliSites.at(labels, sites.training, -40.0 * (2.0 * labels - 1.0), np.zeros(SAMPLES))
     ends = []
     for given in (sites, wrong):
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[given])
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[given])
         assert oracle([wide])[0] is not None
         ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0]), float(oracle._bernoulli_ceiling[0])))
     (first, passes, ceiling), (second, more, _ceiling) = ends
@@ -115,7 +115,7 @@ def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Pa
         folder = tmp_path / str(off)
         folder.mkdir()
         _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, seed)
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites])
 
         def carried(self, requests, off=off):
             self._exact = sweeps(self, requests)
@@ -138,7 +138,7 @@ def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_
 
     _store_, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
-    oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites]), np.random.default_rng(12)
+    oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites]), np.random.default_rng(12)
     oracle.draw_count = 1 << 30  # solved to the last digits, so that the differences are of the evidence
     (point,) = oracle([start])
     evidence, rows = float(oracle.elbo[0]), oracle.sites[0].training
@@ -158,36 +158,11 @@ def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_
         assert parted[0] <= 0.03 * parted[1] + 1e-6, parted
 
 
-def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
-    """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
-    algebra's, and no pass over the genotypes is made for it."""
-    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    size = moment_starts(statistics, prior.log_variance_offset)[0].mean_variance
-
-    def solved(mean_variance: float) -> _FullDataMeanField:
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-        assert oracle([initial_hyperparameters(prior, mean_variance)])[0] is not None
-        return oracle
-
-    main, other = solved(size), solved(0.1 * size)
-    rows, move = sites.training, main.mean[:, 0] - other.mean[:, 0]
-    weights = main.sites[0].weights[rows]
-    assert np.max(np.abs(other.sites[0].weights[rows] / weights - 1.0)) > 0.01
-    root = np.sqrt(weights)[:, None]
-    basis = np.linalg.qr(root * covariates[rows])[0]
-    image = root[:, 0] * (standardized[rows] @ move)
-    dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
-    before = gaussian.count.passes
-    images = [main._in_metric(oracle._predictor(oracle.residual[0], 0)[:, None], [0]) for oracle in (main, other)]
-    assert gaussian.count.passes == before
-    np.testing.assert_allclose(np.sum(np.square(images[0] - images[1])), dense, rtol=1e-8)
-
-
 @pytest.mark.parametrize("size", [2.0, 30.0])
 def test_new_sites_give_the_residual_of_the_means_without_a_read(tmp_path: Path, size: float) -> None:
     """Also from sites whose predictors are so far on the wrong side that the residual at them holds no digits of X m."""
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites])
     generator, rows = np.random.default_rng(7), sites.training
     oracle.mean[:, 0] = generator.normal(scale=0.1, size=oracle.mean.shape[0])
     far = BernoulliSites.at(sites.labels, rows, generator.normal(scale=size, size=SAMPLES), generator.random(SAMPLES))
@@ -210,7 +185,7 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     variant but ``apart`` leaves them within the rounding of those sums, and that far below what a site update's gain is
     read to."""
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5, apart)
-    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites])
     rows = sites.training
     weights, x = sites.weights[rows], standardized[rows]
     root = np.sqrt(weights)[:, None]
@@ -229,32 +204,6 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     size = np.square(x) @ variances + leverage * (1.0 + variances @ lengths)
     assert np.all(error <= sum(x.shape) * np.finfo(np.float64).eps * size)
     assert 0.5 * weights @ error <= 1e-3 * (0.5 / DRAWS) ** 2
-
-
-def test_a_further_oracle_has_the_metric_of_the_fit_s_own_until_its_sites_move(tmp_path: Path) -> None:
-    """It reads nothing to begin with, nor where it goes back to where it began, and what it makes of other sites is its own."""
-    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 9)
-    generator = np.random.default_rng(10)
-    names = "weights", "root", "targets", "group_squares", "member_squares", "projected_targets", "_cold_residual"
-    settings = gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1)
-    main, alone = (_FullDataMeanField(*settings, sites=[sites]) for _oracle in range(2))
-    held = {name: np.array(getattr(main, name)) for name in names}
-    before = len(gaussian.count.records)
-    order = _FullDataMeanField(*settings, order_seed=1, sites=[sites], metric_of=main)
-    assert len(gaussian.count.records) == before
-    assert order.member_squares is main.member_squares and order.visits != main.visits and order.visits == _FullDataMeanField(*settings, order_seed=1, sites=[sites]).visits
-    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
-    for oracle in (order, alone):
-        oracle._move_sites(0, moved)
-    for name in names:
-        np.testing.assert_array_equal(getattr(order, name), getattr(alone, name))
-        np.testing.assert_array_equal(getattr(main, name), held[name])
-    before = len(gaussian.count.records)
-    order._move_sites(0, sites)
-    assert len(gaussian.count.records) == before
-    np.testing.assert_array_equal(order.member_squares, main.member_squares)
-    with pytest.raises(ValueError, match="other sites"):
-        _FullDataMeanField(*settings, order_seed=1, sites=[moved], metric_of=main)
 
 
 def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: Path) -> None:
@@ -281,14 +230,14 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         return [lease for lease in broker.leases if lease.purpose == purpose]
 
     with memory_scope(cpu_budget()) as broker:
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, np.ones(1), sites=[sites])
         entries = len(held(broker))
         first, second = moved(), moved()
         before = reads()
         columns = oracle._group_columns(0, first)
         assert reads() == before + 1
         assert columns[1] is None, "the host holds no record's regressions on the covariates"
-        single = DualModels(first.weights[:, None], np.zeros((gaussian.source.variant_count, 1)), gaussian.covariates, np)
+        single = DualModels(first.weights[:, None], gaussian.covariates)
         np.testing.assert_array_equal(columns[0], column_squares(gaussian.source, single, gaussian.count)[:, 0])
         before = reads()
         oracle._group_columns(0, second)
@@ -311,26 +260,23 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         assert not held(broker)
 
 
-def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_path: Path) -> None:
+def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the main fixed point, against dense algebra,
-    copies of a variant and negated ones among the records and draws of several modes; and at the average's means, its ``alpha``."""
+    copies of a variant and negated ones among the records; and at the posterior's mean effects, its ``alpha``."""
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
     assert statistics.ties.kept.shape[0] < statistics.active_rows.shape[0]
 
-    def fitted(component, effects: np.ndarray) -> np.ndarray:
-        weighted = component.weights[:, None] * covariates
-        return component.anchor - np.linalg.solve(weighted.T @ covariates, weighted.T @ (standardized @ effects))
-
-    fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
+    held, component = [], _FullDataMeanField.binary_component
+    monkeypatch.setattr(_FullDataMeanField, "binary_component", lambda oracle, model, *given: (held.append(oracle.sites[model]), component(oracle, model, *given))[1])
+    fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).sampled()
     reads = len(gaussian.count.records)
     model, = scoring_models(fit, statistics, [TraitType.BINARY], seed=12)
-    assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
-    effects = model.posterior_draws.tile(0, statistics.active_rows.shape[0])
-    assert fit.certificate.mixture_components[0] > 1
-    average, = fit.binary_components
-    for draw in range(DRAWS):
-        np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(average, effects[:, draw]), rtol=1e-9)
-    np.testing.assert_allclose(model.alpha, fitted(average, fit.member_mean[:, 0]), rtol=1e-9)
+    assert len(gaussian.count.records) == reads
+    (end,), (average,) = held, fit.binary_components
+    np.testing.assert_array_equal(average.weights, end.weights)
+    weighted, effects = average.weights[:, None] * covariates, model.posterior_draws.tile(0, statistics.active_rows.shape[0])
+    for found, given in ((model.covariate_draws, effects), (model.alpha[:, None], fit.member_mean)):
+        np.testing.assert_allclose(found, np.linalg.solve(weighted.T @ covariates, covariates.T @ end.pull[:, None] - weighted.T @ (standardized @ given)), rtol=1e-9)
     # Every risk has the covariates' own variance and the genetic part's mean, and over the training people the risks are their share of cases.
     rows = sites.training
     own = np.square(covariates[rows] @ model.covariate_spread).sum(axis=1)
@@ -399,39 +345,3 @@ def test_a_disease_with_one_case_in_a_hundred_ends_with_a_fit(tmp_path: Path) ->
     assert np.all((chance > 0.0) & (chance < 1.0)) and np.ptp(prediction.genetic.means[:, 0]) > 0.0
     assert float(chance[training].mean()) == pytest.approx(float(outcome[training].mean()), abs=0.005)
 
-
-def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_one_after_another(tmp_path: Path) -> None:
-    """To the bit: each order moves its own sites, and none sees another's."""
-    from sv_pgs.full_data_fit import _mode_mixture
-    from tests.test_full_data_fit import assert_the_same_mixture
-
-    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
-    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    assert main([start])[0] is not None
-    apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
-    assert_the_same_mixture(beside, apart)
-
-
-def test_a_binary_trait_s_solutions_move_its_fitted_values_as_their_laws_means_do(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each solution has sites of its own. How far its fitted values lie from the first solution's, which its residual says, is the sum over all places
-    of what its law's means move there, in the first one's metric."""
-    from sv_pgs import place_weights
-    from sv_pgs.full_data_fit import _mode_mixture
-
-    *_rest, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 5)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
-    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    assert main([start])[0] is not None
-    asked, moves, add = [], [], place_weights._Reading._add
-
-    def adding(self, new) -> None:
-        asked.append(self.asked)
-        moves.append(new.moves.copy())
-        add(self, new)
-
-    monkeypatch.setattr(place_weights._Reading, "_add", adding)
-    mixture = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=DRAWS)
-    assert mixture.counts[0] > 1 and all(one is asked[0] for one in asked)
-    apart = np.sum(np.square(sum(moves) - asked[0].moves), axis=0) / asked[0].noise
-    assert np.all(apart <= 1e-6 * asked[0].resolution) and np.all(np.sum(np.square(asked[0].moves[:, 1:]), axis=0) > asked[0].resolution)

@@ -517,13 +517,13 @@ def training_prevalence(labels: F64Array) -> float:
 @dataclass(frozen=True)
 class BinaryComponent:
     """A binary model's covariates and predictor under its posterior, in the metric W of its sites, the ``weights`` of the people. Given effects b
-    the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the posterior's mean effects, and the predictor moments are on the training rows, with their labels, ``covariate_variance`` the part of the
+    the covariates' mean is (C'WC)^+ C'W (z - X b) and their ``covariance`` (C'WC)^+; ``alpha`` is that mean at the posterior's mean effects and ``covariate_draws``
+    [covariates, K] at each of its draws, and the predictor moments are on the training rows, with their labels, ``covariate_variance`` the part of the
     variance that is c'(C'WC)^+ c, the covariates' own; ``genetic`` is X b at the mean effects for all
     rows of the group, also those that don't count for the model. Nothing here is as long as the records."""
 
     alpha: F64Array
-    anchor: F64Array
+    covariate_draws: F64Array
     weights: F64Array
     covariance: F64Array
     predictor_mean: F64Array

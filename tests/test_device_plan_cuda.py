@@ -40,24 +40,16 @@ def _sharded(codes, means, scales, bounds, device_ids):
     return ShardedDualSource(shards, plan, bounds, int(codes.shape[1]), cupy)
 
 
-def test_a_sharded_source_solves_like_one_device() -> None:
-    from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _solve_bound
+def test_a_sharded_source_gives_the_squares_of_one_device() -> None:
+    from tests.test_dual_solve import EPS, _CodeTileSource, _coded_problem
 
-    standardized, codes, means, scales, bounds, covariates, weights, variances, prior_mean, response = _coded_problem(43)
-    solutions = []
+    _standardized, codes, means, scales, bounds, covariates, weights, *_ = _coded_problem(43)
     with _cupy_device_context(cupy, 0):
         single = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, cupy, WORKSPACE_BYTES))
         sharded = _sharded(codes, means, scales, bounds, (0, 1))
-        for source in (single, sharded):
-            models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
-            right = dual_solve.mean_right_hand_side(models, cupy.asarray(response), cupy.asarray(standardized @ prior_mean))
-            count = dual_solve.PassCount()
-            bound = cupy.asarray(_solve_bound(cupy.asnumpy(right)))
-            solution, norms = dual_solve.certified_block_cg(source, models, right, cupy.arange(MODEL_COUNT), bound, count, "test")
-            assert bool(cupy.all(norms <= bound))
-            solutions.append((cupy.asnumpy(solution), cupy.asnumpy(bound)))
-    (one, one_bound), (two, _two_bound) = solutions
-    assert np.all(np.linalg.norm(one - two, axis=0) <= 2.0 * one_bound * (1.0 + standardized.shape[0] * EPS))
+        models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(covariates), cupy)
+        one, two = (cupy.asnumpy(dual_solve.column_squares(source, models, dual_solve.PassCount())) for source in (single, sharded))
+    np.testing.assert_allclose(two, one, rtol=0.0, atol=codes.shape[1] * np.sqrt(EPS) * one.max())
 
 
 def test_a_read_sums_every_block_within_the_reassociation_bound() -> None:

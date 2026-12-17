@@ -1,10 +1,10 @@
-"""Tied members keep their own sites: the grouped solve plus conditioning equals the dense member posterior."""
+"""Tied members keep their own sites: a group's part and its members' add up to the dense member posterior."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.tie_members import MemberSplit, TieGroups
 
 
 def _problem(seed: int):
@@ -29,33 +29,22 @@ def _posterior(design, precision, shift, target):
 
 def _split_sites():
     """The problem's sites, and the hard ones: a flat member, nearly flat ones, and a negative one that stays proper."""
-    _reduced, _members, _group, _sign, precision, shift, _target = _problem(3)
+    precision = _problem(3)[4]
     for changes in ({}, {1: 0.0}, {3: 0.0}, {2: 1e-13}, {3: -1e-14, 1: 1e-9}, {4: -0.05}):
         sites = precision.copy()
         sites[list(changes)] = list(changes.values())
-        yield sites, shift
+        yield sites
 
 
-@pytest.mark.parametrize("sites, shift", _split_sites())
-def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior(sites, shift):
+@pytest.mark.parametrize("sites", _split_sites())
+def test_a_group_s_part_and_its_members_add_up_to_the_dense_member_covariance(sites):
     reduced, members, group, sign, _precision, _shift, target = _problem(3)
-    ties = TieGroups(kept=np.unique(group, return_index=True)[1], group=group, sign=sign)
-    dense_mean, dense_covariance = _posterior(members, sites, shift, target)
-    # Two models at once (columns): these sites, and the plain ones.
-    precision, shifts = np.column_stack([sites, _problem(3)[4]]), np.column_stack([shift, shift])
-    group_precision, group_shift = group_sites(ties, precision, shifts)
-    solved = [_posterior(reduced, group_precision[:, model], group_shift[:, model], target) for model in range(2)]
-    mean, variance = member_moments(
-        ties, precision, shifts, np.column_stack([mean for mean, _covariance in solved]), np.column_stack([np.diag(covariance) for _mean, covariance in solved])
-    )
-    np.testing.assert_allclose(mean[:, 0], dense_mean, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(variance[:, 0], np.diag(dense_covariance), rtol=1e-10, atol=1e-12)
-    split = MemberSplit(ties, sites)
+    split = MemberSplit(TieGroups(kept=np.unique(group, return_index=True)[1], group=group, sign=sign), sites)
+    dense, of_groups = (_posterior(design, precision, np.zeros(precision.size), target)[1] for design, precision in ((members, sites), (reduced, split.group_precision)))
     values = np.random.default_rng(4).standard_normal((group.size, 3))
-    group_covariance = solved[0][1]
-    products = split.conditional(values) + split.weight[:, None] * (group_covariance[group][:, group] @ (split.weight[:, None] * values))
-    np.testing.assert_allclose(products, dense_covariance @ values, rtol=1e-9, atol=1e-11)
-    np.testing.assert_allclose(split.conditional_form(values), values.T @ split.conditional(values), rtol=1e-12, atol=1e-12)
+    summed = np.zeros((reduced.shape[1], 3))
+    np.add.at(summed, group, split.weight[:, None] * values)
+    np.testing.assert_allclose(split.conditional_form(values) + summed.T @ of_groups @ summed, values.T @ dense @ values, rtol=1e-9, atol=1e-11)
 
 
 @pytest.mark.parametrize("shape", [(), (1,), (3,), (40,), (0,), (2, 5)])

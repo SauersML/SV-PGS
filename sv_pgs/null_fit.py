@@ -82,7 +82,7 @@ def null_genetic_model(covariate_fit: CovariateFit, draw_count: int, reason: str
     certificate = FitCertificate(
         remaining_gain=zero, newton_decrement=zero, smoothing_gradient=zero, stationarity_steps=(np.zeros(0),), stationarity_errors=(np.zeros(0),),
         mean_move=zero, draw_tolerance=np.full(1, 1.0 / draw_count), noise_gain=zero, effective_effects=zero, prediction_move=zero, prediction_tolerance=zero, fell=zero,
-        outer_iterations=none, halvings=none, unresolved=none, budget_unresolved=none, mixture_components=none, open_stages=none, penalty_weights=none, never_tried=none,
+        outer_iterations=none, halvings=none, unresolved=none, budget_unresolved=none, open_stages=none, penalty_weights=none, never_tried=none,
         refused_releases=none, untried_weights=np.array([""]), refusals=(reason,), outer_history=((),), refreshes=0, passes=0,
         prior_settled=np.ones(1, dtype=bool), outer_criterion_met=np.ones(1, dtype=bool), restored_best=np.zeros(1, dtype=bool),
         state_digest=state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])])[None, :],

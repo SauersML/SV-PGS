@@ -32,7 +32,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_memory import FitSize, peak_bytes
-from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
+from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.phase_timer import GB
 from sv_pgs.related_traits import with_relatives
@@ -111,8 +111,6 @@ class FitRequest:
     annotated_prior: bool = True
     # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
-    # The random orders that a yes/no model's mode search tries, 0 to DRAW_COUNT. None: ``full_data_fit.MODE_ORDERS``.
-    mode_orders: int | None = None
     # The models to fit now; the others are left to a later fit of the same request, which keeps these. None: every model. It
     # changes no model, so no identity names it.
     first_models: tuple[str, ...] | None = None
@@ -188,10 +186,6 @@ class FitRequest:
         for model, trait_type in enumerate(self.trait_types):
             if trait_type == TraitType.BINARY and not np.all(np.isin(target_matrix[training_mask[:, model], model], (0.0, 1.0))):
                 raise InputError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1.")
-        if self.mode_orders is not None and (
-            isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
-        ):
-            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for a fit's own number of them.")
         if self.first_models is not None:
             first_models = tuple(str(name) for name in self.first_models)
             if not first_models or not set(first_models) <= set(self.model_names):
@@ -219,8 +213,7 @@ def request_problem(request: FitRequest) -> str:
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
-    offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
-    there are any, the saved models its mode search starts from."""
+    offsets, the whole problem (a model's group and seed depend on the request's other models) and the prior's form."""
     identity = {
         "source": code_digest(),
         "store": store_key,
@@ -228,42 +221,37 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
         "problem": request_problem(request),
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
-    if request.mode_orders is not None:
-        identity["modes"] = f"orders={int(request.mode_orders)}"
     return identity
 
 
-def _memory(request: FitRequest) -> tuple[FitSize | None, int, int]:
-    """What decides the memory of ``request``'s fits, the orders of each one's mode search, and the most whose solutions one of them has to have room for."""
+def _memory(request: FitRequest) -> FitSize | None:
+    """What decides the memory of ``request``'s fits."""
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
-    size = request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
-    orders = MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
-    return size, orders, stage2_wiring.kept_orders(orders)
+    return request_size(request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, reliability, request.budget)
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
-    size, _orders, kept = _memory(request)
-    stage2_wiring.require_memory(size, kept, request.budget)
+    stage2_wiring.require_memory(_memory(request), request.budget)
 
 
 def needed_memory(request: FitRequest) -> int | None:
     """The host's bytes that ``request``'s fits take one after the other, the least that ``fit`` begins with; None where no record can be fitted."""
-    size, _orders, kept = _memory(request)
-    return None if size is None else peak_bytes(size, kept, on_card=request.budget.device_kind == "cuda")
+    size = _memory(request)
+    return None if size is None else peak_bytes(size, on_card=request.budget.device_kind == "cuda")
 
 
 def memory_report(request: FitRequest, free: int) -> str:
     """How much of the host's memory ``request``'s fits take, by the count that ``fit`` asks, and that ``free`` bytes are free on this machine."""
-    size, orders, kept = _memory(request)
+    size = _memory(request)
     if size is None:
         return "no record of the store can be fitted"
     on_card = request.budget.device_kind == "cuda"
     return "\n".join([
-        f"{size.people:,} people, {size.records:,} records, {request.model_count} traits, {orders} orders each; genotypes {size.genotypes / GB:.1f} GB",
-        f"one trait after the other, however many: {peak_bytes(size, kept, on_card=on_card) / GB:.1f} GB{' beside the graphics card' if on_card else ''}",
+        f"{size.people:,} people, {size.records:,} records, {request.model_count} traits; genotypes {size.genotypes / GB:.1f} GB",
+        f"one trait after the other, however many: {peak_bytes(size, on_card=on_card) / GB:.1f} GB{' beside the graphics card' if on_card else ''}",
         f"free here: {free / GB:.1f} GB. With more memory than that, more runs side by side, which is faster.",
     ])
 
@@ -291,7 +279,6 @@ def fit(request: FitRequest) -> FittedModel | None:
         annotated_prior=request.annotated_prior,
         restart=request.restart_dir,
         identity=identity,
-        mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
     )
     if fitted is None:

@@ -13,12 +13,12 @@ from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
+from sv_pgs.full_data_fit import _back_and_there, _products, _times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import TieGroups
 from tests.budgets import cpu_budget
-from tests.oracles import DenseDualSource
+from tests.oracles import DenseDualSource, transposed_products, transposed_times
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
 
 
@@ -39,7 +39,7 @@ def _fit(steps: int, answers: dict):
     def run(job: int, source) -> None:
         values = np.random.default_rng([2, job]).normal(size=(30, 1 + job % 2))
         for _step in range(steps + job):
-            values = _transposed_times(source, _times(source, values)) / 40.0
+            values = transposed_times(source, _times(source, values)) / 40.0
         answers[job] = values
 
     return run
@@ -70,7 +70,7 @@ def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
                     answers[job] = _times(source, values)
             return
         for _step in range(5):
-            values = _transposed_times(source, _times(source, values)) / 40.0
+            values = transposed_times(source, _times(source, values)) / 40.0
         answers[job] = values
         others.release()
 
@@ -105,7 +105,7 @@ def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
             for step in range(4 if job < 3 else 9):
                 with source.turn() if job < 3 and step == 1 else contextlib.nullcontext():
                     within.append((job, step == 1))
-                    values = _transposed_times(source, _times(source, values)) / 40.0
+                    values = transposed_times(source, _times(source, values)) / 40.0
                     within.append((job, False))
             answers[job] = values
 
@@ -289,7 +289,7 @@ def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leave
     fifth that it fails alone too."""
     source, answers = _Counted(), {}
     generator = np.random.default_rng(3)
-    asked = [(_products, generator.normal(size=(30, 2))), (_transposed_products, generator.normal(size=(40, 1)))] * 2
+    asked = [(_products, generator.normal(size=(30, 2))), (transposed_products, generator.normal(size=(40, 1)))] * 2
 
     def breaks(_source, _requests) -> BlockWork:
         def block(start: int, *_arguments) -> None:
@@ -357,7 +357,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
     # The second fit has one covariate less than the first.
-    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
+    models = [dual_solve.DualModels(weights[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
     widths = [own.covariates.shape[1] for own in models]
     weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
     records = source.variant_count
@@ -368,10 +368,9 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     ]
     wanted = {
         full_data_fit._products: rights,
-        full_data_fit._transposed_products: lefts,
+        transposed_products: lefts,
         full_data_fit._variance_sums: [(variances[:, model], weighted[model], factor[model], rights[2][:, model]) for model in range(2)],
         full_data_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
-        dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
         dual_solve._column_squares: [(own, None) for own in models],
     }
     for work, requests in wanted.items():
@@ -390,7 +389,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
 def test_a_predictors_variance_sums_are_those_of_regressions_held_for_all_records() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
     source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
-    models = dual_solve.DualModels(weights[:, :1], variances[:, :1], covariates)
+    models = dual_solve.DualModels(weights[:, :1], covariates)
     held = np.empty((source.variant_count, 1, covariates.shape[1]))
     source.together(dual_solve._column_squares, (models, held))
     regressions, variance, mean = held[:, 0], variances[:, 0], np.random.default_rng(7).normal(size=source.variant_count)
@@ -439,10 +438,10 @@ def _with_jobs_of_its_own(answers: dict, raising: int | None = None):
             if (fit, job) == (0, raising):
                 _times(seat, np.ones((30, 1)))
                 raise FloatingPointError("a fit's own job")
-            parts[job] = _transposed_times(seat, _times(seat, begun * (job + 1.0))) / 40.0
+            parts[job] = transposed_times(seat, _times(seat, begun * (job + 1.0))) / 40.0
 
         begun, parts = np.random.default_rng([4, fit]).normal(size=(30, 1)), {}
-        begun = _transposed_times(source, _times(source, begun)) / 40.0
+        begun = transposed_times(source, _times(source, begun)) / 40.0
         try:
             side_by_side(source, range(3), 2, own)
         except FloatingPointError as error:

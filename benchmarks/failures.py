@@ -45,7 +45,7 @@ CLEARLY = 0.02
 STOPPED = 10
 COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
-           "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
+           "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
 
 
 @dataclass
@@ -261,7 +261,7 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
         row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
         genetic, _linear = _scores([own], store, scored, data.covariates[scored], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
+        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index])}
         row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
         rows.append(row)
     return rows

@@ -405,8 +405,3 @@ def _there(once: Callable[..., Any], pause: Callable[[], None], function: Callab
     finally:
         _CURRENT.reset(before)
 
-
-def branch(name: str) -> contextlib.AbstractContextManager[None]:
-    """What is done here has a journal of its own, in the current one's folder: it may run beside others."""
-    journal = _CURRENT.get()
-    return contextlib.nullcontext() if journal is None else keeping(journal._folder / name, {**journal._facts, "branch": name})

@@ -84,12 +84,12 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
         of_all.append(statistics)
         return of_one(statistics, target)
 
-    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
+    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, **_rest: Any) -> None:
         try:
             moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
             if len(moments) != values.shape[1]:
                 raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
-            main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moments[0].noise]))
+            main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, np.array([moments[0].noise]))
             people = int(main.training_counts[0])
             work(Engine(
                 main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
