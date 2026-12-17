@@ -468,11 +468,15 @@ def entering(
     )
 
 
+_WHILE_JOINING = ("the sweeps it leaves", "a part of its own", "the sweeps it joins")
+"""Where a model that goes on beside others is held at once."""
+
+
 def swept_bytes(members: int, samples: int) -> int:
-    """The host's bytes of one model in sweeps: its ``Part`` as it was and beside the others', and its columns of weights, image and residuals."""
-    per_member = 2 * (_QUANTITIES + len(("log_scale", "squares")))
-    per_sample = 2 * len(("masks", "residuals")) + len(("weights", "image", "carried"))
-    return np.dtype(np.float64).itemsize * (per_member * members + per_sample * samples) + 2 * np.dtype(np.uint8).itemsize * members
+    """The host's bytes of one model in sweeps ``_WHILE_JOINING``, where both sweeps have its columns of weights, image and residuals."""
+    per_member = len(_WHILE_JOINING) * (_QUANTITIES + len(("log_scale", "squares")))
+    per_sample = len(_WHILE_JOINING) * len(("masks", "residuals")) + 2 * len(("weights", "image", "carried"))
+    return np.dtype(np.float64).itemsize * (per_member * members + per_sample * samples) + len(_WHILE_JOINING) * np.dtype(np.uint8).itemsize * members
 
 
 def _joined(parts: Sequence[Part]) -> Part:
@@ -587,18 +591,19 @@ class PieceSweeps:
         curvature = self._move_by(genotypes, here, models, steps) / self._noise[models]
         change, square, foreseen, size = sums.T
         with np.errstate(invalid="ignore", over="ignore"):
-            # A table's entry is off by its rounding, so the curvature it foresees by at most its width times that; and C by its terms' sum.
-            rounding = 0.5 * PIECE * (0.5 * _UNIT + _SINGLE) * square + (state.node_counts[models] + shape[1]) * _DOUBLE * size
-            excess, room = curvature - foreseen, -(2.0 * change + square)
-            exceeds = (ends - begins > 1) & (0.5 * excess > rounding)
-            refused = exceeds & ~(room > 0.0) & (change + 0.5 * curvature > rounding)
-            short = exceeds & (room > 0.0)
-            lengths = np.where(short, room / (room + excess), np.where(refused, 0.0, 1.0))
+            # C is off by its terms' rounding, and the curvature that a table foresees by at most the table's width times that of an entry. The latter is no
+            # reason to go a shorter way, unless the objective does rise.
+            exact = (state.node_counts[models] + shape[1]) * _DOUBLE * size
+            rounding = 0.5 * PIECE * (0.5 * _UNIT + _SINGLE) * square + exact
+            excess, room, rises = curvature - foreseen, -(2.0 * change + square), change + 0.5 * curvature > exact
+            exceeds = (ends - begins > 1) & (excess > 0.0) & ((0.5 * excess > rounding) | rises)
+            refused = exceeds & ~(room > 0.0) & rises
+            lengths = np.where(exceeds & (room > 0.0), room / (room + excess), np.where(refused, 0.0, 1.0))
         back = np.flatnonzero(lengths < 1.0)
         if back.size:
             self._move_by(genotypes, here, models[back], (lengths[back] - 1.0)[:, None] * steps[back])
             steps *= lengths[:, None]
-            launch(_shorten, np.flatnonzero(short), turns, begins, ends, *prior, held, steps, laws)
+            launch(_shorten, np.flatnonzero((lengths > 0.0) & (lengths < 1.0)), turns, begins, ends, *prior, held, steps, laws)
         launch(_settle, np.flatnonzero(~refused), turns, begins, ends, models, laws, held)
         return lengths
 

@@ -3,17 +3,19 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import tracemalloc
 
 import numba
 import numpy as np
 import pytest
 
 from sv_pgs import piece_sweeps
+from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering, swept_bytes
 from tests.test_sweep_models import host_reference, sweep_problem
 
 _PIECE = 50  # blocks of 84, 54 and 108 members: pieces of 50 and shorter ones
@@ -157,6 +159,64 @@ def test_a_first_sweep_makes_no_model_worse_than_its_start(monkeypatch: pytest.M
     assert min(length.min() for length in lengths) < 1.0  # going all the way would have made one worse
 
 
+@pytest.mark.parametrize("correlation", [0.5, -0.5])
+def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding(monkeypatch: pytest.MonkeyPatch, correlation: float) -> None:
+    """Two records at the edge between a narrow node and a wide one of hardly any weight, in models that start with both in the narrow one. The table foresees
+    that both cross, and is off from the models' own correlation by nearly as much as the rounding of 1,024 entries may come to."""
+    monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
+    rng, samples, rare, wide = np.random.default_rng(21), 2_000, -400.0, 1_000.0  # the wide node's log weight and variance
+    codes = rng.integers(-60, 61, (2, samples))
+    codes[1] = np.where(rng.random(samples) < abs(correlation), np.sign(correlation) * codes[0], codes[1])
+    means, scales = codes.mean(axis=1), codes.std(axis=1)
+    design = ((codes - means[:, None]) / scales[:, None]).T
+    own = float(design[:, 0] @ design[:, 1]) / samples
+    foreseen = own - 0.015
+    monkeypatch.setattr(piece_sweeps, "correlations", lambda _codes, _basis: np.rint(np.array([[1.0, foreseen], [foreseen, 1.0]]) / piece_sweeps._UNIT).astype(np.int16))
+    odds, share = np.linspace(0.0, 4.0, 9), wide / (1.0 + wide)  # a model each: the log odds of the wide node when the table's turn comes to a member
+    shift = np.sqrt(2.0 * (odds - rare + 0.5 * np.log1p(wide)) / share)
+    products = np.stack([shift, shift + foreseen * shift * share / (1.0 + np.exp(-odds))])
+    residuals, models, noise = (design @ np.linalg.solve([[1.0, own], [own, 1.0]], products)).T, odds.size, np.full(odds.size, float(samples))
+    part = entering(
+        Pieces([np.arange(2)]), masks=np.ones((models, samples)), residuals=residuals.copy(), factors=[np.full((1, 1), samples**-0.5)] * models,
+        log_density=np.tile([0.0, rare], (models, 1, 1)), grid=np.tile([-20.0, np.log(wide)], (models, 1, 1)), log_scale=np.zeros((2, models)),
+        squares=np.full((2, models), float(samples)), mean=np.zeros((2, models)), shift=np.zeros((2, models)),
+    )
+    sweeps, lengths, advance = PieceSweeps(Source(), np.arange(2), np.ones(2), np.zeros(2, dtype=np.int64), np.ones((samples, 1)), [part]), [], PieceSweeps._advance
+    monkeypatch.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
+    sweeps.begin(noise)
+    held = sweeps._models.held
+    before = np.sum(residuals**2, axis=1) / (2.0 * noise) + np.sum(held[:, piece_sweeps._KL] + 0.5 * held[:, piece_sweeps._VARIANCE], axis=1)
+    sweeps.step(0, CodeBlockTile(codes.astype(np.int8), means, scales, np, 1 << 24))
+    left, totals = sweeps.end()
+    now = (np.sum(left**2, axis=1) + totals[:, 1]) / (2.0 * noise) + totals[:, 0]
+    assert np.all(now <= before + 1e-11 * (np.abs(before) + totals[:, 2]))
+    assert np.all(lengths[0] < 1.0) and np.all((lengths[0] == 0.0) == (correlation < 0.0))  # the whole way would have raised it in each model
+
+
+def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
+    members, samples, models, source = 20_000, 2_000, 6, Source()
+    zeros = np.zeros((members, models))
+    part = entering(
+        Pieces([np.arange(members)]), masks=np.ones((models, samples)), residuals=np.ones((models, samples)), factors=[np.ones((1, 1))] * models,
+        log_density=np.zeros((models, 1, 2)), grid=np.zeros((models, 1, 2)), log_scale=zeros, squares=zeros, mean=zeros, shift=zeros,
+    )
+
+    def sweeps(parts) -> PieceSweeps:
+        return PieceSweeps(source, np.arange(members), np.ones(members), np.zeros(members, dtype=np.int64), np.ones((samples, 1)), parts)
+
+    sweeps([part])  # the tables are the source's from here on
+    tracemalloc.start()
+    try:
+        first = sweeps([part])
+        sweeps([first.part([model]) for model in range(models)])
+        taken = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    of_all = 2 * 8 * (4 * members + 4 * samples)  # each member's column, sign and class, and the covariates
+    assert 0.9 * models * swept_bytes(members, samples) < taken < models * swept_bytes(members, samples) + of_all
+
+
 @pytest.mark.parametrize("size", [1e-3, 1.0, 30.0])
 def test_a_law_is_found_by_its_mean(size: float) -> None:
     problem, members = made(13), 246
@@ -293,8 +353,7 @@ def test_a_model_goes_on_to_the_bit_beside_others() -> None:
             assert_same((residuals[row], totals[row], sweeps.moments(slice(row, row + 1))), expected[number][at])
 
 
-def test_a_sweep_is_the_same_but_for_rounding_on_any_number_of_threads() -> None:
-    """The products with the genotypes are cut by the threads, and with the cut go their last digits."""
+def test_a_sweep_has_the_same_bits_on_any_number_of_threads() -> None:
     problem, workers = made(9, samples=2_500), numba.get_num_threads()
     if workers == 1:
         pytest.skip("needs more than one Numba worker")
@@ -306,10 +365,8 @@ def test_a_sweep_is_the_same_but_for_rounding_on_any_number_of_threads() -> None
     finally:
         numba.set_num_threads(workers)
     for left, right in zip(several, one):
-        for (residual, totals, moments), (other_residual, other_totals, other_moments) in zip(left, right):
-            pairs = [(residual, other_residual), (totals, other_totals), *((moments[name], other_moments[name]) for name in MOMENTS)]
-            for own, other in pairs:
-                np.testing.assert_allclose(own, other, rtol=1e-9, atol=1e-11 * np.max(np.abs(other)))
+        for found, expected in zip(left, right):
+            assert_same(found, expected)
 
 
 def test_a_model_that_is_not_finite_leaves_the_others_alone() -> None:
