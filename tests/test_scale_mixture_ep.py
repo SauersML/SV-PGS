@@ -10,6 +10,7 @@ import pathlib
 import weakref
 from functools import partial
 from dataclasses import replace
+from decimal import Decimal, localcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -851,7 +852,7 @@ def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     matrix = np.eye(3)
     matrix[1, 2] = matrix[2, 1] = np.nan
     with pytest.raises(np.linalg.LinAlgError, match="not finite"):
-        engine._profiled_factor(matrix, np.zeros((3, 0)), np.eye(3))
+        engine._profiled_factor(matrix, np.zeros((3, 0)), engine._UnitPenalty(np.eye(3), np.eye(3), np.zeros((3, 3))))
 
 
 @pytest.mark.parametrize("ratio", [1.0, 1e-9, 1e-18, 1e18])
@@ -863,10 +864,13 @@ def test_the_penalty_s_determinant_and_slopes_hold_for_weights_far_apart(ratio):
     blocks = (
         engine.SmoothingBlock("rough", np.arange(3), np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])), engine.SmoothingBlock("whole", np.arange(3), np.eye(3)),
     )
-    stacked = SimpleNamespace(smoothing_blocks=blocks, stacked_factors=np.vstack([block.factor for block in blocks]))
-    determinant, slopes = engine._penalty_determinant(stacked, np.log([1.0, ratio]))
-    assert determinant == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
-    np.testing.assert_allclose(slopes, [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
+    stacked = SimpleNamespace(
+        smoothing_blocks=blocks, stacked_factors=np.vstack([block.factor for block in blocks]), factor_blocks=np.array([0, 0, 1, 1, 1]),
+        null_basis=np.zeros((3, 0)), penalized_directions=np.eye(3),
+    )
+    unit = engine._unit_penalty(stacked, np.log([1.0, ratio]))
+    assert -2.0 * np.linalg.slogdet(unit.directions)[1] == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
+    np.testing.assert_allclose(unit.shares(stacked, np.eye(3)), [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
 
 
 @pytest.mark.parametrize("infinite", [frozenset(), frozenset({1}), frozenset({0, 3})])
@@ -878,11 +882,55 @@ def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivot
     assert view.stacked_factors.shape[0] == view.stacked_factors.shape[1] == size - view.null_basis.shape[1]
     weights = np.random.default_rng(3).uniform(-25.0, 25.0, len(blocks))
     longer = replace(view, smoothing_blocks=(*blocks, engine.SmoothingBlock("nothing", np.arange(size), np.zeros((1, size)))))
-    determinant, slopes = engine._penalty_determinant(view, weights)
-    reference, reference_slopes = engine._penalty_determinant(longer, np.append(weights, 0.0))
-    assert determinant == pytest.approx(reference, rel=1e-11)
-    np.testing.assert_allclose(slopes, reference_slopes[:-1], rtol=1e-9)
-    assert reference_slopes[-1] == 0.0
+    unit, reference = engine._unit_penalty(view, weights), engine._unit_penalty(longer, np.append(weights, 0.0))
+    inside = view.penalized_directions.T
+    assert np.linalg.slogdet(inside @ unit.directions)[1] == pytest.approx(np.linalg.slogdet(inside @ reference.directions)[1], rel=1e-11)
+    every = np.eye(unit.rows.shape[1])
+    np.testing.assert_allclose(unit.shares(view, every), reference.shares(longer, every)[:-1], rtol=1e-9)
+    assert reference.shares(longer, every)[-1] == 0.0
+
+
+def _decimal_log_determinant(matrix):
+    """log|M| of a positive definite M of decimals, by elimination."""
+    left, total = matrix.copy(), Decimal(0)
+    for _step in range(left.shape[0]):
+        total += left[0, 0].ln()
+        left = left[1:, 1:] - np.outer(left[1:, 0], left[0, 1:] / left[0, 0])
+    return total
+
+
+@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1})])
+@pytest.mark.parametrize("seed", range(4))
+def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infinite, seed):
+    # Against 80 digits. The data's curvatures lie e^-10 to e^10 apart and the weights e^-25 to e^25: B + S formed in x keeps
+    # nothing of B in the directions of the largest weights, and the log-determinant is lost there.
+    prior, _cavity = _problem(variant_count=60, seed=39, node_count=8)
+    view, _allowed = _restricted_prior(prior, infinite)
+    rng, size, null_basis = np.random.default_rng(seed), view.coefficient_size, view.null_basis
+    weights = rng.uniform(-25.0, 25.0, len(view.smoothing_blocks))
+    root = rng.standard_normal((size, size)) * np.exp(rng.uniform(-5.0, 5.0, size))
+    curvature = root.T @ root
+    curvature = 0.5 * (curvature + curvature.T)
+    unit = engine._unit_penalty(view, weights)
+    found = engine._profiled_factor(curvature, null_basis, unit)
+    exactly = np.vectorize(lambda number: Decimal(float(number)), otypes=[object])
+
+    def reference(rho):
+        """log|B + S| - log|N'BN| - log|S|_+, the last as log|S + NN'|."""
+        rows = exactly(np.exp(rho))[view.factor_blocks][:, None] * exactly(view.stacked_factors)
+        penalty, data, free = exactly(view.stacked_factors).T @ rows, exactly(curvature), exactly(null_basis)
+        return _decimal_log_determinant(data + penalty) - _decimal_log_determinant(free.T @ data @ free) - _decimal_log_determinant(penalty + free @ free.T)
+
+    with localcontext() as context:
+        context.prec = 80
+        exact = reference(weights)
+        assert abs(Decimal(found.log_determinant) - exact) <= Decimal(found.rounding)
+        assert found.rounding < 1e-4
+        slopes = -unit.shares(view, np.eye(unit.rows.shape[1]) - found.penalized_weight)
+        for position in range(len(weights)):
+            step = np.where(np.arange(len(weights)) == position, 2.0**-10, 0.0)
+            measured = float(reference(weights + step) - reference(weights - step)) / 2.0**-9
+            assert slopes[position] == pytest.approx(measured, rel=1e-5, abs=1e-6)
 
 
 def test_the_promised_gain_is_the_evidence_where_the_objective_is_quadratic(monkeypatch):
@@ -903,8 +951,9 @@ def test_the_promised_gain_is_the_evidence_where_the_objective_is_quadratic(monk
         view, allowed = _restricted_prior(prior, infinite)
         weights = np.full(len(view.smoothing_blocks), log_weight)
         data, own, free = allowed.T @ curvature @ allowed, allowed.T @ slope, view.null_basis
-        total = data + engine._penalty_matrix(view, weights)
-        determinants = engine._penalty_determinant(view, weights)[0] - np.linalg.slogdet(total)[1] + np.linalg.slogdet(free.T @ data @ free)[1]
+        penalty = engine._penalty_matrix(view, weights)
+        total, penalized = data + penalty, np.linalg.eigvalsh(penalty)[free.shape[1] :]
+        determinants = np.sum(np.log(penalized)) - np.linalg.slogdet(total)[1] + np.linalg.slogdet(free.T @ data @ free)[1]
         return 0.5 * float(own @ np.linalg.solve(total, own) + determinants)
 
     every = frozenset(range(count))
