@@ -152,6 +152,8 @@ def test_many_places_at_once_give_each_place_its_own_value(monkeypatch, held):
     places += [(density, places[1][1]) for density, _theta in places[2:4]]
     before = table.objective(*places[1])
     values, errors = table.values(np.stack([density for density, _theta in places]), np.stack([theta for _density, theta in places]))
+    # far away the records are taken one by one, near by none
+    assert table._look(places[2][1][None]).sparse.any() and not table._look(places[0][1][None]).sparse.all()
     for one, other in zip(before, table.objective(*places[1])):
         np.testing.assert_array_equal(one, other)
     for place, value, error in zip(places, values, errors):
