@@ -197,6 +197,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', 'halved_lattice'): ('derived', frozenset({0.25}), 'halving midpoint cells of width h keeps the original boundaries: the first child midpoint is t0 - h/2 + (h/2)/2 = t0 - h/4'),
     ('scale_mixture_ep.py', '_derivative_rows'): ('math', frozenset({3.0}), 'd Var / dh of a normal mixture: E[(mu - m)^3] + 3 E[c (mu - m)] (third central moment of a Gaussian mixture)'),
     ('scale_mixture_ep.py', '_cubic_maximum'): ('math', frozenset({3.0}), 'the cubic a + b s + c s^2 + d s^3 through two values and slopes: c = (3 chord - 2 b - b1) / w, and its slope b + 2 c s + 3 d s^2'),
+    ('full_data_fit.py', '_mode_mixture'): ('derived', frozenset({4}), "the first look at the search is after K / 4 = 16 orders: a mode that one order in four reaches is missed by all of them in one fit of a hundred"),
     ('full_data_fit.py', '_mode_mixture.admit'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
