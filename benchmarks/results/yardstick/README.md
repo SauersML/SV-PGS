@@ -132,6 +132,6 @@ That looks like at least three causes, not one:
     uv run --with msprime==1.3.4 --with numpy==1.26.4 python -m benchmarks.yardstick fit FOLDER NAME=COMMIT --workers 8
 
 makes the 204 studies (seeds 1000200 to 1000211), fits each trait by itself with that commit, and adds its rows and its lines in the tables. It takes
-six to eight hours on 16 processors, about half of it for the settings like real traits; `--settings` takes only some and `--seeds 1000200 1000206` and `--seeds 1000206 1000212` split it. The other methods aren't fitted again, and a study that
+about four hours on 16 processors, a third of them for the settings like real traits; `--settings` takes only some and `--seeds 1000200 1000206` and `--seeds 1000206 1000212` split it. The other methods aren't fitted again, and a study that
 differs from the stored one is refused. Several versions can be given at once, and a run that was cut off goes on where it stopped. The settings are in [`yardstick.py`](../../yardstick.py), and
 [`hunt.py`](../../hunt.py) says what their names mean.
