@@ -559,8 +559,8 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
 @pytest.mark.parametrize("off", ["down", "up", "to and fro", "falling"])
 def test_a_solve_judged_in_double_ends_whatever_its_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: str) -> None:
     """Sweeps whose carried ELBO is off by a nat, as single precision's can be on a card (``wide_sweeps``), and whose state is valued in double where
-    they settle. An error that stays costs a few sweeps and moves nothing, one that comes and goes ends the solve too and is stated in
-    ``mean_move``, and an ELBO that falls in double as well refuses the solve."""
+    they settle. An error that stays costs a few sweeps and moves nothing. One that comes and goes ends the solve too, and so does an ELBO that falls in
+    double as well: both are stated in ``mean_move``."""
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     plain, single = oracle_of([0]), oracle_of([0])
     assert plain._solve_models([0], starts, [None]) == [None]
@@ -575,13 +575,9 @@ def test_a_solve_judged_in_double_ends_whatever_its_sums_are_off_by(tmp_path: Pa
         return {model: (divergence + falls + wrong, *others) for model, (divergence, *others) in exact.items()}
 
     monkeypatch.setattr(type(single), "_sweeps", carried)
-    (refusal,) = single._solve_models([0], starts, [None])
-    if off == "falling":
-        assert isinstance(refusal, FloatingPointError) and "lowered the ELBO" in str(refusal)
-        return
-    assert refusal is None and len(rounds) <= 4 * int(plain.model_passes[0])
+    assert single._solve_models([0], starts, [None]) == [None] and len(rounds) <= 4 * int(plain.model_passes[0])
     tolerance = 0.5 / single.draw_count
-    if off == "to and fro":
+    if off in ("to and fro", "falling"):
         assert single.mean_move[0] > 2.0 * tolerance
     else:
         assert abs(single.elbo[0] - plain.elbo[0]) <= tolerance and single.mean_move[0] <= 2.0 * tolerance

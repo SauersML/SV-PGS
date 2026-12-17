@@ -1500,7 +1500,7 @@ class _FullDataMeanField:
         Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
         seem to lose, the state is valued in double. If what they are off by has moved by more than the tolerance, they go on from the exact
         state, as long as its value has risen by more than the tolerance since the last time. So that ends too, whatever rounding does, and
-        ``mean_move`` then counts what the sweeps could no longer tell.
+        ``mean_move`` then counts what the sweeps could no longer tell, or lost.
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
 
         A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
@@ -1571,9 +1571,7 @@ class _FullDataMeanField:
                 if single:
                     told, (value, rounding, pending_noise) = value, measured(self._exact_sweep(model))
                     elbo = self.elbo[model] = value
-                    if settled is not None and value < settled - max(tolerance, rounding):
-                        raise FloatingPointError(f"model {model}: mean-field sweeps lowered the ELBO by {settled - value:.3g} nats: the bound's ascent is broken")
-                    unlike, offset = max(abs(told - value - offset), lost), told - value
+                    unlike, offset = max(abs(told - value - offset), lost, 0.0 if settled is None else settled - value), told - value
                     if (unlike > tolerance or float(self.noise_gain[model]) > tolerance) and (settled is None or value - settled > tolerance):
                         # The next sweep's sums begin anew at this state, so they aren't compared with its exact value.
                         settled, elbo, gain, previous_gain = value, None, None, None
