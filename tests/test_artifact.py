@@ -62,6 +62,7 @@ def _scoring(generator: np.random.Generator, trait_type: TraitType, rows: np.nda
         covariate_spread=np.zeros((alpha.size, alpha.size)),
         trait_type=trait_type,
         predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
+        genetic_variance=float(generator.uniform(0.1, 2.0)) if trait_type == TraitType.BINARY else 0.0,
     )
 
 
@@ -128,7 +129,7 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
     for original, restored in zip(model.scoring, loaded.scoring, strict=True):
         for field_name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread"):
             np.testing.assert_array_equal(getattr(restored, field_name), getattr(original, field_name))
-        assert restored.predictive_intercept_shift == original.predictive_intercept_shift
+        assert restored.predictive_intercept_shift == original.predictive_intercept_shift and restored.genetic_variance == original.genetic_variance
     for original, restored in zip(model.hyperparameters, loaded.hyperparameters, strict=True):
         np.testing.assert_array_equal(restored.coefficients, original.coefficients)
         np.testing.assert_array_equal(restored.log_smoothing, original.log_smoothing)
@@ -299,7 +300,7 @@ def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path:
         np.testing.assert_allclose(prediction.genetic.variances[:, index], variance, rtol=np.sqrt(np.finfo(np.float64).eps))
         if scoring.trait_type == TraitType.BINARY:
             probability = posterior_predictive_probability(
-                prediction.linear_predictor[:, index], prediction.genetic.variances[:, index], scoring.predictive_intercept_shift
+                prediction.linear_predictor[:, index], np.full(samples.shape[0], scoring.genetic_variance), scoring.predictive_intercept_shift
             )
             np.testing.assert_array_equal(prediction.predictive_mean[:, index], probability)
             np.testing.assert_array_equal(prediction.predictive_variance[:, index], probability * (1.0 - probability))
@@ -600,7 +601,7 @@ def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -
         scoring = ScoringModel(
             store_rows=np.array([0], dtype=np.int64), signed_means=np.array([mean]), signed_scales=np.array([scale]),
             coefficients=np.zeros(1), posterior_draws=law, alpha=np.zeros(3), trait_type=TraitType.QUANTITATIVE,
-            predictive_intercept_shift=0., covariate_draws=np.vstack([np.zeros(4), -beta_draws, np.zeros(4)]),
+            predictive_intercept_shift=0., genetic_variance=0., covariate_draws=np.vstack([np.zeros(4), -beta_draws, np.zeros(4)]),
             covariate_spread=np.sqrt(np.diag([0.2, 0.3, 0.])),
         )
         model = replace(model, model_names=(model.model_names[0],), scoring=(scoring,), covariate_columns=model.covariate_columns[:1],

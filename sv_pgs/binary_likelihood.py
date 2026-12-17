@@ -155,6 +155,15 @@ def posterior_predictive_probability(
     return probability.reshape(eta.shape)
 
 
+def shared_genetic_variance(predictor_variance: F64Array, covariate_variance: F64Array) -> float:
+    """The mean over the training people of a predictor's variance beyond its covariates' own, which a risk takes for everyone.
+
+    With few cases a person's own genetic variance is as uncertain as the effects it comes from, and risks with it are worse on new people than
+    with its mean. The covariates' part stays each person's own: where nobody with a covariate's value is a case, its coefficient is so uncertain
+    that only this keeps those people's risks from being far too small."""
+    return float(np.mean(np.maximum(np.asarray(predictor_variance) - np.asarray(covariate_variance), 0.0)))
+
+
 def predictive_intercept_shift(
     linear_predictor: F64Array,
     predictor_variance: F64Array,
@@ -509,7 +518,8 @@ def training_prevalence(labels: F64Array) -> float:
 class BinaryComponent:
     """A binary model's covariates and predictor under its posterior, in the metric W of its sites, the ``weights`` of the people. Given effects b
     the covariates' mean is ``anchor`` - (C'WC)^+ C'W X b, with ``anchor`` (C'WC)^+ C'W z and ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the posterior's mean effects, and the predictor moments are on the training rows, with their labels; ``everyone`` is the predictor's mean on all
+    that mean at the posterior's mean effects, and the predictor moments are on the training rows, with their labels, ``covariate_variance`` the part of the
+    variance that is c'(C'WC)^+ c, the covariates' own; ``everyone`` is the predictor's mean on all
     rows of the group. Nothing here is as long as the records."""
 
     alpha: F64Array
@@ -518,5 +528,6 @@ class BinaryComponent:
     covariance: F64Array
     predictor_mean: F64Array
     predictor_variance: F64Array
+    covariate_variance: F64Array
     labels: F64Array
     everyone: F64Array

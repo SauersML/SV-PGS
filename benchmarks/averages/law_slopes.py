@@ -6,14 +6,16 @@
 COHORT is a cohort of ``simulate.py`` with its own trait. ``regions`` writes what each region of as many records in a row says about the trait beyond the covariates: the records' products
 with each other and with the trait, and the records of the people outside the fit. ``compare`` samples the effects of every ``--take``-th region with the law held.
 
-Between the laws A and B lies the mixture (1 - l) A + l B. The slope of its exact log evidence in l is the posterior mean of the sum over the records of (B - A) / ((1 - l) A + l B) at their
-effects; its integral from 0 to 1 is the difference of the two log evidences, and its values at 0 and 1 are the slopes with which either law points to the other. The same samples give the
+Between the laws A and B lies the mixture (1 - l) A + l B. The slope of its exact log evidence in the log odds of l is the sum over the records of the posterior probability that B gave the effect, less l;
+its integral over all log odds is the difference of the two log evidences. A record that gains K nats does so between the log odds -K and 0, so the path goes as far as a region's largest product with the trait asks for (``path``).
+Over l (1 - l) and at either end these are the slopes in l itself, with which either law points to the other. The same samples give the
 slope for every record's log variance, 1/2 (E[effect^2 / variance] - 1), and so for whatever moves it: frequency, classes, annotations.
 
 A slope has two errors: that of the sampling, from the halves of each chain, and that of the data, from how much the regions differ. A one-step estimate is the slope over the square of the
 second, with one over the second as its standard error; it holds where the law is nearly right and the step small.
 
-The laws: ``normal:PLACE:WIDTH`` is a log-normal with this middle and width of the log variance per standard deviation, ``main`` the one that the package learned, ``true`` is what the trait was drawn from,
+The laws: ``normal:PLACE:WIDTH`` is a log-normal with this middle and width where the package's prior has them: a record's log variance per standard deviation is that plus its ``placed``, so it is one law of the effects
+per allele. ``main`` is the one that the package learned, ``true`` is what the trait was drawn from,
 ``act.3``, ``act1`` and ``act3`` let that percentage of the records act, all with one variance per standard deviation and with the true law's variance in all. A name with ``*noise`` has the
 variances of a fifth of the records, drawn at random, multiplied by 5, and all by what keeps their mean.
 
@@ -33,10 +35,14 @@ import numpy as np
 
 from benchmarks import simulate
 from sv_pgs.compiled import compiled
+from sv_pgs.imputation_reliability import standardized_terms
 
 TINY = 1e-7
 """A variance below this over a record's information is no effect."""
-POINTS = 12
+STEP = 2.0
+"""Of a path, in the log odds."""
+END = 20.0
+"""The log odds that count as the end of a path."""
 STRUCTURAL = 4
 """The first structural class of ``simulate.CLASSES``."""
 LINK = 0.3
@@ -203,9 +209,16 @@ def true_law(records: dict[str, np.ndarray], deviation: np.ndarray, scale: float
     return chance, np.square(simulate.EFFECT_SCALE[kind] * scale * deviation) * power
 
 
-def normal_law(middle: float, width: float, count: int) -> Law:
+def placed(deviation: np.ndarray) -> np.ndarray:
+    """The package's own offset of every record's log variance per standard deviation, from the records' standard deviations in alleles; a record that doesn't vary has none."""
+    found, varies = np.zeros(deviation.size), deviation > 0.0
+    found[varies] = standardized_terms(deviation[varies], np.ones(np.count_nonzero(varies)), np.zeros(np.count_nonzero(varies)))[0]
+    return found
+
+
+def normal_law(middle: float, width: float, offset: np.ndarray) -> Law:
     weight = np.exp(-0.5 * np.square((NODES - middle) / width))
-    return np.tile(np.exp(NODES), (count, 1)), np.tile(weight / weight.sum(), (count, 1))
+    return np.exp(NODES + offset[:, None]), np.tile(weight / weight.sum(), (offset.size, 1))
 
 
 def acting_law(chance: np.ndarray, variance: np.ndarray) -> Law:
@@ -233,16 +246,20 @@ def laws(cohort: Path, out: Path, asked: set[str]) -> tuple[dict[str, Law], dict
     """The laws over all records, and the columns whose slopes are asked for."""
     records, scale = dict(np.load(cohort / "records.npz")), float(np.load(out / "people.npz")["scale"])
     count, rng = records["kind"].size, np.random.default_rng([SEED, 7])
-    chance, variance = true_law(records, np.load(out / "records.npz")["deviation"], scale)
+    deviation = np.load(out / "records.npz")["deviation"]
+    chance, variance = true_law(records, deviation, scale)
+    offset = placed(deviation)
     noise = rng.random(count) < 0.2
-    found = {"main": normal_law(*MAIN, count), "true": acting_law(chance, np.maximum(variance, 1e-30))}
+    found = {"main": normal_law(*MAIN, offset), "true": acting_law(chance, np.maximum(variance, 1e-30))}
     whole = float(chance @ variance)
     print("TRUE", json.dumps({"expected variance": whole, "acting": float(chance.sum()), "scale": scale}), flush=True)
     for name, share in (("act.3", 0.003), ("act1", 0.01), ("act3", 0.03)):
         found[name] = acting_law(np.full(count, share), np.full(count, whole / count / share))
-    found |= {name: normal_law(*map(float, name.split(":")[1:]), count) for name in asked if name.startswith("normal:")}
+    found |= {name: normal_law(*map(float, name.split(":")[1:]), offset) for name in asked if name.startswith("normal:")}
     for name in ("main", "true"):
         found[f"{name}*noise"] = found[name][0] * np.where(noise, 5.0, 1.0)[:, None] / np.where(noise, 5.0, 1.0).mean(), found[name][1]
+    varies = deviation > 0.0
+    print("EXPECTED variance in all", json.dumps({name: round(float((law[0] * law[1])[varies].sum()), 4) for name, law in found.items()}), flush=True)
     return found, {"level": np.ones(count), **columns_of(records)}
 
 
@@ -254,12 +271,19 @@ def pooled(law: Law, rows: np.ndarray, omega: np.ndarray) -> Law:
     return np.concatenate([nothing, np.maximum(variance[:, seen], nothing)], axis=1), np.concatenate([np.where(small, weight, 0.0).sum(axis=1, keepdims=True), np.where(small, 0.0, weight)[:, seen]], axis=1)
 
 
-def between(first: Law, second: Law, at: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The mixture at ``at`` strictly between two laws, and each component's d log weight / d at."""
-    nothing = (1.0 - at) * first[1][:, :1] + at * second[1][:, :1]
-    of_nothing = np.divide(second[1][:, :1] - first[1][:, :1], nothing, out=np.zeros_like(nothing), where=nothing > 0.0)
-    rates = of_nothing, np.full(first[1][:, 1:].shape, -1.0 / (1.0 - at)), np.full(second[1][:, 1:].shape, 1.0 / at)
-    return np.concatenate([first[0], second[0][:, 1:]], axis=1), np.concatenate([nothing, (1.0 - at) * first[1][:, 1:], at * second[1][:, 1:]], axis=1), np.concatenate(rates, axis=1)
+def between(first: Law, second: Law, odds: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The mixture of two laws at these log odds of the second, and each component's d log weight / d log odds."""
+    share, rest = 1.0 / (1.0 + np.exp(-odds)), 1.0 / (1.0 + np.exp(odds))
+    nothing = rest * first[1][:, :1] + share * second[1][:, :1]
+    of_nothing = np.divide(share * rest * (second[1][:, :1] - first[1][:, :1]), nothing, out=np.zeros_like(nothing), where=nothing > 0.0)
+    rates = of_nothing, np.full(first[1][:, 1:].shape, -share), np.full(second[1][:, 1:].shape, rest)
+    return np.concatenate([first[0], second[0][:, 1:]], axis=1), np.concatenate([nothing, rest * first[1][:, 1:], share * second[1][:, 1:]], axis=1), np.concatenate(rates, axis=1)
+
+
+def path(products: np.ndarray, omega: np.ndarray) -> np.ndarray:
+    """Log odds ``STEP`` apart, as far to both sides as one record's log evidence can differ between two laws: at most half its squared product with the trait over its precision."""
+    reach = 0.6 * float(np.max(np.square(products) / omega)) + 8.0
+    return STEP * np.arange(-np.ceil(reach / STEP), np.ceil(reach / STEP) + 1.0)
 
 
 def told(parts: np.ndarray) -> dict:
@@ -275,14 +299,13 @@ def compare(cohort: Path, out: Path, data: str, take: int, sweeps: int, pairs: l
         regions = read_regions(dict(np.load(cohort / "records.npz")), out, data, take, pool)
     people = np.load(out / "people.npz")
     print("READ", data, len(regions), "regions,", sum(region.rows.size for region in regions), "records,", f"{time.perf_counter() - began:.0f} s", flush=True)
-    middle = (np.arange(POINTS) + 0.5) / POINTS
-    ladder = [(1e-9, 0.0), (1.0 - 1e-9, 0.0), *zip(3.0 * middle**2 - 2.0 * middle**3, 6.0 * middle * (1.0 - middle) / POINTS)]
-    burn = sweeps // 5
+    ladders = [np.concatenate([[-END, END], path(region.products, region.omega)]) for region in regions]
+    end, burn = 1.0 / (1.0 + np.exp(END)), sweeps // 5
 
     def one(work):
         number, a, b, at, copy = work
         region = regions[number]
-        variance, weight, rate = between(pooled(every[a], region.rows, region.omega), pooled(every[b], region.rows, region.omega), ladder[at][0])
+        variance, weight, rate = between(pooled(every[a], region.rows, region.omega), pooled(every[b], region.rows, region.omega), ladders[number][at])
         effect = np.zeros(region.rows.size)
         return sampled(region.gram, region.products, region.omega, variance, weight, rate, region.pairs, effect, sweeps, burn, 100_000 * copy + 100 * number + at)
 
@@ -293,16 +316,16 @@ def compare(cohort: Path, out: Path, data: str, take: int, sweeps: int, pairs: l
     shown: set[str] = set()
     with ThreadPoolExecutor(workers) as pool:
         for a, b in pairs:
-            work = [(number, a, b, at, copy) for number in range(len(regions)) for at in range(len(ladder)) for copy in range(2 if at < 2 else 1)]
+            work = [(number, a, b, at, copy) for number in range(len(regions)) for at in range(len(ladders[number])) for copy in range(2 if at < 2 else 1)]
             found = dict(zip(work, pool.map(one, work)))
-            halves = np.array([[found[number, a, b, at, 0][2] for at in range(2, len(ladder))] for number in range(len(regions))])
-            weights = np.array([weight for _at, weight in ladder[2:]])
-            gains = halves.mean(axis=2) @ weights
-            sampling = float(np.sqrt(np.square((halves[:, :, 0] - halves[:, :, 1]) / 2.0 * weights).sum()))
+            halves = [STEP * np.array([found[number, a, b, at, 0][2] for at in range(2, len(ladder))]) for number, ladder in enumerate(ladders)]
+            gains = np.array([own.mean(axis=1).sum() for own in halves])
+            sampling = float(np.sqrt(sum(np.square((own[:, 0] - own[:, 1]) / 2.0).sum() for own in halves)))
             row = {"log evidence": round(float(gains.sum()), 2), "its sampling error": round(sampling, 2), "its error from the regions": round(float(gains.std(ddof=1) * np.sqrt(gains.size)), 2), "regions above 0": int((gains > 0).sum())}
             for at, name in ((0, f"slope at {a}"), (1, f"slope at {b}")):
-                ends = np.array([[found[number, a, b, at, copy][2].mean() for copy in (0, 1)] for number in range(len(regions))])
+                ends = np.array([[found[number, a, b, at, copy][2].mean() for copy in (0, 1)] for number in range(len(regions))]) / (end * (1.0 - end))
                 row[name] = {**told(ends.mean(axis=1)), "sampling error": round(float(np.sqrt(np.square((ends[:, 0] - ends[:, 1]) / 2.0).sum())), 2)}
+            row["each region"] = np.round(gains, 1).tolist()
             print("PAIR", data, f"{a} to {b}", json.dumps(row), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for at, name in ((0, a), (1, b)):
                 if name in shown:

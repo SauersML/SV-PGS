@@ -30,7 +30,7 @@ from scipy.stats import norm
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.binary_likelihood import logistic_expectations, predictive_intercept_shift
+from sv_pgs.binary_likelihood import logistic_expectations, predictive_intercept_shift, shared_genetic_variance
 from sv_pgs.column_space import covariate_basis
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.fast_scoring import ScoringModel
@@ -275,13 +275,14 @@ class _Group:
         spread, count = np.asarray(model.covariate_spread), model.draw_count
         alpha = model.alpha - spread @ (spread.T @ (self.covariates.T @ (one.weights * (genetic - self.genetic[:, trait]))))
         of_covariates = np.square(self.covariates[counts] @ spread).sum(axis=1)
-        variance = np.maximum(one.variance[counts] - of_covariates, 0.0)
+        variance = shared_genetic_variance(one.variance[counts], of_covariates)
         explained = np.var(genetic[counts]) - np.var(self.genetic[counts, trait])
-        left = float(np.clip(1.0 - explained / variance.mean(), 0.0, 1.0)) if variance.any() else 1.0
+        left = float(np.clip(1.0 - explained / variance, 0.0, 1.0)) if variance else 1.0
         # The draws are taken around their own mean, for they were drawn around the effects of the fit alone; that costs one of the K.
         draw_spread = float(np.sqrt(left * count / (count - 1)))
         draws = np.asarray(model.covariate_draws)
         return dataclasses.replace(
             model, coefficients=effects, alpha=alpha, covariate_draws=alpha[:, None] + draw_spread * (draws - draws.mean(axis=1, keepdims=True)), draw_spread=draw_spread,
             predictive_intercept_shift=predictive_intercept_shift(self.covariates[counts] @ alpha + genetic[counts], of_covariates + left * variance, self.labels[counts, trait]),
+            genetic_variance=left * variance,
         )

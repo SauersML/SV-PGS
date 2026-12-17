@@ -43,7 +43,7 @@ def _fitted(traits: int, people: int, records: int, relatives: float, rng: np.ra
         alpha, error = np.array([np.log(cases / (1.0 - cases))]), 1.0 / np.sqrt(weight * len(own))
         scoring.append(ScoringModel(
             store_rows=np.arange(records), signed_means=np.zeros(records), signed_scales=np.ones(records), coefficients=effect, posterior_draws=normal_law(effect, np.full(records, np.sqrt(spread)), DRAWS),
-            alpha=alpha, trait_type=TraitType.BINARY, predictive_intercept_shift=0.0, covariate_draws=np.repeat(alpha[:, None], DRAWS, axis=1), covariate_spread=np.full((1, 1), error),
+            alpha=alpha, trait_type=TraitType.BINARY, predictive_intercept_shift=0.0, genetic_variance=float(variance[counts].mean()), covariate_draws=np.repeat(alpha[:, None], DRAWS, axis=1), covariate_spread=np.full((1, 1), error),
         ))
         fits.append(FittedPeople(training @ effect, training @ effect + alpha, np.where(counts, variance + error**2, 0.0), np.where(counts, weight, 0.0)))
     return SimpleNamespace(scoring=scoring, people=tuple(fits), groups=((np.arange(traits), np.arange(people)),), targets=targets, new=genotypes[people:], truth=genetic[people:], training=training)
@@ -87,7 +87,9 @@ def test_the_predictive_keeps_the_share_of_cases(tmp_path: Path) -> None:
     for trait, (model, people) in enumerate(zip(models, fitted.people)):
         left = (model.draw_spread**2 * (DRAWS - 1) / DRAWS) if model.draw_spread is not None else 1.0
         of_covariates = float(model.covariate_spread[0, 0] ** 2)
-        chance = logistic_expectations(fitted.training @ model.coefficients + model.alpha[0] + model.predictive_intercept_shift, of_covariates + left * (people.variance - of_covariates))[0]
+        assert model.genetic_variance == pytest.approx(left * (people.variance.mean() - of_covariates))
+        predictor = fitted.training @ model.coefficients + model.alpha[0] + model.predictive_intercept_shift
+        chance = logistic_expectations(predictor, np.full(predictor.shape, of_covariates + model.genetic_variance))[0]
         assert chance.mean() == pytest.approx(fitted.targets[:, trait].mean(), rel=1e-6)
 
 

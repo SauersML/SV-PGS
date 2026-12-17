@@ -3,8 +3,8 @@
 ``fit_empirical_bayes`` learns each model's prior (``prior_search.fit_hyperparameters``: its evidence, gradient and
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
-noise variance at its stationary value. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
-densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
+noise variance at its stationary value. The priors are nested: the class densities first, then the annotation
+groups from there. The first start from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
@@ -44,7 +44,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, training_prevalence
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
@@ -62,7 +62,7 @@ from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -519,7 +519,7 @@ _ORACLE_VALUES = (
     "allowance_spent", "restored", "single_rounding", "single_offset", "_last_pass", "_cold_need", "_cold_calls",
 )
 # The oracle's own live arrays per model beyond a model state's: over the members, the metric's column squares (per
-# member and per group); over the samples, the metric's weights, root weights and targets, the
+# member and per group); over the samples, the metric's weights, root weights (its projector's own too) and targets, the
 # training targets, the projected target and the cold start's residual.
 _METRIC_ARRAYS = (
     "weights", "root", "targets", "models", "covariate_rank", "group_squares", "member_squares", "regressions", "projected_targets", "_bernoulli_offset", "_bernoulli_size",
@@ -527,7 +527,12 @@ _METRIC_ARRAYS = (
 )
 """What ``_install_metric`` makes of an oracle's sites, each new every time."""
 _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares")
-_ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
+_ORACLE_SAMPLE_ARRAYS = ("weights", "root", "the projector's root", "targets", "training_targets", "projected_target", "cold_residual")
+_MOVING_MEMBER_ARRAYS, _MOVING_SAMPLE_ARRAYS = ("group_squares",), ("weights", "targets")
+"""What ``_install_metric`` makes while an oracle still has the ones before."""
+_METRICS = ("the main fixed point's oracle", "a mode's", "the accepted fixed point's", "the trial's")
+_METRIC_SAMPLE_ARRAYS = ("weights", "root", "the projector's root")
+"""What a fixed point holds of the metric it was solved in, which its oracle may have left."""
 _LAW_MOMENTS = ("log normalizer", "mean", "variance", "third", "fourth")  # what ``tilted_laws`` says of a law
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("shift", "precision")
@@ -537,15 +542,16 @@ _COMPONENT_SAMPLE_ARRAYS = ("its move", "the place's moves", "the next stretch's
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int, on_card: bool = False) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
-    each with its column squares, present and where a yes/no trait's step began, and regressions on ``covariates`` (0 on the processors, which keep none); while the
-    prior is searched (no ``components``) the main one's kept states; the sweeps of one of them; and
+    each with its column squares, present and where a yes/no trait's step began, and regressions on ``covariates`` (0 on the processors, which keep none), and one of
+    them on its way to other sites; while the prior is searched (no ``components``) the main one's kept states and fixed points' metrics; the sweeps of one of them; and
     ``components`` modes with what weighing them takes (``place_weights``: their moves over the samples, whole and at two
     places). ``on_card`` its sweeps are there, and here only what passes to them and back."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     kept = 0 if components else len(_KEPT_STATES)
     laws = len(_COMPONENT_MEMBER_ARRAYS) * min(components, 1) * np.dtype(np.float32).itemsize
-    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + kept * state + covariates
-    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + kept + len(_COMPONENT_SAMPLE_ARRAYS) * components
+    metrics = 0 if components else len(_METRIC_SAMPLE_ARRAYS) * len(_METRICS[2:])
+    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_MOVING_MEMBER_ARRAYS) + kept * state + covariates
+    per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_MOVING_SAMPLE_ARRAYS) + kept + metrics + len(_COMPONENT_SAMPLE_ARRAYS) * components
     sweeps = passing_bytes(members) if on_card else swept_bytes(members, samples)
     return sweeps + _FLOAT_BYTES * (per_member * members + per_sample * samples) + laws * members
 
@@ -572,13 +578,10 @@ def turn_bytes(members: int, columns: int) -> int:
     return _FLOAT_BYTES * members * columns
 
 
-_METRICS = ("the main fixed point's oracle", "a mode's", "the accepted fixed point's", "the trial's")
-
-
 def card_bytes(members: int, samples: int, covariates: int) -> int:
     """A card's bytes that a model's fit holds beside its ``working_bytes``, and at the most a further order of its mode search: its likelihood, the
-    ``_METRICS``, each with its weights, their roots and a variance for every record (``DualModels``), and its sweeps."""
-    return likelihood_bytes(samples, members) + _FLOAT_BYTES * len(_METRICS) * (members + 2 * samples) + model_bytes(samples, members, covariates)
+    ``_METRICS``, each with its weights and their roots (``DualModels``), and its sweeps."""
+    return likelihood_bytes(samples, members) + _FLOAT_BYTES * len(_METRICS) * 2 * samples + model_bytes(samples, members, covariates)
 
 
 @dataclass(frozen=True)
@@ -725,8 +728,11 @@ _CARD_BLOCKS = ("the residuals that a product reads and moves", "the pieces of t
 
 
 def solve_bytes(samples: int, columns: int, products: int, on_card: bool = False) -> int:
-    """The bytes of a curvature's solve for ``columns`` over the people, its strong records' among them, all of it there where the genotypes are multiplied."""
-    return _FLOAT_BYTES * samples * columns * (len(_SOLVING_BLOCKS) + products + (len(_CARD_BLOCKS) if on_card else 0))
+    """The bytes of a curvature's solve for ``columns`` over the people, its strong records' among them, all of it there where the genotypes are multiplied.
+    The blocks that the ``products`` leave are orthonormal, so together they have no more columns than there are people; the first one's room is asked
+    for at the width it came with."""
+    working = len(_SOLVING_BLOCKS) + (len(_CARD_BLOCKS) if on_card else 0)
+    return _FLOAT_BYTES * samples * (columns * working + min(columns * products, columns + samples))
 
 
 _ORDER_STATES = ("where it began", "where it ended")
@@ -734,11 +740,13 @@ _ORDER_STATES = ("where it began", "where it ended")
 
 def order_bytes(members: int, samples: int, covariates: int, on_card: bool = False) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares where its step began and at the sites it moves to, a card's regressions there, its model's state as often as ``_ORDER_STATES`` says, and its sweeps, or
+    column squares where its step began and at the sites it moves to, a card's regressions there, what it has twice on the way, its model's state as often as ``_ORDER_STATES`` says, and its sweeps, or
     ``on_card`` what passes to them."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     sweeps = passing_bytes(members) if on_card else swept_bytes(members, samples)
-    return state_bytes(samples, members, covariates) + sweeps + _FLOAT_BYTES * ((2 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    of_members = 2 + covariates + len(_MOVING_MEMBER_ARRAYS) + len(_ORDER_STATES) * state
+    of_samples = len(_MOVING_SAMPLE_ARRAYS) + len(_ORDER_STATES)
+    return state_bytes(samples, members, covariates) + sweeps + _FLOAT_BYTES * (of_members * members + of_samples * samples)
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int, own_metric: bool = True) -> int:
@@ -955,7 +963,7 @@ class _FullDataMeanField:
         if entry is not None:
             return entry[1]
         xp = self.gaussian.array_module
-        single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
+        single = DualModels.projectors(xp.asarray(model_sites.weights[:, None]), self.gaussian.source.variant_count, self.gaussian.covariates, xp)
         factor, codes = single.covariate_factor[0], self.card_codes(self.gaussian.source)
         if codes is None:
             across = None if xp is np else np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
@@ -1008,7 +1016,7 @@ class _FullDataMeanField:
         self.weights, self.targets, self.group_squares, self.regressions = self._metric_arrays(self.sites)
         self.root = np.sqrt(self.weights)
         # The projector alone (unit noise): Xp and y_P do not move with the noise, which the sweeps update.
-        self.models = DualModels(xp.asarray(self.weights), xp.zeros((self.gaussian.source.variant_count, self.model_count)), self.gaussian.covariates, xp)
+        self.models = DualModels.projectors(xp.asarray(self.weights), self.gaussian.source.variant_count, self.gaussian.covariates, xp)
         factor = np.asarray(to_host(self.models.covariate_factor), dtype=np.float64)
         self.covariate_rank = np.array([int(np.count_nonzero(np.any(factor[model] != 0.0, axis=0))) for model in range(self.model_count)], dtype=np.int64)
         self.member_squares = self.group_squares[self.ties.group]
@@ -1258,11 +1266,14 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
-    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
-        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
-        their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
+    def _inverse_form(
+        self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float, answers: int = 0,
+    ) -> tuple[F64Array, float, F64Array]:
+        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``), and R^-1 T by member for the
+        last ``answers`` columns: the members given their groups' sums, and the groups' form over the samples. ``right`` = T is written over."""
         started = time.perf_counter()
         conditional = split.conditional_form(right)
+        given_sums = split.conditional(right[:, right.shape[1] - answers :]) if answers else np.zeros((right.shape[0], 0))
         grouped = self.ties.gathered(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
@@ -1276,12 +1287,14 @@ class _FullDataMeanField:
             spent[0] += time.perf_counter() - began
             return image
 
-        def said(solved: InverseForm) -> tuple[F64Array, float]:
+        def said(solved: InverseForm) -> tuple[F64Array, float, F64Array]:
             timing(
                 "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
                 error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
+                answers=answers, answers_error=solved.answers_error,
             )
-            return conditional + solved.form, solved.error
+            by_member = given_sums + split.weight[:, None] * solved.answers[self.ties.group] if answers else given_sums
+            return conditional + solved.form, solved.error, by_member
 
         codes = self.card_codes(source)
         if codes is not None:
@@ -1295,29 +1308,34 @@ class _FullDataMeanField:
                     return columns
 
                 return said(inverse_form(
-                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
+                    onto, lambda weights, people: asked(card_back_and_there, *own, weights, people), lambda people: asked(card_back, *own, people),
+                    grouped, split.group_precision, group_omega, tolerance, xp, WHOLE, answers,
                 ))
         weight, scale = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise)
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
         if self._broker is not None:
-            leases.append(self._broker.reserve(HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
+            # The answers are held by group, given the groups' sums, and by member.
+            leases.append(self._broker.reserve(
+                HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes + 3 * given_sums.nbytes, "the curvature solve's right side, working blocks and answers",
+            ))
 
         def projected(values: Any) -> Any:
             return models.complement(values, xp.full(values.shape[1], model, dtype=xp.int64))
 
-        def read(work: Any, request: tuple) -> F64Array:
+        def read(work: Any, request: tuple, columns: int) -> F64Array:
             """A times what ``work`` makes of ``request``: (I - H) W^1/2 of its image over sigma, on the host."""
             if self._broker is not None:
-                leases.append(self._broker.reserve(HOST, block_bytes, "the curvature solve's blocks"))  # the one that this step keeps
+                leases.append(self._broker.reserve(HOST, _FLOAT_BYTES * self.sample_count * columns, "the curvature solve's blocks"))  # the one that this step keeps
             image = asked(work, *request)
             image *= weight
             return scale * np.asarray(to_host(projected(image)), dtype=np.float64)
 
         try:
             return said(inverse_form(
-                lambda *parts: read(_weighed_columns, (grouped, *parts)),
-                lambda weights, people: read(_back_and_there, (weights, scale * weight * projected(xp.asarray(people)))),
-                grouped, split.group_precision, group_omega, tolerance,
+                lambda *parts: read(_weighed_columns, (grouped, *parts), right.shape[1] + strong),
+                lambda weights, people: read(_back_and_there, (weights, scale * weight * projected(xp.asarray(people))), people.shape[1]),
+                lambda people: _transposed_times(source, scale * weight * projected(xp.asarray(people))),
+                grouped, split.group_precision, group_omega, tolerance, answers=answers,
             ))
         finally:
             for lease in leases:
@@ -1871,40 +1889,6 @@ class _FullDataMeanField:
         ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
-    def leaves_open(self, model: int, fit: OuterFit, tolerance: float) -> bool:
-        """Whether another start can still find a better prior than ``fit``, which this oracle stands at: the search missed its criterion with sweeps
-        left, or met it where the data determine less than ``tolerance`` of one effect. Without effects the evidence is flat, whatever a
-        prior with effects would reach, so every search that comes there meets its criterion."""
-        return not self.allowance_spent[model] and (not fit.certified or float(self.effective[model]) <= tolerance)
-
-    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
-        """Each model whose own search left something open (``leaves_open``) where ``other``'s ended, if that met the criterion and has as much evidence
-        (``ended_at``), more where its own met it too, or missed it and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995).
-        Returns the fits and which models came from ``other``."""
-        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
-
-        def own(state: _ModelState) -> _ModelState:
-            # Under a number of this oracle's: the other counts its states by itself.
-            self.version += 1
-            return replace(state, version=self.version)
-
-        for model, (fit, another) in enumerate(zip(fits, others)):
-            if not self.leaves_open(model, fit, tolerance):
-                continue
-            there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
-            taken[model] = there - here > ((tolerance if fit.certified else -tolerance) if another.certified else 1.0)
-            log(
-                f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
-                f"{another.certified} against {fit.certified}: {'taken' if taken[model] else 'left'}"
-            )
-            if not taken[model]:
-                continue
-            self._restore_state(own(other._state(model)), model)
-            self.restored[model] = other.restored[model]
-            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
-            kept[model] = another
-        return kept, taken
-
     def restore_best(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model at the best place its search knows: one whose search ended more than ``tolerance`` nats below it is put
         back there, uncertified, and its refusal says so.
@@ -1982,7 +1966,7 @@ class _FullDataMeanField:
                     )
                     return mean_field_curvature(
                         moves, count, omega, (moments.mean, moments.variance, moments.shift), noise_response,
-                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance), room,
+                        lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance)[:2], room,
                     )
 
             try:
@@ -2039,7 +2023,7 @@ class _FullDataMeanField:
             """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: ``coupling``'s product, no solve.
 
             With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
-            of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher. Where o > 0 the effects give way: of
+            of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher, solved there no lower. Where o > 0 the effects give way: of
             quadratics of precision 1 / v_j the best share of the moves loses o a / 2 (a + o), a = sum_j D_j^2 / v_j."""
 
             @recorded
@@ -2074,7 +2058,8 @@ class _FullDataMeanField:
         anchor = covariance @ (covariates.T @ model_sites.pull)
         return BinaryComponent(
             alpha=anchor - covariance @ (covariates.T @ (weights * to_host(fitted))), anchor=anchor, weights=weights, covariance=covariance,
-            predictor_mean=mean[rows], predictor_variance=variance[rows] + spread[rows] / weights[rows], labels=model_sites.labels[rows],
+            predictor_mean=mean[rows], predictor_variance=variance[rows] + spread[rows] / weights[rows],
+            covariate_variance=np.square(covariates[rows] @ factor).sum(axis=1), labels=model_sites.labels[rows],
             everyone=mean,
         )
 
@@ -2268,8 +2253,8 @@ def fit_empirical_bayes(
         allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
     def one_variance(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
-        """The oracle at each model's one log-normal, and that (``fit_place``): the first stage of a quantitative trait, and what a yes/no trait's
-        fitted prior is averaged with. It asks for no response, so nothing is factored."""
+        """The oracle at each model's one log-normal, and that (``fit_place``): what a yes/no trait's fitted prior is averaged
+        with. It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
         try:
             with device_scope(device), gaussian.source.apart():
@@ -2331,40 +2316,11 @@ def fit_empirical_bayes(
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites)
     else:
-        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
-        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
+        # Nested empirical Bayes: the class densities first, from a start of their own. From the best one variance for every effect they can
+        # be refused their first step, or stop at once where that one is none.
         base = without_annotations(prior) if prior.annotation_groups else prior
         own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
-        if binary.any():
-            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
-            fixed_points, fits = solve(base, own, noise, None, model_sites)
-        else:
-            fixed_points, starts = one_variance(base)
-            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
-            fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(fixed_points.leaves_open(model, fit, 0.5 / draw_count) and not allowance_spent[model] for model, fit in enumerate(fits)):
-                # One variance is an edge of the densities, and their search can be refused its first step there, or end there at once where the
-                # best one variance is none. They are then learned from a start of their own as well, and such a model keeps the end with more evidence.
-                fixed_points._panel_grams.clear()
-                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
-                # Each search has the sweeps and the notes of its own.
-                courses[:], allowance[:], allowance_spent[:] = before
-                failed = ""
-                try:
-                    others, other_fits = solve(base, own, noise, None, model_sites)
-                except (FloatingPointError, np.linalg.LinAlgError) as error:
-                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
-                    log(f"eb starts: the one from one variance stands alone{failed}")
-                    # What it held can be in cycles, and the annotated stage needs the room.
-                    gc.collect()
-                else:
-                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
-                    others._panel_grams.clear()
-                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
-                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
-                for course, fit in zip(courses, fits):
-                    if failed and not fit.certified:
-                        course.open[-1] += failed
+        fixed_points, fits = solve(base, own, noise, None, model_sites)
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
@@ -2584,6 +2540,12 @@ class _Component(Apart):
             noise_gain=float(oracle.noise_gain[model]), noise=float(main.noise[model]), effective=float(oracle.effective[model]),
         )
 
+    def aside(self, folder: Path | None) -> None:
+        """Its arrays in files of their own (``_filed``), for as long as it waits."""
+        self.shift, self.omega, self.image = (
+            _stacked((1, values.shape[0]), [values], values.dtype, folder)[0] for values in (self.shift, self.omega, self.image)
+        )
+
 
 def _filed(shape: tuple[int, ...], dtype: Any, folder: Path | None) -> np.ndarray:
     """An array in a nameless file in ``folder`` (None: the system's for such files): its rows take room there from when they are written, and memory only while there is
@@ -2649,7 +2611,7 @@ def _mode_mixture(
     one mode can be that far apart. A refused order spends its attempt.
 
     The orders are solved ``beside`` each other, as many at a time, and admitted in their sequence: none starts from another's result, so
-    the mixture is the same for any number, and that many share a read of the genotypes.
+    the mixture is the same for any number, and that many share a read of the genotypes. One that ends before an earlier one waits in files.
 
     Every place of the genome then has weights of its own (``place_weights``), from one read of the store in the main fixed point's metric. With
     other orders the average would be another one; that is no fault of the fit, and no fit is refused for it. A binary model's components each start from the main fixed point's sites and move their own.
@@ -2731,6 +2693,9 @@ def _mode_mixture(
             gaussian.on(source), *settings, working_bytes // beside, seed, main.noise.copy(), order_seed=order, sites=list(main.sites), metric_of=main,
         ), searching)
         with admitting:
+            if order != following:
+                for component in outcome[0].values():
+                    component.aside(folder)
             ended[order] = outcome
             del outcome
             while following in ended:
@@ -2741,8 +2706,12 @@ def _mode_mixture(
 
     main._sync()
     averages = [_average(main, model, given.coefficients, [_Prior(given.coefficients, 0.0, 1.0, held[model])], resolution)[0] for model, given in enumerate(hyperparameters)]
-    for model in searching:
-        log(f"mode mixture: model {model}: {len(held[model].components)} solutions, weighed at {averages[model].weights.shape[1]} places of the genome")
+    for model, one in enumerate(held):
+        log(
+            f"mode mixture: model {model}: {len(one.components)} solutions, weighed at {averages[model].weights.shape[1]} places of the genome; "
+            f"ELBO {one.components[0].elbo:.6f} at the main one, {max(component.elbo for component in one.components):.6f} at the highest, "
+            f"penalty {-main._less_penalty(0.0, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients):.6f}"
+        )
     return _mixed(averages, unresolved)
 
 
@@ -3060,7 +3029,7 @@ def scoring_models(
 
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
-        shift_value = 0.0
+        shift_value = genetic_variance = 0.0
         shift, omega = fit.member_components[model]
         law = ProductMixtureDraws(
             class_index=class_index, **_law_priors(prior, fit.hyperparameters[model].coefficients, fit.component_priors[model], records, folder),
@@ -3073,7 +3042,8 @@ def scoring_models(
             fit.gaussian.count.note(draw_count, "draws")
             model_alpha, covariate_spread = binary.alpha, covariance_root(binary.covariance)
             covariate_draws = binary.anchor[:, None] - binary.covariance @ ((binary.weights[:, None] * covariates).T @ predictors)
-            shift_value = predictive_intercept_shift(binary.predictor_mean, binary.predictor_variance, binary.labels)
+            genetic_variance = shared_genetic_variance(binary.predictor_variance, binary.covariate_variance)
+            shift_value = predictive_intercept_shift(binary.predictor_mean, binary.covariate_variance + genetic_variance, binary.labels)
         else:
             factor = np.asarray(to_host(fit.gaussian.unit_factor[model]), dtype=np.float64)
             weighted = fit.gaussian.training[:, model : model + 1] * fit.gaussian.covariates
@@ -3089,6 +3059,7 @@ def scoring_models(
             alpha=model_alpha,
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
+            genetic_variance=genetic_variance,
             covariate_draws=covariate_draws,
             covariate_spread=covariate_spread,
         ))

@@ -1,9 +1,9 @@
-# One sweep over a million records on a card
+# How long does one sweep over a million records take on a card?
 
 **Question.** How long does an H100 take for one sweep of many yes/no traits over 100,000 people and a million records, and which of two ways to form
 the products of genotypes is faster?
 
-**Answer.** 0.62 s for one trait and 0.83 s for 100 traits together, or 0.008 s a trait. The faster way decodes the genotypes and multiplies them as
+**Answer.** On an H100 with 100,000 simulated people 0.62 s for one yes/no trait and 0.83 s for 100 together, or 0.008 s a trait. These are sweeps, not fits. The faster way decodes the genotypes and multiplies them as
 matrices ("tile"). Products straight from the packed genotypes ("direct") lose at every number of traits that was tried.
 
 | traits together | tile, s | direct, s |

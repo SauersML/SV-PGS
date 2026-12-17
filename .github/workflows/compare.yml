@@ -1,12 +1,12 @@
 name: compare
 run-name: "${{ inputs.new || github.sha }} against ${{ inputs.base || 'the base' }}"
 
-# Has main become worse or slower than it was? Every hour, if the engine has moved, against BASE; and by hand for any two versions:
+# Has main become worse or slower than it was? Twice a day, if the engine has moved, against BASE; and by hand for any two versions:
 #   gh workflow run compare.yml -f base=COMMIT -f new=COMMIT -f level=minutes
 # A red run says at its end which step did it. BASE moves only by a commit that says why.
 on:
   schedule:
-    - cron: "7 * * * *"
+    - cron: "7 11,23 * * *"
   workflow_dispatch:
     inputs:
       base:
@@ -28,12 +28,14 @@ concurrency:
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
   BASE: ddc6839d52aeba5f0b220012915e8030d7a8cd2b
 
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    # The small studies with two versions take two and a half hours, the step that did it some more.
+    timeout-minutes: ${{ inputs.level == 'minutes' && 350 || 200 }}
     steps:
       - uses: actions/checkout@v4
         with: # every commit, without older files: both versions are unpacked from it

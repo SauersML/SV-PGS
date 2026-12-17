@@ -459,7 +459,12 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         per_record[name][found.store_rows] = values
     report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
     return {"effects": per_record, **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
-            "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None}
+            "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None,
+            "untried_weights": str(model.certificate["untried_weights"][0]) if "untried_weights" in model.certificate else None,
+            "noise": float(np.asarray(model.noise_variance).ravel()[0]),
+            # The bound under the law the fit ended with, before any average over laws: at the main solution and at the highest, and the penalty on that law,
+            # which neither has in it. A version that doesn't write them gives None.
+            "bound": next((tuple(map(float, found)) for found in reversed(re.findall(r"; ELBO (\S+) at the main one, (\S+) at the highest, penalty (\S+)", told))), None)}
 
 
 def judged(people: People, name: str, effects: np.ndarray, binary: bool) -> dict[str, dict[str, float]]:
@@ -541,11 +546,11 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             if (name, method) in done:
                 continue
             line, started = about_trait | {"method": method}, time.perf_counter()
-            relation = relations.get(relation_of(name, method != "best_no_frequency"))
+            relation = relations.get(relation_of(name, not method.endswith("no_frequency")))
             if relation is None and method.startswith(("given", "best")):
                 continue
             try:
-                if method in ("svpgs", "without_svs", "given", "given_without_svs"):
+                if method in ("svpgs", "without_svs", "given", "given_without_svs", "given_no_frequency"):
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
                     found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name])
                     per_record = found.pop("effects")

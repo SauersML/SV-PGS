@@ -1,53 +1,27 @@
 name: cpu-tests
 run-name: "${{ github.event_name == 'pull_request' && github.event.pull_request.title || format('{0} at {1}', github.ref_name, github.sha) }}"
 
-# Changes go to main untested, so every push to main asks for a test. One run goes at a time and only the newest push waits,
-# so main is tested without a break, each time as it is then. By hand:
+# Every fast test, for pull requests and by hand:
 #   gh workflow run cpu-tests.yml
-# Whether main fits at all is known within minutes, from fits.yml. A run's name has the commit it tested. What broke a red one came between it and the last green one.
+# After a push to main, fits.yml says whether it still fits at all, and chosen-tests.yml runs the tests of what was changed.
 on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: "23 */2 * * *"
   workflow_dispatch:
   pull_request:
 
 permissions:
   contents: read
-  actions: read
 
-# A pull request's newer push cancels its older run. A run on main always finishes. One started by hand stands by itself, so no push drops it.
+# A pull request's newer push cancels its older run. One started by hand stands by itself.
 concurrency:
-  group: cpu-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: cpu-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
-  tested-before:
-    # Main hasn't moved if a finished run has tested its commit. This one then ends as that one did, without testing again.
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ended: ${{ steps.ask.outputs.ended }}
-    steps:
-      - name: Ask how the last test of this commit ended
-        id: ask
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNS: repos/${{ github.repository }}/actions/workflows/cpu-tests.yml/runs?branch=main&head_sha=${{ github.sha }}&per_page=100
-        run: |
-          ended=$(gh api "$RUNS" --jq '[.workflow_runs[] | select(.event != "pull_request") | .conclusion | select(. == "success" or . == "failure")][0] // ""')
-          echo "$GITHUB_SHA: ${ended:-not tested yet}"
-          echo "ended=$ended" >> "$GITHUB_OUTPUT"
-          [[ "$ended" != failure ]]
-
   cpu-fast-tests:
-    needs: tested-before
-    if: ${{ !failure() && !cancelled() && !needs.tested-before.outputs.ended }}
     # Every test but the slow ones, one process per core, each test file whole in one process.
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -15,7 +15,7 @@ from scipy.special import expit
 from all_of_us.held_out_comparison import auc_components
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
-from sv_pgs.binary_likelihood import BernoulliSites
+from sv_pgs.binary_likelihood import BernoulliSites, posterior_predictive_probability
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -332,6 +332,13 @@ def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_
     for draw in range(DRAWS):
         np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(average, effects[:, draw]), rtol=1e-9)
     np.testing.assert_allclose(model.alpha, fitted(average, fit.member_mean[:, 0]), rtol=1e-9)
+    # Every risk has the covariates' own variance and the genetic part's mean, and over the training people the risks are their share of cases.
+    rows = sites.training
+    own = np.square(covariates[rows] @ model.covariate_spread).sum(axis=1)
+    np.testing.assert_allclose(average.covariate_variance, own, rtol=1e-9)
+    assert model.genetic_variance == pytest.approx(float(np.mean(average.predictor_variance - own)), rel=1e-9)
+    risks = posterior_predictive_probability(average.predictor_mean, own + model.genetic_variance, model.predictive_intercept_shift)
+    assert risks.mean() == pytest.approx(average.labels.mean(), rel=1e-9)
 
 
 def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
@@ -346,8 +353,8 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     prediction = predict(model, store, np.arange(samples), covariate[:, None], cpu_budget())
     chance = prediction.predictive_mean[:, 0]
     assert np.all((chance > 0.0) & (chance < 1.0))
-    # Calibration in the large on the training rows, to the Monte Carlo spread of the draws' variance.
-    assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=0.02)
+    # Calibration in the large on the training rows: no draw enters a risk.
+    assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=1e-4)
     held_out = ~training
     assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
 

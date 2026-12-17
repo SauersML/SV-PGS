@@ -68,7 +68,8 @@ class CodeStore(Protocol):
 class ScoringModel:
     """One fitted model in store rows and signed-code units: ``coefficients`` are the posterior-mean effects of the standardized
     columns at ``store_rows``, tied variants each with their own, ``posterior_draws`` the law of K draws of them, ``alpha`` the
-    covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive. Given the effects the covariates'
+    covariates' coefficients, the intercept first, and ``predictive_intercept_shift`` calibrates a binary model's predictive, whose predictor has the variance
+    ``genetic_variance`` beyond the covariates' own (``binary_likelihood.shared_genetic_variance``; 0 for a quantitative model). Given the effects the covariates'
     coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
     be more than a person's whole variance. ``draw_spread``: the effects have moved since the draws' law was fitted (``related_traits``), and a draw's distance from the draws' own mean, times this,
     is its distance from the effects; None where they are those of the law."""
@@ -81,6 +82,7 @@ class ScoringModel:
     alpha: F64Array
     trait_type: TraitType
     predictive_intercept_shift: float
+    genetic_variance: float
     covariate_draws: F64Array
     covariate_spread: F64Array
     draw_spread: float | None = None
@@ -102,8 +104,8 @@ class ScoringModel:
         members, draw_count = self.posterior_draws.shape
         if members != rows.shape[0]:
             raise ValueError("posterior_draws must have one member per store row.")
-        if self.trait_type == TraitType.BINARY and draw_count == 0:
-            raise ValueError("a binary model needs posterior draws for its predictive.")
+        if not 0.0 <= self.genetic_variance < math.inf:
+            raise ValueError("genetic_variance must be finite and non-negative.")
         alpha = np.asarray(self.alpha)
         if alpha.ndim != 1 or alpha.size < 1 or alpha.dtype != np.float64 or not np.all(np.isfinite(alpha)):
             raise ValueError("alpha must be a finite float64 vector with the intercept first.")
