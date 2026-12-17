@@ -168,13 +168,12 @@ _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSE
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
-of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
-loop's own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of
-EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
-was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
-take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
-stays within their errors of the place it last rose to."""
+of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. Before
+the first certified state, a climb of x's own objective E - P by more than the tolerance ends such a row too. The loop's
+own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of EB without
+one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified was 4 trials
+and the walks that never certified ran 35-38 [sim]; twice the first. It is also the number of polished places in a row
+that a search may plan from while V stays within their errors of the place it last rose to."""
 
 
 @dataclass(frozen=True)
@@ -5337,8 +5336,10 @@ def fit_hyperparameters(
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
     # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
-    # no-progress budget (``EB_STALL_TRIALS``).
-    stalled = [0] * count
+    # no-progress budget (``EB_STALL_TRIALS``). Before its first certified state a climb of E - P gives back those since
+    # its weights were taken up, the count then being ``taken_up``: at other weights E - P is another function, so a search
+    # that changes them and climbs in turn could go on for ever.
+    stalled, taken_up = [0] * count, [0] * count
     # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
     # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
     # not move at all, and a search that takes such a step after every refused trial would never use up its trials.
@@ -5348,7 +5349,7 @@ def fit_hyperparameters(
     departures: list[tuple | None] = [None] * count
 
     def progressed(model: int) -> None:
-        stalled[model] = 0
+        stalled[model] = taken_up[model] = 0
         departures[model] = None
 
     def segment_reach(model: int, segment: F64Array, fraction: float, gain: float) -> float:
@@ -5829,6 +5830,7 @@ def fit_hyperparameters(
                 weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, start.log_smoothing)
                 if not np.array_equal(weights, start.log_smoothing):
                     hyperparameters[model], radii[model], inner_gains[model] = replace(start, log_smoothing=weights), None, []
+                    taken_up[model] = stalled[model]
                     states[model] = state_at(hyperparameters[model], points[model], corrections[model])
                 if states[model] is None:
                     pending[model] = inner(model, entry.step, entry.remaining, False)
@@ -6205,6 +6207,9 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
+                elif searching and there - peak > tolerance:
+                    # Above the walk's highest place, not only above the last: steps up and down in turn are no climb.
+                    stalled[model] = taken_up[model]
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem

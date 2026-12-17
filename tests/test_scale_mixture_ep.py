@@ -1462,6 +1462,67 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
     np.testing.assert_array_equal(stopped.hyperparameters.coefficients, start.coefficients)
 
 
+def test_a_climb_to_the_first_certified_state_may_take_more_trials_than_the_budget(monkeypatch):
+    """Normal means from weights 2.0: the walk passes 17 places without a certified value and each stands higher than the last.
+    A search that still climbs isn't over, however many trials it has taken."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), 2.0))
+    real, valued = engine._outer_state, []
+
+    def outer_state(*arguments, **keywords):
+        valued.append((state := real(*arguments, **keywords)) is not None)
+        return state
+
+    monkeypatch.setattr(engine, "_outer_state", outer_state)
+
+    def fixed_points(hyperparameters):
+        return [replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0) for model in hyperparameters]
+
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert valued.index(True) > engine.EB_STALL_TRIALS and fit.certified
+
+
+@pytest.mark.parametrize("case", ["flat", "up and down", "other weights each time"])
+def test_a_search_without_a_climb_at_its_weights_ends_at_the_budget(monkeypatch, case):
+    """No place has a certified value and the gradients call every step an ascent. E - P stands still; or falls by just less
+    than the tolerance and rises by just more, in turn; or climbs a nat a step, but at the weights of another refused first
+    trial each time."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, solved = start.coefficients.size, []
+
+    def evidence(coefficients) -> float:
+        steps = round(float(np.sum(coefficients - start.coefficients)) * np.sqrt(size))
+        if case == "up and down":
+            return _EVIDENCE_TOLERANCE * (0.02 * (steps // 2) - 0.99 * (steps % 2))
+        return 0.0 if case == "flat" else float(steps)
+
+    def fixed_points(hyperparameters):
+        coefficients = hyperparameters[0].coefficients
+        solved.append(hyperparameters[0])
+        assert len(solved) <= 3 * engine.EB_STALL_TRIALS, "the search goes round"
+        return [_stub_point(prior, cavity, evidence_offset=evidence(coefficients) - _data_value(prior, coefficients, cavity, _WORKING_BYTES))]
+
+    def step(_prior, hyperparameters, *arguments, **keywords):
+        if case != "other weights each time":
+            raise FloatingPointError("no certified maximum in the test")
+        # Weights so small that x pays no penalty at them.
+        weights = np.where(np.isfinite(hyperparameters.log_smoothing), hyperparameters.log_smoothing - 1.0, -100.0)
+        return _stub_step(replace(hyperparameters, log_smoothing=weights), 0.0)
+
+    ascent = np.full(size, 1.0 / size)
+    _stub_engine(
+        monkeypatch, outer_state=lambda *arguments: None, hyper_step=step, gradient=lambda *arguments: ascent,
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, ascent, 0.5 * float(ascent @ ascent)),
+    )
+    monkeypatch.setattr(engine, "_enters_lower", lambda *arguments: True)
+    monkeypatch.setattr(engine, "_proposal", lambda *arguments: ascent / np.sqrt(size))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert not fit.certified and "no certified rise of V in 8 trials" in fit.refusal
+    # The eighth change of weights ends the search before a climb at them.
+    assert fit.iterations == engine.EB_STALL_TRIALS - (case == "other weights each time")
+
+
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
     # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.
@@ -1500,9 +1561,6 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     weights with x, toward the certified state, and reach a certified value."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), 2.0))
-    # From weights 2.0 the fit walks 17 trials outside every basin, before any plan, with no certified rise of V; the
-    # no-progress budget would end it there, before its first joint trial. Twice that walk.
-    monkeypatch.setattr(engine, "EB_STALL_TRIALS", 34)
     real_step, real_state = engine.hyper_step, engine._outer_state
     planned: dict[str, np.ndarray] = {}
 
@@ -1527,7 +1585,7 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     monkeypatch.setattr(engine, "log", lines.append)
 
     def fixed_points(hyperparameters):
-        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
+        return [replace(normal_means_point(prior, cavity, model, _WORKING_BYTES), evidence_offset=0.0) for model in hyperparameters]
 
     fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     trials = [line for line in lines if " joint trial at fraction " in line]
