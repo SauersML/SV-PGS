@@ -70,3 +70,8 @@ says otherwise.
    one, for indels within a factor of two. For SVs it is wrong by a factor of three or more, and mostly too small.
 6. **Against the others.** SV-PGS beats ridge regression by .06 and LDpred2 and MegaPRS by .015 each. The largest risk of a loss is `few` with
    `weak` selection: one or two common variants carry nearly everything there, and MegaPRS and LDpred2 are good at that.
+
+**The bar**, set after the trials and before the study's first fit. A loss is an r2 more than .03 below MegaPRS, in the better of its two runs for
+that trait, which is a choice that nobody could make in practice. SV-PGS passes if it loses in at most 1 of 10 traits at each strength, 24 regions
+with three traits each, and isn't behind on average. A fit that ends without a result or without having converged counts as it is; none is left
+out. Every loss is listed with its seed.
