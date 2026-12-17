@@ -95,11 +95,11 @@ def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweep
     assert np.corrcoef(again.mean[:, 0], first.mean[:, 0])[0, 1] > 0.999
 
 
-def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_empirical_bayes_past_its_allowance_ends_where_it_stands_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``EB_PASSES``: a model whose empirical Bayes has spent its sweeps is refused every later trial, which costs no
-    sweep, and the outer loop ends by its own rules: the fit returns the best-ELBO state it solved, its certificate's
-    outer criterion unmet with the allowance among its refusals, and the stages' sweeps past the allowance are only
-    the re-solve at the held point."""
+    sweep, and the outer loop ends by its own rules: the fit returns where it stood, or the best-ELBO state it solved where
+    that place has no V, its certificate's outer criterion unmet with the allowance among its refusals, and the stages'
+    sweeps past the allowance are only the re-solve at the held point."""
     from sv_pgs import full_data_fit
     from sv_pgs.full_data_fit import _FullDataMeanField
 
@@ -149,8 +149,8 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     # Past its allowance the stage solved only once more, at its held point (the outer loop's last call).
     assert len(solved_after) <= 1
     assert int(first.model_passes[0]) + int(oracle.model_passes[0]) < spent
-    # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
-    assert float(oracle.elbo[0]) >= highest[0] - 0.5 / DRAWS
+    # The returned state is still the trait's: certified or not, it scores.
+    assert not certificate.restored_best[0] or float(oracle.elbo[0]) >= highest[0] - 0.5 / DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
 
 
@@ -300,6 +300,58 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
     assert certificate.remaining_gain[0] <= 0.5 / DRAWS
+
+
+@pytest.mark.parametrize("ends", ["highest", "without a V", "fallen back"])
+def test_a_search_that_passed_a_state_of_higher_elbo_returns_the_better_of_the_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends: str) -> None:
+    """From the certified maximum of V, steps up the ELBO alone, its penalty left out, reach rougher densities: a higher ELBO
+    at a lower V. A search that passed there and ends at V's maximum keeps its end; one without a V at its end has only the ELBO to
+    go by. A search that passed V's maximum and fell back to its start returns to that maximum."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.scale_mixture_ep import _penalized_gradient
+
+    fit = trait_problem(tmp_path, 7).fit
+    plain = fit()
+    assert plain.certificate.outer_criterion_met[0]
+    search = full_data_fit.fit_hyperparameters
+    rougher = []
+
+    def past_a_rougher_state(prior, starts, oracle, working_bytes, tolerance, courses):
+        (found,) = search(prior, starts, oracle, working_bytes, tolerance, courses)
+        assert found.certified and np.isfinite(found.evidence)
+        engine = oracle._oracle  # the loop holds it inside its timer
+        if ends == "fallen back":
+            (point,) = engine(starts)
+            assert float(engine.elbo[0]) < found.evidence - 4.0 * tolerance
+            point.restore()
+            return [replace(found, hyperparameters=starts[0], evidence=float(engine.elbo[0]), certified=False)]
+        _hyperparameters, _state, end = engine._held[0]
+        unpenalized = np.full(found.hyperparameters.log_smoothing.shape, -np.inf)
+        goal = float(engine.elbo[0]) + 4.0 * tolerance
+        place, point, elbo, step = found.hyperparameters, end, float(engine.elbo[0]), 1.0
+        for _trial in range(200):
+            slope = _penalized_gradient(prior, unpenalized, place.coefficients, point.cavity, working_bytes)
+            trial = replace(place, coefficients=place.coefficients + step * slope)
+            (reached,) = engine([trial])
+            rises = reached is not None and float(engine.elbo[0]) > elbo
+            step *= 2.0 if rises else 0.5
+            if rises:
+                place, point, elbo = trial, reached, float(engine.elbo[0])
+            if elbo > goal:
+                break
+        assert elbo > goal
+        rougher.append(place)
+        end.restore()
+        return [found if ends == "highest" else replace(found, evidence=np.nan)]
+
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", past_a_rougher_state)
+    passed = fit()
+    returned = rougher[0] if ends == "without a V" else plain.hyperparameters[0]
+    np.testing.assert_array_equal(passed.hyperparameters[0].coefficients, returned.coefficients)
+    kept = ends == "highest"
+    assert bool(passed.certificate.restored_best[0]) is not kept
+    assert bool(passed.certificate.outer_criterion_met[0]) is kept
+    assert bool(np.isnan(passed.certificate.remaining_gain[0])) is not kept
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
