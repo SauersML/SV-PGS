@@ -42,7 +42,9 @@ initialize() {
 function (void)damaged(object<Mutation>$ new, integer units, float damage) {
 	harm = min(sum(abs(damage) * HARM[units]), 0.5);
 	new.setSelectionCoeff(-2 * harm);
-	new.setValue("effects", c(matrixMult(matrix(damage, nrow=1), EFFECT[units, ])));
+	effects = c(matrixMult(matrix(damage, nrow=1), EFFECT[units, ]));
+	new.setValue("effects", effects);
+	new.setValue("acts", any(effects != 0.0));
 }
 
 mutation(m1) {
@@ -54,7 +56,7 @@ mutation(m1) {
 		damage = rbeta(1, DAMAGE_A, DAMAGE_B);
 	mut.setValue("kind", indel ? (runif(1) < 0.54 ? 1 else 2) else 0);
 	mut.setValue("size", indel ? rgeom(1, 0.35) + 1 else 0);
-	mut.setValue("home", haplosome.haplosomePedigreeID);
+	mut.setValue("parent", parent.pedigreeID);
 	damaged(mut, unit, damage);
 	return T;
 }
@@ -75,10 +77,11 @@ mutation(m5) {
 	}
 	mut.setValue("kind", kind);
 	mut.setValue("size", size);
-	mut.setValue("home", haplosome.haplosomePedigreeID);
+	mut.setValue("parent", parent.pedigreeID);
 	hit = which((ENDS >= first) & (STARTS <= last));
 	if (size(hit) == 0) {
 		mut.setValue("effects", c(0.0, 0.0, 0.0));
+		mut.setValue("acts", F);
 		return T;
 	}
 	units = unique(UNIT[hit]);
@@ -156,10 +159,19 @@ late() {
 	now = community.tick;
 	fresh = c(sim.mutationsOfType(m1), sim.mutationsOfType(m5));
 	fresh = fresh[fresh.originTick == now];
-	haplosomes = sim.subpopulations.individuals.haplosomes;
+	if (size(fresh))
+		fresh = fresh[fresh.getValue("acts")];
 	if (size(fresh)) {
-		homes = haplosomes[match(fresh.getValue("home"), haplosomes.haplosomePedigreeID)];
-		for (mut in fresh, home in homes) {
+		// a new mutation is in one of the copies that its parent has just passed on
+		everybody = sim.subpopulations.individuals;
+		parents = unique(fresh.getValue("parent"));
+		giver = match(everybody.pedigreeParentIDs, parents);
+		passed = which(giver >= 0);
+		copies = everybody.haplosomes[passed];
+		giver = giver[passed];
+		for (mut in fresh, from in match(fresh.getValue("parent"), parents)) {
+			home = copies[giver == from];
+			home = home[home.containsMutations(mut)];
 			effects = mut.getValue("effects");
 			for (twin in which(effects != 0.0))
 				home.addNewMutation(twin + 2, effects[twin], mut.position);
