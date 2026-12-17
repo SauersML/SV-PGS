@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from benchmarks.averages import solvers
+from benchmarks.averages import law_slopes, solvers
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -62,3 +62,27 @@ def test_the_sampler_inside_the_package_gives_the_posteriors_mean():
     score, found, search = (mean @ rest["scored"] for mean in (exact, rest["inside"]["mean"], rest["package"]))
     assert np.std(found - score) < 0.05 * np.std(score)
     assert np.std(found - score) < 0.5 * np.std(search - score)
+
+
+def test_slopes_integrate_to_the_evidence_of_normal_laws():
+    rng = np.random.default_rng(4)
+    base = rng.standard_normal((40, 3000))
+    records = base + 0.8 * np.roll(base, 1, axis=0)
+    records /= records.std(axis=1, keepdims=True)
+    outcome = rng.normal(0.0, 0.03, 40) @ records + rng.standard_normal(3000)
+    gram, products = records @ records.T, records @ outcome
+    omega = np.diag(gram)
+
+    def evidence(variance):
+        matrix = np.eye(40) + variance * gram
+        return 0.5 * variance * products @ np.linalg.solve(matrix, products) - 0.5 * np.linalg.slogdet(matrix)[1]
+
+    laws = [law_slopes.pooled((np.full((40, 1), variance), np.ones((40, 1))), np.arange(40), omega) for variance in (2e-4, 2e-3)]
+    middle = (np.arange(16) + 0.5) / 16
+    steps, weights = 3.0 * middle**2 - 2.0 * middle**3, 6.0 * middle * (1.0 - middle) / 16
+    pairs = np.argwhere(np.triu(np.abs(gram) > 0.3 * 3000, 1))
+    slopes = [
+        law_slopes.sampled(np.ascontiguousarray(gram, np.float32), products, omega, *law_slopes.between(*laws, at), pairs, np.zeros(40), 12_000, 2_000, seed)[2].mean()
+        for seed, at in enumerate(steps)
+    ]
+    assert abs(weights @ slopes - (evidence(2e-3) - evidence(2e-4))) < 0.15
