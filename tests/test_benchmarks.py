@@ -256,6 +256,32 @@ def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized
     np.testing.assert_allclose(means, dosages.mean(axis=0), rtol=1e-6)
 
 
+@pytest.mark.parametrize("standardized", [False, True])
+def test_ridge_by_record_and_by_person_are_the_same(capsys, standardized):
+    rng = np.random.default_rng(4)
+    codes = 127 * rng.binomial(2, 0.4, size=(60, 90)).astype(np.uint8)
+    codes[50:] = codes[:10]  # records that say the same leave directions without variance
+    covariates = rng.normal(size=(90, 2))
+    outcome = codes[:20].sum(axis=0) / 127 + covariates[:, 0] + 2 * rng.normal(size=90)
+    fits = [fit(codes, covariates, outcome, standardized) for fit in (methods.ridge_by_record, methods.ridge_by_person)]
+    heritabilities = [float(line.split()[-1]) for line in capsys.readouterr().out.splitlines()]
+    assert 0.05 < heritabilities[0] < 0.95 and abs(heritabilities[0] - heritabilities[1]) < 2e-4
+    np.testing.assert_allclose(fits[0][0], fits[1][0], rtol=1e-6)
+    np.testing.assert_allclose(fits[0][1], fits[1][1], atol=1e-3 * np.abs(fits[1][1]).max())
+
+
+def test_the_genetic_covariance_by_record_and_by_person_is_the_same(monkeypatch):
+    monkeypatch.setattr(methods, "CHUNK", 16)
+    rng = np.random.default_rng(6)
+    dosages, root, within = rng.normal(size=(70, 25)), rng.uniform(0.1, 0.5, size=70), rng.normal(size=(70, 3))
+    record, person = methods.ByRecord(dosages), methods.ByPerson(dosages @ dosages.T)
+    np.testing.assert_allclose(record.times(within[:, 0]), person.times(within[:, 0]))
+    (one, volume), (other, same) = record.inverse(0.7, root), person.inverse(0.7, root)
+    np.testing.assert_allclose(volume, same)
+    np.testing.assert_allclose(one(within), other(within))
+    np.testing.assert_allclose(one(within[:, 0]), other(within[:, 0]))
+
+
 def test_a_quantitative_prediction_fits_the_covariates_beside_the_score(tmp_path):
     rng = np.random.default_rng(8)
     covariates = rng.normal(size=(200, 3))

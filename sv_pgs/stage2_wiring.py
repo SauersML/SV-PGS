@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
@@ -349,6 +349,18 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
+def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int) -> tuple[int, int, int]:
+    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
+    of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
+    first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
+    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
+    further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+    seats = max(1, min(fits, share // (2 * held)))
+    part = share // seats
+    beside = max(1, min(orders, 1 + (part // 2 - held) // further))
+    return seats, max(min(share, HOST_PIECE_BYTES), part - held - (beside - 1) * further), beside
+
+
 def stage2_source(
     codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, fits: int = 1,
 ) -> StreamedDualSource | ShardedDualSource:
@@ -549,14 +561,11 @@ def _fit_group(
     # One for all fits of these training rows, whatever their models and lattices.
     directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
-    # The models fitted side by side, and the bytes each fit works in: half of its part of the memory, and
-    # never less than a piece of its sums. On a device one at a time: its memory isn't in ``fit_bytes``.
-    seats, room = 1, share
+    # On a device one at a time: its memory isn't in ``fit_bytes``.
+    seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
-        components = 2 + (draw_count if mode_orders is None else mode_orders)
-        held = max(HOST_PIECE_BYTES, fit_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1], components))
-        seats = max(1, min(len(missing), share // (2 * held)))
-        room = share if seats == 1 else share // (2 * seats)
+        orders = draw_count if mode_orders is None else mode_orders
+        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1])
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -612,7 +621,7 @@ def _fit_group(
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=view, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], directions=directions, mode_orders=mode_orders, **start,
+                sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
         nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
@@ -674,7 +683,7 @@ def _fit_group(
         if kept:
             _keep(kept[model], results[model])
 
-    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side")
+    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
     log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
     return [result for result in results if result is not None]

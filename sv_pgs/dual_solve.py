@@ -33,6 +33,7 @@ Tiles are code_products.CodeBlockTile: a read prepares its sample operand once, 
 from __future__ import annotations
 
 import contextlib
+import copy
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
@@ -118,7 +119,7 @@ class DualTileSource(Protocol):
     block_bounds: list[tuple[int, int]]
     fits: int = 1
     """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
-    follows from the free memory, the host chooses its way of multiplying."""
+    follows from the free memory, the host chooses its way of sweeping."""
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -305,13 +306,15 @@ class DualModels:
 
 @dataclass
 class PassCount:
-    """Reads of the store, and the columns each carried."""
+    """Reads of the store, and the columns each carried. Several threads may note theirs."""
 
-    passes: int = 0
     records: list = field(default_factory=list)
 
+    @property
+    def passes(self) -> int:
+        return len(self.records)
+
     def note(self, columns: int, label: str) -> None:
-        self.passes += 1
         self.records.append((label, columns))
 
 
@@ -568,6 +571,12 @@ class DualGaussian:
         self.metric_key: Any = None
         # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
         self.panels_checked = np.zeros(self.model_count, dtype=bool)
+
+    def on(self, source: DualTileSource) -> DualGaussian:
+        """This likelihood read from ``source``; the arrays are the same ones."""
+        own = copy.copy(self)
+        own.source = source
+        return own
 
     def reweight(self, *, sample_weights: Any, targets: Any, unit_squares: Any, key: Any) -> None:
         """A binary model's metric moved (``binary_likelihood``): its weights and working response, and the column
