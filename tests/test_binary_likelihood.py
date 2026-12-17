@@ -10,6 +10,7 @@ from scipy.special import expit, log_expit, logit
 
 from sv_pgs import binary_likelihood
 from sv_pgs.binary_likelihood import (
+    SiteAscent,
     BernoulliSites,
     GaussianStep,
     SeparatedLabels,
@@ -200,6 +201,62 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
     rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
+
+
+def test_the_ascent_goes_on_where_a_full_step_leaves_no_weight() -> None:
+    """Three cases among 3,000 people, all the carriers of one variant among them, under a wide prior. From the likelihood's own curvature at
+    everybody's risk, which bounds nothing, the first solve puts the cases' predictors near 1,000."""
+    labels, everybody = np.zeros(3_000), np.ones(3_000, dtype=bool)
+    labels[:3] = 1.0
+    solve = _dense_step(labels[:, None], 1e6, [])
+    start = BernoulliSites.at(labels, everybody, np.full(3_000, logit(labels.mean())), np.zeros(3_000))
+    first = solve(start)
+    assert start.updated(first.mean, first.variance)[0].rounding() == np.inf
+    sites, state, ascent = bernoulli_ascent(solve, start, 1e-8)
+    assert np.all(np.isfinite(state.mean)) and np.isfinite(ascent.bound)
+    rebuilt = BernoulliSites.at(labels, everybody, state.mean, state.variance)
+    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-2, atol=1e-6)
+    # Nobody gains from a bound below the one at no effect.
+    assert ascent.bound >= bernoulli_ascent(_dense_step(labels[:, None], 1e-6, []), start, 1e-8)[2].bound
+
+
+EARLY_TOLERANCE = 1e-2
+
+
+def _ascents_with_early_ends() -> tuple[float, list[SiteAscent | None]]:
+    """The maximum of the same three cases, and for each of 20 seeds the ascent, None without an end after 200 solves, by a solver whose value is up to
+    ``remaining`` below its maximum, by another amount at each solve, as sweeps end."""
+    generator = np.random.default_rng(3)
+    genotype = generator.normal(size=(60, 1))
+    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
+    solve, ended = _dense_step(genotype, 1e4, []), []
+    for seed in range(20):
+        short, ascent, sites = np.random.default_rng(seed), SiteAscent(EARLY_TOLERANCE), BernoulliSites.start(labels)
+        for _solve in range(200):
+            state, remaining = solve(sites), 0.5 * EARLY_TOLERANCE * short.random()
+            following = ascent.advance(
+                sites, state.value + sites.constant() - remaining, 1e-9, (state.mean, state.variance), remaining, lambda: None, lambda _state: None,
+            )
+            if following is None:
+                break
+            sites = following
+        ended.append(ascent if following is None else None)
+    return bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-8)[2].bound, ended
+
+
+def test_a_solver_that_stops_early_does_not_shorten_the_steps_for_ever() -> None:
+    maximum, ended = _ascents_with_early_ends()
+    assert None not in ended
+    assert all(ascent.bound <= maximum + 1e-8 for ascent in ended)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "near its end a step promises no more than the two solves left open, so L's bend can't be read from it and ``pending`` is too small: "
+    "it says .0086 nats are left where .05 are"
+))
+def test_a_solver_that_stops_early_ends_near_the_maximum() -> None:
+    maximum, ended = _ascents_with_early_ends()
+    assert all(ascent.bound >= maximum - 5.0 * EARLY_TOLERANCE for ascent in ended if ascent is not None)
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
