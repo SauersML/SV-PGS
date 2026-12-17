@@ -34,6 +34,13 @@ the mean gain over the traits' kinds is above 0 by two standard errors for publi
 than .002 on average. Expected: the first holds, by .002 to .005; the second doesn't, N(-.48, .3^2) lost .006 to .007 there. N(0, .5^2) loses at most
 .002 at 0 and gains a third as much; it is shown beside it.
 
+``bent`` as a truth of the slope: an allele's effect variance goes with 1 / (1 + h / t), h the genotype's variance 2p(1 - p), and each seed has its
+own t, log t from N(log .085, .6^2). No power of h does that: it is nearly flat below a frequency of 1 % and steep among common variants, and both
+published slopes, found over different ranges of frequency, fit it. ``the truth`` is this curve itself. The rule, fixed before its first run (seeds
+1800 to 1959, one record in 20 and one in 100 acting): a straight slope stays in the fit if with N(-.5, .15^2) at its peak the mean gain over the
+traits' kinds is above 0 by two standard errors and no kind loses more than .002; otherwise the fit learns t in its place. Expected: the best
+straight slope lies near -.5 here; it gains .002 to .01 at h2 .2 and within .002 of nothing in weak traits, and stays .001 to .003 below the truth.
+
 ``weighed``, fixed before its first run (seeds 1620 to 1779, slope, all records, one in 20 and one in 100 acting): it is worth having if for the
 prior a fit uses, at its peak, it is nowhere worse by more than .001 on average over the traits' kinds at any true slope and share acting, and
 better by more than two standard errors at one in 100. Expected: no change where all act; at one in 100 and h2 .2 the squared error falls from
@@ -66,6 +73,8 @@ PRIORS = {
     "slope": ((0.0, 1.0), (0.0, 0.5), (0.0, 0.35), (0.0, 0.25), (0.0, 0.15), (-0.38, 0.5), (-0.38, 0.2), (-0.48, 0.3), (-0.5, 0.15)),
 }
 PUBLISHED = ((-0.38, 0.08), (-0.58, 0.08))
+BEND = (np.log(0.085), 0.6)
+DRAWN = ("published", "bent")  # truths that each seed has its own of
 FIELDS = ("number", "sv_every", "trait", "ld", "causal", "truth", "seed", "method", "r2", "slope", "mean", "sd", "honest", "power", "seconds")
 WEIGHED = {"sv": ((0.0, 1.5), (0.0, 1.0)), "slope": ((0.0, 0.5), (0.0, 0.25), (-0.38, 0.5), (-0.38, 0.2))}
 
@@ -123,9 +132,11 @@ def fit(task: tuple) -> list[dict]:
     number, sv_every, name, ld, causal, truth, seed = task
     began, grid, (heritability, cases) = time.time(), GRIDS[number], TRAITS[name]
     correctness.SV_EVERY = sv_every
-    asked, truth = truth, float(np.random.default_rng([1, seed]).normal(*PUBLISHED[seed % 2]) if truth == "published" else truth)
+    asked, own, bent = truth, np.random.default_rng([1, seed]), truth == "bent"
+    bend = float(np.exp(own.normal(*BEND))) if bent else np.inf
+    truth = 0.0 if bent else float(own.normal(*PUBLISHED[seed % 2]) if truth == "published" else truth)
     correctness.SV_FOLD, correctness.FREQUENCY_POWER = (truth, -0.38) if number == "sv" else (1.0, truth)
-    draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed)
+    draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed, lambda variance: -np.log1p(variance / bend))
     genotypes, scale = correctness.standardized(draw)
     kept, count = scale > 0.0, correctness.TRAINED
     if not np.any(draw.effects[kept]):
@@ -136,14 +147,14 @@ def fit(task: tuple) -> list[dict]:
     column = draw.is_sv[kept].astype(np.float64) if number == "sv" else log_variance - log_variance.mean()
     freedom, squares = count - draw.covariates.shape[1], np.square(training).sum(axis=1)
 
-    def solved(value: float) -> tuple[np.ndarray, np.ndarray]:
-        prior = np.exp(log_variance + value * column)
+    def solved(shift: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        prior = np.exp(log_variance + shift)
         root = np.sqrt(prior * freedom / float(prior @ squares))
         return linear(training, trait, root, scored, freedom) if cases is None else logistic(raw, draw.covariates[:count], draw.trait[:count], root, scored)
 
     of_level, rows = LEVELS - 2.0 * np.log1p(np.exp(LEVELS)), []
 
-    right = float(np.log(truth)) if number == "sv" else truth
+    right = None if bent else float(np.log(truth)) if number == "sv" else truth
 
     def say(method: str, values: np.ndarray, evidence: np.ndarray, scores: np.ndarray, beforehand: np.ndarray, power: float = 1.0, prior: tuple[float, float] | None = None) -> np.ndarray:
         total = power * evidence + beforehand[:, None] + of_level
@@ -152,7 +163,7 @@ def fit(task: tuple) -> list[dict]:
         score, share = np.einsum("ml,mpl->p", weights, scores), weights.sum(axis=1)
         product, mean = np.cov(true_score, score), float(share @ values)
         variance, honest = float(share @ np.square(values - mean)), None
-        if prior is not None:  # a normal posterior with this variance lies so far from the truth on average
+        if prior is not None and right is not None:  # a normal posterior with this variance lies so far from the truth on average
             pull = min(variance / prior[1] ** 2, 1.0)
             honest = (mean - right) ** 2 / (variance * (1.0 - pull) + (pull * (right - prior[0])) ** 2 + 1e-9)
         rows.append({
@@ -162,13 +173,16 @@ def fit(task: tuple) -> list[dict]:
         })
         return share
 
-    def alone(method: str, value: float) -> None:
-        one, there = solved(value)
+    def alone(method: str, value: float, shift: np.ndarray | None = None) -> None:
+        one, there = solved(value * column if shift is None else shift)
         say(method, np.array([value]), one[None], there[None], np.zeros(1))
 
-    evidence, scores = map(np.array, zip(*(solved(value) for value in grid), strict=True))
+    evidence, scores = map(np.array, zip(*(solved(value * column) for value in grid), strict=True))
     alone("none learned", 0.0)
-    alone("the truth", right)
+    if right is None:
+        alone("the truth", np.nan, -np.log1p(np.exp(log_variance) / bend))
+    else:
+        alone("the truth", right)
 
     def at_place(method: str, place: int) -> None:
         say(method, grid[place : place + 1], evidence[place : place + 1], scores[place : place + 1], np.zeros(1))
@@ -196,7 +210,7 @@ def table(paths: list[str]) -> None:
                 key = row["number"], int(row["sv_every"]), row["truth"], row["trait"]
                 cells.setdefault(key, {}).setdefault(row["method"], {}).setdefault((row["ld"], row["causal"]), {})[int(row["seed"])] = row
     print("r2 less that with none learned: mean of the settings (standard error) | each setting | learned number (sd within a trait), median calibration slope, power, squared error over the stated one")
-    for (number, sv_every, truth, trait), methods in sorted(cells.items(), key=lambda item: (*item[0][:2], np.inf if item[0][2] == "published" else float(item[0][2]), list(TRAITS).index(item[0][3]))):
+    for (number, sv_every, truth, trait), methods in sorted(cells.items(), key=lambda item: (*item[0][:2], np.inf if item[0][2] in DRAWN else float(item[0][2]), item[0][2], list(TRAITS).index(item[0][3]))):
         base = methods["none learned"]
         print(f"\n{number}, an SV in every {sv_every * correctness.BLOCK} records, truth {truth}, {trait}, {min(map(len, base.values()))} traits a setting; r2 with none learned:",
               ", ".join(f"{ld} LD {causal} causal {np.mean([float(row['r2']) for row in rows.values()]):.4f}" for (ld, causal), rows in base.items()))
@@ -222,7 +236,7 @@ if __name__ == "__main__":
         for name in ("first", "last", "workers"):
             parser.add_argument(name, type=int)
         parser.add_argument("number", choices=GRIDS)
-        parser.add_argument("truths", nargs="+", help="numbers, or ``published`` for slopes drawn as found in traits")
+        parser.add_argument("truths", nargs="+", help="numbers, ``published`` for slopes drawn as found in traits, or ``bent``")
         parser.add_argument("--sv-every", type=int, default=1)
         parser.add_argument("--acting", type=float, nargs="+", default=[1.0, 0.05], help="the shares of records that act")
         asked = parser.parse_args()

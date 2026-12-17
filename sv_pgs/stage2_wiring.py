@@ -457,14 +457,16 @@ def _fit_group(
     missing = [column for column in lacking if now is None or now[genetic[column]]]
     seats, room, orders_beside = 1, share, 1
     orders = MODE_ORDERS if mode_orders is None else mode_orders
+    # What the search's solutions take. A yes/no trait has them at its fitted prior and again over the variances of each of the two priors it is averaged over.
+    kept_orders = 3 * (2 + orders) - 2 if binary else orders
     if budget.device_kind == "cpu":
-        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, orders)]
+        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_orders)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
-        seats, orders_beside = places_within(size, budget.host_bytes, orders, seats, orders_beside)
-        log(f"stage2 wiring: these fits take up to {peak_bytes(size, orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
+        seats, orders_beside = places_within(size, budget.host_bytes, kept_orders, seats, orders_beside)
+        log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
         columns = RANK + annotations.design.shape[1] + 1
-        memories = [host_beside_card(size, orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
+        memories = [host_beside_card(size, kept_orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
         seats, room, orders_beside = fit_places(memories, len(missing), orders)
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:

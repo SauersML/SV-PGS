@@ -10,6 +10,7 @@ import dataclasses
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -402,7 +403,8 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
         parted = []
         for length in (0.03, 0.3, 30.0):
             moved = replace(starts[0], coefficients=starts[0].coefficients + length * way / np.linalg.norm(way))
-            expected = point.rise(moved)
+            expected, passes = point.rise(moved), oracle.passes
+            assert point.rise(moved) == expected and oracle.passes == passes  # the same place costs no second product
             np.testing.assert_allclose(expected, _expected(prior, starts[0], moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-6, atol=1e-6)
             point.restore()
             assert None not in oracle([moved])
@@ -897,8 +899,10 @@ def _arrays(values) -> list[np.ndarray]:
 
 
 def assert_the_same_mixture(found, expected) -> None:
-    """Every number of it, to the bit."""
+    """Every number of it, to the bit; its ``averages`` hold the same ones."""
     for field in dataclasses.fields(expected):
+        if field.name == "averages":
+            continue
         own, other = getattr(found, field.name), getattr(expected, field.name)
         if field.name == "binaries":
             own, other = ([dataclasses.astuple(part) for part in parts if part is not None] for parts in (own, other))
@@ -946,13 +950,14 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
 
     weighed = []
 
-    def average(main, model, held, _hyperparameters, _resolution):
+    def average(main, model, _fitted, priors, _resolution):
+        held, = (one.held for one in priors)
         weighed.append([(float(component.image[0]), component.elbo) for component in held.components])
         weights = np.full((len(held.components), 1), 1.0 / len(held.components))
-        return full_data_fit._Average(main.mean[:, model], weights, np.zeros(1, dtype=np.int64), 1.0, None)
+        return full_data_fit._Average(priors, main.mean[:, model], held.laws, weights, np.zeros(1, dtype=np.int64), 1.0, None, 1.0, None), None
 
     monkeypatch.setattr(full_data_fit, "_average", average)
-    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (None, None), **search), weighed
+    return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (SimpleNamespace(coefficients=None),) * 2, **search), weighed
 
 
 class _TwoModels:
@@ -965,7 +970,7 @@ class _TwoModels:
         self.mean = np.zeros((1, 2)) if start_mean is None else start_mean.copy()
         self.residual = self._cold_residual = list(-self.mean.T)
         self.member_squares, self.noise = np.ones((1, 2)), np.ones(2)
-        self.elbo, self.mean_move, self.noise_gain = np.zeros(2), np.zeros(2), np.zeros(2)
+        self.elbo, self.mean_move, self.noise_gain, self.effective = np.zeros(2), np.zeros(2), np.zeros(2), np.ones(2)
         self.unresolved = np.zeros(2, dtype=np.int64)
         self.sites = [None, None]
         self._panel_grams = {}
