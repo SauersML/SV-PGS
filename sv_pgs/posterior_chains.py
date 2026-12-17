@@ -173,7 +173,8 @@ class _Sampling:
 
     def _sampled(self, beginning: _Beginning) -> Posterior:
         main, model, draws, broker = self._main, self._model, self._draws, current_broker()
-        nbytes = sampling_bytes(CHAINS, draws.shape[0], main.sample_count, beginning.nodes)
+        # On cards the chains take nothing of the host.
+        nbytes = sampling_bytes(CHAINS if main.gaussian.array_module is np else 0, draws.shape[0], main.sample_count, beginning.nodes)
         with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
             self._noise, self._moving = beginning.noise, beginning.chains()
             self._walk(self._moving, [np.asarray(main.projected_targets[model], dtype=np.float64)] * len(beginning.expected), beginning.priors)

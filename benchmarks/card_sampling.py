@@ -1,4 +1,4 @@
-"""One read of the sampler for many yes/no traits on a card, and where its seconds go.
+"""One read of the sampler for many traits on a card, and where its seconds go.
 
     uv run --extra gpu python -m benchmarks.card_sampling > sampling.tsv
 
@@ -6,7 +6,8 @@ People, genotypes and traits are those of ``benchmarks.card_sweeps``: every reco
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
 kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included, and
 ``size and noise`` those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
-each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it."""
+each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it. The traits have a yes/no trait's weights and go by one table for all, or with ``--lacked`` they
+are measured ones, each of which so large a share of the people lack, others for each: then each has tables of its own, made in every read."""
 from __future__ import annotations
 
 import argparse
@@ -19,7 +20,7 @@ from typing import Any
 import numpy as np
 
 from benchmarks.card_sweeps import CLASSES, NODES, Room, clocked, simulated
-from sv_pgs import card_sampler
+from sv_pgs import card_sampler, card_tables
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.card_shares import Share, Shares
@@ -40,6 +41,7 @@ def main() -> None:
     parser.add_argument("--beside", type=int, nargs="+", default=[1, 4], help="pieces from far apart that are drawn at once")
     parser.add_argument("--passes", type=int, nargs="+", default=[1, 10], help="inside a piece, for each read of the genotypes")
     parser.add_argument("--learning", action="store_true", help="with a chance to act for each record and trait, and the slopes in four numbers of the law")
+    parser.add_argument("--lacked", type=float, help="the share of the people who lack a trait")
     parser.add_argument("--reads", type=int, default=4)
     parser.add_argument("--fractions", type=float, default=0.02)
     parser.add_argument("--cards", type=int, default=1, help="among which the people are shared")
@@ -50,7 +52,9 @@ def main() -> None:
 
     grid = np.linspace(-18.0, -2.0, NODES)
     density = np.exp(-0.5 * ((grid + 11.0) / 1.5) ** 2) + 0.03 * np.exp(-0.5 * (grid + 7.5) ** 2)
-    print("card\tcards\trecords\ttraits\tchains\tbeside\tpasses\twhat\trepeat\tseconds", flush=True)
+    print("card\tcards\trecords\ttraits\tchains\tbeside\tpasses\tlacked\twhat\trepeat\tseconds", flush=True)
+
+    weights = made.weights if given.lacked is None else (np.random.default_rng(4).random(made.weights.shape) >= given.lacked).astype(np.float32)
 
     def work(share: Share) -> None:
         for records in given.records:
@@ -73,11 +77,11 @@ def main() -> None:
 
                 def row(what: str, repeat: int, seconds: float) -> None:
                     if share.number == 0:
-                        print(f"{name}\t{share.count}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
+                        print(f"{name}\t{share.count}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{given.lacked}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
 
                 row("layouts", 1, laid)
                 owner = np.repeat(np.arange(traits), given.chains)
-                state = People(cupy, [adjusting] * traits, share.placed(cupy, made.weights[:traits]), share.placed(cupy, (np.sqrt(made.weights) * made.residuals)[owner]), owner, share)
+                state = People(cupy, [adjusting] * traits, share.placed(cupy, weights[:traits]), share.placed(cupy, (np.sqrt(weights) * made.residuals)[owner]), owner, share)
                 prior = Prior(
                     squares(cupy, layouts[0], state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
                     cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32),
@@ -101,7 +105,7 @@ def main() -> None:
                 row("size and noise", 1, time.perf_counter() - began)
                 spent: dict[str, float] = defaultdict(float)
                 if share.count == 1:
-                    before = clocked(cupy, spent, card_sampler)
+                    before = clocked(cupy, spent, card_sampler, card_tables)
                     seconds = read(sampler)
                     for place, attribute, value in before:
                         setattr(place, attribute, value)

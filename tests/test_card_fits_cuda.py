@@ -1,0 +1,174 @@
+"""Measured traits fitted side by side on cards (``sv_pgs/card_fits.py``): each is the trait it is alone, and the processors' own within the chains' error."""
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from sv_pgs import card_sampler, effect_law, law_learning, posterior_chains
+from sv_pgs.card_sampler import CardSampler
+from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
+from sv_pgs.law_learning import CHAINS, PASSES, STARTS, CardStarts, Starts, Trait
+from sv_pgs.memory_broker import memory_scope
+from sv_pgs.side_by_side import side_by_side
+from sv_pgs.stage2_wiring import stage2_source
+from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.training_codes import TrainingCodes
+from tests.budgets import cpu_budget
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store, training_statistics
+from tests.test_sweep_models_cuda import _cuda_budget
+
+pytestmark = pytest.mark.cuda
+
+RECORDS = 700, 500
+
+ON_CARDS = pytest.mark.parametrize("cards", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
+
+
+@pytest.fixture(autouse=True)
+def _several_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+
+
+class Made:
+    """Three measured traits, as Stage 0 leaves them, with their genotypes ``on`` the host or on cards. Everybody has the first, a twentieth of the people lack the second, and the third was measured
+    in people of one kind only, whom a covariate tells apart."""
+
+    def __init__(self, root: Path, cards: int) -> None:
+        store, covariate, target, self.genetic = trait_store(root, 7, counts=RECORDS)
+        noise = np.random.default_rng(3).standard_normal((2, SAMPLES))
+        traits = np.column_stack([target, 0.6 * self.genetic - 0.2 * covariate + 0.8 * noise[0], 0.3 * covariate + noise[1]])
+        self.statistics, self.traits = training_statistics(store, covariate, traits), traits[:TRAINING]
+        self.covariates, self.count = np.column_stack([np.ones(TRAINING), covariate[:TRAINING]]), self.statistics.active_rows.size
+        self.counted = np.column_stack([np.ones(TRAINING), noise[0, :TRAINING] < 1.64, covariate[:TRAINING] < 0.3]).astype(np.float64)
+        assert np.all(self.counted.mean(axis=0) > [0.99, 0.9, 0.3]) and self.counted[:, 2].mean() < 0.8
+        self.moments, codes = moment_starts(self.statistics, np.zeros(self.count)), TrainingCodes(store, np.arange(store.n_variants), np.arange(TRAINING))
+        self.on = {
+            "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, self.statistics, cpu_budget(), WORKSPACE_BYTES)),
+            "cards": stage2_source(codes, self.statistics, _cuda_budget(cards), WORKSPACE_BYTES),
+        }
+        self.columns, self.base = np.random.default_rng(4).choice([-0.5, 0.5], (self.count, 1)), np.zeros(self.count)
+
+    def main(self, trait: int, source: Any) -> Any:
+        own = self.counted[:, [trait]]
+        gaussian = DualGaussian(source=source, training=own, targets=self.traits[:, [trait]] * own, covariates=self.covariates)
+        return _FullDataMeanField(gaussian, self.statistics, None, DRAWS, WORKSPACE_BYTES, 1, np.array([self.moments[trait].noise]))
+
+    def starts(self, trait: int, source: Any) -> Starts | CardStarts:
+        return law_learning._begun(Trait.of(self.main(trait, source), self.moments[trait].noise), self.columns, self.base, len(STARTS), CHAINS, PASSES, 3)
+
+    def numbers(self, trait: int) -> list[np.ndarray]:
+        return [effect_law.start(name, self.moments[trait].mean_variance, 1) for name in STARTS]
+
+    def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
+        """The trait's fit as ``learned_fit`` has it, in few rounds."""
+        learned = law_learning.learn(self.main(trait, source), self.moments[trait], self.columns, self.base, seed=3, rounds=12, share=2)
+        return {"numbers": np.stack([own["numbers"] for own in learned.laws]), "means": learned.means} | self._sampled(learned.chains)
+
+    def given(self, trait: int, source: Any) -> dict[str, np.ndarray]:
+        """The trait's posterior under a law that is given."""
+        law = effect_law.nodes_of(self.numbers(trait)[0], self.columns, self.base)
+        return self._sampled(law_learning.under(self.main(trait, source), self.moments[trait], law, seed=3))
+
+    def _sampled(self, chains: Any) -> dict[str, np.ndarray]:
+        draws = np.full((self.count, 64), np.nan, dtype=np.float32)
+        found = posterior_chains.sample_further(chains, draws, 3)
+        return {"draws": draws, "noise": np.array(found.noise)} | {name: getattr(found, name) for name in ("mean", "variance", "positive")}
+
+    def beside(self, traits: Sequence[int], fitted: Callable[[int, Any], dict[str, np.ndarray]], on: str = "cards") -> dict[int, dict[str, np.ndarray]]:
+        found: dict[int, dict[str, np.ndarray]] = {}
+        side_by_side(self.on[on], traits, len(traits), lambda trait, seat: found.update({trait: fitted(trait, seat)}))
+        return found
+
+
+def _same(one: dict[str, np.ndarray], other: dict[str, np.ndarray]) -> None:
+    for name in one:
+        assert np.isfinite(one[name]).all()
+        np.testing.assert_array_equal(one[name], other[name], err_msg=name)
+
+
+@ON_CARDS
+def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
+    reads, once = [], CardSampler.read
+    monkeypatch.setattr(CardSampler, "read", lambda sampler, *asked, **more: (reads.append(sampler), once(sampler, *asked, **more))[1])
+    with memory_scope(_cuda_budget(cards)):
+        made = Made(tmp_path / "store", cards)
+        together = made.beside(range(3), made.learnt)
+        count = len(reads)
+        alone = made.learnt(1, made.on["cards"])
+    assert count == len(reads) - count == cards * (1 + 12 + posterior_chains.BURN + posterior_chains.READS)
+    _same(alone, together[1])
+
+
+@ON_CARDS
+def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
+    monkeypatch.setattr(posterior_chains, "READS", 128)
+    with memory_scope(_cuda_budget(cards)):
+        made = Made(tmp_path / "store", cards)
+        found = {on: made.beside(range(3), made.given, on) for on in made.on}
+    for trait, host in found["host"].items():
+        card = found["cards"][trait]
+        apart = np.abs(card["mean"] - host["mean"]) / np.sqrt(host["variance"])
+        print("trait", trait, "means apart", apart.max(), "variances", np.abs(card["variance"] / host["variance"] - 1.0).max(), "noise", card["noise"] / host["noise"])
+        assert apart.max() <= 0.2
+        np.testing.assert_allclose(card["variance"], host["variance"], rtol=0.25)
+        np.testing.assert_allclose(card["positive"], host["positive"], atol=0.1)
+        np.testing.assert_allclose(card["noise"], host["noise"], rtol=0.02)
+
+
+@pytest.mark.parametrize("trait", (0, 2))
+def test_the_slopes_on_a_card_are_the_processors_own(tmp_path: Path, trait: int) -> None:
+    """On average over many reads under the same laws, and by the whole genome: the two have other pieces."""
+    with memory_scope(_cuda_budget(1)):
+        made, reads, found = Made(tmp_path / "store", 1), 200, {}
+        for on, source in made.on.items():
+            starts = made.starts(trait, source)
+            starts.hold_at(made.numbers(trait))
+            for _read in range(20):
+                starts.read()
+            whole, parts, slopes = range(len(starts.stretches)), effect_law.pieces_of(len(starts.stretches)), []
+            for _read in range(reads):
+                starts.read(whole)
+                slopes.append([np.sum([stretch.sum(axis=1) for stretch in own], axis=0) for own in starts.slopes(whole, parts)])
+            found[on] = np.array(slopes)  # [read, start, half, number]
+    error = np.sqrt(sum(own.var(axis=0) for own in found.values()) / reads)
+    apart = (found["cards"].mean(axis=0) - found["host"].mean(axis=0)) / error
+    print("slopes apart in standard errors", apart)
+    # One read is like the one before it to some extent, which these standard errors leave out.
+    assert np.abs(apart).max() <= 8.0
+
+
+@ON_CARDS
+def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int) -> None:
+    """While it learns and while it samples, also where the others there are at other reads."""
+    with memory_scope(_cuda_budget(cards)):
+        made = Made(tmp_path / "store", cards)
+        first = made.starts(1, made.on["cards"])
+        first.hold_at(made.numbers(1))
+        first.read()
+        first.read(first.rounds(2)[1], keep=True)
+        learning = first.held()
+
+        def ended(starts: CardStarts) -> dict[str, np.ndarray]:
+            starts.hold_at(made.numbers(1))
+            starts.read(starts.rounds(2)[0], keep=True)
+            means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 0.8)
+            chains.read(noise)
+            sampling = chains.held()
+            chains.restart()
+            chains.go_on(**sampling)
+            chains.read(noise)
+            return {"noise": starts.noise, "means": means, "averages": chains.averages(), "states": chains.states(), "above": chains.above(), "measured": chains.measured([])}
+
+        def beside(trait: int, seat: Any) -> dict[str, np.ndarray]:
+            starts = made.starts(trait, seat)
+            starts.hold_at(made.numbers(trait))
+            if trait == 1:
+                starts.go_on(**learning)
+            return ended(starts)
+
+        _same(ended(first), made.beside(range(3), beside)[1])

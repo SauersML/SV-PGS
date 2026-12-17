@@ -96,6 +96,23 @@ def test_a_fit_apart_shares_a_read_when_it_asks_in_time() -> None:
     assert source.reads == [2]
 
 
+def test_what_fits_ask_for_last_is_done_for_all_at_once_when_the_others_have_come_so_far() -> None:
+    source, asked = _Counted(), []
+
+    def all_at_once(_source, requests: list[int]) -> BlockWork:
+        return BlockWork(answers=lambda: (asked.append(list(requests)), [10 * request for request in requests])[1])
+
+    def run(job: int, source) -> None:
+        _fit(2, {})(job, source)
+        assert source.together(all_at_once, job, last=True) == 10 * job
+        _fit(1, {})(job, source)
+
+    side_by_side(source, range(3), 3, run)
+    assert asked == [[0, 1, 2]]
+    assert source.reads == [4] * 4 + [3] * 2 + [1] * 2 + [4] * 2 + [3] * 2 + [1] * 2
+    assert source.together(all_at_once, 7, last=True) == 70
+
+
 def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
     source, alone, together, within = _Counted(), {}, {}, []
 

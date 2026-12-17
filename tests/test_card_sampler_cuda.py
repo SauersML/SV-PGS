@@ -9,11 +9,11 @@ import pytest
 
 from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
+from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Own, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
+from sv_pgs.piece_chains import LINKED, SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces, entering
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
@@ -113,7 +113,7 @@ def _sampled(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarr
             score = sampler.effect[:, trait * chains : (trait + 1) * chains].T @ own
             scores[0, trait] += score
             scores[1, trait] += score**2
-    assert sampler.visits.tolist() == [PASSES * kept] * records
+    assert np.all(sampler.visits() == PASSES * kept)
     assert _drift(problem, sampler) <= 1e-5
     return np.moveaxis(sampler.averages(), 0, 2).reshape(-1, records, TRAITS, chains), scores.get() / kept
 
@@ -121,6 +121,65 @@ def _sampled(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarr
 def _off(each: np.ndarray, exact: np.ndarray) -> np.ndarray:
     """How far the chains' [record][chain] mean is from the ``exact`` one, in the standard errors that the chains' own differences give, and single precision's."""
     return (each.mean(axis=1) - exact) / np.hypot(each.std(axis=1, ddof=1) / np.sqrt(each.shape[1]), 1e-4 * np.abs(exact).max())
+
+
+def _as_expected(table: np.ndarray, links: np.ndarray, expected: np.ndarray) -> None:
+    """A piece's table and the partners in it, against its records' correlations."""
+    count = len(expected)
+    np.testing.assert_allclose(table[:count, :count] / 32767.0, expected, atol=1e-4)
+    np.testing.assert_array_equal(table, table.T)
+    assert not table[count:].any()
+    np.testing.assert_array_equal(np.unpackbits(links.view(np.uint8), axis=1, bitorder="little"), (np.abs(table.astype(np.int64)) > int(LINKED * 32767)) & ~np.eye(len(table), dtype=bool))
+
+
+def _lacked(problem) -> tuple:
+    """The problem with two measured traits that some people lack: the first one twentieth of them, and the second all of one ancestry and with them all carriers of the last record."""
+    *_same, covariates, weights, residuals, rows = problem
+    people = covariates.shape[1]
+    counted = np.stack([np.random.default_rng(12).random(people) > 0.05, (covariates[1] > 0.5) & (problem[0][-1] == problem[0][-1, 0])]).astype(np.float64)
+    codes, group, sign, means, scales = _same
+    design, own_rows, own_residuals = sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group], [], []
+    for own, residual in zip(counted, residuals, strict=True):
+        basis = np.linalg.qr((covariates * own).T)[0]
+        own_rows.append(design * own - (design @ basis) @ basis.T)
+        own_residuals.append(own * residual - basis @ (basis.T @ residual))
+    assert counted[0].mean() > 0.9 and 0.2 < counted[1].mean() < 0.5
+    return codes, group, sign, means, scales, covariates, counted, np.stack(own_residuals), own_rows
+
+
+@pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
+@pytest.mark.parametrize("dosages", (False, True))
+def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.MonkeyPatch, dosages: bool, devices: tuple[int, ...]) -> None:
+    """A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem = _lacked(_problem(600, 4, MANY, dosages))
+
+    def work(share: Share) -> list[tuple[np.ndarray, ...]]:
+        sampler, _targets = _chains(problem, np.ones((1, 1)), np.log([1e-3]), np.zeros(600), 1, beside=2, share=share)
+        layout, found = sampler.layouts[1], []
+        for number, (group, own) in enumerate(zip(layout.genotypes.groups, layout.own, strict=True)):
+            layout.genotypes.open_group(group)
+            state, (count, size) = sampler._tables, (own.stop - own.start, 256)
+            tables, links = cupy.empty((2, count, size, size), dtype=np.int16), cupy.empty((2, count, size, size // 32), dtype=np.uint32)
+            state.make(group, own, layout.homes[number], [0, 1], tables, links)
+            for place in range(count):
+                here = layout.numbers[number][group.starts[own.start + place] : group.starts[own.start + place + 1]]
+                found.append((here, tables[:, place].get(), links[:, place].get(), layout.correlations[number][place].get()))
+        return found
+
+    pieces = [piece for of_card in Shares(cupy, devices, MANY).run(work) for piece in of_card]
+    assert np.array_equal(np.sort(np.concatenate([piece[0] for piece in pieces])), np.arange(600))
+    farthest = np.zeros(2)
+    for trait, own in enumerate(problem[-1]):
+        root = np.sqrt(np.sum(own**2, axis=1))
+        unit = np.where(root[:, None] > 1e-6, own / np.where(root > 1e-6, root, 1.0)[:, None], 0.0)
+        assert trait == 0 or np.any(root <= 1e-6)
+        for here, tables, links, everybody in pieces:
+            expected = unit[here] @ unit[here].T
+            _as_expected(tables[trait], links[trait], expected)
+            farthest[trait] = max(farthest[trait], np.abs(everybody[: here.size, : here.size] / 32767.0 - expected).max())
+    print("everybody's correlations are off by", farthest)
+    assert farthest[1] > 0.1
 
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,21 +191,22 @@ def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypa
     raw = np.corrcoef(sign[:, None] * codes[group])
     assert np.array_equal(np.sort(np.concatenate(layout.numbers)), np.arange(600))
     farthest = 0.0
-    for blocks, members, tables in zip(layout.genotypes.groups, layout.members, layout.correlations, strict=True):
-        for table, start, stop in zip(tables, blocks.starts[:-1], blocks.starts[1:], strict=True):
+    for blocks, members, tables, links in zip(layout.genotypes.groups, layout.members, layout.correlations, layout.links, strict=True):
+        for table, linked, start, stop in zip(tables, links, blocks.starts[:-1], blocks.starts[1:], strict=True):
             here = members[start:stop].get()
-            np.testing.assert_allclose(table[: here.size, : here.size].get() / 32767.0, unit[here] @ unit[here].T, atol=1e-4)
+            _as_expected(table.get(), linked.get(), unit[here] @ unit[here].T)
             farthest = max(farthest, np.abs(raw[np.ix_(here, here)] - unit[here] @ unit[here].T).max())
     assert farthest > 0.05  # else this problem wouldn't show a table that has them in it
 
 
-@pytest.mark.parametrize("beside", (1, 2))
-def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: pytest.MonkeyPatch, beside: int) -> None:
+@pytest.mark.parametrize(("beside", "lacked"), [(1, False), (2, False), (1, True)])
+def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: pytest.MonkeyPatch, beside: int, lacked: bool) -> None:
     """Over four pieces, the borders of which move. Pieces that are drawn at once lose what they have in common by chance, which adds to the variance of people's
-    scores at most about the effects that the data determine in the piece beside, for each person."""
+    scores at most about the effects that the data determine in the piece beside, for each person. With traits ``lacked`` by some people, too."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     records, chains, variance = 1_024, 64, 1e-3
     problem, log_scale = _problem(records, 1), np.random.default_rng(2).normal(0.0, 0.5, records)
+    problem = _lacked(problem) if lacked else problem
     laws, scores = _sampled(problem, np.ones((1, 1)), np.log([variance]), log_scale, chains, 60, 300, beside)
     found = []
     for trait, (own, residual) in enumerate(zip(problem[-1], problem[-2], strict=True)):
@@ -289,7 +349,7 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     assert _drift(problem, sampler) <= 1e-5
     held = sampler.held()
     other, _targets = _chains(problem, density, grid, log_scale, 4, 2, 2)
-    other.go_on(**held)
+    other.go_on(held)
     for one in (sampler, other):
         for _read in range(3):
             one.read(noise)
@@ -309,7 +369,42 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     other.read(noise, gather=gather)
     np.testing.assert_array_equal(other.states(), sampler.states())
     np.testing.assert_allclose(gathered, sampler.sums.get(), rtol=1e-6)
-    assert "sums" not in other.held() and not other.visits.any()
+    assert "sums" not in other.held() and not other.visits().any()
+
+
+def test_a_fit_s_chains_move_and_are_kept_by_themselves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two fits whose reads come one after the other, and one that is taken up again beside another, have what they have in common reads."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, noise = _problem(1_100, 6), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3])
+    laws = np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100)
+    (together, _targets), (apart, _targets) = (_chains(problem, *laws, 4, 2, 2) for _which in range(2))
+    fits = [Own(slice(0, 4), slice(0, 2)), Own(slice(4, 8), slice(2, 4))]
+    columns = [np.isin(np.arange(8), np.arange(8)[own.columns]) for own in fits]
+    for part in (None, None, together.rounds(2)[1]):
+        together.read(noise, part)
+        for moves in columns:
+            before = apart.states()[~moves]
+            apart.read(noise, part, moves=moves)
+            np.testing.assert_array_equal(apart.states()[~moves], before)
+    for own in fits:
+        for (name, values), expected in zip(apart.held(own).items(), together.held(own).values(), strict=True):
+            np.testing.assert_array_equal(values, expected, err_msg=name)
+        np.testing.assert_array_equal(apart.averages(own), together.averages(own))
+        np.testing.assert_array_equal(apart.above(own), together.above(own))
+    # The first one begins again from after two reads, while the other has gone on.
+    kept = together.held(fits[0])
+    together.read(noise)
+    expected = together.held(fits[0])
+    apart.read(noise, moves=columns[1])
+    apart.go_on(kept, fits[0])
+    with pytest.raises(ValueError, match="different layouts"):
+        apart.read(noise)
+    apart.read(noise, moves=columns[0])
+    for name, values in apart.held(fits[0]).items():
+        np.testing.assert_array_equal(values, expected[name], err_msg=name)
+    np.testing.assert_array_equal(apart.states(), together.states())
+    together.restart(fits[0])
+    assert not together.visits(fits[0]).any() and together.visits(fits[1]).any()
 
 
 @pytest.mark.parametrize("devices", [(0, 0), (0, 0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
@@ -354,12 +449,14 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
         np.testing.assert_array_equal(values, expected, err_msg=name)
 
 
+@pytest.mark.parametrize("lacked", (False, True))
 @pytest.mark.parametrize("devices", [(0,), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
-def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.MonkeyPatch, devices: tuple[int, ...]) -> None:
+def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.MonkeyPatch, devices: tuple[int, ...], lacked: bool) -> None:
     """The two layouts and the sampler after a read, and with its averages the most there ever was. The count isn't far above either: it decides whether a fit begins."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     problem, chains, noise = _problem(3_000, 6, MANY), 16, np.repeat(NOISE, 16)
     records, covariates = problem[1].size, len(problem[5])
+    problem = _lacked(problem) if lacked else problem
 
     def work(share: Share) -> tuple[int, int, int]:
         pool = cupy.get_default_memory_pool()
@@ -369,12 +466,14 @@ def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.Monkey
         sampler.read(noise)
         held = pool.used_bytes() - before
         sampler.averages()
-        given = sampler.layouts[0].genotypes.packed.held + sum(partners.nbytes for layout in sampler.layouts for _starts, partners in layout.partners)
+        given = sampler.layouts[0].genotypes.packed.held
         return held - given, pool.total_bytes() - before - given, given
 
-    counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(MANY, records, covariates, TRAITS, chains, chains // 8, cards=len(devices))
+    counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(
+        MANY, records, covariates, TRAITS, chains, chains // 8, lacked=TRAITS * lacked, cards=len(devices),
+    )
     for held, most, given in Shares(cupy, devices, MANY).run(work):
-        print("devices", devices, "held", held, "most", most, "counted", counted, "genotypes and partners", given)
+        print("devices", devices, "held", held, "most", most, "counted", counted, "genotypes", given)
         assert held <= counted <= 1.5 * most
 
 
