@@ -11,8 +11,8 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the
   scored people, ``sv_share_beyond_snps`` the part of it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
   the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
-- ``svs.tsv``: a row per causal SV and scored group: its frequency and its share of the genetic variance there, and what
-  the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
+- ``svs.tsv``: a row per causal SV and scored group, without ``--tagging`` only in the training group: its frequency and its share of the
+  genetic variance there, and what the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
   (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV (of a yes/no
   trait: h2 of the liability, and as many people with a measured one as tell the same, ``traits.information``),
   ``close_records`` how many other records have r2 above .9 with it in the training group. ``recovered ...`` is how much of what
@@ -206,7 +206,7 @@ def write_fits(root: Path, results: Path, tagging: dict[str, np.ndarray], out: P
                 continue
             recovered[record["scenario"]][record["arm"], VARIANTS[record["measurement"]]] = traits[record["scenario"]].recovered(folder)
         for name, trait in traits.items():
-            svs += [[*trait.key, *row, close[row[1]], *map(float, held)] for row, *held in zip(trait.svs, *recovered[name].values())]
+            svs += [[*trait.key, *row, close[row[1]], *map(float, held)] for row, *held in zip(trait.svs, *recovered[name].values()) if tagging or row[0] == group]
     out.mkdir(parents=True, exist_ok=True)
     (out / "fits.tsv").write_text(table(FIT_COLUMNS, fits))
     (out / "svs.tsv").write_text(table(SV_COLUMNS, svs))
