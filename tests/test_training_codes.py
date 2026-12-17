@@ -191,7 +191,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path) -> Non
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(TRAINING, dtype=np.int64)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
+    statistics = training_statistics(store, covariate, targets)
     one, two = (stage2_source(codes, statistics, budget, WORKSPACE_BYTES) for budget in (cuda_budget(1 << 33, host_bytes=1 << 31), cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)))
     assert two.fill()
     right = np.random.default_rng(8).standard_normal((two.variant_count, 2))

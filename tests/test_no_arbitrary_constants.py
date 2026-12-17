@@ -101,6 +101,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('host_kernels.py', '_LINE'): ('spec', frozenset({8}), 'bytes in a 64-bit word, and float64 values in a 64-byte cache line'),
     ('host_kernels.py', 'one_processor_free'): ('derived', frozenset({4}), 'the processors from which leaving one free costs at most a quarter of the speed, against a wait of 12 to 20 times beside one busy process; it changes the time alone'),
     ('host_kernels.py', '_block_side'): ('derived', frozenset({1024, 18}), 'bytes per KiB, the unit of sysfs cache sizes; 2^18 bytes, a small second-level cache, where none is listed: it changes the time alone'),
+    ('genotype_statistics.py', 'record_bytes'): ('derived', frozenset({8}), "a record's active_rows, means, scales, diagonal and square_columns, and the tie map's three arrays"),
     ('product_statistics.py', 'BLOCK_RECORDS'): ('derived', frozenset({8192}), 'the records of a block: the fastest of the widths timed (512 to 8,192, 100,000 people); the fit sweeps by blocks, whose order moves its last digits alone'),
     ('product_statistics.py', 'PROBES'): ('derived', frozenset({32}), 'random columns of the estimate of ||G e_j||^2: relative standard error of their sum at most sqrt(2 / 32), and it moves the start of the empirical Bayes alone'),
     ('thin_factors.py', '_TOGETHER'): ('derived', frozenset({8}), 'columns of a BLAS call, whole fours as in the products of the codes and few enough for the records of a block; it changes the time and the last digits alone'),
