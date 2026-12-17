@@ -148,9 +148,14 @@ The scores, from the tables in this repository, in seconds:
 
     uv run python -m benchmarks.summarize
 
-The predictions, on up to 16 cores. `wide` and `full` are the two cohorts, with 10,000 and with all 72,508 records:
+The predictions, on up to 16 cores. The first one was wrong, so its code is no longer in the main branch. It is kept at the tag `experiment/theory`:
 
+    git checkout experiment/theory
     uv run --with stdpopsim==0.3.0 --with msprime==1.4.5 python -m benchmarks.sv_study_prediction --out trees --draws 60 --workers 12
+    git checkout main
+
+The others. `wide` and `full` are the two cohorts, with 10,000 and with all 72,508 records:
+
     uv run python -m benchmarks.sv_study_by_trait --cohort wide --tagging tagging.npz --seeds 0 1 2 3 4 5 6 7 8 --workers 4 --out traits-0-8
     uv run python -m benchmarks.sv_study_by_trait --cohort wide --tagging tagging.npz --seeds 9 10 11 12 13 --workers 4 --out traits-9-13
     uv run python -m benchmarks.sv_study_by_trait --cohort full --seeds $(seq 200 215) --trained EUR --heritability 0.05 --workers 8 --out full-EUR-0.05
