@@ -266,8 +266,8 @@ drive() {
   driver=""
   return "$code"
 }
-# An arm-only driver exits successfully with its arm's parts (StepPart): its models in fit.partial, its scores and
-# effects in score.partial and effects.partial, made while the store was on this disk. Its success is not a completed
+# An arm-only driver exits successfully with its arm's parts (StepPart): its models in the fit step, and
+# their scores and effects, made while the store was on this disk. Its success is not a completed
 # run, which holds both arms and reaches the requested final step, in every region's directory when the run fits regions
 # (all_of_us.pipeline.completed_through). Its status: 0 completed, 3 not yet, any other the check failed.
 completed() {
