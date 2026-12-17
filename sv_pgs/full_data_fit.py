@@ -639,12 +639,12 @@ def _ended_together(held: list[_Swept], asked: list[tuple["_FullDataMeanField", 
     return [(squares[swept.rows], totals[swept.rows], np.zeros(len(swept.requests))) for swept in held]
 
 
-def _standing(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters], dict[str, np.ndarray]]]) -> BlockWork:
+def _standing(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters], dict[str, Any]]]) -> BlockWork:
     """The sweeps over pieces of the models each oracle asks for, as they stood when the fit was stopped. It reads nothing."""
 
-    def swept(oracle: "_FullDataMeanField", requests: dict[int, MixtureHyperparameters], standing: dict[str, np.ndarray]) -> _Swept:
+    def swept(oracle: "_FullDataMeanField", requests: dict[int, MixtureHyperparameters], standing: dict[str, Any]) -> _Swept:
         part = replace(oracle._entering(requests), **standing)
-        sweeps = PieceSweeps(source, oracle.ties.group, oracle.sign, oracle.class_index, oracle.gaussian.covariates, [part])
+        sweeps = PieceSweeps(source, oracle.ties.group, oracle.sign, oracle.gaussian.adjusted.values, [part])
         return _Swept(dict(requests), sweeps, slice(0, len(requests)))
 
     return BlockWork(answers=lambda: [swept(*one) for one in asked])
@@ -1143,7 +1143,7 @@ class _FullDataMeanField:
         for name, value in values.items():
             setattr(self, name, value)
 
-    def journal_running(self) -> dict[str, np.ndarray] | None:
+    def journal_running(self) -> dict[str, Any] | None:
         """What the running solves' sweeps over pieces have made."""
         return None if self._swept is None or self._kernels is not None else self._swept.sweeps.standing(self._swept.rows)
 
@@ -1371,6 +1371,13 @@ class _FullDataMeanField:
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
         models = sorted(requests)
+        if (standing := arrived()) is not None:
+            self._swept = self.gaussian.source.together(_standing, (self, requests, standing))
+        # Models that are neither in the sweeps nor at a state are nowhere but here, and so are a device's moments before a solve's end.
+        elif self._kernels is None and self._swept is not None and self._swept.goes_on(requests) and all(
+            model in requests or at is not None for model, at in enumerate(self._at)
+        ):
+            pause()
         if self._swept is not None and isinstance(self._swept.sweeps, WideSweeps) and not self._swept.goes_on(requests):
             self._fetch_moments()  # here, not beside the others: it can ask for a read
         for model in models:
@@ -1380,17 +1387,12 @@ class _FullDataMeanField:
         # From here on the moments are the sweeps', wherever a stopped fit had put these models before.
         for model in models:
             self._behind.pop(model, None)
-        if (standing := arrived()) is not None:
-            self._swept = self.gaussian.source.together(_standing, (self, requests, standing))
         # A model whose sweep is not finite is refused, and its check says nothing.
         if self._checks_sweeps and not isinstance(self._swept.sweeps, WideSweeps):
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
         self.gaussian.count.note(len(models), "sweep")
         self.passes += 1
         self.model_passes[models] += 1
-        # Models that are neither swept nor at a state are nowhere but here, and so are a device's moments before a solve's end.
-        if self._kernels is None and all(model in requests or at is not None for model, at in enumerate(self._at)):
-            pause()
         return {
             model: (float(divergence), float(weighted_variance), float(square), float(sizes))
             for model, square, (divergence, weighted_variance, sizes) in zip(models, squares, totals)
