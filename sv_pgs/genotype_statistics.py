@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import contextvars
 import json
-import os
 import threading
 import time
 from collections import deque
@@ -543,37 +542,6 @@ _LD_ARRAYS = {
 }
 
 
-def _largest_read() -> int:
-    """The most bytes one read call moves: Linux's MAX_RW_COUNT, INT_MAX & PAGE_MASK. One ``preadv`` asked for more can spin in the
-    kernel on an encrypted disk."""
-    return int(np.iinfo(np.int32).max) & ~(os.sysconf("SC_PAGE_SIZE") - 1)
-
-
-def read_array(path: Path, offset: int, shape: tuple[int, int], dtype: np.dtype, out: NDArray | None = None) -> NDArray:
-    """``shape`` elements of ``dtype`` from ``path`` at element ``offset``, read into ``out`` (a new array by default), not
-    mapped: the caller owns (and charges) the bytes, each read call asks at most ``_largest_read`` bytes, and the pages
-    read are dropped from the page cache behind it."""
-    values = np.empty(shape, dtype=dtype) if out is None else out
-    if values.shape != tuple(shape) or values.dtype != dtype or not values.flags.c_contiguous:
-        raise ValueError(f"a read of {path.name} needs a C-contiguous {dtype} array of shape {shape}")
-    if values.size == 0:
-        return values
-    start = int(offset) * dtype.itemsize
-    view = memoryview(values.reshape(-1).view(np.uint8))
-    largest = _largest_read()
-    with open(path, "rb", buffering=0) as handle:
-        done = 0
-        while done < view.nbytes:
-            count = os.preadv(handle.fileno(), [view[done:done + largest]], start + done)
-            if count <= 0:
-                raise OSError(f"{path}: short read at byte {start + done}")
-            done += count
-        if hasattr(os, "posix_fadvise"):
-            # The bytes now live in the caller's buffer; their page-cache copy would only crowd the job's memory.
-            os.posix_fadvise(handle.fileno(), start, view.nbytes, os.POSIX_FADV_DONTNEED)
-    return values
-
-
 class LdGramStore:
     """The projected LD blocks of one fit on disk (memory-mapped, read by Stage 2).
 
@@ -645,22 +613,6 @@ class LdGramStore:
 
     def starts_chromosome(self, block_index: int) -> bool:
         return block_index == 0 or self._blocks[block_index - 1]["chromosome"] != self._blocks[block_index]["chromosome"]
-
-    def read_gram(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
-        """``projected_gram`` of block ``block_index`` read from the file into ``out`` (a new array by default), not mapped:
-        the caller owns (and charges) the bytes it reads into, and the pages it read are dropped from the page cache
-        (``_read``), so a fit that reads the store block by block holds a block, never the store."""
-        width = self.block_width(block_index)
-        return self._read("gram", int(self._blocks[block_index].get("gram_offset", 0)), (width, width), out)
-
-    def read_adjacent(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
-        """``adjacent_block(block_index)`` (the predecessor's rows against this block's columns) read like ``read_gram``;
-        the caller asks only where ``has_adjacent``."""
-        rows, columns = self.block_width(block_index - 1), self.block_width(block_index)
-        return self._read("adjacent", int(self._blocks[block_index].get("adjacent_offset", 0)), (rows, columns), out)
-
-    def _read(self, name: str, offset: int, shape: tuple[int, int], out: NDArray | None) -> NDArray:
-        return read_array(self.directory / _LD_ARRAYS[name][0], offset, shape, np.dtype(_LD_ARRAYS[name][1]), out)
 
     def square_columns(self, block_index: int) -> NDArray[np.float64]:
         """sum_i G_ij^2 for each column j of block ``block_index``'s stored float32 Gram G, squared and summed in
