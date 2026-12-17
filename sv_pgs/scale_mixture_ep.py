@@ -121,6 +121,7 @@ from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, row_kernel
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
@@ -1372,7 +1373,7 @@ class _Objective:
     rounding: float
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _variance_terms(variance, precision, shift_square, tiny):
     """One effect's terms at a node of variance v, as ``engine_kernels``' node_terms computes them: (retained r,
     q r, v r, a = h^2 v r)."""
@@ -1387,7 +1388,7 @@ def _variance_terms(variance, precision, shift_square, tiny):
     return retained, ratio_retained, conditional, shift_square * conditional
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _node_terms(log_scale_value, node, precision, shift_square, tiny):
     """One effect's terms at one node, as ``engine_kernels``' node_terms computes them: (retained r, q r, v r,
     a = h^2 v r, log sqrt(r), improper)."""
@@ -1401,7 +1402,7 @@ def _node_terms(log_scale_value, node, precision, shift_square, tiny):
     return retained, ratio_retained, conditional, signal, log_root, ratio <= -1.0
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _objective_row_exact(row, log_density, density, grid, scale_value, cavity_precision, shift_square, tiny, deviations, centred, log_normalizer, curvature):
     """One row of ``_objective_rows`` in log terms, with the device's running log-sum-exp and weighted Welford updates;
     returns whether some 1 + v P <= 0."""
@@ -1448,7 +1449,7 @@ def _objective_row_exact(row, log_density, density, grid, scale_value, cavity_pr
     return bad
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _objective_rows(log_density, density, grid, log_scale_rows, precision, shift, deviations, centred, log_normalizer, curvature):
     """The host twin of ``engine_kernels``' objective_rows, one row per iteration, no row's terms held past its two
     passes: per row log Z and Var_r(d1) + E_r[d2] (``curvature``), and per node its deviation D = r - pi and centred
@@ -1618,14 +1619,9 @@ def _data_objective(
 
 
 def _balance(prior: ScaleMixturePrior, coefficients: F64Array, objective: _Objective) -> None:
-    """Take the entries of ``objective``'s gradient and Hessian that cancel from the ones that do not, in place.
-
-    A shift of a class's whole log density changes nothing, so the class's gradient sums to zero over its nodes, and so do each row of
-    its Hessian and each of its columns with the scales. Where nearly all of the mass sits on one node, that node's own entries are
-    differences of sums as large as the class: their rounding is eps times its variants, and what is left of the curvature is far
-    smaller. V took its determinant from that rounding, and at three states of one fit of 10,000 records it lay 17 to 30 nats above the
-    evidence it approximates [sim-only]. So the Hessian's diagonal is the negative sum of the row's other entries, and the heaviest
-    node's gradient and scale entries are the negative sums of the other nodes'."""
+    """Make ``objective``'s gradient and Hessian sum to zero over each class's nodes, as they do exactly, in place. A node that holds nearly all
+    of its class has entries that are differences of large sums, whose rounding drowns the curvature V's determinant reads. So the diagonal
+    is the negative sum of its row's other entries, and the heaviest node's gradient and scale entries are minus the sums over the others."""
     scales = slice(prior.density_size, prior.density_size + prior.scale_size)
     for class_position, node in enumerate(np.argmax(class_log_density(prior, coefficients), axis=1)):
         start = class_position * prior.grid_size
@@ -1762,16 +1758,9 @@ def _ascent_direction(negative_hessian: F64Array, gradient: F64Array, spectrum: 
 
 
 def _first_radius(gradient: F64Array, spectrum: tuple[F64Array, F64Array], resolution: float, rounding: float) -> float:
-    """The first trust radius on a model with gradient g and curvature ``spectrum``: the Cauchy step's length on its magnitude,
-    ||g||^3 / g'|H|g, the model's steepest-ascent maximizer. Newton's step divides each direction's gradient by its own curvature,
-    which the rounding floor on a direction the data barely curve makes astronomically long (|x| 1.3e4 on the first trial of a real
-    gene, which put a class's density below the lattice; 710 units along the unidentified deviation of gene 1's classes without a
-    variant, at an unchanged V); the Cauchy step weighs the gradient by all the curvature it sees.
-
-    Near a maximum that weighing can make it shorter than x's ``resolution`` while the soft directions still have a gain: what is
-    left of the gradient on a stiff direction sets the length for all of them. No step of that length moves x, and the search would
-    end where it began. It then begins at Newton's length on the directions whose own gain, g_i^2 / (2 |h_i|), is above the
-    objective's ``rounding``, which leaves out those the data barely curve."""
+    """The first trust radius at gradient g and curvature ``spectrum``: the Cauchy step's length, ||g||^3 / g'|H|g, since Newton's has no bound
+    where the data barely curve. What is left of g on a stiff direction can make it shorter than x's ``resolution``, and no step would move x:
+    then it is Newton's length on the directions whose own gain, g_i^2 / (2 |h_i|), is above ``rounding``."""
     components = spectrum[1].T @ gradient
     magnitudes = np.abs(spectrum[0])
     curvature = float(np.sum(magnitudes * np.square(components)))
@@ -2288,7 +2277,7 @@ def _contiguous_rows(rows: I64Array) -> slice | I64Array:
     return rows
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _derivative_rows(log_density, grid, log_scale_rows, precision, shift, with_scale, fields, by_mean, by_second):
     """The host twin of ``engine_kernels``' derivative_rows: per row, the node weights, then two passes over its nodes
     (the weighted means, the centred moments and the per-node outputs), no row's terms held past them. Returns whether
@@ -2671,7 +2660,7 @@ class _Evidence:
     # understates the remaining gain by up to 100x).
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _moving_exact(log_density, step, eta, grid, P, h2, terms):
     """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); and
     whether some 1 + v P <= 0."""
@@ -2711,7 +2700,7 @@ _EXPONENT_BIAS = 1023.0
 _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
 
 
-@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+@compiled(error_model="numpy", fastmath={"contract"})
 def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
     """Each node's pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) (``_moving_line_rows``) as terms[k] 2^n, with n added to
     ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0; r is larger there, and where its polynomial
@@ -2731,7 +2720,7 @@ def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
         powers[k] = n + _TO_LOWEST_BITS
 
 
-@numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
 def _moving_node_sum(terms, powers, power_bits):
     """sum_k terms[k] 2^n of ``_moving_node_terms``; ``power_bits`` is ``powers``' memory as integers, where the shift leaves 2^n."""
     for k in range(power_bits.shape[0]):
@@ -2742,7 +2731,7 @@ def _moving_node_sum(terms, powers, power_bits):
     return total
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
     L(log u_j + slope_j t_s, k)), fused over (row, step, node) so no rows x steps x K array is formed. Returns whether
@@ -2839,7 +2828,7 @@ _RUNNING_LOWER = float(np.sqrt(np.finfo(np.float64).tiny))
 _RUNNING_UPPER = float(np.sqrt(np.finfo(np.float64).max))
 
 
-@numba.njit(cache=True, error_model="numpy")
+@compiled(error_model="numpy")
 def _column_log_sums(products, lost_below, out):
     """out[s] += sum_j log products[j, s], by one running product per column that is logged and restarted where it
     leaves [sqrt(tiny), sqrt(max)] (a factor below sqrt(tiny) is logged alone): a log per flush in place of a log per
@@ -2874,7 +2863,7 @@ _LOWEST_BITS = int(np.array(2.0**_FRACTION_BITS).view(np.int64)[()])
 _ARTANH_SERIES = np.array([2.0 / (2 * order + 1) for order in range(1, 11)])
 
 
-@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+@compiled(error_model="numpy", fastmath={"contract"})
 def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, exponent_bits, out):
     """out += weight log(values), for normal positive values; the ``_bits`` are the arrays' memory as integers."""
     for s in range(values.shape[0]):
@@ -2891,7 +2880,7 @@ def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, e
         out[s] += weight * (n * _LOG_2_HIGH + (n * _LOG_2_LOW + (2.0 * f + f * square * series)))
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions, column, steps, lost_below, side, out):
     """out[s] = sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
     log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k), with exponentials = exp(kernel - peak). A sum below
@@ -3341,13 +3330,9 @@ def _line_corrections(
 
 
 def _split_null(prior: ScaleMixturePrior, coefficients: F64Array, negative: F64Array) -> tuple[F64Array, F64Array]:
-    """The unpenalized space N at x in two orthonormal parts: the directions the objective still sees, and those on which it is at its
-    limit, ``negative`` (-H, or B + S) being zero there to its rounding, the whole row of it.
-
-    Where the data want one variance, a narrower density is always at least as good: along the direction that narrows it the objective
-    has a limit and no maximum. Once a class's mass sits on one node or on two neighbours, every derivative along that direction is
-    below rounding and the sign of its curvature is a coin toss. The masses, and so -H's entries, are known to eps times the largest
-    log density, which grows with x as the density narrows; where that leaves less than half of double precision, nothing is told."""
+    """The unpenalized space at x in two orthonormal parts: where the objective still sees x, and where it is at its limit. A density that narrows
+    has a limit and no maximum: once its mass sits on a node or two, that direction's whole row of ``negative`` (-H or B + S) is rounding, eps
+    times the largest log density, and tells V's determinant nothing. Where that is over half of double precision, all of it counts as seen."""
     null_basis = prior.null_basis
     known = _EPSILON * max(negative.shape[0], float(np.max(np.abs(class_log_density(prior, coefficients)))))
     if not (null_basis.shape[1] and known <= _HALF_PRECISION and np.all(np.isfinite(negative))):
@@ -3366,16 +3351,9 @@ def _narrowed(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, negative: F64Array, value: float, rounding: float,
     reached: float | F64Array, cavity: Cavity, working_bytes: int,
 ) -> tuple[F64Array, F64Array] | None:
-    """x with its narrowing taken twice as far, at no loss of the penalized objective, and each class's largest log density in size there;
-    None where there is no such place.
-
-    On the way to its limit (``_split_null``) a direction passes places where its own curvature is rounding already and the rest of
-    its row is not yet. B + S is not resolvably definite there and V had no value, though it has one a little before and a little
-    beyond: the two sides of a weight could differ in that. The limit is the same from all of them, so x goes on. Its part along the
-    flattest directions is doubled, which squares the masses that are left: the flattest alone first, then with the next, since
-    location and width are both flat where all of the mass is on one node, and only the two together narrow. Doubling can at most double
-    a class's largest log density: for some class at least half of that has to arrive, counted from here and from every earlier step
-    (``reached``), so x goes round in no circle and few steps fit in before double precision ends."""
+    """x with its flattest part doubled, which squares the masses that are left, at no loss of the objective, and each class's largest log density
+    there; or None. Shortly before its limit (``_split_null``) a direction's curvature is rounding and its row is not, and V would have no value.
+    Each step takes some class's largest log density half again past every earlier one (``reached``), so x goes round in no circle."""
     moving = _split_null(prior, coefficients, negative)[0]
     if not (moving.shape[1] and np.all(np.isfinite(negative))):
         return None
@@ -3384,6 +3362,7 @@ def _narrowed(
     flat = int(np.count_nonzero(np.abs(curvatures) <= _HALF_PRECISION * float(np.linalg.norm(negative))))
     flattest = moving @ axes[:, order[:flat]]
     largest = np.maximum(np.max(np.abs(class_log_density(prior, coefficients)), axis=1), reached)
+    # With all of the mass on one node place and width are both flat, and only the two together narrow.
     for count in range(1, flat + 1):
         place = coefficients + flattest[:, :count] @ (flattest[:, :count].T @ coefficients)
         grown = np.max(np.abs(class_log_density(prior, place)), axis=1)
@@ -3398,10 +3377,9 @@ def _gain_beyond(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, directions: F64Array, value: float, rounding: float, refused: float,
     cavity: Cavity, working_bytes: int,
 ) -> float:
-    """The most the penalized objective still gains along ``directions``, on which it is at its limit (``_split_null``): each is followed
-    both ways, over a distance that begins at x's own size and doubles while the objective rises by more than its rounding. (The Newton
-    decrement gives half of it: along such a direction gradient and curvature fall alike.) Infinite where the objective passes
-    ``refused``, which only the local model's quadratic can."""
+    """The most the penalized objective still gains along ``directions``, where it is at its limit (``_split_null``): each is followed both ways,
+    from x's own size and twice as far while it rises by more than ``rounding``. The Newton decrement gives half of that, since gradient and
+    curvature fall alike. Infinite past ``refused``, which only the local model's quadratic can reach."""
     gain = 0.0
     for direction in directions.T:
         highest = value
@@ -4834,15 +4812,9 @@ def _proposal(newton: _NewtonB, radius: float) -> F64Array:
 
 
 def _inner_step(newton: _NewtonB, radius: float, cavity: Cavity, working_bytes: int) -> tuple[float, F64Array]:
-    """The step inside ``radius``, or inside the first half, quarter and so on of it along which the evidence's model does not fall, and
-    that radius.
-
-    The quadratic model holds while the densities change little. Where the data barely curve it reaches much further than that: at
-    a density on one node, with a curvature of 1e-8, the Cauchy length is thousands of units. The prior there is absurd, and its fixed
-    point took minutes to solve before the step was refused. The model ``hyper_step`` searches is known at any place without a
-    fixed point: the penalized objective with the cavities held, less 1/2 s'Cs for their response (``_Anchor``). It has the
-    gradient at x that the step is taken from, so a short enough step rises. A rise past the objective's ceiling is the quadratic's
-    own, and counts as a fall."""
+    """The step inside ``radius``, halved until the search's own model does not fall along it, and its radius. The quadratic reaches too far where
+    the data barely curve, and a fixed point at an absurd prior takes minutes. ``hyper_step``'s model (cavities held, less s'Cs / 2 for their
+    response) needs none and has the gradient at x, so a short enough step rises. A rise past the objective's ceiling is the quadratic's own."""
     weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
     resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
     ceiling = _data_ceiling(cavity) - newton.value

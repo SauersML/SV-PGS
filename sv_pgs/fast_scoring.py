@@ -37,11 +37,11 @@ from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-import numba
 import numpy as np
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
+from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context, _try_import_cupy
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
@@ -286,7 +286,7 @@ def _blocks(
         finish(reads)
 
 
-@numba.njit(cache=True, nogil=True, fastmath={"contract"})
+@compiled(nogil=True, fastmath={"contract"})
 def _add_products(codes: U8Array, weights: F64Array, sums: F64Array, start: int, stop: int) -> None:
     """sums[c, i] += sum_j weights[c, j] (codes[j, i] - 127) for the samples i in [start, stop).
 

@@ -1404,11 +1404,11 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
 
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
     # Two independently scored blocks share x: each is held to its own KL budget. Normal means, as in the
-    # refusal test; with block 0's metric inflated past any budget, no step that moves its mean can certify.
+    # refusal test; where every trial counts as a move of block 0 past its budget, none can certify, whatever block 1 does.
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     halves = (slice(0, 30), slice(30, 60))
 
-    def fixed_points(hyperparameters, inflation):
+    def fixed_points(hyperparameters, excess):
         points = []
         for model in hyperparameters:
             moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
@@ -1416,17 +1416,16 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
 
             def norm(direction, variance=variance):
                 moves = np.array([float(np.sum(np.square(direction[part]) / variance[part])) for part in halves])
-                moves[0] *= inflation
+                moves[0] += excess
                 return moves
 
             effective = np.array([float(np.sum(cavity.precision[part] * variance[part])) for part in halves])
             points.append(FixedPoint(cavity=cavity, posterior=diagonal_posterior(variance), mean=moments.mean, precision_norm=norm, effective_effects=effective))
         return points
 
-    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and fit.prediction_move <= fit.prediction_tolerance
-    inflation = 1.0 / float(np.finfo(np.float64).eps) ** 2
-    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, inflation), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (starved,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], lambda h: fixed_points(h, 1.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not starved.certified
 
 
