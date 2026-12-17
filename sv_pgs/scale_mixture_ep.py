@@ -3850,6 +3850,58 @@ def _edge_evidence(
     return (allowed, evidence) if isinstance(evidence, _Evidence) else evidence
 
 
+def _promised_places(
+    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], asked: Sequence[int], coefficients: F64Array, cavity: Cavity, working_bytes: int,
+    lower: F64Array, upper: F64Array, tolerance: float,
+) -> list[list[float]]:
+    """For each weight in ``asked``, all of them at infinity, where in its range the model at the edge promises more than ``tolerance``, one place a
+    hill, besides the middle of the range. ``coefficients`` is the certified maximum with ``infinite`` at infinity, the other weights at ``weights``.
+
+    The quadratic model of the objective there gives V over the weight's whole range in closed form, and one evaluation serves every
+    weight. Let B and g be the objective's curvature and gradient on the block's penalized directions with all that stays free profiled
+    out, in coordinates where the block's penalty is lambda I, and b_k and c_k B's eigenvalues and g along its axes. Then
+        V(lambda) - V(infinity) = 1/2 sum_k c_k^2 / (b_k + lambda) - 1/2 sum_k log(1 + b_k / lambda).
+    Where some b_k < -lambda the model has no maximum, and promises a gain it cannot name.
+
+    It says where to look, never that nothing is there: a density's x moves far beyond where the model holds."""
+    finite = [position for position in range(weights.shape[0]) if position not in infinite]
+    free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[position] for position in finite))
+    objective = _data_objective(prior, coefficients, cavity, working_bytes)
+    _value, gradient, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), coefficients)
+    # The entries of the data's curvature are differences of sums as large as a class, and a unit direction adds up at most
+    # one per node of them. Where the density stands on one node, nothing but their rounding is left.
+    rounding = _EPSILON * prior.variant_count * prior.grid_size
+    found = []
+    for position in asked:
+        view, allowed = _restricted_prior(prior, infinite - {position})
+        block = view.smoothing_blocks[sum(other < position for other in finite)]
+        curvature, slope = -(allowed.T @ hessian @ allowed), allowed.T @ gradient
+        _left, sizes, right = np.linalg.svd(block.factor)
+        rank = int(np.sum(sizes > _EPSILON * max(block.factor.shape) * sizes[0]))
+        penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
+        # The free directions follow the penalized ones, but for those that only rounding curves.
+        curvatures, directions = np.linalg.eigh(kept.T @ curvature @ kept)
+        followed = kept @ directions[:, curvatures > rounding]
+        moves = penalized - (followed / curvatures[curvatures > rounding]) @ (followed.T @ curvature @ penalized)
+        values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
+        slopes, lengths = axes.T @ (moves.T @ slope), np.linalg.norm(moves @ axes, axis=0)
+        values[np.abs(values) <= rounding * np.square(lengths)] = 0.0
+        squares = np.where(np.abs(slopes) <= rounding * lengths, 0.0, np.square(slopes))
+        # Both ends, the middle, and places at most one unit of the log weight apart, a factor of e, the scale on which each term changes.
+        half = 0.5 * (upper[position] - lower[position])
+        reach = int(np.ceil(half))
+        places = lower[position] + half + np.linspace(-half, half, 2 * reach + 1)
+        total = values[:, None] + np.exp(places)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gains = 0.5 * np.sum(squares[:, None] / total - np.log(total) + places, axis=0)
+        gains[np.any(total <= 0.0, axis=0)] = np.inf
+        around = np.concatenate([[-np.inf], gains, [-np.inf]])
+        hills = np.flatnonzero((gains > tolerance) & (gains >= around[:-2]) & (gains >= around[2:]))
+        tops = [run[run.size // 2] for run in np.split(hills, np.flatnonzero(np.diff(hills) > 1) + 1) if run.size]
+        found.append([float(places[top]) for top in tops if top != reach])
+    return found
+
+
 def _maximize_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -3864,11 +3916,11 @@ def _maximize_evidence(
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
     at an extreme weight. Once the interior ascent converges, every finite weight is compared with its infinity edge,
-    and the best edge that raises V past the tolerance is taken; an edge weight is released to the
-    centre of its resolvable range when the certified V is higher there. That is one probe of the interior per
-    block, not a proof over its range: a V below the edge at the centre and above it elsewhere in the range keeps
-    the block at its edge, and what the fit then certifies is the stationarity it reached, as
-    ``OuterFit`` says. There is no lambda = 0 edge (see the module
+    and the best edge that raises V past the tolerance is taken; an edge weight is released where the certified V is higher at the
+    centre of its resolvable range or at a place where the model at the edge promises a gain (``_promised_places``), or, where V has no
+    value at any of these, at the first place on the way from there to the edge that has one. Those are trials, not a proof over the
+    range: a V above the edge's only elsewhere keeps the block at its edge, and what the fit then certifies is the stationarity it
+    reached, as ``OuterFit`` says. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Returns the log weights (+inf at an edge), x in full coordinates, V there, and the weights
     for which V had a value at a finite place: of any other the search knows nothing.
     """
@@ -3932,29 +3984,36 @@ def _maximize_evidence(
             # penalty swamps the data there past half precision, so V is the edge's to the tolerance by
             # construction and its slope is O(e^-rho) (on the mean-field test problem V's interior maximum sits
             # mid-range, 2.7 nats above the edge on one class, with a slope of -0.0004 +- 0.06 at the upper end).
-            # The Laplace form screens the centre (``_certified_evidence``): the corrections are taken only where the
-            # Laplace V is itself above the edge, and the ascent from the centre then searches the interior. The
+            # V can fall below the edge's there and rise above it elsewhere, so the places the model at the edge promises are tried too.
+            # The Laplace form screens a trial (``_certified_evidence``): the corrections are taken only where the
+            # Laplace V is itself above the edge, and the ascent from there then searches the interior. The
             # screen is a heuristic on the search, not a certificate: a correction can be positive (measured on
             # bench-real chr22 [real]: 2 of 89 on ENSG00000254709.8, the larger +0.55 nats, against 1-66 nats of
             # lowering elsewhere), so a trial whose Laplace V sits within such a correction below
             # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
             # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
-            for position in sorted(edges):
-                if position in released_once:
-                    continue
-                trial_infinite = infinite - {position}
-                trial_weights = weights.copy()
-                trial_weights[position] = 0.5 * (lower[position] + upper[position])
-                trial = _edge_evidence(
-                    prior, trial_weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
-                    screen=current_value + tolerance,
-                )
-                if trial is None:
-                    continue
-                answered.add(position)
-                if not isinstance(trial, float) and trial[1].value > current_value + tolerance:
-                    released_once.add(position)
-                    infinite, weights, entry, moved = frozenset(trial_infinite), trial_weights, trial, True
+            asked = sorted(edges - released_once)
+            promised = _promised_places(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper, tolerance) if asked else []
+            for position, places in zip(asked, promised):
+                trial_infinite, waiting = infinite - {position}, [0.5 * (lower[position] + upper[position]), *places]
+                while waiting and not moved:
+                    trial_weights = weights.copy()
+                    trial_weights[position] = place = waiting.pop(0)
+                    trial = _edge_evidence(
+                        prior, trial_weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
+                        screen=current_value + tolerance,
+                    )
+                    if trial is None:
+                        # Where the penalty is too weak to hold x, V has no value and no fit can end. Towards the edge it holds every
+                        # direction, so the trial goes half the way there, up to one unit of the log weight before the end.
+                        if not waiting and position not in answered and upper[position] - place > 1.0:
+                            waiting.append(0.5 * (place + upper[position]))
+                        continue
+                    answered.add(position)
+                    if not isinstance(trial, float) and trial[1].value > current_value + tolerance:
+                        released_once.add(position)
+                        infinite, weights, entry, moved = frozenset(trial_infinite), trial_weights, trial, True
+                if moved:
                     break
         if not moved:
             log_smoothing = weights.copy()
