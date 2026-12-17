@@ -514,12 +514,12 @@ class ProjectedLdBlock:
     With ``X`` the population-sd standardized training genotypes of the block's reduced
     columns and ``C`` the covariates (intercept included):
     ``projected_gram = X^T (I - H_C) X`` (fp32), ``projected_score = X^T (I - H_C) Y`` and
-    ``covariate_cross = X^T C`` (unprojected).
+    ``covariate_cross = X^T C`` (unprojected). A Stage 0 made from products (``product_statistics``) keeps no Gram: None.
     """
 
     chromosome: str
     reduced_columns: NDArray[np.int64]
-    projected_gram: NDArray[np.float32]
+    projected_gram: NDArray[np.float32] | None
     projected_score: NDArray[np.float64]
     covariate_cross: NDArray[np.float64]
 
@@ -616,7 +616,7 @@ class LdGramStore:
         return ProjectedLdBlock(
             chromosome=entry["chromosome"],
             reduced_columns=np.arange(int(entry["reduced_start"]), int(entry["reduced_stop"]), dtype=np.int64),
-            projected_gram=view("gram", width),
+            projected_gram=view("gram", width) if "gram_offset" in entry else None,
             projected_score=view("score", self.target_count),
             covariate_cross=view("cross", self.covariate_count),
         )
@@ -637,8 +637,9 @@ class LdGramStore:
         return int(entry["reduced_stop"]) - int(entry["reduced_start"])
 
     def has_adjacent(self, block_index: int) -> bool:
-        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block)."""
-        return block_index > 0 and self._blocks[block_index - 1]["chromosome"] == self._blocks[block_index]["chromosome"]
+        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block, and none where
+        Stage 0 kept no Gram)."""
+        return block_index > 0 and "adjacent_offset" in self._blocks[block_index] and self._blocks[block_index - 1]["chromosome"] == self._blocks[block_index]["chromosome"]
 
     def read_gram(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
         """``projected_gram`` of block ``block_index`` read from the file into ``out`` (a new array by default), not mapped:
@@ -678,7 +679,7 @@ class LdGramStore:
 
     def square_columns(self, block_index: int) -> NDArray[np.float64]:
         """sum_i G_ij^2 for each column j of block ``block_index``'s stored float32 Gram G, squared and summed in
-        float64 (``full_data_fit.moment_starts``)."""
+        float64 (``full_data_fit.moment_starts``); from products alone, its estimate over every record i (``product_statistics``)."""
         return self._vector("square_columns", block_index, self.block_width(block_index))
 
     def square_sum(self, block_index: int) -> float:
