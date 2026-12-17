@@ -208,6 +208,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('yes_no_terms.py', '_shaped'): ('math', frozenset({3.0, 4.0, 6.0}), 'binomial coefficients, and the fourth derivative of the likelihood with its constant fitted anew'),
     ('yes_no_terms.py', 'Asked.about'): ('math', frozenset({6.0}), 'the fourth derivative of log(1 + e^x) is p (1 - p) (1 - 6 p (1 - p))'),
     ('yes_no_terms.py', 'terms_of'): ('definitional', frozenset({3, 4}), 'the third and fourth power of the codes, for the third and fourth derivative'),
+    ('piece_chains.py', '_ones'): ('definitional', frozenset({0x5555555555555555, 0x3333333333333333, 0x0F0F0F0F0F0F0F0F, 0x0101010101010101, 4, 56}), 'the masks and shifts that count the ones of a word of 64 bits (Warren, Hacker\'s Delight, section 5-1)'),
     ('piece_chains.py', '_lay_out'): ('definitional', frozenset({5}), 'the rows of scratch that piece_sweeps._nodes names'),
     ('device_sweep.py', 'PIECE_COLUMNS'): ('definitional', frozenset({3}), 'the per-member ELBO pieces the host sweep returns: KL term, ||x||^2 v, and the KL pieces sizes'),
     ('code_products.py', '_CUDA_R_8I'): ('spec', frozenset({3}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),

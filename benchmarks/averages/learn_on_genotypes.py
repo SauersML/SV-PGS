@@ -51,7 +51,7 @@ from sv_pgs.dual_solve import BlockWork
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, moments_on_log_odds
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, Law, PieceChains, chain_bytes, chains_of
+from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.yes_no_terms import Reference, about
 
@@ -163,7 +163,7 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
 
 def law_bytes(members: int, people: int, chains: int, nodes: int) -> int:
     """The host's bytes of one law that is learned: its ``chains``, each record's chance to act and scale, and the two halves of its effects' means."""
-    return chains * chain_bytes(members, people, nodes) + 4 * np.dtype(np.float64).itemsize * members
+    return chains_bytes(chains, members, people, nodes, NUMBERS) + 4 * np.dtype(np.float64).itemsize * members
 
 
 class Starts:

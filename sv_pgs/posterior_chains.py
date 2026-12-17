@@ -19,7 +19,7 @@ import numpy as np
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
+from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import size_prior
 from sv_pgs.progress import log
@@ -33,8 +33,9 @@ _HALVES = 2
 
 
 def sampling_bytes(members: int, samples: int, nodes: int) -> int:
-    """The host's bytes that a model's sampling holds beside its fixed point: the chains, their halves' sums and one of their signs. The draws lie in a file."""
-    return CHAINS * chain_bytes(members, samples, nodes) + np.dtype(np.float64).itemsize * (_HALVES * len(SUMS) + 1) * members
+    """The host's bytes that a model's sampling holds beside its fixed point: the chains, one sum of their signs, and their halves' sums, which at the end stand beside their averages
+    and the visits they are divided by. The draws lie in a file."""
+    return chains_bytes(CHAINS, members, samples, nodes) + np.dtype(np.float64).itemsize * (_HALVES * (len(("sums", "averages")) * len(SUMS) + 1) + 1) * members
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
@@ -103,8 +104,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     prior, expected = size_prior(main.prior, hyperparameters.coefficients, own), prior_second_moment(main.prior, hyperparameters)
     nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
-        moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
-        walk = _walked(main, model, moving, [np.asarray(main.projected_targets[model], dtype=np.float64)], prior, draws, seed)
+        walk = _walked(main, model, chains_from(main, part, CHAINS, _HALVES, PASSES, seed), [np.asarray(main.projected_targets[model], dtype=np.float64)], prior, draws, seed)
         return _ended(main, model, walk, expected, draws)
 
 
