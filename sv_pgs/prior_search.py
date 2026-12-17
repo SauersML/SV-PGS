@@ -422,14 +422,14 @@ def _searched_step(
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
                 # gain per move bounds the number of moves by V's range, so the search ends.
                 least = -np.inf if trial is None else trial.value - trial.error
-                before = max(evidence.value + evidence.error, reached)
-                if least > before + tolerance:
+                highest = max(evidence.value + evidence.error, reached)
+                if least > highest + tolerance:
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
                 # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
                 # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if certifying and step_length == 1.0 and least > before:
+                if certifying and step_length == 1.0 and least > highest:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
