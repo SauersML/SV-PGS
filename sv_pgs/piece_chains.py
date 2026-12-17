@@ -210,6 +210,14 @@ def _partners(table, least, bounds, partners):
     return found
 
 
+def links(table: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The members of a piece that have a partner to trade places with, where each member's partners begin, and all partners."""
+    bounds, least = np.empty(table.shape[0] + 1, dtype=np.int64), int(LINKED / _UNIT)
+    partners = np.empty(_partners(table, least, bounds, np.empty(0, dtype=np.int64)), dtype=np.int64)
+    _partners(table, least, bounds, partners)
+    return np.flatnonzero(np.diff(bounds)), bounds, partners
+
+
 def chains_of(part: Part, count: int) -> Part:
     """``count`` chains of each of ``part``'s models, one model's after the other's. What has an entry for each model is shared, for chains only read it."""
     models = np.repeat(np.arange(len(part.pieces)), count)
@@ -258,17 +266,10 @@ class PieceChains(PieceSweeps):
         self.visits += self._passes * np.bincount(self._sets, minlength=self.visits.size)
         return self.residuals()
 
-    def _linked(self, number: int, table: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """The members with a partner, and all partners."""
-        if number not in self._links:
-            bounds, least = np.empty(table.shape[0] + 1, dtype=np.int64), int(LINKED / _UNIT)
-            partners = np.empty(_partners(table, least, bounds, np.empty(0, dtype=np.int64)), dtype=np.int64)
-            _partners(table, least, bounds, partners)
-            self._links[number] = np.flatnonzero(np.diff(bounds)), bounds, partners
-        return self._links[number]
-
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         state, chains = self._models, np.arange(self.model_count)
+        if number not in self._links:
+            self._links[number] = links(genotypes.table)
         products = genotypes.codes.back(self._carried, self._sums)
         classes, squares, log_scale = (np.stack([values[here] for values in own]) for own in (state.classes, state.squares, state.log_scale))
         effect, node = np.ascontiguousarray(self.effect[:, here]), np.ascontiguousarray(self.node[:, here])
@@ -276,7 +277,7 @@ class PieceChains(PieceSweeps):
         found = np.empty((chains.size, len(SUMS), here.stop - here.start))
         keys = np.random.default_rng([self._seed, self._reads, number]).integers(2**32, size=chains.size)
         launch(
-            _draw, products, genotypes.record, self._signs[here], genotypes.table, *self._linked(number, genotypes.table), classes, squares, log_scale, state.log_density, state.grid,
+            _draw, products, genotypes.record, self._signs[here], genotypes.table, *self._links[number], classes, squares, log_scale, state.log_density, state.grid,
             state.node_counts, self._noise, self._passes, keys, effect, node, steps, found,
         )
         self.effect[:, here], self.node[:, here] = effect, node

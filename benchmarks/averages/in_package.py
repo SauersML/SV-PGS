@@ -14,7 +14,7 @@ from scipy import linalg
 
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
-from sv_pgs.piece_sweeps import _KL, _MEAN, _SIZE, _UNIT, _VARIANCE, PieceSweeps
+from sv_pgs.piece_sweeps import _KL, _MEAN, _SIZE, _UNIT, _VARIANCE, Part, PieceSweeps
 
 
 class Corrected(PieceSweeps):
@@ -46,6 +46,16 @@ def _one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Bloc
     return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
 
 
+AVERAGED = [SUMS.index(name) for name in ("mean", "shift", "variance")]
+"""What the correction takes of a set's sums."""
+
+
+def _chains(main: Any, part: Part, chains: int, groups: int, inner: int, seed: int) -> PieceChains:
+    """``chains`` chains of ``part``'s only model, one group after the other."""
+    sets = np.repeat(np.arange(groups), chains // groups)
+    return PieceChains(main.gaussian.source, main.ties.group, main.sign, main.gaussian.adjusted.values, [chains_of(part, chains)], sets=sets, passes=inner, seed=seed)
+
+
 def _corrected(main: Any, part: Part, noise: np.ndarray, mean: np.ndarray, shift: np.ndarray, spread: np.ndarray) -> np.ndarray:
     """[members], from the averages of the chains' conditional means, shifts and conditional variances in the pieces' order."""
     source, members = main.gaussian.source, np.empty(mean.size)
@@ -65,13 +75,13 @@ def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int,
     """The corrected average of ``chains`` chains from ``main``'s fixed point, its only model's: ``mean`` [members] and what it took."""
     began, noise = time.perf_counter(), np.asarray(main.noise[:1], dtype=np.float64)
     part = main._part({0: hyperparameters})
-    moving = Chains(main.gaussian.source, main, part, chains, inner, seed)
+    moving = _chains(main, part, chains, 1, inner, seed)
     for turn in range(burn + kept):
         if turn == burn:
-            moving.sums[:] = 0.0
+            moving.restart()
         main.gaussian.source.together(_one_read, (moving, np.repeat(noise, chains)))
     swept = time.perf_counter()
-    mean, shift, spread = moving.sums.mean(axis=0) / (kept * inner)
+    mean, shift, spread = moving.sums[0, AVERAGED] / moving.visits[0]
     members = np.empty(mean.size)
     members[main.pieces.members] = mean
     corrected, ended = _corrected(main, part, noise, mean, shift, spread), time.perf_counter()
@@ -83,13 +93,14 @@ class Trace:
 
     def __init__(self, main: Any, hyperparameters: Any, chains: int, groups: int, inner: int, reads: int, seed: int) -> None:
         self._main, self._part, self._noise = main, main._part({0: hyperparameters}), np.asarray(main.noise[:1], dtype=np.float64)
-        moving = Chains(main.gaussian.source, main, self._part, chains, inner, seed)
-        self.chains, self.sums, self.seconds = chains, np.empty((reads, groups, *moving.sums.shape[1:]), dtype=np.float32), []
+        moving = _chains(main, self._part, chains, groups, inner, seed)
+        self.chains, self.sums, self.seconds = chains, np.empty((reads, groups, len(AVERAGED), moving.sums.shape[-1]), dtype=np.float32), []
         for read in range(reads):
-            began, moving.sums[:] = time.perf_counter(), 0.0
+            began = time.perf_counter()
+            moving.restart()
             main.gaussian.source.together(_one_read, (moving, np.repeat(self._noise, chains)))
             self.seconds.append(time.perf_counter() - began)
-            self.sums[read] = moving.sums.reshape(groups, chains // groups, *moving.sums.shape[1:]).mean(axis=1) / inner
+            self.sums[read] = moving.sums[:, AVERAGED] / moving.visits[:, None, None]
 
     def means(self, groups: slice, reads: slice) -> np.ndarray:
         """[members], the average of those groups over those reads."""
