@@ -106,7 +106,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import ModuleType
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Generator, Iterator, Sequence
 
 import math
 import time
@@ -597,7 +597,12 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
             centre = float(nodes[-1])
         else:
             centre = float(brentq(lambda value: log_mean(value) - target, float(nodes[0]), float(nodes[-1])))
-    quadratic = -0.5 * np.square((nodes - centre) / width)
+    return log_normal_hyperparameters(prior, centre, width)
+
+
+def log_normal_hyperparameters(prior: ScaleMixturePrior, centre: float, width: float) -> MixtureHyperparameters:
+    """Every class at one log-normal on the lattice, no deviation or annotation effect, every penalty weight at infinity."""
+    quadratic = -0.5 * np.square((prior.log_variance_grid - centre) / width)
     coefficients = np.zeros(prior.coefficient_size)
     coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (quadratic - quadratic.mean())
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
@@ -4563,6 +4568,9 @@ class OuterFit:
     # error, less this one's V and its error. 0 where the errors cover the difference, or no V can be compared (none at the
     # end, or fixed points without ``FixedPoint.evidence_offset``).
     fell: float = 0.0
+    # V at the loop's last state and that value's error, in the units that compare fixed points; NaN where it has none.
+    evidence: float = np.nan
+    evidence_error: float = np.nan
 
 
 @dataclass(frozen=True)
@@ -4914,6 +4922,107 @@ class _OuterTrial:
     # A halving that moves the step's finite weights by its fraction as well, from rho_k, not at rho-hat: taken once
     # a halving at rho-hat had no certified value (``fit_hyperparameters``).
     blended: bool = False
+
+
+def _cubic_maximum(low: tuple[float, float, float], high: tuple[float, float, float]) -> tuple[float, float]:
+    """Where the cubic through two places' values and slopes, up at ``low`` and down at ``high``, is highest between them, and its value there."""
+    width = high[0] - low[0]
+    chord = (high[1] - low[1]) / width
+    second = (3.0 * chord - 2.0 * low[2] - high[2]) / width
+    third = (low[2] + high[2] - 2.0 * chord) / (width * width)
+    along = min(low[2] / (np.sqrt(second * second - 3.0 * third * low[2]) - second), width)
+    return low[0] + along, low[1] + along * (low[2] + along * (second + along * third))
+
+
+def _uphill(place: float, lowest: float, highest: float, step: float, tolerance: float) -> Generator[float, tuple[float, float], None]:
+    """Search uphill from ``place`` for the maximum of a smooth function on [lowest, highest]: yields each place it asks for and is sent the
+    value and the slope there. The caller keeps the highest.
+
+    It goes uphill by ``step``, doubling, until the slope turns, or ends where the range does. Between the last two places it then
+    asks for the maximum of the cubic through their values and slopes, or for the middle where the last ask left more than half
+    of what was between them. It ends where that cubic promises at most ``tolerance`` and the last ask came out as its own
+    cubic said (to ``tolerance`` in either value), or where the slopes leave at most ``tolerance`` between the places. The cubic's
+    promise counts only between places less than two of the first ``step`` apart: over more, the whole rise and fall of the evidence
+    can lie between two asks beside its flat end. A slope alone ends nothing for the same reason."""
+    near, promised = (place, *(yield place)), 2.0 * step
+    while True:
+        ahead = min(max(near[0] + float(np.copysign(step, near[2])), lowest), highest)
+        if near[2] == 0.0 or ahead == near[0]:
+            return
+        far = (ahead, *(yield ahead))
+        if far[2] * near[2] <= 0.0:
+            break
+        near, step = far, 2.0 * step
+    low, high = sorted((near, far))
+    as_expected = halve = False
+    while low[2] > 0.0 > high[2]:
+        width = high[0] - low[0]
+        ask, expected = _cubic_maximum(low, high)
+        if (as_expected and width < promised and expected - max(low[1], high[1]) <= tolerance) or width * max(low[2], -high[2]) <= tolerance:
+            return
+        if halve:
+            ask, expected = 0.5 * (low[0] + high[0]), np.nan
+        asked = (ask, *(yield ask))
+        as_expected = abs(asked[1] - expected) <= 2.0 * tolerance
+        low, high = (asked, high) if asked[2] > 0.0 else (low, asked)
+        halve = high[0] - low[0] > 0.5 * width
+
+
+def fit_place(
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+) -> list[MixtureHyperparameters]:
+    """Each model's empirical Bayes over one number: the place of a log-normal one lattice spacing wide, which every class has, from
+    the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``). The oracle is left at the fixed points of what is returned.
+
+    That is one Gaussian prior for every effect as nearly as the lattice holds it: at this width a sum over the nodes doesn't
+    depend on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Every penalty
+    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope in the place is the
+    fixed-cavity gradient along d eta / d place = t / spacing^2 (the envelope theorem, as in ``fit_hyperparameters``). A place at the
+    lattice's lower end is no effect. The highest place asked for is returned; it lies within ``tolerance`` of the maximum next to
+    the start (``_uphill``), and another maximum is not looked for."""
+    lattice = prior.log_variance_grid
+    spacing = float(lattice[1] - lattice[0])
+    pooled = prior.coefficient_map[:, : prior.pooled_size]
+    move = pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (spacing * spacing)
+    # A log-normal's mean is exp(centre + width^2 / 2).
+    centres = np.clip(np.log(mean_variances) - 0.5 * spacing * spacing, lattice[0], lattice[-1])
+    searches = [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres]
+    asked = [next(search) for search in searches]
+    # Per model, the highest place so far: its evidence, the place, its hyperparameters and its fixed point.
+    highest: list[tuple[float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
+    solves = [0] * len(searches)
+    running = list(range(len(searches)))
+    while running:
+        trials = [log_normal_hyperparameters(prior, place, spacing) for place in asked]
+        for model, kept in enumerate(highest):
+            if kept is not None and model not in running:
+                trials[model] = kept[2]
+        points = fixed_points(trials)
+        for model in list(running):
+            point = points[model]
+            solves[model] += 1
+            if point is not None:
+                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
+                value = objective.value + float(point.evidence_offset)
+                kept = highest[model]
+                if kept is None or value > kept[0]:
+                    highest[model] = value, asked[model], trials[model], point
+                try:
+                    asked[model] = searches[model].send((value, float(objective.gradient @ move)))
+                    continue
+                except StopIteration:
+                    pass
+            kept = highest[model]
+            if kept is None:
+                raise FloatingPointError("a starting point has no certified fixed point")
+            running.remove(model)
+            if kept[3].restore is not None:
+                kept[3].restore()
+            log(
+                f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
+                f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
+            )
+    return [kept[2] for kept in highest if kept is not None]
 
 
 @_step_scoped
@@ -5497,7 +5606,13 @@ def fit_hyperparameters(
             if any(displaced):
                 warm_from_states()
                 points = list(fixed_points(hyperparameters))
-            return [replace(fit, fell=fell(model)) for model, fit in enumerate(fits) if fit is not None]
+            return [
+                replace(
+                    fit, fell=fell(model), evidence=np.nan if state is None else state.value + state.offset,
+                    evidence_error=np.nan if state is None else state.error,
+                )
+                for model, (fit, state) in enumerate(zip(fits, states)) if fit is not None
+            ]
         trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
         warm_from_states()
         trial_points = list(fixed_points(trials))
