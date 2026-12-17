@@ -3143,6 +3143,10 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
         out = min(along(coefficients), 1.0 if ending == "left" else 10.0 if ending == "nowhere" else np.inf)
         return out + 0.5 * out * out
 
+    def gradient(view, weights, coefficients, *arguments):
+        # The slope of that rise, so the step length grows with the model's agreement: 1, 2, 4 and 8 units.
+        return np.eye(size)[0] * (1.0 + along(coefficients))
+
     def outer_state(view, hyperparameters, *arguments):
         found = value(hyperparameters)
         if found is None:
@@ -3168,7 +3172,7 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
         slope[0], eigenvalues[0] = 1.0 + along(coefficients), -1.0
         return _stub_newton(view, weights, coefficients, slope, np.inf, total=np.diag(eigenvalues), eigenvalues=eigenvalues, definite=False)
 
-    _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=lambda *arguments: np.ones(size))
+    _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=gradient)
     monkeypatch.setattr(engine, "_penalized_evidence", evidence)
     monkeypatch.setattr(engine, "log", lines.append)
 
