@@ -418,12 +418,17 @@ def test_evidence_gradient_in_the_log_weights_matches_finite_differences(offset_
     for correction in (INDEPENDENT_EFFECTS, CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ (0.3 * np.eye(mapping.shape[0])) @ mapping)):
         evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, _WORKING_BYTES, 0.0)
         assert evidence is not None and evidence.newton_decrement < 1e-12
-        step = 1e-4
-        numerical = []
-        for unit in np.eye(hyperparameters.log_smoothing.shape[0]):
-            forward = _evidence(prior, hyperparameters.log_smoothing + step * unit, evidence.coefficients, cavity, correction, _WORKING_BYTES, 0.0)
-            backward = _evidence(prior, hyperparameters.log_smoothing - step * unit, evidence.coefficients, cavity, correction, _WORKING_BYTES, 0.0)
-            numerical.append((forward.value - backward.value) / (2.0 * step))
+
+        def value(shift):
+            return _evidence(prior, hyperparameters.log_smoothing + shift, evidence.coefficients, cavity, correction, _WORKING_BYTES, 0.0).value
+
+        # The inner search ends where its gain is at rounding, and V moves in first order with the x it leaves: near 1e-5 nats, which a
+        # step of 1e-4 turned into .04 of slope. Ten times that step, with the five-point rule: its own error is of fourth order.
+        step = 1e-3
+        numerical = [
+            (8.0 * (value(step * unit) - value(-step * unit)) - value(2.0 * step * unit) + value(-2.0 * step * unit)) / (12.0 * step)
+            for unit in np.eye(hyperparameters.log_smoothing.shape[0])
+        ]
         np.testing.assert_allclose(evidence.gradient, np.array(numerical), rtol=1e-5, atol=1e-7)
 
 

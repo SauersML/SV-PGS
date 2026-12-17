@@ -73,7 +73,8 @@ def test_annotations_join_a_fit_that_already_knows_lengths():
     assert base.scale_size == 0 and base.class_rows is not prior.class_rows
     coefficients = generator.normal(size=base.coefficient_size)
     joined = embed_hyperparameters(base, prior, MixtureHyperparameters(coefficients, np.arange(float(len(base.smoothing_blocks)))))
-    np.testing.assert_array_equal(class_log_density(prior, joined.coefficients), class_log_density(base, coefficients))
+    # The same density, up to the rounding of a product with more columns.
+    np.testing.assert_allclose(class_log_density(prior, joined.coefficients), class_log_density(base, coefficients), rtol=0.0, atol=1e-12)
     # The annotation is centred in its class, whatever the lengths there.
     for start in (0, 1):
         assert abs(prior.scale_design[start::2].mean()) < 1e-12
