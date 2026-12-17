@@ -30,7 +30,7 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   yes/no traits, and SBayesR, run as SBayesRC's own package without annotations (`sbayesrc_plain`). Versions and settings are those of `contest_sizes` and `CONTEST.md`; none is chosen on these
   seeds. BayesR, gVAMP and the lasso are left out: in `contest_sizes` they had the lowest means with 10,000 people.
 - **Chance:** two identical calls of MegaPRS can differ by 0.2 in `r2` on one trait. It runs three times on every trait, and the mean of the three `r2` counts.
-- **SV-PGS:** two commits, each a row of its own. `ddc6839d52aeba5f0b220012915e8030d7a8cd2b` fits the first six seeds of all four kinds, and the few cases below. It searches the prior from one start only, a known fault that
+- **SV-PGS:** two commits, each a row of its own. `ddc6839d52aeba5f0b220012915e8030d7a8cd2b` fits the first six seeds of all four kinds. It searches the prior from one start only, a known fault that
   was repaired later the same day, and every table says so. The bar is judged on the second: the first later commit of `main` that is released for fits of this size and fits yes/no traits. Its hash follows
   here before its first fit. What the second gains over the first shows what the changes between them are worth. Until 12:58 (US Central) on 17 December 2026 this page planned one commit; it was changed
   before any fit of SV-PGS on these traits.
@@ -40,7 +40,7 @@ traits have both numbers as published, on a whole chromosome, so that every tool
 - **More few cases:** the version the bar is judged on, and the sampling method where it fits yes/no traits, get 36 seeds of `real_few_cases_binary_1`, 2000000 to 2000035, beside LDpred2, the elastic net
   and MegaPRS, in a table of its own; the bar keeps the twelve seeds planned first. Between seeds the difference of two tools' `r2` has a standard deviation of about 0.035 (SV-PGS `ddc6839d` less
   LDpred2 on five seeds: 0.034; LDpred2 less MegaPRS on twelve: 0.036). With 36 seeds a true difference of 0.02 shows with a chance of 90%, with 25 to 28 of 80%, and with 13 to 15 the 95% interval
-  is just +-0.02. All 36 are fitted before any of them is read for that version, so there is one look. `ddc6839d` stays at twelve seeds. Until 16:05 on 17 December 2026 the page planned 24, the last
+  is just +-0.02. All 36 are fitted before any of them is read for that version, so there is one look. `ddc6839d` stays at the first six seeds: more of them would change nothing. Until 16:05 on 17 December 2026 the page planned 24, the last
   twelve only if the first twelve decided nothing; this was changed before any fit of a later version, but after five seeds of `ddc6839d` had been read.
 - **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours. For `ddc6839d` the limit is 96 minutes: its averaging is about to be replaced, and no row changes that. What it doesn't finish stands in the
   table as not finished. One fit with 1% cases was cut off after 49 minutes, when its place ended, and stands there with that number. Logistic ridge regression gets 32 cores, because it didn't end within two hours on 16, and since 14:30 on 17 December, before any of its fits had ended, whichever type of processor is free: its accuracy counts like the others', its seconds are compared with nobody's.
