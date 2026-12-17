@@ -2,6 +2,7 @@
 
 **Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average; in the hard ones it was behind two of them before the repair of V, and hasn't been fitted there since.
 With the numbers of real traits it leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
+With 2 % cases its predicted risks are mostly worse than those from the covariates alone.
 All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
 
 Before the repair of V, in the hard settings, which were chosen because the package looked weak in them, it was behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
@@ -32,7 +33,9 @@ package's, with its standard error; below 0 the package leads. The package is `b
 - **Not fair in one point:** the simulated effects are larger near the start of a gene (1.6 times the variance for each standard deviation of the distance's logarithm), and the package is told where genes start. The other four methods can't use that. How much of the lead is due to it isn't measured yet.
 - **The repair of V** raised r2 by .004 (.002) on average. Fits with an r2 below .02 where another method had one above .05 fell from 9 to 3.
 - **Certificates:** none of the 234 is certified. Since a change that morning a fit that never tried one of its weights doesn't count as converged; by the older rule 158 of 232 were certified before the repair.
-- **Scores of the wrong size:** for the disease with few cases the scores are spread too far (median slope of the truth on the score .17, LDpred2 .65), for the other disease less so (.69). For measured traits they are too narrow (1.4 to 1.8).
+- **Worse than no genetics with few cases:** in 36 of the 48 traits with 2 % cases the predicted risks are further from the true ones than those from age, sex and ancestry alone (`log_loss_saved` below 0; before the repair in 29 of 44).
+  In 32 of the 36 the package finds almost nothing (r2 below .02) and still doesn't shrink its scores to 0. With 10 % cases it is 10 of 48 (before: 17).
+- **The size of the scores:** the slope of the truth on the score is .23 in the median with 2 % cases, where 1 is right, so they are spread too far; with 10 % cases it is .97. For measured traits it is 1.4 to 1.8, so those scores are too narrow.
 - One region can't show what a whole genome gives. [`contest_realistic`](../contest_realistic) does this with larger studies.
 
 The disease with few cases
