@@ -330,6 +330,16 @@ def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
     _refused(environment, "FIT_ARMS", job="store", FIT_ARMS="with_sv", THROUGH="store")
 
 
+def test_jobs_of_different_diseases_run_side_by_side(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", "gallstones", "asthma"], "traits": []}))
+    for slot, first, arms in (("one", "gout", ""), ("two", "gallstones asthma", "with_sv"), ("three", "asthma", "snv_indel")):
+        submitted = _submit(environment, BUDGET_SLOT=slot, FIT_FIRST=first, FIT_ARMS=arms)
+        assert submitted.returncode == 0, submitted.stderr
+    for changes in ({"FIT_FIRST": "gallstones", "FIT_ARMS": "with_sv"}, {"FIT_FIRST": "gout"}, {"FIT_ARMS": "with_sv"}, {}):
+        _refused(environment, "has not ended", BUDGET_SLOT="more", **changes)
+
+
 def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
     put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"]}))
