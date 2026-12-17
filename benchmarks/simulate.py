@@ -129,10 +129,10 @@ def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarr
     return position, 100.0 * rates.get_cumulative_mass(trees.sites_position), alleles
 
 
-def records_of(position: np.ndarray, frequency: np.ndarray, rng: np.random.Generator) -> dict[str, np.ndarray]:
-    """Each site's class, allele lengths, imputation r^2 and annotations."""
+def records_of(position: np.ndarray, frequency: np.ndarray, rng: np.random.Generator, share: np.ndarray = CLASS_SHARE) -> dict[str, np.ndarray]:
+    """Each site's class, drawn with the probabilities ``share``, its allele lengths, imputation r^2 and annotations."""
     count = position.size
-    kind = rng.choice(len(CLASSES), size=count, p=CLASS_SHARE / CLASS_SHARE.sum())
+    kind = rng.choice(len(CLASSES), size=count, p=share / share.sum())
     small = 1 + rng.geometric(0.35, count)
     repeat = 1 + rng.geometric(0.05, count)
     structural = np.clip(np.exp(rng.normal(6.0, 1.4, count)), 50, 100_000).astype(np.int64)

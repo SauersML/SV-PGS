@@ -451,6 +451,7 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     ridge, ours = dict(zip(header, ridge, strict=True)), dict(zip(header, ours, strict=True))
     assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
     assert {ridge[name] for name in profile_log.ROW} == {""}
+    assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
 
 
 def test_a_result_file_is_put_in_place_whole(tmp_path):
