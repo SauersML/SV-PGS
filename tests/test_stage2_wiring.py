@@ -220,7 +220,29 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
     assert fit.degrees == 397
     # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
-    np.testing.assert_allclose(fit.gram_pseudo_inverse[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
+    np.testing.assert_allclose((fit.spread @ fit.spread.T)[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
+
+
+@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
+@pytest.mark.parametrize("unit", [1e-3, 1.0, 1e3])
+def test_a_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, one_fixed_point: None, trait_type: TraitType, unit: float) -> None:
+    """7 + 1e-9 x made C'C and its inverse lose every digit of the target's own square, so the start's variance came out below zero and the fit ended."""
+    generator = np.random.default_rng(31)
+    people, binary = 88, trait_type == TraitType.BINARY
+    milli = (generator.binomial(2, 0.3, size=(60, people)) * 1000).astype(np.int64)
+    write_store(tmp_path / "store", [{"chr22": milli}])
+    covariate, values = generator.standard_normal(people), generator.normal(size=people)
+    values += milli[3] / 1000 + covariate
+    targets = (values > np.median(values)).astype(float) if binary else unit * values
+    found = []
+    for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate)):
+        work = tmp_path / name
+        fitted = _fit(DosageStore.open(tmp_path / "store"), given, targets[:, None], np.ones((people, 1), dtype=bool), work, 1, trait_types=(trait_type,))
+        (scoring,), design = fitted.scoring, np.column_stack([np.ones(people), given])
+        assert scoring.store_rows.size
+        found.append((scoring.coefficients, design @ scoring.alpha, np.sum(np.square(design @ scoring.covariate_spread), axis=1), fitted.noise_variance))
+    for plain, narrow in zip(*found, strict=True):
+        np.testing.assert_allclose(narrow, plain, rtol=0, atol=1e-4 * np.max(np.abs(plain)))
 
 
 def _made(path: Path) -> Path:
@@ -400,7 +422,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
         assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
         for disease, expected in alone.items():
-            for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
+            for name in ("coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
                 own = getattr(together.scoring[disease], name)
                 np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
 
@@ -733,7 +755,7 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, t
         fits.append(_fit(source, people, np.column_stack([outcomes, outcomes]), training, tmp_path / name, 5, trait_types=(trait_type,) * 2))
     (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
     assert not np.array_equal(other.coefficients, other_changed.coefficients)
-    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
+    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread"):
         np.testing.assert_array_equal(getattr(fold, name), getattr(fold_changed, name), err_msg=name)
     assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
 

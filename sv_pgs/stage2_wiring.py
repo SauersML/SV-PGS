@@ -35,7 +35,7 @@ from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
-from sv_pgs.column_space import column_space
+from sv_pgs.column_space import CovariateBasis, column_space, covariance_root, covariate_basis
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
@@ -177,14 +177,14 @@ class _CovariateFit:
     ``degrees`` is n - rank(C), by the rank of the covariates themselves rather than their column count, and
     ``noise`` the residual sum of squares over it. ``explained`` is whether the residual is zero to the covariates'
     own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span: the targets then lie in the covariates' span to working precision, so the data
-    say nothing about a residual for a genetic model to explain.
+    say nothing about a residual for a genetic model to explain. ``spread`` S has S S' = (C'C)^+, the coefficients' covariance at unit noise.
     """
 
     alpha: F64Array
     noise: float
     degrees: int
     explained: bool
-    gram_pseudo_inverse: F64Array
+    spread: F64Array
 
 
 def _covariate_least_squares(covariates: F64Array, targets: F64Array) -> _CovariateFit:
@@ -196,12 +196,18 @@ def _covariate_least_squares(covariates: F64Array, targets: F64Array) -> _Covari
     degrees = int(targets.shape[0]) - singular.size
     resolution = max(covariates.shape) * _EPSILON * float(np.linalg.norm(targets))
     return _CovariateFit(
-        gram_pseudo_inverse=inverse @ inverse.T,
+        spread=inverse,
         alpha=alpha,
         noise=residual_sum / degrees if degrees > 0 else np.inf,
         degrees=degrees,
         explained=residual_sum <= resolution * resolution,
     )
+
+
+def _for_covariates(basis: CovariateBasis, scoring: ScoringModel) -> ScoringModel:
+    """``scoring``, whose coefficients are for the columns of ``basis``, with those for the covariates."""
+    alpha, draws, spread = (basis.coefficients @ values for values in (scoring.alpha, scoring.covariate_draws, scoring.covariate_spread))
+    return dataclasses.replace(scoring, alpha=alpha, covariate_draws=draws, covariate_spread=spread)
 
 
 def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: str) -> _ModelFit:
@@ -227,7 +233,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         # No genetic draw moves the covariates: every draw's conditional mean is alpha, and their covariance is the
         # least squares' own, sigma^2 (C'C)^+.
         covariate_draws=np.repeat(covariate_fit.alpha[:, None], draw_count, axis=1),
-        covariate_covariance=covariate_fit.noise * covariate_fit.gram_pseudo_inverse if np.isfinite(covariate_fit.noise) else np.zeros((covariate_fit.alpha.size,) * 2),
+        covariate_spread=np.sqrt(covariate_fit.noise) * covariate_fit.spread if np.isfinite(covariate_fit.noise) else np.zeros((covariate_fit.alpha.size, 0)),
     )
     certificate = FitCertificate(
         remaining_gain=np.zeros(1),
@@ -283,13 +289,14 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
     remaining gain as the likelihood's pending one."""
     state, ascent = fit_binary_covariates(covariates, labels, 0.5 / draw_count)
     alpha, covariance = state.detail
+    spread = covariance_root(covariance)
     log(f"stage2 wiring: null binary genetic model ({reason}); the covariates alone, objective {ascent.bound:.6g}")
     base = _null_genetic_model(
-        _CovariateFit(alpha=alpha, noise=1.0, degrees=labels.shape[0] - covariates.shape[1], explained=False, gram_pseudo_inverse=covariance),
+        _CovariateFit(alpha=alpha, noise=1.0, degrees=labels.shape[0] - covariates.shape[1], explained=False, spread=spread),
         draw_count, reason,
     )
     scoring = dataclasses.replace(
-        base.scoring, trait_type=TraitType.BINARY, covariate_covariance=covariance,
+        base.scoring, trait_type=TraitType.BINARY, covariate_spread=spread,
         predictive_intercept_shift=predictive_intercept_shift(state.mean, state.variance, labels),
     )
     certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
@@ -306,8 +313,8 @@ def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, 
     and never scored."""
     reason = str(cause) or type(cause).__name__  # Python's own MemoryError says nothing
     log(f"stage2 wiring: {FIT_FAILED}{reason}")
-    nothing = np.zeros((covariate_count, covariate_count))
-    empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
+    nothing = _CovariateFit(alpha=np.zeros(covariate_count), noise=0.0, degrees=0, explained=False, spread=np.zeros((covariate_count, 0)))
+    empty = _null_genetic_model(nothing, draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
         empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
         certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
@@ -498,7 +505,12 @@ def _fit_group(
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
       (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
-      stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been."""
+      stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been.
+
+    Everything up to the finished models takes the covariates in ``covariate_basis``: their products are then right to the last digits, whatever
+    the covariates' units and however little one varies."""
+    covariate_count, basis = covariates.shape[1], covariate_basis(covariates)
+    covariates = basis.columns
     units = units if units is not None else work_dir / "units"
     store_key = store_key if store_key is not None else uuid.uuid4().hex
     binary = trait_type == TraitType.BINARY
@@ -511,7 +523,7 @@ def _fit_group(
             try:
                 assert_no_separation(covariates[training[:, model]], labels[training[:, model], model])
             except (SeparatedLabels, ArithmeticError) as error:
-                results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, error)
+                results[model] = _failed_model(trait_type, covariate_count, draw_count, error)
             else:
                 sites[model] = BernoulliSites.start(labels[:, model], training[:, model])
                 targets[:, model] = sites[model].response
@@ -522,16 +534,18 @@ def _fit_group(
         if results[model] is None and covariate_fit.degrees <= 0:
             people = int(np.count_nonzero(training[:, model]))
             results[model] = _failed_model(
-                trait_type, covariates.shape[1], draw_count,
+                trait_type, covariate_count, draw_count,
                 f"{people} training rows against covariates of rank {people - covariate_fit.degrees} leave no residual degrees of freedom, so the noise "
                 "variance is not identified",
             )
 
     def null_model(model: int, reason: str) -> _ModelFit:
         if binary:
-            return _null_binary_model(covariates[training[:, model]], labels[training[:, model], model], draw_count, reason)
-        log(f"stage2 wiring: null genetic model ({reason}); the covariates alone, noise {covariate_fits[model].noise:.6g}")
-        return _null_genetic_model(covariate_fits[model], draw_count, reason)
+            null = _null_binary_model(covariates[training[:, model]], labels[training[:, model], model], draw_count, reason)
+        else:
+            log(f"stage2 wiring: null genetic model ({reason}); the covariates alone, noise {covariate_fits[model].noise:.6g}")
+            null = _null_genetic_model(covariate_fits[model], draw_count, reason)
+        return dataclasses.replace(null, scoring=_for_covariates(basis, null.scoring))
 
     # (Never for a binary model: labels the covariates span exactly would separate, which the check refused, as it did where
     # the rows are no more than the covariates.)
@@ -653,7 +667,7 @@ def _fit_group(
                     log(f"stage2 wiring: {label}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
             timing("closing", time.perf_counter() - started, models=1, products=gaussian.count.passes)
             return _ModelFit(
-                scoring=scoring, noise=float(np.asarray(searched.noise_variance)[0]), hyperparameters=hyperparameters, certificate=certificate, prior_digest=digest,
+                scoring=_for_covariates(basis, scoring), noise=float(np.asarray(searched.noise_variance)[0]), hyperparameters=hyperparameters, certificate=certificate, prior_digest=digest,
             )
 
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
@@ -721,7 +735,7 @@ def _fit_group(
         except _NO_FIT as error:
             reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
-            results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, reason)
+            results[model] = _failed_model(trait_type, covariate_count, draw_count, reason)
         if kept:
             _keep(kept[model], results[model])
 
@@ -884,10 +898,10 @@ def fit_models(
             alpha[adjusted] = fit.scoring.alpha
             covariate_draws = np.zeros((adjusted.size, fit.scoring.draw_count))
             covariate_draws[adjusted] = fit.scoring.covariate_draws
-            covariate_covariance = np.zeros((adjusted.size, adjusted.size))
-            covariate_covariance[np.ix_(adjusted, adjusted)] = fit.scoring.covariate_covariance
+            covariate_spread = np.zeros((adjusted.size, fit.scoring.covariate_spread.shape[1]))
+            covariate_spread[adjusted] = fit.scoring.covariate_spread
             fits[model] = dataclasses.replace(
-                fit, scoring=dataclasses.replace(fit.scoring, alpha=alpha, covariate_draws=covariate_draws, covariate_covariance=covariate_covariance),
+                fit, scoring=dataclasses.replace(fit.scoring, alpha=alpha, covariate_draws=covariate_draws, covariate_spread=covariate_spread),
             )
     finished = [fit for fit in fits if fit is not None]
     return FittedModels(
