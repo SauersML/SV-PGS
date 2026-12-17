@@ -5,8 +5,9 @@ which of them are copies of another, their products with the covariates and targ
 start of the empirical Bayes, takes two passes over the codes, about n (k + T + 2 PROBES) products a record. The Grams of
 ``genotype_statistics.compute_genotype_statistics`` take n times the block's width.
 
-- First pass, a block at a time: exact integer moments; X_b' times the covariates, the targets and one random column; the copies
-  (``_copies``); and X_b times PROBES random columns, added up over the blocks.
+- First pass, a block at a time: exact integer moments; X_b' times an orthonormal basis of the covariates, the targets and one random
+  column; the copies (``_copies``); and X_b times PROBES random columns, added up over the blocks. A record is active if it varies, and not
+  only as the covariates do: one whose carriers are exactly the members of an ancestry group has no effect the data could tell from the group's.
 - Second pass: X' times that sum, less the covariates' part. With G = X'X and independent standard normal w, E (G w)_j^2 = ||G e_j||^2, so
   the mean square over the probes estimates each column's size, with every record it is in LD with, near or far.
 
@@ -106,14 +107,14 @@ def compute_product_statistics(
         raise ValueError("covariates and targets must have one row per training sample")
     count, width, target_count = codes.people, covariates.shape[1], targets.shape[1]
     covariate_gram, covariate_target = covariates.T @ covariates, covariates.T @ targets
-    _, singular, directions = column_space(covariates)
-    inverse = (directions / singular**2) @ directions.T
+    basis, singular, directions = column_space(covariates)
+    rank, basis_target = singular.shape[0], basis.T @ targets
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
-    operand = np.column_stack([covariates, targets, probe])
-    # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |probe|, less half of that
-    # times the probe's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |probe| roundings of eps / 2; this is over twice as much.
-    rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * float(np.abs(probe).sum())
+    operand = np.column_stack([basis, targets, probe])
+    # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |v| for a column v, less half
+    # of that times v's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |v| roundings of eps / 2; this is over twice as much.
+    rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * np.abs(operand).sum(axis=0)
     tiles = DosageStoreTileSource(store, codes.candidates)
     borders = block_borders(tiles)
     firsts = dict(zip(borders, np.cumsum([0, *(cuts[-1] for cuts in borders.values())]).tolist()))
@@ -127,21 +128,26 @@ def compute_product_statistics(
         sums = codes.sums[first:last]
         variances = count * codes.squares[first:last] - sums * sums
         means, scales = sums / count, np.sqrt(variances.astype(np.float64)) / count
-        active = np.flatnonzero(variances > 0)
-        products = CodeBlockTile.from_rows(codes, first + active, means[active], scales[active]).rmatmat(operand)
-        representative, sign = _copies(codes, first + active, sums[active], variances[active], products[:, -1], rounding / scales[active])
+        varies = np.flatnonzero(variances > 0)
+        products = CodeBlockTile.from_rows(codes, first + varies, means[varies], scales[varies]).rmatmat(operand)
+        # Of a record's n the covariates leave this; where it is only rounding, the data say nothing about the record's effect.
+        inside = products[:, :rank]
+        seen = count - np.square(inside).sum(axis=1) > 2.0 * np.abs(inside) @ rounding[:rank] / scales[varies]
+        active, products = varies[seen], products[seen]
+        representative, sign = _copies(codes, first + active, sums[active], variances[active], products[:, -1], rounding[-1] / scales[active])
         own = np.flatnonzero(representative == np.arange(active.shape[0]))
-        chosen, cross, score = active[own], products[own, :width], products[own, width:-1]
+        chosen, loading, score = active[own], products[own, :rank], products[own, rank:-1]
         if chosen.size:
             CodeBlockTile.from_rows(codes, first + chosen, means[chosen], scales[chosen]).accumulate_matmat(
                 rng.standard_normal((chosen.size, PROBES)), image, 0.5 * np.finfo(np.float64).eps)
-        loading = cross @ inverse
-        held.append((chosen, {"score": score - loading @ covariate_target, "cross": cross, "diagonal": 1.0 - np.einsum("jk,jk->j", loading, cross) / count}))
+        held.append((chosen, {
+            "score": score - loading @ basis_target, "cross": loading @ (singular[:, None] * directions.T), "diagonal": 1.0 - np.square(loading).sum(axis=1) / count,
+        }))
         summaries[name, start] = start + last - first, _BlockSummary(
-            active=variances > 0, means=means, scales=scales, representative=representative, sign=sign, reduced_count=int(chosen.size),
+            active=np.isin(np.arange(last - first), active), means=means, scales=scales, representative=representative, sign=sign, reduced_count=int(chosen.size),
         )
     first_pass = time.perf_counter() - started
-    image -= host_kernels.product(covariates, inverse @ host_kernels.cross(covariates, image))
+    image -= host_kernels.product(basis, host_kernels.cross(basis, image))
     for (name, start), (first, _last), (chosen, arrays) in zip(keys, spans, held):
         summary, sizes = summaries[name, start][1], np.zeros(0)
         if chosen.size:
@@ -150,7 +156,7 @@ def compute_product_statistics(
     seconds = time.perf_counter() - started
     passes = GenotypePassSummary({name: ChromosomeSummary(name, cuts, np.zeros(0, dtype=np.int64), 0, seconds) for name, cuts in borders.items()}, seconds)
     statistics = _assemble_statistics(
-        tiles, passes, summaries, writer, count, BLOCK_RECORDS, covariate_gram, inverse, int(np.linalg.matrix_rank(covariates)) if width else 0, covariate_target,
+        tiles, passes, summaries, writer, count, BLOCK_RECORDS, covariate_gram, (directions / singular**2) @ directions.T, rank, covariate_target,
         targets.T @ targets,
     )
     timing("stage0", time.perf_counter() - started, blocks=statistics.ld.block_count, first_pass=first_pass)

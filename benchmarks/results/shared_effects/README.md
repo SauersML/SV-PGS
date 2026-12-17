@@ -25,34 +25,38 @@ varies, and the traits have fewer cases step by step.
 | `all_50` | 50 % | all hundred |
 
 - **Scores:**
-  - `separate`: one fit per trait, the exact posterior mean.
-  - `together`: the finished effects of all traits added up with weights, as in `related_diseases`. Who is related is learned from the training people.
-  - `turned`: a second round of fits. The first one shows how the traits' effects correlate. The traits are then turned into as many new ones, each a weighted sum of the old, that have
-    independent effects and independent chance errors. Each new trait is one ordinary fit, and its effects are turned back. So the data of relatives are added up before anything is shrunk.
-    This came in after `related_diseases` had shown that adding up finished effects leaves half of the gain, and before anything of this page was fitted twice.
+  - `nothing`: one fit per trait, the exact posterior mean from its own data.
+  - `relatives`: the finished effects of all traits added up with weights, as in `related_diseases`. Who is related is learned from the training people.
+  - `pooled`: the same with a second round of fits before the adding. Each trait with relatives gets a new trait beside it: the sum of all its relatives' scores, weighted by how
+    much their data say about it. That is one more ordinary fit. So relatives' data are added up before anything is shrunk.
   - `told` (**the ceiling**): the exact posterior mean from the data of all traits, the family and the shared part being known.
 - **Measure:** r2 with the true genetic value within the ancestry groups, in the held-out people; the slope of that value on the score.
+- `pooled` came in after `related_diseases` had shown that adding up finished effects leaves half of the gain. Before it stood another second round, with traits turned so that their
+  effects and errors are independent. One part of `related_diseases` was enough to drop it: a turned trait has the effects of ten traits and is no longer sparse, and
+  unrelated common diseases fell from .28 to .19.
 - The exact posterior stands in for the package's fit. It knows the law of the effects, which a fit has to learn.
 
 ## Guesses
 
-r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `separate` about .006.
+r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `nothing` about .006.
 
-| Scenario | `told` | `together` | `turned` |
+| Scenario | `told` | `relatives` | `pooled` |
 |---|---|---|---|
-| `share_0` | as `separate` | at most .0005 less | the same |
+| `share_0` | as `nothing` | at most .0005 less | the same |
 | `share_25` | .11 | .04 | .07 |
 | `share_50` | .24 | .14 | .19 |
 | `share_90` | .45 | .36 | .41 |
 | `all_50` | .35 | .25 | .30 |
 
+The column `pooled` was guessed for the turned traits that stood there before, and kept.
+
 ## Bar
 
-For each kind of trait by itself, over the thirty parts, and for `turned` as for `together`:
+For each kind of trait by itself, over the thirty parts, and for `pooled` as for `relatives`:
 
-1. **No harm:** in `share_0`, `together` loses at most .001 of r2, and for traits with over 1 % cases at most 1 % of it. The slope moves by at most .05, at 0.1 % by at most .1.
-2. **Gain:** for the four rarest kinds, `together` has at least 1.5 times the r2 of `separate` in `share_25` and at least twice in `share_50` and `share_90`.
-3. **Of what is possible:** `together` brings at least half of the ceiling's gain for the four rarest kinds in `share_50` and `share_90`.
+1. **No harm:** in `share_0`, `relatives` loses at most .001 of r2, and for traits with over 1 % cases at most 1 % of it. The slope moves by at most .05, at 0.1 % by at most .1.
+2. **Gain:** for the four rarest kinds, `relatives` has at least 1.5 times the r2 of `nothing` in `share_25` and at least twice in `share_50` and `share_90`.
+3. **Of what is possible:** `relatives` brings at least half of the ceiling's gain for the four rarest kinds in `share_50` and `share_90`.
 4. **Honest scores:** its slope is between .9 and 1.1 wherever something is shared.
 
 The extra time is already known from `related_diseases cost`: 234 s for a hundred traits and 10 million records on 16 processors, on top of the fits.
