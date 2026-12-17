@@ -1,0 +1,188 @@
+"""How far a fit's report on types of variants (``sv_pgs.effects_by_type``) can be trusted: each number against the truth of the simulated
+studies of ``benchmarks.drivers``.
+
+    python -m benchmarks.variant_effects KEPT ROWS --out FOLDER --workers 8
+
+KEPT is the folder that ``drivers --keep`` filled with each fit's posterior law and ROWS the file it wrote with ``--out``. No model
+is fitted: a study is simulated again from its point and seed. The true effects go through the same functions as the fit's
+draws. What is about these people comes from the effects that were drawn; the ratio and the slopes, which are about where
+effects come from, from the law they were drawn from.
+
+FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies, and ``traits.tsv``, a row for each trait with
+the SVs' share and ratio. ``benchmarks/results/variant_effects`` says what is judged and how."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import numpy as np
+from scipy.stats import norm
+
+from benchmarks import drivers
+from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
+from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.effects_by_type import ALL_STRUCTURAL, UNKNOWN, Layout, Tally, drawn_quantities, finding, quantities, variant_types
+
+WORKING_BYTES = 500_000_000
+SOURCE = ("ratio_to_small", "slope_with_frequency", "slope_with_length")
+"""The quantities that are about where effects come from."""
+THIRDS = ("weakest third", "middle third", "strongest third")
+COVARIATES = 0.2**2 + 0.2**2 / 4
+"""The variance age and sex give a trait in ``drivers.simulate``."""
+SUMMARY = ("fit", "studies", "strength", "type", "quantity", "traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
+TRAITS = ("point", "seed", "fit", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
+
+
+class Row(NamedTuple):
+    """One quantity of one type in one trait's fit, with its truth."""
+
+    point: int
+    seed: int
+    fit: str
+    trait: int
+    settled: bool
+    alike: bool
+    strength: float
+    cases: float
+    kind: str
+    quantity: str
+    estimate: float
+    low: float
+    high: float
+    says: str
+    truth: float
+
+
+def known(layout: Layout, variance: np.ndarray, square: np.ndarray, values: np.ndarray) -> dict[tuple[str, str], float]:
+    """The quantities where the effects, or their expected squares, are known: ``variance`` and ``square`` as ``Tally.add`` takes them, one
+    number for each record, and ``values`` [types, people]."""
+    tally = Tally(layout, 1)
+    tally.add(0, variance[:, None], square[:, None], np.ones((variance.size, 1)), None)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return {key: float(found[0]) for key, found in quantities(tally, values[:, :, None]).items()}
+
+
+def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
+    """The rows of one kept fit, ``line`` the study's own from the file of the fits."""
+    kept, knobs, method = np.load(path), line["knobs"], path.stem.split("_", 2)[2]
+    fit = "without_svs" if method.startswith("without_svs") else "package"
+    study = drivers.simulate(knobs, line["seed"])
+    training, records, rows = study.training, study.records, []
+    if not np.allclose(kept["effects"], study.effects, rtol=1e-6, atol=0.0):
+        raise ValueError(f"{path.name}: the study did not come out as it was fitted")
+    classes = np.array(CLASSES)[records["kind"]]
+    classes = np.char.replace(classes.astype(str), "sv_", "").astype(object)
+    for trait in range(study.traits.shape[1]):
+        names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
+        arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
+        fitted, scales = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64)
+        del arrays["coefficients"]
+        law = ProductMixtureDraws.from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
+        frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
+        layout = Layout.of(variant_types(classes[fitted], length), records["chromosome"][fitted], records["position"][fitted], frequency, length)
+
+        outcome = study.traits[:training, trait]
+        if knobs["cases"]:
+            cases = float(outcome.mean())
+            size, liability = cases * (1 - cases) / norm.pdf(norm.isf(cases)), np.sqrt(1 - knobs["heritability"] + COVARIATES + study.genetic[:training, trait].var())
+        else:
+            liability = outcome.std()
+            size = 1.0 / liability
+
+        def genotypes(start: int, stop: int) -> np.ndarray:
+            codes = study.codes[fitted[start:stop], :training].astype(np.float32)
+            return (codes - codes.mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
+
+        draws = drawn_quantities(law, size * CODES_PER_ALLELE / scales, layout, genotypes, training, records["quality"][fitted], WORKING_BYTES)
+        effects = study.effects[trait][fitted] / liability
+        expected = (study.causal * study.variance)[fitted] / liability**2
+        values = np.zeros((len(layout.types), training))
+        for kind in range(len(layout.types)):
+            members = layout.index == kind
+            values[kind] = effects[members] @ study.genotypes[fitted[members], :training]
+        here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
+        source = known(layout, expected * study.spread[fitted], expected, values)
+        strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
+        about = (line["point"], line["seed"], fit, trait, bool(line[fit][trait]["converged"]), knobs["sv_variance"] is None, strength, knobs["cases"])
+        for (kind, quantity), over_draws in draws.items():
+            found = finding(quantity, over_draws)
+            rows.append(Row(*about, kind, quantity, found.estimate, found.low, found.high, found.verdict, (source if quantity in SOURCE else here)[kind, quantity]))
+    return rows
+
+
+def summary(rows: Iterable[Row]) -> list[dict[str, object]]:
+    """``SUMMARY`` for each fit, kind of study, third by strength, type and quantity. A trait where the quantity or its truth has no value is
+    left out. The standard error takes the traits of one study together."""
+    rows = [row for row in rows if np.isfinite(row.truth) and np.isfinite(row.estimate)]
+    edges = np.quantile([row.strength for row in {(row.point, row.seed, row.fit, row.trait): row for row in rows}.values()], (1 / 3, 2 / 3))
+    groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
+    for row in rows:
+        for strength in ("all", THIRDS[int(np.searchsorted(edges, row.strength))]):
+            groups[row.fit, "SVs like small variants" if row.alike else "the others", strength, row.kind, row.quantity].append(row)
+    made = []
+    for key, members in sorted(groups.items()):
+        held = defaultdict(list)
+        for row in members:
+            held[row.point, row.seed].append(row.low <= row.truth <= row.high)
+        means = np.array([np.mean(values) for values in held.values()])
+        truth, estimate = (np.array([getattr(row, name) for row in members]) for name in ("truth", "estimate"))
+        ratios = (estimate / np.where(truth != 0, truth, np.nan))[truth != 0]
+        made.append(dict(zip(SUMMARY, (
+            *key, len(members), np.mean([row.low <= row.truth <= row.high for row in members]), means.std(ddof=1) / np.sqrt(means.size) if means.size > 1 else np.nan,
+            estimate.mean(), truth.mean(), np.median(ratios) if ratios.size else np.nan, np.mean([row.low > 1.0 for row in members]), np.mean([row.says == UNKNOWN for row in members]),
+        ))))
+    return made
+
+
+def table(columns: Sequence[str], rows: Iterable[Mapping[str, object]]) -> str:
+    def cell(value: object) -> str:
+        if isinstance(value, (bool, np.bool_)):
+            return "yes" if value else "no"
+        return ("" if np.isnan(value) else f"{value:.4g}") if isinstance(value, float) else str(value)
+
+    return "".join("\t".join(line) + "\n" for line in [columns, *[[cell(row[column]) for column in columns] for row in rows]])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("kept", type=Path)
+    parser.add_argument("rows", type=Path, nargs="+")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=1)
+    arguments = parser.parse_args()
+    lines = {}
+    for path in arguments.rows:
+        for line in map(json.loads, path.read_text(encoding="utf-8").splitlines()):
+            for method in ("package", "without_svs"):
+                if method in line:
+                    lines["_".join([str(line["point"]), str(line["seed"]), method, *line["moved"]])] = line
+    files = sorted(path for path in arguments.kept.glob("*.npz"))
+    if missing := sorted(set(lines) - {path.stem for path in files}):
+        print(f"{len(missing)} fits have no kept posterior: {' '.join(missing[:20])}", file=sys.stderr)
+    rows, failed = [], []
+    with ProcessPoolExecutor(arguments.workers) as pool:
+        waiting = {pool.submit(studied, path, lines[path.stem]): path.stem for path in files if path.stem in lines}
+        for done in as_completed(waiting):
+            try:
+                rows += done.result()
+            except Exception as error:  # one study that can't be read is named and counted, the others go on
+                failed.append(waiting[done])
+                print(f"FAILED {waiting[done]}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+    rows.sort()
+    arguments.out.mkdir(parents=True, exist_ok=True)
+    (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(rows)), encoding="utf-8")
+    chosen = [row._asdict() for row in rows if row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
+    (arguments.out / "traits.tsv").write_text(table(TRAITS, chosen), encoding="utf-8")
+    print(f"{len(waiting) - len(failed)} fits read, {len(failed)} failed")
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
