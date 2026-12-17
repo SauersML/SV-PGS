@@ -36,8 +36,10 @@ def inner(value):
 
 @pytest.fixture
 def modules(tmp_path, monkeypatch):
-    """Writes both modules into a folder where they aren't there yet, imports them as a new process does and returns the calling kernel."""
+    """Writes both modules into a folder where they aren't there yet, imports them as a new process does and returns the calling kernel.
+    What is compiled is kept in a folder of this test alone: files are found by the sources' text, which other tests share."""
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path / "kept"))
 
     def start(constant: int, factor: int, folder: Path = tmp_path) -> Dispatcher:
         folder.mkdir(exist_ok=True)
@@ -59,7 +61,10 @@ def _files(kernel: Dispatcher) -> list[Path]:
     return sorted(Path(kernel._cache.cache_path).glob("*.nbc"))
 
 
-def test_a_later_process_loads_what_an_earlier_one_compiled(modules):
+@pytest.mark.parametrize("named", [True, False])
+def test_a_later_process_loads_what_an_earlier_one_compiled(modules, monkeypatch, named):
+    if not named:  # then the files lie beside the sources
+        monkeypatch.setattr(numba.config, "CACHE_DIR", "")
     assert modules(1, 10)(2) == 21
     again = modules(1, 10)
     assert again(2) == 21
@@ -72,8 +77,7 @@ def test_a_kernel_is_compiled_anew_when_what_it_calls_changes(modules):
     assert modules(5, 100)(2) == 205  # a constant from there
 
 
-def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path, monkeypatch):
-    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path / "kept"))
+def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path):
     first = modules(1, 10, tmp_path / "one")
     assert first(2) == 21 and sum(first.stats.cache_misses.values()) == 1
     os.utime(tmp_path / "one" / "caller.py", (1, 1))
