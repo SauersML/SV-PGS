@@ -258,7 +258,7 @@ def published(path: Path) -> pd.Series:
     """The share of each cross's variance that the authors' loci explain in offspring left out, by trait and cross. They
     choose the loci in all crosses together, estimate their effects in each, and leave out a tenth of a cross at a time."""
     table = pd.read_excel(path, sheet_name="Additive QTL Model", dtype={"cross": str})
-    traits = table["trait"].str.replace("%", "").str.replace(r"[^A-Za-z0-9.]", "_", regex=True)
+    traits = table["trait"].str.replace("%", "").str.replace(r"[^A-Za-z0-9.]+", "_", regex=True)
     return table.set_index([traits, "cross"])["joint_variance_explained_by_qtl (cross_validated)"].rename("authors")
 
 
