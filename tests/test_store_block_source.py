@@ -68,7 +68,7 @@ def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_pat
     offsets = np.cumsum([0] + [block.size for block in BLOCK_ROWS])
     assert source.sample_count == selected.size
     padded_samples = -(-selected.size // INT8_GEMM_ALIGNMENT) * INT8_GEMM_ALIGNMENT
-    assert device == "cpu" or all(slot.shape[1] == padded_samples for slot in source._signed)
+    assert device == "cpu" or source._signed.shape[1] == padded_samples
     for _ in range(2):  # also exercise a resident CUDA read after the initial upload
         seen = []
         for block, tile in source.iter_tiles():

@@ -51,20 +51,29 @@ beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, e
 
 ### Predicted before it was measured
 
-`benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/d4add496`, calculates these numbers without the simulation, from the history, the
-selection on the traits and the direct harm. The h where it turns, with the predicted range, and the power for small variants:
+`benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/9bb1103e`, calculates these numbers without the simulation, from the history, the
+selection on the traits and the direct harm. The h where the curve turns and the power, both for small variants:
 
 | Strength | Predicted, 17 December | Turn, predicted | Turn, measured | Power, predicted | Power, measured |
 |---|---|---|---|---|---|
 | `weak` | 01:27 | .10 (.07 to .13) | .063 (.017) | -.29 | -.36 (.04) |
 | `middle` | 01:27 | .047 | .063 (.018) | -.41 | -.34 (.05) |
 | `strong` | 01:27 | .013 (.008 to .022) | .029 (.007) | -.63 | -.48 (.04) |
-| `harsh` | 02:58 | .0035 (.002 to .008) | not yet | -.85 (-.95 to -.73) | not yet |
+| `harsh`, first | 02:58 | .0035 (.002 to .008) | .0018 (.0012) | -.85 (-.95 to -.73) | -.91 (.07) |
+| `harsh`, second, which counts | 03:36 | .0024 (.0016 to .0047) | .0018 (.0012) | -.90 (-1.0 to -.82) | -.91 (.07) |
+
+The second prediction for `harsh` uses the genes and elements of the regions themselves, seeds 0 to 23. It also gives the curvature, -.15 (-.23 to
+-.10), and the variance per allele in eight classes of frequency, from the rarest: 2.0, 1.5, .7, .5, .23, .06, .04 and .01; the first had 1.9, 1.3,
+.9, .6, .24, .12, .03 and .015. The regions of `harsh` were counted at 04:45, after both. **The second prediction holds:** turn, power and curvature,
+measured -.12 (.04), lie in its ranges. The eight classes were measured at 2.03, 1.03, .86, .20, .20, .14, .023 and .012, with errors of .09, .14, .23,
+.06, .05, .10, .016 and .004; the fourth is far below the predicted .5.
 
 If only the selection on the traits acted, the turn would be at .28, .20 and .13 for the first three and at .08 for `harsh`. The measured turns are far
-below that, so the direct harm of the variants makes most of the relation. At `weak` and `strong` the measured turn lies outside the predicted
-range, in opposite directions; why is open. For `harsh` the variance per allele is also predicted for each of eight classes of frequency, from the
-rarest: 1.9, 1.3, .9, .6, .24, .12, .03 and .015. Its regions had not been counted when this was written.
+below that, so the direct harm of the variants makes most of the relation. The range for `strong` was wrong: it came from too few variants and left
+out how much a count of 24 regions scatters. Calculated again with the regions' own genes, after the measured values were known, 16% to 84% of the
+imitated counts have the turn at .074 to .161 for `weak`, .038 to .080 for `middle` and .015 to .027 for `strong`. So the standard error of .017 for
+`weak` is probably too small; the imitated counts give about .04. Between `weak` and `strong` the measured difference is smaller than the calculated
+one by 1.7 standard deviations, which neither shows nor rules out that something is missing.
 
 ## The heritability
 
@@ -125,3 +134,19 @@ Ten of the 13 said that they had converged. Those at `middle` were fitted at com
 
 **The test set** for repairs is these 13 and 6 of the other 29, drawn at random (`random.Random(17).sample` from the list sorted by strength, seed and
 trait) before any result of a repair was seen: `middle` 13, 16 and 20 `few`, `middle` 21 `some`, `strong` 12 `some` and `strong` 13 `few`.
+
+## `harsh`, fixed before its first fit
+
+Written on 17 December, before any fit of a `harsh` trait. The 24 regions are new, seeds 24 to 47, so that no version was tuned on their genes; the
+true relation comes from the 47 other `harsh` regions. Three traits each, 72 in all, plan `main`.
+
+- **Versions of SV-PGS:** main at 6e4ae5e7, 781b3d2c (the search that tries every weight) and 9258a8a8 (the same, climbing until its objective has a
+  value). None is exchanged for a newer one afterwards. The last two have red tests and are not on main.
+- **Beside them:** the true relation given, the best possible score with and without frequency, SV-PGS without SVs, ridge regression, LDpred2 and
+  MegaPRS. MegaPRS appears as two rows, on variants from 1% on and on all, each fixed for every trait. The better of the two for each trait
+  favours it, because nobody can choose that in practice; it is shown only to connect with the numbers above.
+- **What is compared:** the mean difference in r2 from MegaPRS on all variants, with an error from leaving out one region at a time, and the number of
+  traits more than .03 behind it. A fit that ends without a result, unconverged or out of time counts as it is, out of time as r2 0.
+- **No bar**, because the study's bar was missed and gets no successor.
+
+Guesses for the mean r2: main .33, 781b3d2c .37, 9258a8a8 .37, the true relation given .39, the best possible .40, MegaPRS .20 from 1% on and .27 on all.

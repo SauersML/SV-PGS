@@ -3,6 +3,8 @@
 A fit asks its source for a product or a sweep with ``together(work, request)``. Alone, it has its answer at once. Beside others
 it waits until every fit still running has asked for something; the last one to ask then answers them all in one read, each kind
 of work once over all its requests. So what runs together follows from the fits, never from their timing, and a run repeats.
+
+A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from sv_pgs.phase_timer import timing
 
 
 class _Stopped(BaseException):
-    """The caller of ``side_by_side`` is leaving: no fit has an answer to wait for."""
+    """The caller of ``side_by_side`` is leaving: none of its jobs has an answer to wait for."""
 
 
 class _Asked:
@@ -34,38 +36,60 @@ class _Asked:
         self.answered = False
 
 
+_Place = tuple[int, ...]
+"""A seat: those of ``place``'s own jobs are (*place, 0), (*place, 1), ... The first caller's is ()."""
+
+
 class _Meeting:
-    """Where the fits in ``seats`` wait for each other."""
+    """Where all who are seated wait for each other."""
 
-    def __init__(self, source: Any, seats: int) -> None:
+    def __init__(self, source: Any) -> None:
         self.source = source
-        self._seated = set(range(seats))
-        self._asked: dict[int, _Asked] = {}
+        self._seated: set[_Place] = {()}
+        self._asked: dict[_Place, _Asked] = {}
         self._change = threading.Condition()
-        self._stopped = False
 
-    def ask(self, seat: int, work: Work, request: Any) -> Any:
+    def ask(self, seat: _Place, work: Work, request: Any) -> Any:
         with self._change:
-            if self._stopped:
+            if seat not in self._seated:
                 raise _Stopped
             asked = self._asked[seat] = _Asked(work, request)
             self._answer()
-            self._change.wait_for(lambda: asked.answered or self._stopped)
+            self._change.wait_for(lambda: asked.answered or seat not in self._seated)
         if asked.error is not None:
             raise asked.error
         if not asked.answered:
             raise _Stopped
         return asked.answer
 
-    def leave(self, seat: int) -> None:
+    def _within(self, place: _Place) -> set[_Place]:
+        return {seat for seat in self._seated if seat[: len(place)] == place}
+
+    def divide(self, place: _Place, seats: int) -> list[_Place]:
+        """The ``seats`` that ``place`` is given up for."""
+        own = [(*place, seat) for seat in range(seats)]
         with self._change:
-            self._seated.discard(seat)
+            self._seated.remove(place)
+            self._seated.update(own)
+        return own
+
+    def leave(self, seat: _Place) -> None:
+        """``seat`` is free; the last to leave gives the place back in the same moment, so that nobody reads without who sat there."""
+        with self._change:
+            if seat not in self._seated:
+                return
+            self._seated.remove(seat)
+            if not self._within(seat[:-1]):
+                self._seated.add(seat[:-1])
             self._answer()
 
-    def stop(self) -> None:
+    def stop(self, place: _Place) -> None:
+        """``place`` taken back from all who sit in its stead."""
         with self._change:
-            self._stopped = True
-            self._change.notify_all()
+            if within := self._within(place):
+                self._seated = self._seated - within | {place}
+                self._asked = {seat: asked for seat, asked in self._asked.items() if seat not in within}
+                self._change.notify_all()
 
     def _answer(self) -> None:
         """Runs what was asked for, if every fit has asked."""
@@ -104,44 +128,47 @@ class _Meeting:
 
 
 class _Seat(DualTileSource):
-    """The source as one fit of a meeting sees it."""
+    """The source as one job of a meeting sees it."""
 
-    def __init__(self, meeting: _Meeting, seat: int) -> None:
+    def __init__(self, meeting: _Meeting, seat: _Place) -> None:
         source = meeting.source
-        self._meeting, self._seat = meeting, seat
+        self.meeting, self.seat, self.share = meeting, seat, source.share
         self.array_module, self.sample_count, self.variant_count, self.block_bounds = source.array_module, source.sample_count, source.variant_count, source.block_bounds
 
     def together(self, work: Work, request: Any) -> Any:
-        return self._meeting.ask(self._seat, work, request)
+        return self.meeting.ask(self.seat, work, request)
 
 
 def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:
-    """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all."""
+    """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all. Where ``source`` is a
+    seat among other fits, the jobs sit there in its stead. Several jobs' source is one that they ``share``, also one at a time."""
     left = deque(jobs)
+    if len(left) > 1:
+        source = source.shared()
     seats = min(seats, len(left))
     if seats <= 1:
         for job in left:
             run(job, source)
         return
-    meeting = _Meeting(source, seats)
+    meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source), ())
 
     def next_job(_source: Any, requests: list[None]) -> BlockWork:
         return BlockWork(answers=lambda: [left.popleft() if left else None for _request in requests])
 
-    def sit(seat: int) -> None:
-        place = _Seat(meeting, seat)
+    def sit(seat: _Place) -> None:
+        own = _Seat(meeting, seat)
         try:
             with one_processor_free():
-                while (job := place.together(next_job, None)) is not None:
-                    run(job, place)
+                while (job := own.together(next_job, None)) is not None:
+                    run(job, own)
         finally:
             meeting.leave(seat)
 
     with ThreadPoolExecutor(seats, thread_name_prefix="fit") as pool:
         try:
-            ended, _running = wait([begin(pool, contextvars.copy_context().run, sit, seat) for seat in range(seats)], return_when=FIRST_EXCEPTION)
+            ended, _running = wait([begin(pool, contextvars.copy_context().run, sit, seat) for seat in meeting.divide(place, seats)], return_when=FIRST_EXCEPTION)
             for fit in ended:
                 fit.result()
         except BaseException:
-            meeting.stop()
+            meeting.stop(place)
             raise
