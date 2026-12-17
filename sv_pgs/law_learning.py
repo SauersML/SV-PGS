@@ -341,5 +341,7 @@ def learn(
         explained = Explained(main.projected_targets[0], len(starts), chains)
     else:
         explained = OnLogOdds(labels, main.gaussian.adjusted.own, side.trait.counted, len(starts), chains)
-    laws, means = learned(side, starts, [moment.mean_variance] * len(starts), columns.shape[1], rounds, share, seed, explained)
+    # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
+    level = moment.mean_variance / float(np.exp(base[side.trait.own]).mean())
+    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained)
     return Learned(laws, means, side.noise, side, verdict(starts, explained, laws))
