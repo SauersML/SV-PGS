@@ -210,19 +210,19 @@ def build(data: Path, out: Path, workers: int) -> None:
         np.save(out / folder / "cross.npy", cross[order])
 
 
-def ridge(cohort: Path, out: Path) -> list[dict]:
-    """The scores of ``methods.ridge`` for all traits of a cohort, less their cross's mean, from one decomposition of the
-    offspring's relationship; and for each trait its heritability within the held-out crosses and the r2 expected there.
+def ridge(cohort: Path, out: Path, group: np.ndarray) -> list[dict]:
+    """The scores of ``methods.ridge`` for all traits of a cohort, less their mean in each ``group`` of those held out, from
+    one decomposition of the relationship; and for each trait its heritability within these groups and the r2 expected there.
 
     Given the training genotypes G of rank-one parts d with eigenvectors u, and the held-out ones' relationship t = K u,
     a score's variance is h^2 sum t^2 / (h d + 1 - h) in units of the outcome's, whatever the effects' distribution."""
     started = time.perf_counter()
-    stored, people, cross = np.load(cohort / "codes.npy", mmap_mode="r"), np.load(cohort / "people.npz"), np.load(cohort / "cross.npy")
+    stored, people = np.load(cohort / "codes.npy", mmap_mode="r"), np.load(cohort / "people.npz")
     count = int(people["training"].sum())  # they come first
     basis = methods.covariate_basis(people["covariates"][:count]).astype(np.float32)
-    held_out = (cross[count:, None] == np.unique(cross[count:])).astype(np.float32)
+    held_out = (group[:, None] == np.unique(group)).astype(np.float32)
     held_out /= np.sqrt(held_out.sum(axis=0))
-    kernel, between, own = np.zeros((count, count), dtype=np.float32), np.zeros((cross.size - count, count), dtype=np.float32), np.zeros(cross.size - count)
+    kernel, between, own = np.zeros((count, count), dtype=np.float32), np.zeros((group.size, count), dtype=np.float32), np.zeros(group.size)
     for start in range(0, stored.shape[0], methods.CHUNK):
         dosages = np.asarray(stored[start : start + methods.CHUNK], dtype=np.float32) / np.float32(CODES_PER_DOSAGE)
         learned, scored = (part - (part @ mean) @ mean.T for part, mean in ((dosages[:, :count], basis), (dosages[:, count:], held_out)))
@@ -331,7 +331,8 @@ def main() -> None:
         read(args.cohorts, args.fits, args.out)
     else:
         for number, folder in enumerate(cohorts_in(args.cohorts)):
-            print(pd.DataFrame(ridge(folder, args.fits)).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
+            held_out = ~np.load(folder / "people.npz")["training"]
+            print(pd.DataFrame(ridge(folder, args.fits, np.load(folder / "cross.npy")[held_out])).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
 
 
 if __name__ == "__main__":
