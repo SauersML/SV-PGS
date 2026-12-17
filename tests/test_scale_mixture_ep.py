@@ -2111,6 +2111,23 @@ def _reference_variant_derivatives(prior, coefficients, cavity):
     return out, by_mean, by_second
 
 
+def test_a_prior_on_another_lattice_shares_its_records() -> None:
+    from sv_pgs.scale_mixture import halved_lattice, prior_over, prior_records
+
+    prior, _cavity = _problem(variant_count=60, seed=51, node_count=12)
+    moved, _start = halved_lattice(prior, _hyperparameters(prior, 52, log_smoothing=1.0))
+    assert moved.grid_size == 2 * prior.grid_size and np.shares_memory(moved.scale_design, prior.scale_design) and moved.class_rows is prior.class_rows
+    generator = np.random.default_rng(2)
+    classes, design = np.repeat([1, 0, 1], 20), generator.standard_normal((60, 2))
+    records = prior_records(classes, design)
+    np.testing.assert_allclose(np.stack([records.design[classes == label].mean(axis=0) for label in (0, 1)]), 0.0, atol=1e-15)
+    given = dict(annotation_groups=(), floor=prior.kernel_floor, top=prior.kernel_top, nodes=prior.log_variance_grid)
+    with pytest.raises(ValueError, match="cover every design column"):
+        prior_over(records, log_variance_offset=np.zeros(60), **given)
+    for offset in np.zeros(60), generator.standard_normal(60):
+        assert prior_over(prior_records(classes, design[:, :0]), log_variance_offset=offset, **given).class_index.dtype == np.int64
+
+
 @pytest.mark.parametrize("together", [1, 7])
 def test_the_fused_variant_derivatives_are_the_dense_components_moments(monkeypatch: pytest.MonkeyPatch, together: int) -> None:
     """``_derivative_pieces``' fused host pass (``_derivative_rows``) against the moments formed densely from the

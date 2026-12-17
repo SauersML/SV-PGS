@@ -58,7 +58,7 @@ from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
-from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, scale_mixture_prior
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, prior_over, prior_records
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.thin_factors import CohortDirections
@@ -439,6 +439,9 @@ def _fit_group(
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
+    # One array for all traits; the design as it was made goes.
+    records = prior_records(class_index, annotations.design)
+    annotations = dataclasses.replace(annotations, design=records.design)
     lengths = np.asarray(table.annotations["sv_length"])[member_rows] if "sv_length" in table.annotations else None
     structural = structural_records(class_labels, class_index, lengths).astype(np.float64)
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
@@ -499,7 +502,7 @@ def _fit_group(
             scoring, = scoring_models(searched, prior, view, [trait_type], draw_count, seed=_seed(seed, 2))
             digest = prior_schema_digest(
                 nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                class_index=class_index.astype(np.int64), offsets=prior.log_variance_offset, rows=member_rows, annotations=annotations.design,
+                class_index=records.class_index, offsets=prior.log_variance_offset, rows=member_rows, annotations=records.design,
                 annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
             )
             certificate = searched.certificate
@@ -543,10 +546,7 @@ def _fit_group(
         measure = measure - measure.max()
         with source.apart():
             nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), measure, tolerance, highest, int(mask[:, column].sum()))
-        prior = scale_mixture_prior(
-            class_index=class_index.astype(np.int64), log_variance_offset=measure, annotation_design=annotations.design, annotation_groups=annotations.groups,
-            nodes=nodes, floor=floor, top=top,
-        )
+        prior = prior_over(records, log_variance_offset=measure, annotation_groups=annotations.groups, nodes=nodes, floor=floor, top=top)
         fit = solve(prior, **modes)
         # The quadrature at the fitted state (``tilted_laws.lattice_check``): the start lattice is derived from the start's
         # single-variant likelihoods only. Where the fitted normalizers or moments move on the refined or the extended lattice, the
