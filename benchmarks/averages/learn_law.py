@@ -383,7 +383,7 @@ def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, bend: float) 
     """``law_columns`` of a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
-    return law_columns(np.maximum(spread, 1e-12), np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {}, bend)
+    return law_columns(np.maximum(spread, 1e-12), np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {}, slice(None), bend)
 
 
 def known_of(file: Path | None, trait: str, names: list[str]) -> np.ndarray | None:

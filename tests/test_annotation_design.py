@@ -409,7 +409,7 @@ def test_structural_records_are_long_or_symbolic_and_never_repeats() -> None:
 def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genotype_s() -> None:
     variance, half = np.array([0.4, 0.02, 0.1, 0.1]), np.log([1.0, 1.0, 1.0, 0.5])
     structural, lengths = np.array([False, True, True, True]), np.array([1.0, 100.0, np.nan, 10_000.0])
-    names, columns, scale = law_columns(variance, half, structural, lengths, {}, {})
+    names, columns, scale = law_columns(variance, half, structural, lengths, {}, {}, slice(None))
     assert names == ["frequency", "SV", "SV length"]
     np.testing.assert_allclose(columns.mean(axis=0), 0.0, atol=1e-15)
     np.testing.assert_allclose(np.exp(scale).mean(), 1.0)
@@ -431,7 +431,8 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
         "coding": (np.arange(count) == 1).astype(np.float64),
     }
     lengths = np.where(structural, np.arange(count) + 50.0, 1.0)
-    names, columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, annotations, {"tissue": ("brain", "liver", "skin", "gut")})
+    legends = {"tissue": ("brain", "liver", "skin", "gut")}
+    names, columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, annotations, legends, slice(None))
     # The liver is most common and no record is of the gut. What is missing in one annotation is missing in the others, and is said once.
     assert names == ["frequency", "SV", "SV length", "tissue brain", "tissue skin", "tissue missing", "distance", "distance missing", "coding"]
     assert np.all(np.isfinite(columns))
@@ -442,8 +443,13 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     assert len(names) <= most_law_columns(annotations, {"tissue": ("brain", "liver", "skin", "gut")})
     # All levels and missing values that can be are there.
     some, legend = {name: annotations[name] for name in ("tissue", "distance")}, {"tissue": ("brain", "liver", "skin")}
-    names, _columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, some, legend)
+    names, _columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, some, legend, slice(None))
     assert len(names) == most_law_columns(some, legend)
+    # Most of these records are of the brain, but the store's are of the liver, and so the brain keeps its column.
+    rows = np.array([0, 7, 10, 1, 4, 12])
+    names, columns, _scale = law_columns(variance[rows], np.zeros(rows.size), structural[rows], lengths[rows], {"tissue": annotations["tissue"]}, legends, rows)
+    assert names == ["frequency", "SV", "SV length", "tissue brain", "tissue skin"]
+    np.testing.assert_allclose(columns[:, 3], [0.5, 0.5, 0.5, -0.5, -0.5, -0.5])
     # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
-    names, columns, _scale = law_columns(variance, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {})
+    names, columns, _scale = law_columns(variance, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {}, slice(None))
     assert names == ["frequency", "SV", "SV length"] and not columns[:, 1:].any()
