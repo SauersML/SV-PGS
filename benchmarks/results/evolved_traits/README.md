@@ -49,11 +49,18 @@ So one power is too simple for small variants at `middle` and `strong`: up to a 
 beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
 187 causal SVs a strength; about their curvature it says nothing.
 
-**Part of this is built in.** A place's squared effect on a trait grows in proportion to what losing it costs. Where selection decides, the variance per allele
-then falls about as 1 / h. In people it falls more slowly: above a frequency of 5% the power is -.35 (.02) (Schoech et al. 2019), and by the classes of `shape.tsv`
-it is about -.9 to -1.2 here. So common variants have too small effects in these regions. In a further set, `root`, the squared effect grows with
-the square root of the cost, and nothing else differs from `middle`. If the simulation is right, its relation should then be close to
-(h + t)^-a with a near .5 and t near .012, which Schoech's paper has; only the first of these is put in. This was written before any of its regions existed.
+**Much of this is built in, and it is steeper than in people.** A new letter takes away a share of a place's work. Its harm is that share times what losing
+the place costs, but its squared effect on a trait goes with the square of the share and only in proportion to the cost. The share varies far more than the
+cost, so across new letters the squared effect goes with the harm to the power 1.9 (calculated from the settings, not fitted). In the notation of Schoech et al. (2019)
+that is a tau of .94, and by their rule the power of h for common variants is then about -.94. By the classes of `shape.tsv` it is -.9 to -1.2 above a frequency of
+5% in the first three sets. In people it is -.35 (.02). So common variants have too small effects in all four sets, and what a prior gains here from knowing the
+frequency is more than it can gain in people. An SV that takes out an exon or a whole place has a share of 1, so its squared effect goes with its harm
+to the power 1. A difference between SVs and small variants in these sets therefore comes in part from this choice and is no evidence about people.
+
+In a fifth set, `tempered`, the squared effect goes with the harm to the power .8 for every kind of variant (tau .4, as in Schoech's own simulations), the costs
+are those of `strong`, whose mean harm of .0009 is close to their .001, and nothing else differs from `strong`. Expected, written before any of
+its regions existed: a power of -.3 to -.4 above 5%, against -1.1 in `strong`, and over all frequencies close to (h + t)^-a with a near .5 and t near .012. If it is again
+near -1, the reason given here is wrong.
 
 ### Predicted before it was measured
 
