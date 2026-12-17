@@ -8,7 +8,7 @@
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
-that fails is recorded as such. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
+that fails is recorded as such, and SV-PGS's whole log stays beside its result. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
 from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
@@ -22,12 +22,14 @@ import csv
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
+from functools import partial
 from itertools import chain, product
 from pathlib import Path
 from queue import SimpleQueue
@@ -59,7 +61,7 @@ RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": 
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
 
-def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray,
+def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int | np.ndarray, quality: np.ndarray,
                annotations: tuple[str, ...] = ANNOTATIONS) -> dict[str, np.ndarray]:
     """The study's fields of the records, by the names the methods read. A structural variant's class says that it is one."""
     names = np.where(variants["cls"] == 3, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
@@ -71,10 +73,10 @@ def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarra
 
 
 def write_cohort(folder: Path, codes_of: Callable[[np.ndarray], np.ndarray], rows: np.ndarray, records: dict[str, np.ndarray], classes: np.ndarray,
-                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray]) -> None:
-    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS``. The training people come first."""
+                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray], endings: Iterable[str] = RECORDS) -> None:
+    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS`` in ``endings``. The training people come first."""
     people = covariates.shape[0]
-    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in RECORDS.items()):
+    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in ((ending, RECORDS[ending]) for ending in endings)):
         target.mkdir(parents=True)
         codes = np.lib.format.open_memmap(target / "codes.npy", mode="w+", dtype=np.uint8, shape=(chosen.size, people))
         for start in range(0, chosen.size, methods.CHUNK):
@@ -198,6 +200,7 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
             result, found = result | measured, measures(cohort, target)
         for log in Path(scratch).glob("work.*/fit.log"):
             result |= profile_log.row(log.read_text())
+            put(target.with_suffix(".log"), partial(shutil.copy, log))
     put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 

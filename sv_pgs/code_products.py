@@ -23,8 +23,8 @@ from types import ModuleType
 from typing import Any
 
 import numpy as np
-import numba
 
+from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
 from sv_pgs.memory_broker import grantable
@@ -105,7 +105,7 @@ def operand_digits(dense: Any, array_module: ModuleType, digit_count: int = OPER
     return digits, scale
 
 
-@numba.njit(cache=True, nogil=True, fastmath=False)
+@compiled(nogil=True, fastmath=False)
 def _split_digits_cpu(values, scale, digits, digit_count):
     """The balanced integer recurrence, with each entry's temporaries in registers."""
     rows, columns = values.shape

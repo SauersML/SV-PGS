@@ -36,7 +36,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -234,7 +234,11 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
         return
     if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+        # A yes/no trait starts at its densities. A quantitative one would first learn one variance: this start replaces that whole stage.
+        def densities(prior, mean_variances, *_engine):
+            return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
+
+        with replaced(full_data_fit, initial_hyperparameters=sparse_start), replaced(full_data_fit, required=False, fit_place=densities):
             yield
         return
     if arm == "one_density":
@@ -310,6 +314,10 @@ class Cohort:
     """[people, covariates], the intercept first."""
     training: np.ndarray
     test: np.ndarray
+    annotations: dict[str, np.ndarray]
+    """What ``full`` learns the prior variance from."""
+    legends: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """The names of the levels of those that are factors."""
 
     @classmethod
     def open(cls, root: Path, measurement: str, train_count: int, train_group: str = ALL) -> Cohort:
@@ -330,6 +338,7 @@ class Cohort:
             quality=np.load(root / "imputation_measured.npz")["info"] if measured else np.ones(table["class_index"].size),
             covariates=np.column_stack([np.ones(age.size), samples["sex"], age, samples["batch"], np.load(root / "pcs_truth.npz")["pcs"]]),
             training=np.sort(training), test=np.flatnonzero(samples["is_test"]),
+            annotations={name: table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS},
         )
 
     def dosages(self, rows, people: np.ndarray) -> np.ndarray:
@@ -369,7 +378,7 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
     table = VariantTable(
         codes_per_unit=scale, value_origin=origin, chromosome=np.full(count, 22, dtype=np.int8), position=position, genetic_position_cm=variants["cm"].astype(np.float64),
         ref_length=reference, alt_length=variants["alt_len"].astype(np.int32), variant_class=classes, group_first=overlap_group_first(position, position + reference),
-        sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={},
+        sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={name: legend for name, legend in cohort.legends.items() if name in annotations},
         id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
     )
     write_dosage_store(root, cohort.training.size, table, (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), codec="raw")
@@ -440,7 +449,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         truth |= dict(np.load(folders[0] / f"prior_{cohort.measurement}.npz"))
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
-        annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
+        annotations |= cohort.annotations
     elif arm != "one_density":
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
