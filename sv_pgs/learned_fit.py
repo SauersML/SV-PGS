@@ -39,6 +39,7 @@ def fit_from_samples(
     if given is None:
         learned = law_learning.learn(main, moment, columns, scale, places=places, seed=seed)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
+        del learned  # with the effects' means, which nobody here asks for
         chains.hold_at(saved.numbers)
         settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
         timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)

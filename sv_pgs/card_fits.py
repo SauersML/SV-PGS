@@ -591,6 +591,8 @@ class CardChains(_Fit):
     def averages(self) -> np.ndarray:
         return self._call("averages").astype(np.float64)
 
+    last_averages = averages
+
     def states(self) -> np.ndarray:
         return self._call("states")
 
