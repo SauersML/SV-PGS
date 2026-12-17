@@ -650,7 +650,7 @@ def _fit_group(
         measure, numbers = own.offsets, [("being a structural variant", own.structural, (0.0, STRUCTURAL_SPREAD))]
         if any(group.name == FREQUENCY for group in own.annotation_groups):
             numbers.insert(0, (f"log(Var(genotype) + {RARE_VARIANCE})", np.logaddexp(own.log_genotype_variance, np.log(RARE_VARIANCE)), FREQUENCY_SLOPE))
-        for name, values, (centre, spread) in numbers:
+        for name, values, (centre, spread) in ():
             if np.ptp(values) == 0.0:
                 continue
             measure = measure + centre * values
