@@ -1757,7 +1757,7 @@ def fit_empirical_bayes(
             allowance[:], allowance_spent[:] = EB_PASSES, False
             peaks = [_Peak("fitted", hyperparameters, mixture.points, fixed_points.sites)]
             try:
-                place, places = one_variance(prior)
+                place, places = one_log_normal(prior)
             except FloatingPointError as error:
                 for model in averaged:
                     refusals.append(f"model {model}: the average over its priors is without one variance for every effect: {error}")
