@@ -197,17 +197,6 @@ extern "C" __global__ void node_moments(
     pieces[3 * at + 2] = fabs(pull) + shrink + fabs(log_normalizer);
 }
 
-// One model's panel whose c_P and Gram (``gram_lead`` apart) are at hand (``gram_space``'s band).
-extern "C" __global__ void given_panel(
-    const double* __restrict__ projection, const double* __restrict__ gram, const int gram_lead, const int width, const double noise,
-    const double* __restrict__ conditional, const double* __restrict__ base, const int node_count, const double* __restrict__ squares,
-    double* mean, double* shift, double* steps)
-{
-    __shared__ double slots[2][2 * TEAM_WARPS];
-    const int lane = threadIdx.x % PANEL;
-    panel_chain(lane < width ? projection[lane] : 0.0, width, 1, noise, gram, gram_lead, conditional, base, node_count, squares, mean, shift, steps, slots);
-}
-
 // One panel of every model's sweep, one sample per thread:
 //   1. the residual's move by the previous panel's steps s (``applied``, ``applied_width`` members, 0 for none):
 //      r -= M X s - M C u, u = A s, each member's term a_j (c_ij - mu_j) with a_j = s_j dm_j / sigma_j
@@ -364,7 +353,7 @@ extern "C" __global__ void panel_step(
 def _kernels(cupy: Any, team_warps: int) -> dict[str, Any]:
     """The kernels for a team of ``team_warps`` warps, each compiled per device at its first use there."""
     options = ("--std=c++11", f"-DPANEL={PANEL}", f"-DTEAM_WARPS={team_warps}")
-    return {name: cupy.RawKernel(_SOURCE, name, options=options) for name in ("node_terms", "panel_step", "node_moments", "given_panel")}
+    return {name: cupy.RawKernel(_SOURCE, name, options=options) for name in ("node_terms", "panel_step", "node_moments")}
 
 
 @functools.cache
@@ -468,15 +457,6 @@ class CudaPanelKernels:
         self._kernels["node_moments"]((width * models,), (self._team,), (
             conditional, base, squares, noise, np.int64(first), np.int32(models), np.int32(conditional.shape[-1]), mean, shift, variance, third, fourth,
             pieces,
-        ))
-
-    def given_panel(
-        self, *, projection: Any, gram: Any, noise: float, conditional: Any, base: Any, squares: Any, mean: Any, shift: Any, steps: Any,
-    ) -> None:
-        """One model's panel from its c_P and its Gram."""
-        width = np.int32(projection.shape[0])
-        self._kernels["given_panel"]((1,), (self._team,), (
-            projection, gram, width, width, np.float64(noise), conditional, base, np.int32(conditional.shape[-1]), squares, mean, shift, steps,
         ))
 
 
