@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
+from benchmarks.prior_study import unlinked
 import sv_pgs.scale_mixture_ep as engine
 from sv_pgs.scale_mixture_ep import (
     _sum_to_zero_rows,
@@ -882,6 +883,64 @@ def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivot
     assert determinant == pytest.approx(reference, rel=1e-11)
     np.testing.assert_allclose(slopes, reference_slopes[:-1], rtol=1e-9)
     assert reference_slopes[-1] == 0.0
+
+
+def test_the_promised_gain_is_the_evidence_where_the_objective_is_quadratic(monkeypatch):
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    count, mapping, rng = len(prior.smoothing_blocks), prior.coefficient_map, np.random.default_rng(5)
+    root, pull = rng.standard_normal((mapping.shape[0], mapping.shape[0])), 10.0 * rng.standard_normal(mapping.shape[0])
+    information = root @ root.T
+
+    def quadratic(_prior, coefficients, *_rest):
+        moved = information @ (mapping @ coefficients)
+        value = float((pull - 0.5 * moved) @ (mapping @ coefficients))
+        return engine._Objective(value=value, gradient=pull - moved, hessian=-information, magnitude=abs(value), rounding=0.0)
+
+    monkeypatch.setattr(engine, "_data_objective", quadratic)
+    curvature, slope = mapping.T @ information @ mapping, mapping.T @ pull
+
+    def evidence(infinite, log_weight):
+        view, allowed = _restricted_prior(prior, infinite)
+        weights = np.full(len(view.smoothing_blocks), log_weight)
+        data, own, free = allowed.T @ curvature @ allowed, allowed.T @ slope, view.null_basis
+        total = data + engine._penalty_matrix(view, weights)
+        determinants = engine._penalty_determinant(view, weights)[0] - np.linalg.slogdet(total)[1] + np.linalg.slogdet(free.T @ data @ free)[1]
+        return 0.5 * float(own @ np.linalg.solve(total, own) + determinants)
+
+    every = frozenset(range(count))
+    _view, allowed = _restricted_prior(prior, every)
+    edge = allowed @ np.linalg.solve(allowed.T @ curvature @ allowed, allowed.T @ slope)
+    lower, upper = np.full(count, -8.0), np.full(count, 12.0)
+    promises = engine._promised_gains(prior, upper, every, range(count), edge, cavity, _WORKING_BYTES, lower, upper)
+    assert sorted(position for _gain, position, _place in promises) == list(range(count))
+    assert [gain for gain, _position, _place in promises] == sorted((gain for gain, _position, _place in promises), reverse=True)
+    assert promises[0][0] > 1.0
+    for gain, position, place in promises:
+        above = [evidence(every - {position}, log_weight) - evidence(every, 0.0) for log_weight in (place, *np.linspace(-8.0, 12.0, 81))]
+        assert gain == pytest.approx(above[0], rel=1e-6, abs=1e-7)
+        assert gain > max(above) - 1e-3
+
+
+def test_a_direction_that_only_rounding_curves_promises_nothing(monkeypatch):
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    size, count = prior.coefficient_map.shape[0], len(prior.smoothing_blocks)
+    noise = np.random.default_rng(6).uniform(-1e-15, 1e-15, (size, size + 1))
+    monkeypatch.setattr(engine, "_data_objective", lambda *_arguments: engine._Objective(
+        value=0.0, gradient=noise[:, 0], hessian=noise[:, 1:] + noise[:, 1:].T, magnitude=0.0, rounding=0.0,
+    ))
+    lower, upper = np.full(count, -8.0), np.full(count, 12.0)
+    promises = engine._promised_gains(prior, upper, frozenset(range(count)), range(count), np.zeros(prior.coefficient_size), cavity, _WORKING_BYTES, lower, upper)
+    assert all(gain <= 1e-9 for gain, _position, _place in promises)
+
+
+def test_a_weight_is_released_whose_range_has_its_gain_away_from_the_middle():
+    # The evidence at the middle of the density weight's range is .23 nats below the one at infinity here, and 5.4 above it further down.
+    (prior, _annotated), cavity, _effect, _variance = unlinked.problem(1.0, 0.2, 508)
+    start, none = engine.initial_hyperparameters(prior), engine.CurvatureCorrection()
+    held = engine.hyper_step(prior, start, cavity, none, unlinked.WORKING_BYTES, unlinked.TOLERANCE, held_edges=frozenset({0}))
+    free = engine.hyper_step(prior, start, cavity, none, unlinked.WORKING_BYTES, unlinked.TOLERANCE)
+    assert held.hyperparameters.log_smoothing[0] == np.inf and np.isfinite(free.hyperparameters.log_smoothing[0])
+    assert free.evidence > held.evidence + 5.0
 
 
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):

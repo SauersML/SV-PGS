@@ -3940,6 +3940,9 @@ def _promised_gains(
     free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[position] for position in finite))
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
     _value, gradient, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), coefficients)
+    # The entries of the data's curvature are differences of sums as large as a class, and a unit direction adds up at most
+    # one per node of them. Where the density stands on one node, nothing but their rounding is left.
+    rounding = _EPSILON * prior.variant_count * prior.grid_size
     promises = []
     for position in asked:
         view, allowed = _restricted_prior(prior, infinite - {position})
@@ -3948,10 +3951,14 @@ def _promised_gains(
         _left, sizes, right = np.linalg.svd(block.factor)
         rank = int(np.sum(sizes > _EPSILON * max(block.factor.shape) * sizes[0]))
         penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
-        # The free directions follow the penalized ones; one the data barely curve is left where it is.
-        moves = penalized - kept @ np.linalg.lstsq(kept.T @ curvature @ kept, kept.T @ curvature @ penalized, rcond=None)[0]
+        # The free directions follow the penalized ones, but for those that only rounding curves.
+        curvatures, directions = np.linalg.eigh(kept.T @ curvature @ kept)
+        followed = kept @ directions[:, curvatures > rounding]
+        moves = penalized - (followed / curvatures[curvatures > rounding]) @ (followed.T @ curvature @ penalized)
         values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
-        squares = np.square(axes.T @ (moves.T @ slope))
+        slopes, lengths = axes.T @ (moves.T @ slope), np.linalg.norm(moves @ axes, axis=0)
+        values[np.abs(values) <= rounding * np.square(lengths)] = 0.0
+        squares = np.where(np.abs(slopes) <= rounding * lengths, 0.0, np.square(slopes))
 
         def gain(log_weight: float) -> float:
             total = values + np.exp(log_weight)
