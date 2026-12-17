@@ -1,0 +1,8 @@
+quantity	expected	low	high
+SV-PGS: gain from SVs, mean over traits	0.004	-0.002	0.012
+SV-PGS: share of the traits with a sure gain	0.08	0.02	0.18
+SV-PGS: share of the traits that gain more than 0.01	0.2	0.1	0.35
+SV-PGS: share of the traits with a gain above 0	0.57	0.45	0.7
+SV-PGS: share of the traits with a sure loss	0	0	0.02
+ridge: gain from SVs, mean over traits	0.001	-0.002	0.005
+ridge: share of the traits with a gain above 0	0.55	0.42	0.7
