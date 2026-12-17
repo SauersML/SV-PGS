@@ -14,9 +14,10 @@ acting and to the log variance.
 A round goes on with a Gibbs chain of all effects with the law held, a stretch of ``REGION`` neighbouring records at a time and a quarter of the stretches side by side, each with what the others explain
 taken off. It gives the slope of the exact log evidence in all numbers: each record's own part is its conditional mean, given the effects of the others. The slopes of pieces of the stretches
 scatter, and the sum of their products is the information about the numbers. For the errors and intervals one half of a chain's sweeps is multiplied with the other, which leaves the sampling
-error out of it. A step is Newton's with this information. Each column's two numbers have a normal prior around 0 whose width is fitted anew in every round from the local quadratic, so a
-column is never switched off for good, and none that explains nothing keeps an effect. In the second half of the rounds the steps shrink and the numbers are averaged. The noise is what the
-effects leave of the trait. With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise."""
+error out of it. Slope and information make a quadratic, and a step goes towards the numbers' mean under it and the prior. A column either hardly matters or it does, and then its two numbers
+have a normal prior around 0 of some width. That mean is over every column's width and over the share of columns that matter, so none is switched off, and none is held at a width that one round
+happened to like. The numbers at the end, their intervals and each column's chance to matter come from one such posterior, whose quadratic is the average over the second half of the rounds.
+The prior is the same for every start. The noise is what the effects leave of the trait. With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise."""
 from __future__ import annotations
 
 import argparse
@@ -41,8 +42,9 @@ LINK = 0.3
 SPREAD = np.arange(-4.5, 4.51, 0.5)
 """The nodes of the log-normal, in its widths: fewer than one record in 100,000 lies beyond the last, though at a width of 4.2 it would have a quarter of the expected variance."""
 SHARES = np.exp(-0.5 * SPREAD**2) / np.exp(-0.5 * SPREAD**2).sum()
-PIECES = 6
-"""Of a region, whose slopes make the information."""
+PIECES, FEWEST = 6, 25
+"""How many pieces of a stretch give a slope of their own for the information, and the fewest records in one. A small cohort has more pieces a stretch, so that there are ``ENOUGH`` in all."""
+ENOUGH = 400
 TRAIT = ("log odds of acting", "log variance", "log width", "log small variance")
 ALL = 16.0
 """The log odds of acting where every record does."""
@@ -51,8 +53,11 @@ STEPS = (1.0, 0.5, 0.15, 5.0)
 STILL = -30.0
 """The offset of a record that doesn't vary: it says nothing and explains nothing."""
 PRIOR_SPREAD = np.array([2.5, 3.0, 0.7, 3.0])
-WIDTHS = np.exp(np.linspace(np.log(0.01), np.log(4.0), 25))
-"""Of a column's prior."""
+WIDTHS = np.concatenate([[0.01], np.exp(np.linspace(np.log(0.05), np.log(4.0), 22))])
+"""Of a column's prior: the first for a column that hardly matters, the others for one that does."""
+MATTERS = WIDTHS[1:] * np.exp(-0.5 * np.square(WIDTHS[1:]))
+MATTERS /= MATTERS.sum()
+"""Half-normal beforehand, on the even steps of the logarithm."""
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -143,39 +148,66 @@ def each(numbers: np.ndarray, columns: np.ndarray) -> Law:
     return np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), numbers[1] + more, float(np.exp(numbers[2])), numbers[3] + more
 
 
-def slopes_of(parts: np.ndarray, columns: np.ndarray) -> np.ndarray:
+def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray:
     """[halves, pieces, numbers] from ``sampled``'s slopes of one region's records."""
     whole = np.concatenate([parts.transpose(0, 2, 1), parts[:, 0, :, None] * columns, (parts[:, 1] + parts[:, 3])[:, :, None] * columns], axis=2)
-    borders = np.linspace(0, len(columns), PIECES + 1).astype(int)[:-1]
+    borders = np.linspace(0, len(columns), max(1, min(pieces, len(columns) // FEWEST)) + 1).astype(int)[:-1]
     return np.add.reduceat(whole, borders, axis=1)
 
 
-def information(slopes: list[np.ndarray], halves: bool) -> np.ndarray:
-    """From the pieces' slopes, neighbours in a region counted together. ``halves``: one half of the sweeps against the other, which leaves the sampling error out."""
+def information(slopes: list[np.ndarray]) -> np.ndarray:
+    """From the pieces' slopes, neighbours in a region counted together; one half of the sweeps against the other, which leaves the sampling error out. Not always positive: ``positive``."""
     size = slopes[0].shape[2]
     found, pieces = np.zeros((size, size)), sum(own.shape[1] for own in slopes)
     middle = sum(own.sum(axis=1) for own in slopes) / pieces
     for own in slopes:
-        first, second = own - middle[:, None] if halves else (own - middle[:, None]).mean(axis=0)[None].repeat(2, axis=0)
+        first, second = own - middle[:, None]
         found += first.T @ second + 0.5 * (first[1:].T @ second[:-1] + first[:-1].T @ second[1:])
-    values, vectors = np.linalg.eigh(0.5 * (found + found.T))
+    return 0.5 * (found + found.T)
+
+
+def positive(matrix: np.ndarray) -> np.ndarray:
+    values, vectors = np.linalg.eigh(matrix)
     return (vectors * np.maximum(values, 0.0)) @ vectors.T
 
 
-def widths(matrix: np.ndarray, linear: np.ndarray, base: np.ndarray, columns: int, old: np.ndarray) -> np.ndarray:
-    """Each column's prior width, the one with the highest evidence of the quadratic -1/2 x'Mx + b'x, column after column; half-normal beforehand."""
-    found = old.copy()
+@dataclass(frozen=True)
+class Posterior:
+    mean: np.ndarray
+    draws: np.ndarray
+    """[draws, numbers]"""
+    matters: np.ndarray
+    """Each column's chance to matter."""
 
-    def height(tried: np.ndarray) -> float:
-        prior = np.concatenate([base, np.tile(tried**-2.0, 2)])
-        whole = matrix + np.diag(prior)
-        return float(0.5 * linear @ np.linalg.solve(whole, linear) - 0.5 * np.linalg.slogdet(whole)[1] + 0.5 * np.log(prior).sum() - 0.5 * np.square(tried).sum())
 
-    for _turn in range(2):
+def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count: int, seed: int) -> Posterior:
+    """The numbers where the log evidence is -1/2 x'Mx + b'x, averaged over each column's width and over the share of columns that matter, uniform beforehand. ``count`` Gibbs sweeps over the
+    widths, each drawn with all numbers integrated out."""
+    rng, columns, pull = np.random.default_rng(seed), (centre.size - 4) // 2, linear - matrix @ centre
+    at, share, total, matters, draws = np.full(columns, WIDTHS.size // 2), 0.5, np.zeros(centre.size), np.zeros(columns), np.empty((count, centre.size))
+    burn = max(count // 10, 10)
+    for turn in range(-burn, count):
+        covariance = np.linalg.inv(matrix + np.diag(np.concatenate([PRIOR_SPREAD**-2.0, np.tile(WIDTHS[at] ** -2.0, 2)])))
         for column in range(columns):
-            tried = [np.where(np.arange(columns) == column, width, found) for width in WIDTHS]
-            found = tried[int(np.argmax([height(one) for one in tried]))]
-    return found
+            own = np.array([4 + column, 4 + columns + column])
+            inside = np.linalg.inv(covariance[np.ix_(own, own)])
+            values, vectors = np.linalg.eigh(inside - WIDTHS[at[column]] ** -2.0 * np.eye(2))
+            along = np.square(vectors.T @ (inside @ (covariance[own] @ pull)))
+            wider = 1.0 + np.square(WIDTHS)[:, None] * np.maximum(values, 0.0)
+            log = np.log(np.concatenate([[1.0 - share], share * MATTERS])) + 0.5 * (along * np.square(WIDTHS)[:, None] / wider - np.log(wider)).sum(axis=1)
+            chances = np.cumsum(np.exp(log - log.max()))
+            chosen = min(int(np.searchsorted(chances, rng.random() * chances[-1])), WIDTHS.size - 1)
+            if chosen != at[column]:
+                change = WIDTHS[chosen] ** -2.0 - WIDTHS[at[column]] ** -2.0
+                covariance = covariance - covariance[:, own] @ np.linalg.solve(np.eye(2) / change + covariance[np.ix_(own, own)], covariance[own])
+                at[column] = chosen
+        share = float(np.clip(rng.beta(1 + (at > 0).sum(), 1 + (at == 0).sum()), 1e-9, 1.0 - 1e-9))
+        if turn >= 0:
+            mean = covariance @ pull
+            total += mean
+            matters += at > 0
+            draws[turn] = centre + mean + np.linalg.cholesky(0.5 * (covariance + covariance.T)) @ rng.standard_normal(centre.size)
+    return Posterior(centre + total / count, draws, matters / count)
 
 
 def start(name: str, mean: float, columns: int) -> np.ndarray:
@@ -256,29 +288,33 @@ def means_of(products: Products, law: Law, rounds: int, seed: int, pool: ThreadP
 
 
 def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> dict:
-    """The numbers, their covariance, the noise and the way there."""
-    began, count = time.perf_counter(), columns.shape[1]
-    numbers, noise, effect = start(name, products.level(), count), products.square / products.people, np.zeros(len(products.gram))
-    centre = np.concatenate([[np.log(0.01 / 0.99), numbers[1], 0.0, numbers[3]], np.zeros(2 * count)])
-    base, spread = PRIOR_SPREAD**-2.0, np.full(count, 1.0)
-    matrix, late, exact, way = None, [], [], []
+    """The numbers' posterior, the noise and the way there. ``moved``: how far the numbers' mean over the last quarter of the rounds is from that over the quarter before, in standard errors."""
+    began, count, mean = time.perf_counter(), columns.shape[1], products.level()
+    numbers, noise, effect = start(name, mean, count), products.square / products.people, np.zeros(len(products.gram))
+    # One acting record in 100, with a log-normal of width 1 and all of the expected variance: the same for every start.
+    centre = np.concatenate([[np.log(0.01 / 0.99), np.log(mean / 0.01) - 0.5, 0.0, np.log(0.05 * mean)], np.zeros(2 * count)])
+    pieces = max(PIECES, int(np.ceil(ENOUGH / len(products.stretches))))
+    matrix, late, way = None, [], []
     for turn in range(rounds):
         parts, _means, noise = swept(products, each(numbers, columns), effect, noise, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool)
-        slopes = [slopes_of(own, columns[rows]) for own, rows in zip(parts, products.stretches)]
-        fresh, slope = information(slopes, False), sum(part.sum(axis=1).mean(axis=0) for part in slopes)
+        slopes = [slopes_of(own, columns[rows], pieces) for own, rows in zip(parts, products.stretches)]
+        fresh, slope = information(slopes), sum(part.sum(axis=1).mean(axis=0) for part in slopes)
         matrix = fresh if matrix is None else 0.7 * matrix + 0.3 * fresh
-        spread = widths(matrix, slope + matrix @ (numbers - centre), base, count, spread)
-        prior = np.concatenate([base, np.tile(spread**-2.0, 2)])
-        step = np.linalg.solve(matrix + np.diag(prior), slope - prior * (numbers - centre))
-        gain = float(0.5 * step @ (slope - prior * (numbers - centre)))
-        step *= min(1.0, 1.0 / np.abs(step).max()) / max(1.0, (turn - rounds // 2) / 2.0)
-        numbers = numbers + step
+        whole = positive(matrix)
+        step = posterior(whole, slope + whole @ numbers, centre, 60, seed + turn).mean - numbers
+        gain = float(slope @ step - 0.5 * step @ whole @ step)
         if turn >= rounds // 2:
-            late.append(numbers)
-            exact.append(information(slopes, True))
+            late.append((numbers, slope, fresh))
+            step *= 0.5
+        numbers = numbers + step * min(1.0, 1.0 / np.abs(step).max())
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
             way.append({"round": turn, "promised": round(gain, 2), "noise": round(noise, 5), "numbers": np.round(numbers[:4], 2).tolist()})
-    return {"numbers": np.mean(late, axis=0), "covariance": np.linalg.inv(np.mean(exact, axis=0) + np.diag(prior)), "widths": spread, "way": way, "seconds": round(time.perf_counter() - began, 1)}
+    where, slopes_late, matrices = (np.stack(values) for values in zip(*late))
+    whole = positive(matrices.mean(axis=0))
+    found = posterior(whole, slopes_late.mean(axis=0) + whole @ where.mean(axis=0), centre, 2000, seed)
+    half = len(where) // 2
+    moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
+    return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "moved": np.round(moved[:4], 2).tolist(), "way": way, "seconds": round(time.perf_counter() - began, 1)}
 
 
 def log_normal(place: float, width: float, offset: np.ndarray) -> Law:
@@ -340,20 +376,19 @@ def true_law(file: Path, trait: Trait, products: Products) -> Law:
     return np.clip(kept["share"][:, 1], 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
 
 
-def factors(found: dict, count: int) -> tuple[np.ndarray, np.ndarray]:
-    """What each column does to the log of the expected variance per unit, and its standard error."""
-    acts = 1.0 - 1.0 / (1.0 + np.exp(-found["numbers"][0]))
-    ways = np.hstack([np.zeros((count, 4)), acts * np.eye(count), np.eye(count)])
-    return ways @ found["numbers"], np.sqrt(np.einsum("ij,jk,ik->i", ways, found["covariance"], ways))
+def factors(found: dict) -> np.ndarray:
+    """What each column does to the log of the expected variance per unit: [mean, low, high] with the 95 % interval, by column."""
+    draws, count = found["draws"], found["matters"].size
+    logs = draws[:, 4 : 4 + count] / (1.0 + np.exp(draws[:, :1])) + draws[:, 4 + count :]
+    return np.stack([logs.mean(axis=0), *np.quantile(logs, [0.025, 0.975], axis=0)])
 
 
 def told(found: dict, names: list[str]) -> dict:
-    """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, with its 95 % interval."""
-    numbers, errors, count = found["numbers"], np.sqrt(np.diag(found["covariance"])), len(names)
-    row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)}
-    for name, middle, error, odds, variance, width in zip(names, *factors(found, count), numbers[4:], numbers[4 + count :], found["widths"]):
-        interval = np.exp([middle, middle - 1.96 * error, middle + 1.96 * error])
-        row[name] = {"factor": [float(f"{value:.3g}") for value in interval], "odds": round(float(odds), 2), "variance": round(float(variance), 2), "width": round(float(width), 2)}
+    """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, with its 95 % interval, and the chance that the column matters."""
+    numbers, errors, count = found["numbers"], found["draws"].std(axis=0), len(names)
+    row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)} | {"moved": found["moved"]}
+    for name, interval, odds, variance, matters in zip(names, np.exp(factors(found)).T, numbers[4:], numbers[4 + count :], found["matters"]):
+        row[name] = {"factor": [float(f"{value:.3g}") for value in interval], "odds": round(float(odds), 2), "variance": round(float(variance), 2), "matters": round(float(matters), 2)}
     return row
 
 
@@ -366,9 +401,8 @@ def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> np.ndarray
 def write(path: Path, found: dict, columns: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
     """The law as ``law_test`` reads it, in the trait's own unit per allele."""
     chance, middle, width, small = each(found["numbers"], columns)
-    at, error = factors(found, columns.shape[1])
-    at[0] -= 1.0  # from an effect per standard deviation to one per allele
-    ends = [np.where(np.arange(at.size) == 0, value, np.exp(value)) for value in (at - 1.96 * error, at + 1.96 * error)]
+    _mean, *ends = factors(found) - np.where(np.arange(columns.shape[1]) == 0, 1.0, 0.0)  # the frequency's from an effect per standard deviation to one per allele
+    ends = [np.where(np.arange(end.size) == 0, end, np.exp(end)) for end in ends]
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
     write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),

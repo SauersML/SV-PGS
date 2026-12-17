@@ -134,6 +134,28 @@ def test_the_evidence_along_a_walk_is_the_sum_over_unlinked_records():
         assert abs(height - (exact(laws[at]) - exact(laws[0]))) < 1.5 + 4.0 * sampling
 
 
+def test_the_columns_posterior_is_the_sum_over_all_their_widths():
+    """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
+    rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])
+    root = rng.normal(0.0, 1.0, (40, 8)) * np.array([3.0, 3.0, 1.0, 0.1, 2.0, 0.7, 2.0, 0.7])
+    matrix = root.T @ root
+    linear = matrix @ (centre + np.array([0.3, -0.4, 0.2, 0.0, 1.2, 0.35, 0.8, 0.35]))
+    pull, total, weight, matters = linear - matrix @ centre, np.zeros(8), 0.0, np.zeros(2)
+    prior = np.concatenate([[0.0], np.log(learn_law.MATTERS)])
+    for first, one in enumerate(learn_law.WIDTHS):
+        for second, other in enumerate(learn_law.WIDTHS):
+            precision = np.concatenate([learn_law.PRIOR_SPREAD**-2.0, np.tile(np.array([one, other]) ** -2.0, 2)])
+            covariance = np.linalg.inv(matrix + np.diag(precision))
+            count = (first > 0) + (second > 0)
+            height = prior[first] + prior[second] + np.log([1 / 3, 1 / 6, 1 / 3][count]) + 0.5 * (np.log(precision).sum() + np.linalg.slogdet(covariance)[1] + pull @ covariance @ pull)
+            own = np.exp(height - 0.5 * pull @ np.linalg.solve(matrix, pull))
+            weight, total, matters = weight + own, total + own * (covariance @ pull), matters + own * np.array([first > 0, second > 0])
+    found = learn_law.posterior(matrix, linear, centre, 8000, 1)
+    np.testing.assert_allclose(found.mean, centre + total / weight, atol=0.02)
+    np.testing.assert_allclose(found.matters, matters / weight, atol=0.03)
+    np.testing.assert_allclose(found.draws.mean(axis=0), found.mean, atol=0.12)
+
+
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     rng, count, people = np.random.default_rng(8), 6000, 100_000
     useful, noise = (rng.random(count) < 0.2 for _column in range(2))
@@ -153,5 +175,7 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
             told = learn_law.told(found, ["useful", "noise"])
             assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
             assert told["useful"]["factor"][1] > 1.5, told
-            assert 1 / 1.5 < told["noise"]["factor"][0] < 1.5, told
+            assert told["useful"]["matters"] > 0.9 > told["noise"]["matters"], told
+            assert 1 / 1.3 < told["noise"]["factor"][0] < 1.3, told
+            assert told["noise"]["factor"][1] < 1.0 < told["noise"]["factor"][2], told
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
