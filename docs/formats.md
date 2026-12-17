@@ -128,11 +128,6 @@ variants and alleles in the same order and dosage units. Anything else is refuse
   alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. Where the posterior
   is not sampled it is usually too small: in simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
   genetic value of 66 to 85% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
-  On cards, a measured trait's variance also holds what isn't known of its prior variances, and is still too small: these intervals are
-  estimated to hold 80 to 88% of the people and would have to be 6 to 28% wider. On 27 simulated traits of 10,000 people and
-  10,000 records they held 80% without the term for linked effects that weighs those variances (`linked_effects`), and 86 to 88% with an earlier form
-  of it, which was too large. Today's form is too small, by 12 to 20% at that size and 27 to 32% at 100,000 people and records. What its own
-  intervals hold hasn't been measured.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
