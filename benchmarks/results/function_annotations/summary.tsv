@@ -1189,6 +1189,8 @@ size	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, 
 size	0.007	all	99999	SAS	all	r2_small	exact, annotations - exact, averages	32	0.027138	0.0074781				0		a173cbb7
 share	0.05	all	10000	all	all	r2	exact, true size alone - exact, one for all	0			0.06				not measured	
 share	0.05	all	10000	all	all	r2	exact, size alone from annotations - exact, one for all	0			0.05				not measured	
+share	0.05	all	10000	all	all	r2	exact, true size in classes - exact, averages	0			0.036				not measured	
+share	0.05	all	10000	all	all	r2	exact, size in classes from annotations - exact, averages	0			0.028				not measured	
 share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.02				not measured	
 share	0.05	all	10000	all	all	r2	every weight tried, useless - every weight tried, none	0			-0.0005				not measured	
 share, 200 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.0				not measured	

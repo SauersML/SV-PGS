@@ -52,6 +52,10 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     for name, right in (("one", np.mean(share * size)), ("size, true", share * size), ("size, annotations", known["annotations"][0] * known["annotations"][1])):
         np.testing.assert_allclose(known[name][0], share.mean())
         np.testing.assert_allclose(known[name][0] * known[name][1], right)
+    for name in ("true", "annotations"):
+        in_classes = known[f"size in classes, {name}"]
+        np.testing.assert_array_equal(in_classes[0], known["classes"][0])
+        np.testing.assert_allclose(in_classes[0] * in_classes[1], known[name][0] * known[name][1])
 
 
 def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:

@@ -41,7 +41,7 @@ CAUSAL = 0.01
 LAWS = {"share": 1.0, "share, SVs tenfold": 10.0, "size": 1.0}
 """Whether function raises the share of variants with an effect or the size of their effects, and the variance that an SV has for
 each element, over that of a small variant."""
-PRIORS = ("true", "annotations", "classes", "one", "size, true", "size, annotations")
+PRIORS = ("true", "annotations", "classes", "one", "size, true", "size, annotations", "size in classes, true", "size in classes, annotations")
 CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5}
 """The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
 FEW = ("gene_change", "conservation", "promoters")
@@ -148,8 +148,9 @@ def fitted_mean(design: np.ndarray, values: np.ndarray) -> np.ndarray:
 
 def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotations: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Each prior's probability of an effect and its variance: the truth, its best approximation by a function of the annotations,
-    and what the SVs and the small variants have on average; then ``one`` for all records, and with its probability for all
-    only the variances from the truth or from the annotations. That is all that an annotation can say in the package."""
+    and what the SVs and the small variants have on average; then ``one`` for all records. ``size`` takes only the variances
+    from the truth or from the annotations, which is all that an annotation can say in the package. The probability is then that
+    of ``one``, or, ``in classes``, the averages of the SVs and of the small variants, which a class of their own can learn."""
     classes = structural.astype(np.int64)
     of_class = np.eye(2)[classes]
     design = np.column_stack([of_class, annotation_design(annotations, LEGENDS, class_index=classes).design])
@@ -158,6 +159,9 @@ def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotati
     for name, columns in (("annotations", design), ("classes", of_class)):
         known, best = np.minimum(fitted_mean(columns, share), 0.99), fitted_mean(columns, expected)
         result |= {name: (known, best / known), f"size, {name}": (whole, best / whole)}
+    averages = result["classes"][0]
+    for name in ("true", "annotations"):
+        result[f"size in classes, {name}"] = averages, result[name][0] * result[name][1] / averages
     return result
 
 
