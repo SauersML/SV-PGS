@@ -124,14 +124,6 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
     return prior, cavity
 
 
-_FLAT_REASON = (
-    "not solved yet: at these weights the search ends with a block's weight far down its range "
-    "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
-    "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
-    "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
 def _hyperparameters(prior, seed: int, log_smoothing: float | None = None) -> MixtureHyperparameters:
     """The start density with a random perturbation of every coefficient, and random or given penalty weights."""
     generator = np.random.default_rng(seed)
@@ -1917,8 +1909,8 @@ def _objective_from_components(prior, coefficients, cavity):
 
 
 def test_the_fused_host_objective_is_the_sum_of_the_components():
-    """``_host_objective`` (one fused pass per row, the device kernel's host twin) against the dense components' sums,
-    value, gradient and Hessian, with an annotation scale design and in small chunks; and ``_data_value``'s fused
+    """``_host_objective`` (one pass over the records, the device kernel's host twin) against the dense components' sums,
+    value, gradient and Hessian, with an annotation scale design; and ``_data_value``'s fused
     pass against the rows' normalizers."""
     from sv_pgs.scale_mixture_ep import _host_objective, _data_value, _kernel_chunks, class_log_density, log_scale
 
@@ -1926,14 +1918,13 @@ def test_the_fused_host_objective_is_the_sum_of_the_components():
     assert prior.scale_size
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
     expected = _objective_from_components(prior, hyperparameters.coefficients, cavity)
-    for working_bytes in (_WORKING_BYTES, 1 << 12):
-        got = _host_objective(prior, hyperparameters.coefficients, cavity, working_bytes, True)
-        np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
-        np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
-        scale = float(np.max(np.abs(expected.gradient)))
-        np.testing.assert_allclose(got.gradient, expected.gradient, rtol=1e-12, atol=1e-12 * scale)
-        scale = float(np.max(np.abs(expected.hessian)))
-        np.testing.assert_allclose(got.hessian, expected.hessian, rtol=1e-12, atol=1e-12 * scale)
+    got = _host_objective(prior, hyperparameters.coefficients, cavity, True)
+    np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
+    np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
+    scale = float(np.max(np.abs(expected.gradient)))
+    np.testing.assert_allclose(got.gradient, expected.gradient, rtol=1e-12, atol=1e-12 * scale)
+    scale = float(np.max(np.abs(expected.hessian)))
+    np.testing.assert_allclose(got.hessian, expected.hessian, rtol=1e-12, atol=1e-12 * scale)
     log_density = class_log_density(prior, hyperparameters.coefficients)
     scales = log_scale(prior, hyperparameters.coefficients)
     held = sum(float(np.sum(rows.normalizers(log_density[c])[0])) for c, _r, rows in _kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
@@ -2116,18 +2107,15 @@ def test_the_batched_lines_are_each_lines_own_values():
             np.testing.assert_allclose(batched[column], alone, rtol=1e-13, atol=1e-13 * float(np.max(np.abs(alone))))
 
 
-def test_the_objective_rows_linear_sum_is_the_log_form():
-    # Every output of the host objective kernel's linear-term rows against the device's log-form row, at ordinary rows
-    # and at the edges handed to the log form: overflowing and underflowing scales, a v P of 1e142, a
-    # near-improper negative precision, a shift whose h^2 c / 2 dwarfs everything and -inf density nodes.
-    from sv_pgs.scale_mixture_ep import _objective_row_exact, _objective_rows
-
+def test_a_record_s_responses_are_the_components():
+    # What the annotated passes take from a record, against the dense components, at ordinary records and at the edges handed to the log
+    # form: overflowing and underflowing scales, a v P of 1e142, a near-improper negative precision, a shift whose h^2 c / 2 dwarfs
+    # everything and -inf density nodes.
     generator = np.random.default_rng(74)
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
     log_density = engine._log_normalized(log_density, axis=0)
-    density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     precision = np.exp(generator.normal(scale=2.0, size=rows))
@@ -2136,13 +2124,16 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     precision[2] = 1e10
     precision[3], log_scales[3] = -0.9 * np.exp(-grid[-1]), 0.0
     shift[4] = 1e4
-    outputs = [np.empty((rows, grid.shape[0] + 1)), np.empty((rows, grid.shape[0] + 1)), np.empty(rows), np.empty(rows)]
-    expected = [np.empty_like(output) for output in outputs]
-    assert not _objective_rows(log_density, density, grid, log_scales, precision, shift, *outputs)
-    tiny = np.finfo(np.float64).tiny
+    responsibility, firsts, seconds, thirds = (np.empty((rows, grid.shape[0])) for _ in range(4))
+    log_normalizer = np.empty(rows)
     for row in range(rows):
-        assert not _objective_row_exact(row, log_density, density, grid, log_scales[row], precision[row], shift[row] ** 2, tiny, *expected)
-    for got, want in zip(outputs, expected):
+        log_normalizer[row], improper = engine._responses(
+            0, log_density[None, :], np.exp(log_density)[None, :], grid, np.exp(grid), log_scales[row], precision[row], shift[row] ** 2,
+            responsibility[row], np.empty(grid.shape[0]), firsts[row], seconds[row], thirds[row],
+        )
+        assert not improper
+    terms = engine._KernelRows(log_scales, grid, precision, shift).components(log_density)
+    for got, want in ((log_normalizer, terms.log_normalizer), (responsibility, terms.responsibility), (firsts, terms.first), (seconds, terms.second), (thirds, terms.third)):
         np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(want))))
 
 
@@ -3152,13 +3143,12 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
     maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
     about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
+    Rounding decides which of these eight problems end so, so the first that does is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    ended_so = []
-    for seed in range(19, 27):
+    def ended_so(seed):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
@@ -3166,6 +3156,6 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         )
         infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
         annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
+        return fit.certified and annotations and annotations <= infinite - course.tried
+
+    assert any(ended_so(seed) for seed in range(19, 27))
