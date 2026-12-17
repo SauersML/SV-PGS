@@ -1,4 +1,6 @@
 """The study of a prior learned on a sample of regions (``benchmarks/prior_regions.py``)."""
+from types import SimpleNamespace
+
 import numpy as np
 
 from benchmarks import simulate
@@ -62,3 +64,22 @@ def test_the_true_law_has_the_variance_of_the_effects_that_are_drawn():
         groups = {"": kind * 2 + in_exon, "exons": kind}.get(without, np.zeros(4_000, dtype=np.int64))
         found, expected = np.bincount(groups, variance), np.bincount(groups, squares)
         assert np.allclose(found, expected, rtol=0.1)
+
+
+def test_numbers_learned_on_a_sample_give_its_records_the_variances_they_had_there():
+    rng = np.random.default_rng(4)
+    offsets, design, numbers, rows = -rng.random(300), rng.normal(size=(300, 2)), np.array([0.7, -1.3]), np.arange(300)
+    offsets -= offsets.max()
+    prior = scale_mixture_prior(
+        class_index=np.repeat([0, 1], [250, 50]), log_variance_offset=offsets, annotation_design=np.zeros((300, 0)), annotation_groups=(),
+        nodes=np.linspace(-12.0, 0.0, 25), floor=-12.0, top=0.0,
+    )
+    whole = Whole(prior, rows, np.ones(300), SimpleNamespace(design=design, centres=np.zeros(2), names=("a", "b")))
+    chosen = np.sort(rng.choice(300, 40, replace=False))
+    # As the package has it on the sample alone: counted from the largest there, on a lattice of its own.
+    alone = (offsets + design @ numbers)[chosen]
+    nodes = np.linspace(-20.0, -8.0, 25)
+    held = whole.with_numbers(numbers, chosen, nodes, -20.0, -8.0)
+    moved = held.part(chosen)
+    assert np.allclose(moved.log_variance_offset[:, None] + moved.log_variance_grid, (alone - alone.max())[:, None] + nodes)
+    assert held.prior.log_variance_offset.max() == 0.0

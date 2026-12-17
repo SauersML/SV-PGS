@@ -13,7 +13,8 @@ with every exon's higher chance of an effect averaged into its class, ``law:clas
 at every frequency as well. What a part of the law is worth in r2 is the step between two of them.
 
 FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
-place and width and for each annotation's linear part, where the package begins with all of them switched off.
+place and width and for each annotation's linear part, where the package begins with all of them switched off. A package that learns plain numbers for its
+columns first (``first_numbers``) has them learned on the sample as well, and they are part of the prior that is held.
 
 Learning on a sample is the package's own fit of the sampled records alone, without its search for other solutions. The annotations' columns, their
 centring and the lattice are those of all records (``Whole``), so the learned coefficients mean the same in both. The noise is learned with the prior,
@@ -34,6 +35,7 @@ import traceback
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 
@@ -55,6 +57,7 @@ from sv_pgs.scale_mixture_ep import (
     ScaleMixturePrior,
     prior_second_moment,
     scale_mixture_prior,
+    transfer_hyperparameters,
 )
 from sv_pgs.store_rows import StoreRowReader
 
@@ -65,6 +68,7 @@ SEED = 20261217
 STRUCTURAL = 4
 """The first structural class of ``simulate.CLASSES``."""
 ZERO_CODE = 127.0
+NUMBERED = hasattr(stage2_wiring, "first_numbers")
 NO_EFFECT = -16.0
 """The log variance of a record without an effect, from that of one with an effect, in the arms ``law``."""
 UNMOVED = SimpleNamespace(refine=False, extend=False, record=lambda: "the lattice is that of all records")
@@ -180,12 +184,32 @@ class Whole:
     rows: np.ndarray
     deviations: np.ndarray
     """Each record's standard deviation in the training people, in alleles."""
+    columns: Any = None
+    """What a package with ``first_numbers`` learns plain numbers for (its ``FirstColumns``), over all records."""
 
-    def part(self, rows: np.ndarray) -> ScaleMixturePrior:
-        """The same prior over ``rows`` alone: their own lines of its columns, neither centred nor scaled again."""
+    def place(self, rows: np.ndarray) -> np.ndarray:
         place = np.searchsorted(self.rows, rows)
         if not np.array_equal(self.rows[np.minimum(place, self.rows.size - 1)], rows):
             raise ValueError("a sampled record isn't one of the whole fit's")
+        return place
+
+    def on(self, offset: np.ndarray, nodes: np.ndarray, floor: float, top: float) -> Whole:
+        """The same records and columns on another lattice and from other log variances."""
+        return dataclasses.replace(self, prior=scale_mixture_prior(
+            class_index=self.prior.class_index, log_variance_offset=offset, annotation_design=self.prior.scale_design, annotation_groups=self.prior.annotation_groups,
+            nodes=nodes, floor=floor, top=top,
+        ))
+
+    def with_numbers(self, numbers: np.ndarray, rows: np.ndarray, nodes: np.ndarray, floor: float, top: float) -> Whole:
+        """From the log variances that ``numbers`` give all records, on the lattice made for ``rows``. A package counts them from the largest it sees,
+        which is another one among all records: the lattice moves by the difference."""
+        offset = self.prior.log_variance_offset + self.columns.design @ numbers
+        further = float(offset.max() - offset[self.place(rows)].max())
+        return self.on(offset - offset.max(), nodes + further, floor + further, top + further)
+
+    def part(self, rows: np.ndarray) -> ScaleMixturePrior:
+        """The same prior over ``rows`` alone: their own lines of its columns, neither centred nor scaled again."""
+        place = self.place(rows)
         classes = self.prior.class_index[place]
         return dataclasses.replace(
             self.prior, class_index=classes, class_rows=tuple(np.flatnonzero(classes == index) for index in range(self.prior.class_count)),
@@ -215,9 +239,16 @@ def whole_prior(problem: Problem, seed: int) -> Whole:
         kept["prior"] = build(**arguments)
         raise Seen
 
-    with rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, fitted_directions=lambda *_arguments: None), contextlib.suppress(Seen):
+    def unnumbered(*, columns, offsets, **_arguments) -> np.ndarray:
+        kept["columns"] = columns
+        return offsets
+
+    with (
+        rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, fitted_directions=lambda *_arguments: None),
+        replaced(stage2_wiring, first_numbers=unnumbered) if NUMBERED else contextlib.nullcontext(), contextlib.suppress(Seen),
+    ):
         problem.fitted(seed)
-    return Whole(kept["prior"], seen["rows"], seen["deviations"])
+    return Whole(kept["prior"], seen["rows"], seen["deviations"], kept.get("columns"))
 
 
 def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, trait: Trait, scale: float, without: str) -> tuple[Whole, MixtureHyperparameters]:
@@ -241,7 +272,7 @@ def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.
     )
     weights = np.zeros((chances.size, nodes.size))
     weights[:, 0], weights[:, -1] = 1.0 - chances, chances
-    return dataclasses.replace(whole, prior=prior), density_hyperparameters(prior, weights)
+    return dataclasses.replace(whole, prior=prior, columns=None), density_hyperparameters(prior, weights)
 
 
 def sampled(kind: np.ndarray, share: int, draw: int, svs: bool) -> np.ndarray:
@@ -288,15 +319,42 @@ def seconds_kept() -> Iterator[dict[str, list[float]]]:
         yield seconds
 
 
+@contextlib.contextmanager
+def numbers_kept(whole: Whole, seen: dict[str, np.ndarray]) -> Iterator[dict[str, np.ndarray]]:
+    """The plain numbers a package learns first, over the columns of all records."""
+    kept: dict[str, np.ndarray] = {}
+    if not NUMBERED:
+        yield kept
+        return
+    search = full_data_fit.fit_numbers
+
+    def numbers(*arguments) -> np.ndarray:
+        found = search(*arguments)
+        kept["numbers"] = whole.columns.centres + found
+        return found
+
+    with (
+        replaced(stage2_wiring, first_columns=lambda *_arguments: dataclasses.replace(whole.columns, design=whole.columns.design[whole.place(seen["rows"])])),
+        replaced(full_data_fit, fit_numbers=numbers),
+    ):
+        yield kept
+
+
 def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: int) -> dict:
     """The prior learned on the store rows ``rows``, and what that took."""
-    candidates, search = stage2_wiring.stage0_candidates, full_data_fit._mode_mixture
+    candidates, search, held = stage2_wiring.stage0_candidates, full_data_fit._mode_mixture, whole
+
+    def built(*, nodes, floor, top, **_arguments) -> ScaleMixturePrior:
+        nonlocal held
+        held = whole.with_numbers(kept["numbers"], seen["rows"], nodes, floor, top) if NUMBERED else whole
+        return held.part(seen["rows"])
+
     begun = time.perf_counter()
     with (
-        rows_seen() as seen, seconds_kept() as seconds, learning_watched() as watched, begun_open() if form == "open" else contextlib.nullcontext(),
+        rows_seen() as seen, numbers_kept(whole, seen) as kept, seconds_kept() as seconds, learning_watched() as watched, begun_open() if form == "open" else contextlib.nullcontext(),
         replaced(
             stage2_wiring, stage0_candidates=lambda *arguments: np.intersect1d(candidates(*arguments), rows), lattice_check=lambda *_arguments: UNMOVED,
-            scale_mixture_prior=lambda **_arguments: whole.part(seen["rows"]),
+            scale_mixture_prior=built,
         ),
         replaced(full_data_fit, _mode_mixture=lambda *arguments, **options: search(*arguments, **(options | {"models": ()}))),
     ):
@@ -304,8 +362,9 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
     certificate, stages = fit.certificate, watched.stages
     loop, solves, curvature = (sum(seconds.get(name, [])) for name in ("eb", "solves", "curvature_form"))
     return {
-        "hyperparameters": fit.hyperparameters[0],
+        "hyperparameters": fit.hyperparameters[0], "whole": held,
         "row": {
+            "numbers": dict(zip(whole.columns.names, kept["numbers"].tolist())) if NUMBERED else {},
             "records": int(seen["rows"].size), "structural": int(np.count_nonzero(problem.kind[seen["rows"]] >= STRUCTURAL)), "noise_learning": float(fit.noise_variance[0]),
             "seconds_learning": time.perf_counter() - begun, "seconds_search": loop, "seconds_solves": solves, "seconds_curvature": curvature,
             "seconds_prior": loop - solves - curvature, "phases": {name: [len(values), round(sum(values), 1)] for name, values in seconds.items()},
@@ -322,6 +381,17 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     """All records with the prior held, and how well the people outside the fit are predicted."""
     begin, search, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, {}
 
+    def built(*, nodes, **_arguments) -> ScaleMixturePrior:
+        nonlocal whole, hyperparameters
+        lattice = whole.prior.log_variance_grid
+        beyond_it = int(np.ceil((nodes[-1] - lattice[-1]) / (lattice[1] - lattice[0]) - 1e-6))
+        if whole.columns is not None and beyond_it > 0:
+            # The records outside the sample can reach further up than those the learned lattice was made for: each density goes on as it ends.
+            learned_on, further = whole.prior, lattice[0] + (lattice[1] - lattice[0]) * np.arange(lattice.size + beyond_it)
+            whole = whole.on(learned_on.log_variance_offset, further, learned_on.kernel_floor, float(further[-1]))
+            hyperparameters = transfer_hyperparameters(learned_on, whole.prior, hyperparameters)
+        return whole.prior
+
     def searched(main, *arguments, **options):
         single.update(mean=main.mean[:, 0].copy(), bound=float(np.ravel(main.elbo)[0]))
         return search(main, *arguments, **options)
@@ -330,9 +400,10 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     with (
         rows_seen() as seen,
         replaced(
-            stage2_wiring, scale_mixture_prior=lambda **_arguments: whole.prior, lattice_check=lambda *_arguments: UNMOVED, fitted_directions=lambda *_arguments: None,
+            stage2_wiring, scale_mixture_prior=built, lattice_check=lambda *_arguments: UNMOVED, fitted_directions=lambda *_arguments: None,
             fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})),
         ),
+        replaced(stage2_wiring, first_numbers=lambda **_arguments: whole.prior.log_variance_offset) if NUMBERED else contextlib.nullcontext(),
         replaced(full_data_fit, _timed_hyperparameters=given_prior, fitted_directions=lambda *_arguments: None, _mode_mixture=searched),
     ):
         fit = problem.fitted(seed, orders)
@@ -380,15 +451,17 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                     row |= {"scale": scale}
                 elif "again" in how:
                     kept = np.load(prior_file)
+                    prior = whole.on(kept["offset"], kept["nodes"], float(kept["reach"][0]), float(kept["reach"][1]))
                     hyperparameters, seed = MixtureHyperparameters(kept["coefficients"], kept["log_smoothing"]), SEED + 1
                 else:
                     rows = np.arange(problem.kind.size) if int(share) == 1 else sampled(problem.kind, int(share), int(draw), "svs" in how)
                     found = learned(problem, whole, rows, form, seed)
-                    hyperparameters, row = found["hyperparameters"], row | found["row"]
-                    theta = hyperparameters.coefficients[whole.prior.coefficient_size - whole.prior.scale_size :]
+                    hyperparameters, prior, row = found["hyperparameters"], found["whole"], row | found["row"]
+                    theta = hyperparameters.coefficients[prior.prior.coefficient_size - prior.prior.scale_size :]
                     np.savez(
                         prior_file, coefficients=hyperparameters.coefficients, log_smoothing=hyperparameters.log_smoothing,
-                        variance=prior_second_moment(whole.prior, hyperparameters).astype(np.float32), rows=whole.rows, class_index=whole.prior.class_index,
+                        variance=prior_second_moment(prior.prior, hyperparameters).astype(np.float32), rows=whole.rows, class_index=whole.prior.class_index,
+                        offset=prior.prior.log_variance_offset, nodes=prior.prior.log_variance_grid, reach=[prior.prior.kernel_floor, prior.prior.kernel_top],
                         **{f"shift_{group.name}": (whole.prior.scale_design[:, group.columns] @ theta[group.columns]).astype(np.float32) for group in whole.prior.annotation_groups},
                     )
                     print("LEARNED", json.dumps(row), flush=True)
