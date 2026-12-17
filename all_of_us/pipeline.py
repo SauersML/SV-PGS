@@ -55,7 +55,6 @@ from sv_pgs.units import sync
 LOGGER = logging.getLogger(__name__)
 
 
-
 def _steps_read(name: str) -> set[str]:
     """Every step that ``name`` reads, directly or through another."""
     (step,) = [step for step in _STEPS if step.name == name]
@@ -266,30 +265,26 @@ def _steps(run: Run, steps: Sequence[Step], through: str | None, label: str) -> 
 
 
 def run_pipeline(
-    config: WorkspaceConfig, bindings: WorkspaceBindings, budget: ComputeBudget, *, through: str | None = None, store_shard: int | None = None,
-    fit_arms: Sequence[str] | None = None, finish: bool = False, refit: bool = False,
+    config: WorkspaceConfig,
+    bindings: WorkspaceBindings,
+    budget: ComputeBudget,
+    *,
+    through: str | None = None,
+    # Convert only the config's chromosome at this index, and stop there unless the store is then whole.
+    store_shard: int | None = None,
+    # Fit only these of ARMS. Unless every arm is then here, score and summarize them (ARM_PARTS) and stop there.
+    fit_arms: Sequence[str] | None = None,
+    # Finish from the parts of the runs that fitted the arms (``mirror.adopt``), making no step before the fit, fitting nothing
+    # and reading no store: it needs only what FINISH_INPUTS names and the other steps' records.
+    finish: bool = False,
+    # Set a finished fit aside and fit again, where the run would stop (``_stop_before_repeating``).
+    refit: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Run every step in order, through ``through`` when given, resuming from what the run directory holds.
+    """Run every step in order, through ``through`` when given, going on from what the run directory holds.
 
-    With ``store_shard`` the run is one of a fan-out over the config's chromosomes: its store step converts only the
-    chromosome at that index, and the run stops there unless the store is then whole. The store step's key does not
-    name the shard, so every shard's converted chromosomes belong to one store. With ``fit_arms`` the fit step fits only
-    those of ARMS; unless every arm is then on disk, the run scores and summarizes its own arms while the store is on its
-    disk (ARM_PARTS) and stops there. The fit step's key does not name them either. On the All of Us chr22 store an arm
-    took half an hour on two A100s, the second waiting on the first.
-
-    With ``finish`` the run finishes the steps from the fit on from the parts its arms' runs left in it (each arm's
-    models, scores and effects, which ``all_of_us.mirror.adopt`` brings from the other arm's run): it makes no step before
-    the fit (each must be complete under its key), fits nothing and reads no store, so it needs only the samples and
-    cohort steps' files and the others' records (FINISH_INPUTS, ``all_of_us.mirror.restore``'s ``finishing``), and runs on any
-    machine.
-
-    A run stops before it would repeat a finished store or fit (``_stop_before_repeating``); ``refit`` lets it set the fit
-    aside and fit again.
-
-    With ``fit_regions`` the steps before the fit are made once, in the run directory, and each region's fit and the
-    steps after it in the region's own, in the config's order (``_region_steps``); a region's summaries are named
-    REGIONS_DIRECTORY/<name>/<step>."""
+    With ``fit_regions`` the steps before the fit are made once, and each region's fit and later steps in its own directory
+    (``_region_steps``), their summaries named REGIONS_DIRECTORY/<name>/<step>. No step's key names
+    the other arguments, so runs that split the work make parts of the same steps."""
     if through is not None and through not in STEP_NAMES:
         raise ValueError(f"through must be one of {STEP_NAMES}.")
     if store_shard is not None and not 0 <= store_shard < len(config.chromosomes):
