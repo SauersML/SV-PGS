@@ -14,8 +14,12 @@ closed form (``proposals``), all weights from one evaluation: the gain it promis
     model N     the weights in the order of the promised gain, each at its promised place from its promised x alone; the round ends after N
                 that bring nothing (``all``: after the last)
     promising   as ``model all``, but only the weights whose promised gain is above the tolerance
+    asked       only the weights whose promised gain is above the tolerance, each as in ``centre``
+    walk        the same weights, the highest promise first; the model only decides whether to try. From its place V is followed uphill along the
+                weight by its own slope (``engine._uphill``), with x from place to place, beginning at the x of the closed place
+    nine        every weight, at nine places over its range from the upper end down, x from place to place and from the flat start: the thorough reference
 
-"then all" goes on where such a fit ended: every weight that is still at infinity is tried once more by the rule ``centre`` (or by the model), and
+"then all" goes on where such a fit ended: every weight that is still at infinity is tried once more by the rule ``centre`` (or ``nine``), and
 if one opens, the fit continues by its own rule from there. ``missed`` names the weights at infinity at the fit's end for which V is higher by more than the
 tolerance at one of nine places over their range, and ``hidden`` is the largest such gain; what it takes to find that is not counted.
 """
@@ -147,10 +151,58 @@ def model(search: Search, misses: float = np.inf, least: float = -np.inf) -> tup
     return None
 
 
+def asked(search: Search) -> tuple | None:
+    promised = {position for gain, position, _log_weight, _x in (proposals(search) if search.open_to else []) if gain > TOLERANCE}
+    return centre(replace(search, open_to=[position for position in search.open_to if position in promised]))
+
+
+def walk(search: Search) -> tuple | None:
+    for gain, position, log_weight, x in proposals(search) if search.open_to else []:
+        if gain <= TOLERANCE:
+            return None
+        view, allowed = engine._restricted_prior(search.prior, search.edges - {position})
+        finite = [k for k in range(len(search.weights)) if k == position or k not in search.edges]
+        lower, upper = search.lower[position], search.upper[position]
+        # One unit of a log weight is a factor of e: the scale on which a penalty's hold on x changes.
+        way = engine._uphill(float(log_weight), float(lower), float(upper), 1.0, TOLERANCE)
+        place, starts, best = next(way), [allowed.T @ search.coefficients, allowed.T @ x], None
+        while True:
+            weights = search.weights.copy()
+            weights[position] = place
+            found = [engine._evidence(view, weights[finite], start, search.cavity, search.correction, BYTES, TOLERANCE) for start in starts]
+            here = max((evidence for evidence in found if evidence is not None), key=lambda evidence: evidence.value, default=None)
+            if here is None:
+                break
+            starts = [here.coefficients]
+            if best is None or here.value > best[0]:
+                best = here.value, place, allowed @ here.coefficients
+            try:
+                place = way.send((here.value, float(here.gradient[finite.index(position)])))
+            except StopIteration:
+                break
+        # The certified V, with its line integrals, decides.
+        opened = search.at(position, best[1], [best[2]]) if best is not None and best[0] > search.value + TOLERANCE else None
+        if opened is not None:
+            return opened
+    return None
+
+
+def nine(search: Search) -> tuple | None:
+    best = None
+    for position in search.open_to:
+        near = search.coefficients
+        for place in np.linspace(search.upper[position], search.lower[position], 9):
+            found = search.at(position, place, [near, search.structural[0]])
+            if found is not None:
+                near = found[3][0] @ found[3][1].coefficients
+                best = found if best is None or found[3][1].value > best[3][1].value else best
+    return best
+
+
 Rule = Callable[[Search], "tuple | None"]
 RULES: dict[str, Rule] = {
     "centre": centre, "model 1": partial(model, misses=1), "model 2": partial(model, misses=2), "model 3": partial(model, misses=3), "model all": model,
-    "promising": partial(model, least=TOLERANCE),
+    "promising": partial(model, least=TOLERANCE), "asked": asked, "walk": walk, "nine": nine,
 }
 COUNTS = dict.fromkeys(("objective", "in_trials", "value", "plans", "tried", "opened"), 0)
 STATE: dict[str, object] = {"rule": centre, "trying": False}
@@ -268,7 +320,7 @@ def study(task: tuple[float, int]) -> list[dict[str, object]]:
             spent[name] = spent.get(name, 0) + count - before[name]
         spent["seconds"] = spent.get("seconds", 0.0) + time.perf_counter() - began
 
-    def asked(prior: engine.ScaleMixturePrior, fit: engine.OuterFit, rule: Rule, last: Rule, spent: dict[str, float]) -> engine.OuterFit:
+    def continued(prior: engine.ScaleMixturePrior, fit: engine.OuterFit, rule: Rule, last: Rule, spent: dict[str, float]) -> engine.OuterFit:
         """The fit continued until one plan in which ``last`` tries every weight at infinity opens none."""
         while True:
             before, began, STATE["rule"] = COUNTS.copy(), time.perf_counter(), last
@@ -284,7 +336,7 @@ def study(task: tuple[float, int]) -> list[dict[str, object]]:
 
     # Both stages of a fit are made by one rule; the second starts where the first one ended after its last round.
     for name, rule in RULES.items():
-        for last_name, last in (("centre", centre), ("model all", model)) if name == "model 2" else (("centre", centre),):
+        for last_name, last in (("centre", centre), ("nine", nine)) if name == "walk" else (("centre", centre),):
             start = place
             for stage, prior in zip(("classes", "annotations"), priors):
                 if stage == "annotations":
@@ -294,7 +346,7 @@ def study(task: tuple[float, int]) -> list[dict[str, object]]:
                     fit = fitted(prior, start, rule, spent)
                     if last_name == "centre":
                         record(stage, name, prior, fit, spent)
-                    fit = asked(prior, fit, rule, last, spent)
+                    fit = continued(prior, fit, rule, last, spent)
                     record(stage, f"{name}, then all by {last_name}", prior, fit, spent)
                 except (FloatingPointError, np.linalg.LinAlgError) as error:
                     print(f"share {share:g} seed {seed} {stage} {name}: {error}", file=sys.stderr, flush=True)
