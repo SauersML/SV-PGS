@@ -72,7 +72,8 @@ arm's models, scores and effects, sends them, and then looks: where the other ar
 it ends and names the arm it leaves the rest to (the marker `fit_left-to-<arm>`). It never waits. If that arm's job has died, start
 it again with the same `FIT_ARMS`: it goes on from the mirror, even where only the finish is missing. A fit job without `FIT_ARMS`
 makes whatever the run still lacks. `submit.py` refuses a job while another of the same run goes on, unless they are its two arms. A trait is finished once its run holds the round's last step, whatever its jobs' states say, and
-`--follow` ends by naming every trait that is not. Each job's markers are in `markers/<arm>/`.
+`--follow` ends by naming every trait that is not. It also names each trait whose report found no genetic signal in one of
+the arms, since the difference of such a pair is no test of SVs. Each job's markers are in `markers/<arm>/`.
 
 **Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an
 attempt's time cap if the attempt saved something new, and once each after a VM that stopped answering, a GPU that could not be
@@ -82,3 +83,6 @@ tried again. The mirror holds a fit's Stage 0 and its finished models, not a mod
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
+
+**The form before.** Up to commit `d12f664a6dd2` each arm had a run of its own, and `submit.sh` submitted the jobs. A run that has begun
+is finished with the commit it was begun with. The `samples` and `store` of such a run serve a new one as its base.
