@@ -16,7 +16,7 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.test_binary_likelihood import _dense_step
+from tests.test_binary_likelihood import _dense_step, _weak_prior
 from tests.stores import all_codes, write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
@@ -157,13 +157,13 @@ def test_the_binary_objective_is_the_exact_evidence_and_the_exact_mean_risk_is_t
     _sites, _state, ascent = bernoulli_ascent(_dense_step(genotype[:, None], variance, []), BernoulliSites.start(labels), 1e-9)
     slopes, intercepts = np.linspace(-1.5, 2.5, 401), np.linspace(-4.0, 1.0, 501)
     predictor = intercepts[:, None, None] + slopes[None, :, None] * genotype
-    log_joint = np.where(labels > 0.5, log_expit(predictor), log_expit(-predictor)).sum(2) - 0.5 * slopes**2 / variance - 0.5 * np.log(2.0 * np.pi * variance)
+    log_joint = (np.where(labels > 0.5, log_expit(predictor), log_expit(-predictor)) + _weak_prior(labels, predictor)).sum(2) - 0.5 * slopes**2 / variance - 0.5 * np.log(2.0 * np.pi * variance)
     exact = logsumexp(log_joint) + np.log((slopes[1] - slopes[0]) * (intercepts[1] - intercepts[0]))
     assert exact - 0.01 < ascent.bound < exact
-    # The intercept is flat, so the exact posterior's mean risk over the training rows is their prevalence: the
-    # condition the predictive's intercept shift imposes on the fitted posterior.
+    # But for the weak prior's pull the intercept is flat, so the exact posterior's mean risk over the training rows is their prevalence:
+    # the condition the predictive's intercept shift imposes on the fitted posterior.
     posterior = np.exp(log_joint - logsumexp(log_joint))
-    np.testing.assert_allclose(np.einsum("as,as->", posterior, expit(predictor).mean(2)), labels.mean(), rtol=1e-6)
+    np.testing.assert_allclose(np.einsum("as,as->", posterior, expit(predictor).mean(2)), labels.mean(), rtol=1e-3)
 
 
 def test_the_weights_of_the_lattice_sum_to_one(tmp_path):

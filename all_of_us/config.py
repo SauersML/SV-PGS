@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from all_of_us import measurement_model
-from all_of_us.cohort import LONG_READ_SOURCE
+from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
 from all_of_us.phenotypes import DiseaseDefinition, disease_of, trait_named, workspace_client
 from sv_pgs import artifact, fit_model
 from sv_pgs.dosage_store import Codec, chromosome_number
@@ -53,8 +53,8 @@ KEY_HINTS = {
         "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz}."
     ),
     "fit_memory_gb": (
-        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit plans with of the machine's memory and of each GPU's: what they have, "
-        "divided by how many times its budget a fit was measured to take at its peak."
+        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit may take of the machine's memory, and what it plans with of each GPU's: what that has, "
+        "divided by how many times its budget a fit was measured to take at its peak. `all-of-us memory` says what the fits need of the machine's."
     ),
 }
 """What to point a key at, for the keys whose file is a public download or whose null changes what the run does."""
@@ -115,9 +115,13 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
      lambda value: isinstance(value, (list, tuple)) and all(map(_is_disease, value)), tuple, ("diseases",)),
     (*_column_names("research", "sequencing"), ("crosswalk_columns",)),
     (*_column_names("first", "second", "kinship"), ("relatedness_columns",)),
+    ("null or {batches, batch_path}: a list of names, and their files' path pattern over {chromosome} and {batch}",
+     lambda value: value is None or isinstance(value, Mapping) and set(value) == {"batches", "batch_path"} and _are_texts(value["batches"])
+     and len(value["batches"]) > 0 and _is_text(value["batch_path"]),
+     lambda value: None if value is None else HalfInput(CALLED_SOURCE, tuple(value["batches"]), value["batch_path"]), ("called_genotypes",)),
     ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("mode_seed_models",)),
     ("'raw' or 'zstd'", lambda value: value in ("raw", "zstd"), _unchanged, ("codec",)),
-    ("gaussian_working or bernoulli", lambda value: value in ("gaussian_working", "bernoulli"), _unchanged, ("disease_likelihood",)),
+    ("bernoulli or gaussian_working", lambda value: value in ("bernoulli", "gaussian_working"), _unchanged, ("disease_likelihood",)),
     ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
     ("a boolean", lambda value: isinstance(value, bool), _unchanged, ("annotated_prior", "cross_fit")),
     ("a number in [0, 1)", lambda value: _is_number(value) and 0 <= value < 1, float,
@@ -134,8 +138,8 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
 
 
 @dataclass(frozen=True, slots=True)
-class ImputedHalfInput:
-    """One imputation half: its imputed batches in batch order, and each (chromosome, batch) file's path pattern."""
+class HalfInput:
+    """One half of the store: its batches of people in batch order, and each (chromosome, batch) file's path pattern."""
 
     label: str
     batches: tuple[str, ...]
@@ -216,7 +220,7 @@ class WorkspaceConfig:
     run_directory: Path
     marker_directory: Path | None
     chromosomes: tuple[str, ...]
-    imputed_halves: tuple[ImputedHalfInput, ...]
+    imputed_halves: tuple[HalfInput, ...]
     truth_calls: str | None
     """Path pattern of the long-read hard calls on the imputed site list, samples named by research ID: the store's last half.
     None: no such half."""
@@ -243,7 +247,7 @@ class WorkspaceConfig:
     direct_sv: DirectSvInputs | None
     """The direct read-based channel's call set. None: the step adds no row and says so."""
     genome_build: str = "unspecified"
-    disease_likelihood: str = "gaussian_working"
+    disease_likelihood: str = "bernoulli"
     calibration_fraction: float = 0.0
     annotated_prior: bool = True
     panel: PanelInputs | None = None
@@ -276,6 +280,9 @@ class WorkspaceConfig:
     mode_orders: int | None = None
     """The random orders of every fit's mode search after its seeds' components and the ridge start, 0 to fit_model.DRAW_COUNT.
     None: the whole-budget search of DRAW_COUNT orders. In the fit's key."""
+    called_genotypes: HalfInput | None = None
+    """The genotypes of a run without imputation: calls (FORMAT/GT) of biallelic records, the same in every batch of people, who are
+    named by research ID. ``imputed_halves`` is then empty."""
     fit_memory_gb: tuple[float, float] | None = None
     """The host's and each card's memory a fit plans with (``fit_budget``); in the fit's key. None: no fit starts, a finished one stands."""
 
@@ -302,11 +309,14 @@ class WorkspaceConfig:
                 values[key] = convert(values[key])
 
         halves = values["imputed_halves"] = tuple(
-            ImputedHalfInput(label=str(half["label"]), batches=tuple(str(batch) for batch in half["batches"]), batch_path=str(half["batch_path"]))
+            HalfInput(label=str(half["label"]), batches=tuple(str(batch) for batch in half["batches"]), batch_path=str(half["batch_path"]))
             for half in raw["imputed_halves"]
         )
         labels = [half.label for half in halves]
-        if not halves or len(set(labels)) != len(labels) or LONG_READ_SOURCE in labels or any(not half.batches for half in halves):
+        if values["called_genotypes"] is not None:
+            if halves or any(values[key] is not None for key in ("truth_calls", "strata_directory", "bubble_split")):
+                raise ValueError("called_genotypes are all of a run's genotypes: imputed_halves is [], and truth_calls, strata_directory and bubble_split are null.")
+        elif not halves or len(set(labels)) != len(labels) or LONG_READ_SOURCE in labels or any(not half.batches for half in halves):
             raise ValueError(f"imputed_halves needs distinct labels other than {LONG_READ_SOURCE!r}, each with its batches.")
         strata, bubbles = values.pop("strata_directory"), values.pop("bubble_split")
         if (strata is None) != (bubbles is None):
@@ -361,6 +371,16 @@ class WorkspaceConfig:
             return tuple(range(self.fold_count + 1))
         return (0 if self.panel is None else self.panel.primary_fold,)
 
+    def batched_halves(self) -> tuple[HalfInput, ...]:
+        """The store's halves that come in batches: the imputed ones, or the one of a run on called genotypes."""
+        return self.imputed_halves if self.called_genotypes is None else (self.called_genotypes,)
+
+    def input_kind(self) -> str:
+        """What those halves' files are: popped or plain imputed batches, or called genotypes."""
+        if self.called_genotypes is not None:
+            return "called"
+        return "plain" if self.popped is None else "popped"
+
     def truth_path(self, chromosome: str) -> Path:
         if self.truth_calls is None:
             raise ValueError("this run has no truth calls.")
@@ -375,9 +395,9 @@ class WorkspaceConfig:
         return Path(self.genetic_map.format(chromosome=chromosome))
 
     def half_labels(self) -> tuple[str, ...]:
-        """Each store half's label: the imputed halves in config order, then the long-read half if there is one."""
-        imputed = tuple(half.label for half in self.imputed_halves)
-        return imputed if self.truth_calls is None else (*imputed, LONG_READ_SOURCE)
+        """Each store half's label: those of ``batched_halves``, then the long-read half's if there is one."""
+        batched = tuple(half.label for half in self.batched_halves())
+        return batched if self.truth_calls is None else (*batched, LONG_READ_SOURCE)
 
 
 @dataclass(frozen=True, slots=True)
