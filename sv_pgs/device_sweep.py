@@ -43,7 +43,7 @@ from sv_pgs.memory_broker import device_pool, to_host
 
 PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
-DIRECT_MODELS = 8
+DIRECT_MODELS = 6
 """The most models whose sweeps the host makes straight from the int8 codes, model by model: more share the conversion of the codes to float64."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
