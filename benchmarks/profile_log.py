@@ -1,6 +1,7 @@
 """A run's phase timeline from its progress log, with what each phase used of the GPUs, CPU, disk, network and memory.
 
     python3 benchmarks/profile_log.py progress-task0.full.log [--all]
+    python -m benchmarks.profile_log fit.log --row [--model MODEL]
 
 It reads the ``timing:`` lines (sv_pgs/phase_timer.py), the ``resources:`` line of each minute (launcher/workspace/
 sample_resources.py) and the lines that say where a silent driver is (sv_pgs/progress.py), and prints, in offsets from the
@@ -10,10 +11,14 @@ log's start:
 3. each empirical Bayes loop's seconds in solves, in the curvature and in the rest, and its rounds with a halved step;
 4. the stalls: --stall-minutes without a progress line and with the GPUs under --idle-util percent, and the code there.
 No count of people and no other text of the log is printed. The standard library is enough, on Python 3.8 or later.
+
+With --row it prints one fit's columns for ``benchmarks/results/*/fits.tsv`` instead (``row``), and with its saved model whether
+it converged and the gain it left open (``verdict``).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import statistics
@@ -27,8 +32,9 @@ MESSAGE = re.compile(r"^.*?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:,\d+ \S+ [A-Z]+ |[^\
 TIMING = re.compile(r"^timing: (\S+) ([0-9.]+) s(.*)$")
 EXTRA = re.compile(r"(\w+)=(\S+)")
 QUIET = re.compile(r"^quiet \d+ s; main thread at (.*)$")
-CURVATURE = re.compile(r"^eb curvature: .*derivatives ([0-9.]+) s, response ([0-9.]+) s")
+CURVATURE = re.compile(r"^eb curvature: .*derivatives ([0-9.]+) s, (?:response|form) ([0-9.]+) s")
 TRIAL = re.compile(r"^eb outer: model \d+ joint trial at fraction ([0-9.eE+-]+) of a step")
+COMPLETED = re.compile(r"^stage2 wiring: completed models ")
 GPU = re.compile(r"gpu\d+ (\d+)% ([0-9.]+)/([0-9.]+) GiB")
 CPU = re.compile(r"cpu (\d+)% iowait (\d+)%")
 MEMORY = re.compile(r"mem ([0-9.]+)/([0-9.]+) GiB")
@@ -44,6 +50,13 @@ SHOWN_EXTRAS = (
 own work, never of people, where a read's codes came from (``codes``: the store, or Stage 0's kept codes), and a
 pipeline step's state (``all_of_us.pipeline._run_step``: reused, computed, part or failed)."""
 FRAMES_SHOWN = 4
+DATA = ("tree_digest", "stage0", "far_field", "summary_band", "resident_fill", "store_read")
+"""The phases that read genotypes or make their LD."""
+ROW = (
+    "seconds_whole", "seconds_data", "seconds_curvature", "seconds_means", "seconds_prior", "seconds_modes", "seconds_closing", "seconds_unnamed",
+    "rounds", "sweeps", "products", "residual_off",
+)
+"""The columns ``row`` reads from a log; ``benchmarks/results/README.md`` explains them."""
 
 
 @dataclass
@@ -93,6 +106,10 @@ class Profile:
     activity: list = field(default_factory=list)
     quiet: list = field(default_factory=list)
     loops: list = field(default_factory=list)
+    rounds: list = field(default_factory=list)
+    """Every loop's rounds, and those of a loop the log's end cut off."""
+    searches: list = field(default_factory=list)
+    """The solves of the search for other solutions, which runs after a loop has ended."""
     span: float = 0.0
 
 
@@ -110,6 +127,12 @@ def _sample(at: float, message: str) -> Sample:
     )
 
 
+def inside(phase: Phase, others) -> bool:
+    """Whether the phase's middle lies in one of the others. Its ends are only known to a second."""
+    middle = phase.end - phase.seconds / 2
+    return any(other.start <= middle <= other.end for other in others)
+
+
 def parse(lines) -> Profile:
     """The profile of a log's lines: its phases in the order their lines were written (each at its phase's end); a line
     with no timestamp (a traceback, a partly copied last line) is skipped."""
@@ -118,6 +141,7 @@ def parse(lines) -> Profile:
     derivatives = response = 0.0
     halved = False
     rounds: list = []
+    after_loop = None  # the solves since a loop ended: a search's, or those of the next loop's first round
     for line in lines:
         stamp, message = STAMP.search(line), MESSAGE.match(line.rstrip("\n"))
         if stamp is None or message is None:
@@ -144,14 +168,23 @@ def parse(lines) -> Profile:
             response += float(curvature.group(2))
         elif trial:
             halved = halved or float(trial.group(1)) < 1.0
+        elif COMPLETED.match(text):
+            profile.searches += after_loop or []
+            after_loop = None
         elif timing:
             phase = Phase(timing.group(1), at, float(timing.group(2)), dict(EXTRA.findall(timing.group(3))))
             profile.phases.append(phase)
             if phase.name == "eb_iteration":
                 rounds.append(Round(phase, derivatives, response, halved))
+                profile.rounds.append(rounds[-1])
                 derivatives = response = 0.0
                 halved = False
+                profile.searches += [solve for solve in after_loop or [] if not inside(solve, [phase])]
+                after_loop = None
+            elif phase.name == "mean_field_solve" and after_loop is not None:
+                after_loop.append(phase)
             elif phase.name == "eb":
+                after_loop = []
                 profile.loops.append(Loop(phase, rounds))
                 rounds = []
     # Offsets from the earliest moment the log shows: the restore's start precedes its line, and the sampler's first.
@@ -165,6 +198,69 @@ def parse(lines) -> Profile:
     profile.quiet = [(at - origin, chain) for at, chain in profile.quiet]
     profile.span -= origin
     return profile
+
+
+def covered(phases) -> float:
+    """The seconds inside at least one of the phases, which may nest."""
+    seconds, reach = 0.0, -math.inf
+    for phase in sorted(phases, key=lambda phase: phase.start):
+        if phase.end > max(reach, phase.start):
+            seconds += phase.end - max(phase.start, reach)
+            reach = phase.end
+    return seconds
+
+
+def row(text: str) -> dict:
+    """A fit's log as the columns ``ROW``, empty where it doesn't say. The parts add up to the whole, the log's own length,
+    which it gives in whole seconds: ``seconds_unnamed`` is what no line speaks for. The search for other solutions is its
+    own line's time or, without one, that of its solves; empty where the log ends before the fit does. A fit of several
+    traits has one log, so its row is that of all of them together."""
+    profile = parse(text.splitlines())
+    if not profile.phases:
+        return dict.fromkeys(ROW, "")
+
+    def named(*names: str) -> list:
+        return [phase for phase in profile.phases if phase.name in names]
+
+    def exact(phase: Phase) -> float:  # its own seconds have one decimal, too few for a small fit's many short solves
+        return float(phase.extra["sweeps"]) * float(phase.extra["per_sweep"]) if "per_sweep" in phase.extra else phase.seconds
+
+    def total(name: str, extra: str):
+        found = [float(phase.extra[extra]) for phase in named(name) if extra in phase.extra]
+        return sum(found) if found else None
+
+    rounds = [entry.phase for entry in profile.rounds]
+    searches = named("mode_search") or profile.searches
+    averages = named("variance_average")
+    data = covered(phase for phase in named(*DATA) if not inside(phase, [*rounds, *searches, *averages]))
+    curvature = sum(entry.response for entry in profile.rounds)
+    means = sum(float(phase.extra["solve"]) for phase in rounds)
+    prior = sum(float(phase.extra["other"]) for phase in rounds) - curvature + sum(phase.seconds for phase in averages)
+    modes, closing = (sum(map(exact, phases)) if phases else None for phases in (searches, named("closing")))
+    unnamed = profile.span - data - curvature - means - prior - (modes or 0.0) - (closing or 0.0)
+    off = [float(phase.extra["off"]) for phase in named("residual_check") if "off" in phase.extra]
+    seconds = (profile.span, data, curvature, means, prior, modes, closing, max(unnamed, 0.0))
+    counts = (len(rounds), total("mean_field_solve", "sweeps") or 0, total("closing", "products"))
+    return dict(zip(ROW, (
+        *("" if value is None else f"{value:.1f}" for value in seconds), *("" if value is None else f"{value:.0f}" for value in counts),
+        f"{max(off):.2g}" if off else "",
+    )))
+
+
+def verdict(folder: Path, model: int = 0) -> dict:
+    """``converged`` and ``open_gain``, in nats, of a saved model: the gain its last check still saw, empty where it saw none
+    that is finite. ``model`` counts the traits fitted together."""
+    import numpy as np
+
+    from sv_pgs.model_acceptance import acceptance, subset_refusals
+
+    content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
+    with np.load(folder / "arrays.npz") as arrays:
+        terms = {name.split("/", 1)[1]: arrays[name][[model]] for name in arrays.files if name.startswith("certificate/")}
+    alone = len(content["model_names"]) == 1
+    accepted = (content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model])))["accepted"]
+    gain = float(terms["remaining_gain"][0])
+    return {"converged": "yes" if accepted else "no", "open_gain": f"{gain:.3g}" if math.isfinite(gain) else ""}
 
 
 def _quantile(values: list, share: float) -> float:
@@ -336,7 +432,13 @@ def main(argv=None) -> int:
     parser.add_argument("--all", action="store_true", help="List the repeated phases in the timeline too.")
     parser.add_argument("--stall-minutes", type=float, default=10.0, help="A stall's least length without a progress line.")
     parser.add_argument("--idle-util", type=float, default=20.0, help="The GPU utilization, in percent, below which a stall's GPUs count as idle.")
+    parser.add_argument("--row", action="store_true", help="Print the fit's columns for fits.tsv, a line of names and a line of values.")
+    parser.add_argument("--model", type=Path, help="With --row: the fit's saved model.")
     args = parser.parse_args(argv)
+    if args.row:
+        found = {**(verdict(args.model) if args.model else {}), **row(args.log.read_text(encoding="utf-8", errors="replace"))}
+        print("\t".join(found), "\t".join(found.values()), sep="\n")
+        return 0
     with args.log.open(encoding="utf-8", errors="replace") as lines:
         profile = parse(lines)
     if not profile.phases:

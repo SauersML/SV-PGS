@@ -15,7 +15,7 @@ from benchmarks.bench_real.extra_test_people import (
     weight_table,
 )
 from sv_pgs.artifact import sites_digest
-from tests.test_full_data_fit import _store
+from tests.stores import trait_store
 
 
 def test_fast_method_weights_reproduce_the_jobs_own_score_and_drop_unused_rows(tmp_path):
@@ -72,7 +72,7 @@ def test_covariates_align_by_name_and_families_join_the_cohort():
 
 def test_models_of_another_store_are_refused_even_where_they_agree(tmp_path):
     for name, counts in (("store", (20, 10)), ("other", (10, 20))):
-        _store(tmp_path / name, 1, counts=counts)
+        trait_store(tmp_path / name, 1, counts=counts)
     run = SimpleNamespace(config=SimpleNamespace(run_directory=tmp_path), summary=lambda step: {"store": "store"})
     own, other = (ModelWeights(np.arange(1), np.ones(1), np.ones(1), sites_digest(tmp_path / name)) for name in ("store", "other"))
     check_layout([own, own], run)

@@ -40,8 +40,8 @@ The set `wide` of `benchmarks/prior_study`: 10,000 records with 176 structural v
 - **Yes/no:** there is no exact solver for linked variants yet. It has to draw every person's liability in each sweep. It is built first, and
   checked on problems small enough to integrate.
 
-Two things about yes/no traits are settled before their fits. They are drawn on the liability scale, and the package works in log odds: `oracle` has to
-give the true prior in the fit's own units, and no such factor was found in `arms.py`. And `cases_*` has to be fitted one trait at a time, as `binary_*` is.
+Yes/no traits are drawn on the liability scale, and the package works in log odds. One unit of liability is worth f(t) / (K (1 - K)) there, with K the share
+of cases, t the threshold and f the normal density: 1.60 at 50% cases, 1.95 at 10% and 2.47 at 2%. `oracle` has to give the true prior in these units.
 
 ## What is expected
 
@@ -72,11 +72,40 @@ fewer there are, the more is lost. Ridge's distance comes from other traits of t
 
 After a change to the package only B, C and D are made again. A and E stay, so the next table shows what the change brought.
 
+## Inside the prior's part
+
+On `sv_10_often` at .05 nearly the whole loss is the learned prior. A - B is split into four steps on the same traits, all with the exact posterior, so
+they add up:
+
+| Step | From | To |
+|---|---|---|
+| (a) the family can't express it | the true prior | the best prior of the fit's family: its density is the average of all records' true ones |
+| (b) the data can't tell | that prior | the prior of the family with the highest exact evidence |
+| (c) the criterion misleads | that prior | the best place of the fit's own criterion, found from any start with every weight tried |
+| (d) the search stops early | that place | where the fit ended |
+
+It is done for one density for all records, and for a fit that gives the SVs a class of their own, which can express the truth of these traits: its (a) is zero.
+
+**Expected**, as shares of A - B:
+
+| Step | One density | SVs in their own class |
+|---|---|---|
+| (a) | .6 (.4 to .8) | 0 |
+| (b) | .2 (.05 to .4) | .6 (.3 to .9) |
+| (c) | .1 (0 to .3) | .2 (0 to .4) |
+| (d) | .1 (0 to .3) | .2 (0 to .5) |
+
+With the SVs in their own class A - B itself should be .03 (.015 to .05) in r2. The step with the largest mean is worked on next; if another is within two standard
+errors of the difference, both are named. If it is (b), no repair of the fit helps. Then only averaging over priors or knowledge from outside can.
+
+Seen before this was written: the r2 of the fits under three priors for seeds 0 to 27, and for three seeds the exact scores that learn a share and a variance
+for the SVs by themselves. None of the scores of this table.
+
 ## What was known before
 
 - `sv_10_often` at .05, 28 traits, at an earlier commit and with one density for all records: the whole loss is .0752 (standard error .0073). Of it C - D is
   .0716 (.0071) and A - C .0036 (.0019). The 22 traits whose fits all converged give .0782, .0745 and .0037. B wasn't known.
-- `binary_20`, five traits: `oracle` .306 and the fit .252 (`../prior_parts`), with the open question about the scale above.
+- `binary_20` at .05, five traits: A .3101, C .3063 and D .2515, so C - D is .0547 (.0166) and A - C .0038. The true prior was in log odds in both.
 
 ## What it can't show
 

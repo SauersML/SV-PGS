@@ -102,8 +102,7 @@ class ProductMixtureDraws:
     """The mean-field mixture's law (module docstring). Per member j: ``class_index`` and ``log_scale`` log u_j; per
     class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``; per component c: ``shift`` h_c and
     ``omega`` omega_c = ||x_j||^2 / sigma_c^2 in the component's own metric (components x members: a binary model's
-    components each have their own weights), ``weights`` w_c and ``log_shift`` s_c, which multiplies every prior variance of the
-    component by e^s_c (None: by one); ``key`` the Philox key and ``draw_count`` K. Row j of
+    components each have their own weights) and ``weights`` w_c; ``key`` the Philox key and ``draw_count`` K. Row j of
     the law is member j."""
 
     class_index: I64Array
@@ -118,13 +117,10 @@ class ProductMixtureDraws:
     # Each row's member number for its counters (None: row j is member j), so a subset of the rows draws the very
     # numbers the whole law draws for them (``subset``).
     row_ids: I64Array | None = None
-    log_shift: F64Array | None = None
 
     def __post_init__(self) -> None:
         members = int(np.asarray(self.class_index).shape[0])
         components = int(np.asarray(self.weights).shape[0])
-        if self.log_shift is not None and not (np.shape(self.log_shift) == (components,) and np.all(np.isfinite(self.log_shift))):
-            raise ValueError("log_shift needs one finite entry per component.")
         if np.shape(self.log_scale) != (members,):
             raise ValueError("log_scale needs one entry per member.")
         if np.shape(self.shift) != (components, members) or np.shape(self.omega) != (components, members):
@@ -143,10 +139,6 @@ class ProductMixtureDraws:
     @property
     def shape(self) -> tuple[int, int]:
         return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
-
-    def log_scales(self, component: int, rows: I64Array) -> F64Array:
-        """log u_j of ``rows`` in a component."""
-        return np.asarray(self.log_scale, dtype=np.float64)[rows] + (0.0 if self.log_shift is None else float(self.log_shift[component]))
 
     def components_of_draws(self) -> I64Array:
         """c_k ~ Categorical(w) for each draw k, by inverse CDF of its counter's uniform."""
@@ -186,7 +178,7 @@ class ProductMixtureDraws:
                 local = np.flatnonzero(classes == cls)
                 members = rows[local]
                 shift = np.asarray(self.shift)[component, members]
-                terms = _components(np.asarray(self.log_density)[cls], self.log_scales(component, members),
+                terms = _components(np.asarray(self.log_density)[cls], np.asarray(self.log_scale)[members],
                                     np.asarray(self.log_variance_grid), np.asarray(self.omega)[component, members], shift)
                 conditional = terms.conditional_variance
                 means = shift[:, None] * conditional
@@ -223,7 +215,7 @@ class ProductMixtureDraws:
             for class_position in np.unique(classes):
                 members = np.flatnonzero(classes == class_position)
                 terms = _components(
-                    np.asarray(self.log_density)[class_position], self.log_scales(component, rows[members]), grid, omega[members], shift[members]
+                    np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[members]], grid, omega[members], shift[members]
                 )
                 nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
                 sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
@@ -239,7 +231,6 @@ class ProductMixtureDraws:
             "omega": np.asarray(self.omega, dtype=np.float64), "log_density": np.asarray(self.log_density, dtype=np.float64),
             "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift, dtype=np.float64),
             "weights": np.asarray(self.weights, dtype=np.float64),
-            "log_shift": np.zeros(np.shape(self.weights)) if self.log_shift is None else np.asarray(self.log_shift, dtype=np.float64),
             "key": np.asarray(self.key, dtype=np.uint64), "draw_count": np.asarray(int(self.draw_count), dtype=np.int64),
             "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
@@ -258,7 +249,6 @@ class ProductMixtureDraws:
             class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[selected],
             omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
             shift=np.asarray(self.shift)[:, selected], weights=self.weights, key=self.key, draw_count=self.draw_count, row_ids=ids,
-            log_shift=self.log_shift,
         )
 
 

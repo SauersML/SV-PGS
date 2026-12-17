@@ -4,10 +4,10 @@ The mixture law's own moments are checked on its draws [own-sim: math only]; the
 published known-answer vectors."""
 from __future__ import annotations
 
-from dataclasses import replace
 
 import numpy as np
 from scipy import stats
+from scipy.special import ndtr
 
 from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms, tile_rows
 from sv_pgs.scale_mixture_ep import _components
@@ -74,27 +74,9 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
     assert tile_rows(law, 1) == 1 and tile_rows(law, 5 * (law.tile_row_bytes() + 8 * 13)) == 5
 
 
-def test_a_component_at_another_variance_is_the_law_with_every_prior_variance_multiplied():
-    law = _law(np.random.default_rng(4), rows=60, draws=40)
-    moved = replace(law, log_shift=np.array([0.0, -1.3]))
-    lower = replace(law, log_scale=law.log_scale - 1.3)
-    second = law.components_of_draws() == 1
-    assert 0 < np.count_nonzero(second) < second.shape[0]
-    tile = moved.tile(0, 60)
-    np.testing.assert_array_equal(tile[:, ~second], law.tile(0, 60)[:, ~second])
-    np.testing.assert_array_equal(tile[:, second], lower.tile(0, 60)[:, second])
-    assert not np.array_equal(tile[:, second], law.tile(0, 60)[:, second])
-    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(moved.arrays()).tile(0, 60), tile)
-    np.testing.assert_array_equal(moved.subset(np.array([5, 17])).tile(0, 2), tile[[5, 17]])
-    center = np.linspace(-0.2, 0.2, 60)
-    alone = [one.marginal_summary(0, 60, center) for one in (replace(law, weights=np.array([1.0, 0.0])), replace(lower, weights=np.array([0.0, 1.0])))]
-    for both, first, other in zip(moved.marginal_summary(0, 60, center), *alone):
-        np.testing.assert_allclose(both, 0.6 * first + 0.4 * other, rtol=1e-12)
-
-
 def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
     """Each draw is a mixture sample: its component ~ Categorical(w), then every member from that component's q_cj. Per
-    component, each member's draws have q_cj's mean and variance within Monte Carlo error [own-sim]."""
+    component, each member's draws have q_cj's mean and variance within Monte Carlo error."""
     law = _law(np.random.default_rng(2))
     draws = law.tile(0, law.shape[0])
     components = law.components_of_draws()
@@ -126,3 +108,15 @@ def test_the_component_counter_stream_is_its_own():
     assert COMPONENT_STREAM != 0
     law = _law(np.random.default_rng(3), rows=5, draws=64, weights=(1.0,))
     assert np.all(law.components_of_draws() == 0)
+
+
+def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
+    # One node, two tilted normal components with known mean/variance.
+    law = ProductMixtureDraws(class_index=np.array([0]), log_scale=np.array([0.]), log_density=np.array([[0.]]),
+                             log_variance_grid=np.array([0.]), shift=np.array([[0.], [2.]]), omega=np.array([[1.], [1.]]),
+                             weights=np.array([.999, .001]), key=(1, 2), draw_count=1)
+    center = np.array([.001])
+    variance, positive, negative = law.marginal_summary(0, 1, center)
+    np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
+    np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
+    np.testing.assert_allclose(negative, 1. - positive)
