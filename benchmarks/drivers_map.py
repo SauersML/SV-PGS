@@ -3,7 +3,7 @@
     uv run python -m benchmarks.drivers_map fits FOLDER drivers.jsonl ...
     uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map FOLDER --workers 16
 
-``fits`` writes ``FOLDER/fits.tsv``, one row per trait. ``map`` reads it and writes, for each of ``OUTCOMES``, ``knobs.tsv``: how much
+``fits`` writes ``FOLDER/fits.tsv``, one row per trait, and the same of studies with a moved knob as ``moved.tsv``. ``map`` reads it and writes, for each of ``OUTCOMES``, ``knobs.tsv``: how much
 of the variation between studies is lost when a knob is shuffled in left-out studies, and how much a surface over two knobs adds;
 and ``curves.tsv``: each knob's own curve. A study's traits are averaged and count by their number.
 """
@@ -30,7 +30,7 @@ SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``drivers.by_group`` says of the SVs and of the others, as ``fits.tsv`` has it."""
 FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "excess_log_loss",
-        "seconds", *PARTS, "peak_gb", "cores", "commit", "python", "processor", "note", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
+        "seconds", *PARTS, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
 """The share of the variation from which a knob or a pair is said to matter, if it is also above two standard errors."""
@@ -47,7 +47,7 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         fit, hidden, best = (found.get(name, {}) for name in ("package", "without_svs", "best"))
         told = {f"{side}_{what}": value for side, name in SIDES.items() for what, value in zip(TOLD, fit.get("effects", {}).get(name, ()))}
         yield {
-            **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why,
+            **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why, "moved": " ".join(study["moved"]),
             "best": best.get("r2"), "best_apart": best.get("apart"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
             **{name: fit.get(name) for name in ("r2", "slope", "open_gain", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("parts", {}),
             **{name: None if not kept else "yes" if kept["converged"] else "no" for name, kept in (("converged", fit), ("converged_without_svs", hidden))},
@@ -231,8 +231,9 @@ def main() -> None:
         write_map(arguments.folder, arguments.workers)
         return
     lines = sorted((json.loads(line) for path in arguments.lines for line in path.read_text(encoding="utf-8").splitlines()), key=lambda study: (study["seed"] != study["point"], study["point"]))
-    text = table_text(FITS, (row for study in lines for row in rows_of(study)))
-    (arguments.folder / "fits.tsv").write_text(text, encoding="utf-8")
+    for name, chosen in (("fits.tsv", [study for study in lines if not study["moved"]]), ("moved.tsv", [study for study in lines if study["moved"]])):
+        if chosen:
+            (arguments.folder / name).write_text(table_text(FITS, (row for study in chosen for row in rows_of(study))), encoding="utf-8")
 
 
 if __name__ == "__main__":

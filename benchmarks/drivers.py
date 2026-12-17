@@ -26,7 +26,7 @@ import tempfile
 import time
 import traceback
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -283,7 +283,7 @@ def by_group(study: Study, trait: int, scoring: object) -> dict[str, list[float]
 
 
 def keep_posterior(path: Path, study: Study, scorings: tuple) -> None:
-    """Everything a question about the effects asked later needs: each trait's posterior law, and the truth."""
+    """What a later question about the effects needs: each trait's posterior law, and the truth."""
     arrays = {name: study.records[name] for name in ("kind", "sv_length", "frequency", "quality")} | {name: getattr(study, name) for name in ("effects", "causal", "variance", "spread")}
     for trait, scoring in enumerate(scorings):
         law = scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
@@ -361,54 +361,73 @@ def at_most(seconds: int) -> Iterator[None]:
         signal.alarm(0)
 
 
-def point(number: int, seed: int, limit: int, keep: Path | None) -> dict[str, object]:
-    """One point's line: its knobs, what its traits came out as, and every score."""
-    knobs, started = setting(number), time.perf_counter()
+METHODS = {
+    "reference": lambda study, _keep: references(study),
+    "package": lambda study, keep: {"package": package(study, False, keep)},
+    "without_svs": lambda study, keep: {"without_svs": package(study, True, keep)},
+}
+
+
+def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Sequence[str], limit: int, keep: Path | None) -> dict[str, object]:
+    """One point's line: its knobs, some of them ``moved`` to other values, what its traits came out as, and every score."""
+    knobs, started = setting(number) | moved, time.perf_counter()
     study = simulate(knobs, seed)
     structural, expected = study.records["kind"] >= SVS, study.causal * study.variance * study.spread
     row: dict[str, object] = {
-        "point": number, "seed": seed, "knobs": knobs, "seconds_to_simulate": time.perf_counter() - started, "sv_share": float(expected[structural].sum() / expected.sum()),
-        "genetic_variance": study.genetic.var(axis=0).tolist(),
+        "point": number, "seed": seed, "knobs": knobs, "moved": sorted(moved), "seconds_to_simulate": time.perf_counter() - started,
+        "sv_share": float(expected[structural].sum() / expected.sum()), "genetic_variance": study.genetic.var(axis=0).tolist(),
         "causal_records": np.count_nonzero(study.effects, axis=1).tolist(), "causal_svs": np.count_nonzero(study.effects[:, structural], axis=1).tolist(), "failed": {},
     }
-    for name, method in (("reference", lambda: references(study)), ("package", lambda: {"package": package(study, False, keep and keep / f"{number}_{seed}.npz")}), ("without_svs", lambda: {"without_svs": package(study, True)})):
+    for name in methods:
         began = time.perf_counter()
         try:
             with at_most(limit):
-                row |= method()
+                row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *sorted(moved)])}.npz")
         except (Exception, Stopped) as error:  # a fit that fails is a result
             row["failed"][name] = {"why": f"{type(error).__name__}: {error}"[:300], "where": traceback.format_exc().splitlines()[-3:-1], "seconds": time.perf_counter() - began}
     return row
+
+
+def moved_knob(text: str) -> tuple[str, float | None]:
+    """``KNOB=VALUE`` as the knob and its value."""
+    name, _, value = text.partition("=")
+    if name not in KNOBS:
+        raise argparse.ArgumentTypeError(f"{name} is none of {', '.join(KNOBS)}")
+    return name, None if value == "none" else int(value) if name in ("people", "records", "traits") else float(value)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--points", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
     parser.add_argument("--seed-from", type=int, default=0, help="a point's seed is its number plus this")
+    parser.add_argument("--move", type=moved_knob, action="append", default=[], metavar="KNOB=VALUE", help="the same studies with this knob at another value; sv_variance=none draws the SVs' effects like the others'")
+    parser.add_argument("--methods", choices=METHODS, nargs="+", default=list(METHODS))
     parser.add_argument("--workers", type=int, default=1, help="points at a time, each in a process and on processors of its own")
     parser.add_argument("--threads", type=int, default=2, help="processors for each")
     parser.add_argument("--limit", type=int, default=2_400, help="seconds after which a fit is stopped")
-    parser.add_argument("--keep", type=Path, help="an existing folder that gets each study's posterior and truth, about .3 MB")
+    parser.add_argument("--keep", type=Path, help="an existing folder that gets each fit's posterior and truth, a file for each")
     parser.add_argument("--out", type=Path, help="the file that gets the lines; without it the points are fitted in this process and printed")
     arguments = parser.parse_args()
     numbers = range(*arguments.points)
     if arguments.out is None:
         for number in numbers:
-            print(json.dumps(point(number, number + arguments.seed_from, arguments.limit, arguments.keep)), flush=True)
+            print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep)), flush=True)
         return
     processors, free = sorted(os.sched_getaffinity(0)), Queue()
     for worker in range(arguments.workers):
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     about = provenance()
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
+    once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []),
+            *[f"--move={name}={'none' if value is None else value}" for name, value in arguments.move]]
 
     def one(number: int) -> None:
         mine = free.get()
-        command = [sys.executable, "-m", "benchmarks.drivers", "--points", str(number), str(number + 1), "--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), *(["--keep", str(arguments.keep)] if arguments.keep else [])]
+        command = [sys.executable, "-m", "benchmarks.drivers", *once, "--points", str(number), str(number + 1)]
         ended = subprocess.run(command, capture_output=True, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         free.put(mine)
         lines = ended.stdout.splitlines()
-        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "knobs": setting(number), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
+        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
         with arguments.out.open("a") as handle:
             handle.write(json.dumps(row | {"cores": arguments.threads} | about) + "\n")
         print(number, "failed:", row["failed"], *[f"{name} {[round(entry['r2'], 3) for entry in row[name]]}" for name in ("best", "ridge", "package", "without_svs") if name in row], flush=True)

@@ -66,7 +66,7 @@ def test_the_prior_gives_the_variance_that_the_knobs_name(haplotypes):
 
 
 def test_svs_like_the_others_get_effects_by_the_others_rule(haplotypes):
-    knobs = drivers.setting(0) | {"records": 2_000, "sv_variance": None, "annotation": 0.0, "causal": 0.02}
+    knobs = drivers.setting(0) | dict([drivers.moved_knob("sv_variance=none"), drivers.moved_knob("records=2000")]) | {"annotation": 0.0, "causal": 0.02}
     study = drivers.simulate(knobs, 1)
     rule = study.variance / (2 * study.records["frequency"] * (1 - study.records["frequency"])) ** knobs["frequency_power"]
     np.testing.assert_allclose(rule, rule[0])
