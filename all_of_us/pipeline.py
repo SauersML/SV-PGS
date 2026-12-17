@@ -214,7 +214,7 @@ _STEPS = (
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
     Step("store", (), store_inputs, store_step, key_reads=("samples",), if_finished=lambda config: "A store takes days to convert. To convert it again, move it away."),
-    Step("phenotypes", (), phenotype_inputs, phenotypes_step, definitions=True),
+    Step("phenotypes", (), phenotype_inputs, phenotypes_step),
     Step(
         "cohort", ("samples", "phenotypes"),
         lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()),

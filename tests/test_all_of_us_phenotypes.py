@@ -224,7 +224,7 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
         })()
 
     monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
-    training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
+    training_rows, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
     return captured["occasions"], training_rows, summary
 
 
@@ -271,7 +271,7 @@ def test_prepare_all_of_us_disease_sample_table_writes_outputs(tmp_path: Path, m
     assert rows[0]["person_id"] == "101"
     assert rows[0]["target"] == "1"
     assert rows[1]["sample_id"] == "102"
-    assert rows[0]["sex_at_birth_concept_id_45880669"] == "1"
+    assert rows[0]["sex_at_birth_concept_id"] == "45880669"
     metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     # Three participants: each of their counts is 1 to 20, so none is written (All of Us dissemination rule).
     assert metadata_payload["raw_row_count"] == "1-20 (suppressed)"
@@ -384,7 +384,7 @@ def test_alzheimers_disease_cases_come_from_its_codes_and_its_controls_are_old_a
         _disease_row(622, occurrence_count=0, control_exclusion_medication=True),  # memantine without a code: neither
         _disease_row(615, occurrence_count=0),  # 60, nothing: too young to be a control
     ]
-    training_rows, _columns, counts = _prepare_training_rows(alzheimers, rows, [])
+    training_rows, counts = _prepare_training_rows(alzheimers, rows, [])
     assert [(row["person_id"], row["target"]) for row in training_rows] == [("601", 1), ("602", 1), ("604", 1), ("620", 0)]
     assert counts["n_cases_by_evidence"] == {"diagnosis": 3}
     assert (counts["n_excluded_one_date"], counts["n_excluded_ambiguous_code"], counts["n_excluded_control_exclusion"], counts["n_excluded_age"]) == (1, 1, 2, 1)
@@ -413,7 +413,7 @@ def test_kidney_disease_cases_come_from_repeated_labs_or_staged_codes():
     egfr = {"201": _lab_row(3, "2019-01-01", "2019-05-01"), "202": _lab_row(2, "2019-01-01", "2019-01-31")}
     albuminuria = {"203": _lab_row(2, "2021-03-01", "2021-09-17")}
 
-    training_rows, _columns, counts = _prepare_training_rows(kidney, rows, [egfr, albuminuria])
+    training_rows, counts = _prepare_training_rows(kidney, rows, [egfr, albuminuria])
 
     by_person = {row["person_id"]: row for row in training_rows}
     assert {person: row["target"] for person, row in by_person.items()} == {"201": 1, "203": 1, "204": 1, "205": 0}
@@ -431,13 +431,13 @@ def test_case_support_medication_procedures_sex_and_age_rules():
         _disease_row(303, occurrence_count=0, control_exclusion_medication=True),  # thyroid drug, no code
         _disease_row(304, occurrence_count=0),
     ]
-    training_rows, _columns, counts = _prepare_training_rows(hypothyroidism, rows, [])
+    training_rows, counts = _prepare_training_rows(hypothyroidism, rows, [])
     assert [(row["person_id"], row["target"]) for row in training_rows] == [("301", 1), ("304", 0)]
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 1
 
     cataract = resolve_disease_definition("cataract")
     procedure_only = [_disease_row(401, occurrence_count=0, case_procedure_dates=1), _disease_row(402, occurrence_count=0)]
-    training_rows, _columns, counts = _prepare_training_rows(cataract, procedure_only, [])
+    training_rows, counts = _prepare_training_rows(cataract, procedure_only, [])
     assert [(row["person_id"], row["target"], row["age_at_onset"]) for row in training_rows] == [
         ("401", 1, 50.0), ("402", 0, None)
     ]
@@ -451,14 +451,14 @@ def test_case_support_medication_procedures_sex_and_age_rules():
         _disease_row(503, occurrence_count=0, sex_at_birth_concept_id=45880669),
         _disease_row(480, occurrence_count=0, sex_at_birth_concept_id=45880669),
     ]
-    training_rows, _columns, counts = _prepare_training_rows(prostate, men_and_women, [])
+    training_rows, counts = _prepare_training_rows(prostate, men_and_women, [])
     assert [(row["person_id"], row["target"]) for row in training_rows] == [("501", 1), ("503", 0)]
     assert counts["n_excluded_sex"] == 1 and counts["n_excluded_age"] == 1
 
     copd = resolve_disease_definition("copd")
     # First COPD diagnosis at 40 + 481 % 30 = 41 counts; one at 39 does not.
     early_onset = dict(_disease_row(482, occurrence_count=2), age_at_first_condition=39.0)
-    training_rows, _columns, counts = _prepare_training_rows(copd, [_disease_row(481, occurrence_count=2), early_onset], [])
+    training_rows, counts = _prepare_training_rows(copd, [_disease_row(481, occurrence_count=2), early_onset], [])
     assert [row["person_id"] for row in training_rows] == ["481"]
     assert counts["n_excluded_age"] == 1
 
@@ -483,7 +483,7 @@ def test_a_control_needs_the_condition_dates_a_diagnosis_takes(monkeypatch, tmp_
         client=_FakeBigQueryClient(rows),
     )
     assert [row["person_id"] for row in read_table(outputs.sample_table_path)] == ["101", "103"]
-    assert _prepare_training_rows(resolve_disease_definition("gout"), rows, [])[2]["n_excluded_sparse_ehr"] == 2
+    assert _prepare_training_rows(resolve_disease_definition("gout"), rows, [])[1]["n_excluded_sparse_ehr"] == 2
     metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     # Two of four participants: the metadata writes no count of 1 to 20.
     assert metadata["n_excluded_sparse_ehr"] == "suppressed"
@@ -518,7 +518,7 @@ def test_prepare_all_of_us_disease_uses_the_client_s_project_and_the_workspace_c
     assert fake_client.sql is not None
     assert "fc-aou-cdr-prod-ct.C2024Q3R9" in fake_client.sql
     metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
-    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9" and metadata_payload["billing_project"] == "client-project"
+    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9"
 
 
 # ---------------------------------------------------------------------------
@@ -791,7 +791,7 @@ def test_the_model_target_tracks_the_true_level_better_than_the_raw_mean():
     # The full fit, the Box-Cox exponent included.
     rows, levels = _synthetic_person_rows(150, level_variance=1.0, noise_variance=2.0, seed=7)
     definition = resolve_measurement_definition("mean_corpuscular_volume")
-    training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
+    training_rows, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
     people = {person.person_id: person for person in person_occasions(rows)}
     # At the fitted transform, both are compared with the true level on that scale's own standardization.
     targets = np.array([row["target"] for row in training_rows])
@@ -820,7 +820,7 @@ def test_single_readings_give_the_transformed_reading_with_reliability_one(caplo
     rows = _replicate_rows(120, 0, seed=8)
     definition = resolve_measurement_definition("mean_corpuscular_volume")
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-        training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
+        training_rows, summary = build_all_of_us_measurement_targets(definition, rows, 1 << 28)
     assert summary["measurement_model"] == "transformed reading: no person has a repeated occasion"
     assert "no person has a repeated occasion" in caplog.text
     assert summary["level_variance"] is None and summary["repeatability"] is None
@@ -842,7 +842,7 @@ def test_sparse_replicates_give_a_certified_split_or_the_logged_fallback(caplog,
     for repeated in (3, 60):
         caplog.clear()
         with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
-            training_rows, _columns, summary = build_all_of_us_measurement_targets(definition, _replicate_rows(120, repeated, seed=9), 1 << 28)
+            training_rows, summary = build_all_of_us_measurement_targets(definition, _replicate_rows(120, repeated, seed=9), 1 << 28)
         reliabilities = np.array([row["target_reliability"] for row in training_rows])
         if summary["measurement_model"] == "per-occasion model":
             # The model's targets: every level shrunk (reliability below 1), and the split's variances reported.
@@ -866,12 +866,11 @@ def test_no_statistic_of_the_occasions_is_a_trait_covariate(monkeypatch):
     assert "log_occasion_count" not in training_rows[0]
 
 
-def test_training_rows_carry_targets_covariates_and_one_hot_sex(monkeypatch):
+def test_training_rows_carry_targets_covariates_and_sex_at_birth(monkeypatch):
     rows, _levels = _synthetic_person_rows(200, level_variance=1.0, noise_variance=1.0, seed=1)
     rows += _person_rows(900, [(50.0, 90.0)], unrecognized_unit_labels=["millimole per liter"], excluded={"unrecognized_unit": 2})
     rows += _person_rows(901, [(51.0, 91.0)], unrecognized_unit_labels=["millimole per liter", "unit_concept_id=9999"], excluded={"unrecognized_unit": 2})
     occasions, training_rows, summary = _captured_occasions(monkeypatch, resolve_measurement_definition("mcv"), rows)
-    assert _columns_of(training_rows) >= {"sex_at_birth_concept_id_45878463", "sex_at_birth_concept_id_45880669"}
     people = {person.person_id: person for person in person_occasions(rows)}
     female_row, male_row = training_rows[0], training_rows[1]
     ages = people[female_row["person_id"]].ages
@@ -880,17 +879,12 @@ def test_training_rows_carry_targets_covariates_and_one_hot_sex(monkeypatch):
     assert female_row["age_at_measurement_x_female"] == ages.mean()
     assert male_row["age_at_measurement_x_female"] == 0.0
     assert female_row["occasion_count"] == ages.shape[0]
-    assert female_row["sex_at_birth_concept_id_45878463"] == 1
-    assert "sex_at_birth_concept_id" not in female_row
+    assert (female_row["sex_at_birth_concept_id"], male_row["sex_at_birth_concept_id"]) == (45878463, 45880669)
     assert female_row["target_reliability"] == 0.5
     assert "target_inverse_normal" not in female_row
     # Persons, not days, per unrecognized unit label.
     assert summary["unrecognized_unit_person_counts"] == {"millimole per liter": 2, "unit_concept_id=9999": 1}
     assert occasions.design.shape == (occasions.values.shape[0], 5)
-
-
-def _columns_of(rows: list[dict[str, object]]) -> set[str]:
-    return set().union(*(row.keys() for row in rows))
 
 
 # ---------------------------------------------------------------------------

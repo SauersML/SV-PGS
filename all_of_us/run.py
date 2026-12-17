@@ -15,8 +15,6 @@ from typing import Any, Callable, Mapping, Sequence
 
 from all_of_us.bucket import DownloadFailed, Remote, download
 from all_of_us.config import ARMS, WorkspaceBindings, WorkspaceConfig
-from sv_pgs import all_of_us
-from sv_pgs.all_of_us import resolve_disease_definition, resolve_measurement_definition
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import file_digest, record_restored, require_whole_vcf
 from sv_pgs.dosage_store import DosageStore
@@ -27,7 +25,7 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
+    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 3, "phenotypes of traits": 4, "cohort": 1,
     "measurement": 3, "direct_sv": 4, "fit": 38, "score": 2, "report": 4, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
@@ -275,18 +273,8 @@ class Step:
     """Makes the step in its directory and returns its summary, or None where the run was given only a part of it."""
     key_reads: tuple[str, ...] = ()
     """The steps whose files ``inputs`` reads."""
-    definitions: bool = False
-    """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
     if_finished: Callable[[WorkspaceConfig], str] | None = None
     """Set for a step no run makes again unasked once it is finished: what a person can do, and its cost (``_stop_before_repeating``)."""
-
-
-def _definition_entries(config: WorkspaceConfig) -> list[str]:
-    """The trait definitions the phenotypes step reads: each disease's, the lab measurements its criteria name, and each
-    trait's. A definition added for one study moves no other run's key."""
-    diseases = [resolve_disease_definition(name) for name in config.diseases]
-    named = [all_of_us.resolve_lab_criterion_measurement(criterion) for definition in diseases for criterion in definition.lab_criteria]
-    return [repr(definition) for definition in [*diseases, *named, *map(resolve_measurement_definition, config.traits)]]
 
 
 def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:
@@ -296,10 +284,11 @@ def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:
 
 
 def step_key(step: Step, config: WorkspaceConfig, upstream: Mapping[str, str]) -> str:
-    """The key of ``step``: the digest of its inputs, its versions, the trait definitions it reads and the keys of the steps it reads."""
+    """The key of ``step``: the digest of its inputs, its versions and the keys of the steps it reads. Nothing here may
+    change it for a finished store, which takes days to convert: the empty list stands in the keys of those there are."""
     return json_digest({
         "step": step.name, "inputs": step.inputs(config), "upstream": {name: upstream[name] for name in step.upstream},
-        "versions": step_versions(step, config), "definitions": _definition_entries(config) if step.definitions else [],
+        "versions": step_versions(step, config), "definitions": [],
     })
 
 

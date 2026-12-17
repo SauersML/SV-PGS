@@ -483,7 +483,7 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
 
     monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
     rows = cdr.measurement_rows(egfr)
-    training_rows, _columns, summary = build_all_of_us_measurement_targets(egfr, rows, WORKING_BYTES)
+    training_rows, summary = build_all_of_us_measurement_targets(egfr, rows, WORKING_BYTES)
     # A skipped sex at birth is not guessed: the eGFR is not one value, so the trait leaves the person out.
     assert [row["person_id"] for row in training_rows] == ["1", "2"]
     assert summary["n_persons_sex_at_birth_unknown"] == 1
@@ -648,7 +648,7 @@ def test_query_rows_feed_the_target_builder_end_to_end(cdr: _Cdr, monkeypatch):
     generator = np.random.default_rng(0)
     mcv = resolve_measurement_definition("mean_corpuscular_volume")
     effects = _mcv_cohort(cdr, generator, 150)
-    training_rows, _columns, summary = build_all_of_us_measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
+    training_rows, summary = build_all_of_us_measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
     assert summary["n_persons"] == 150
     targets = np.array([row["target"] for row in training_rows])
     true_effects = np.array([effects[row["person_id"]] for row in training_rows])
@@ -672,8 +672,8 @@ def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_densit
     typo_people = [str(person_id) for person_id in range(1, 151, 15)]
     for position, person_id in enumerate(typo_people):
         cdr.measurement(int(person_id), f"2019-0{1 + position % 9}-20", round(10.0 * (90.0 + effects[person_id]), 1), concept_id=3023599, unit_concept_id=8583)
-    contaminated_rows, _columns, contaminated_summary = build_all_of_us_measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
-    clean_rows, _columns, clean_summary = build_all_of_us_measurement_targets(mcv, clean.measurement_rows(mcv), WORKING_BYTES)
+    contaminated_rows, contaminated_summary = build_all_of_us_measurement_targets(mcv, cdr.measurement_rows(mcv), WORKING_BYTES)
+    clean_rows, clean_summary = build_all_of_us_measurement_targets(mcv, clean.measurement_rows(mcv), WORKING_BYTES)
     assert contaminated_summary["n_occasions"] == clean_summary["n_occasions"] + len(typo_people)
     contaminated = {row["person_id"]: row for row in contaminated_rows}
     reference = {row["person_id"]: row for row in clean_rows}
@@ -724,7 +724,7 @@ def test_type2_diabetes_cases_need_two_dates_or_non_metformin_support(cdr: _Cdr)
     assert rows["5"]["has_control_exclusion_medication"] is True
     assert rows["7"]["has_control_exclusion_medication"] is False
 
-    training_rows, _columns, counts = _prepare_training_rows(type2_diabetes, list(rows.values()), [{}])
+    training_rows, counts = _prepare_training_rows(type2_diabetes, list(rows.values()), [{}])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "7": 0}
     assert counts["n_excluded_one_date"] == 1
     assert counts["n_excluded_control_exclusion"] == 2
@@ -757,7 +757,7 @@ def test_diagnosis_roots_distinct_drug_dates_and_case_procedures(cdr: _Cdr):
     assert cataract["3"]["age_at_first_case_procedure"] == within_rounding(_age("2019-04-01", 1950), 1)
     assert cataract["4"]["has_ambiguous_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(cataract_definition, list(cataract.values()), [])
+    training_rows, counts = _prepare_training_rows(cataract_definition, list(cataract.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 0, "2": 0, "3": 1, "5": 1}
     assert counts["n_cases_by_evidence"] == {"procedure": 2} and counts["n_excluded_ambiguous_code"] == 1
 
@@ -804,7 +804,7 @@ def test_egfr_lab_criterion_counts_retained_occasions_below_sixty(cdr: _Cdr):
     assert egfr_evidence["6"]["qualifying_occasion_count"] == 2
 
     rows = list(cdr.disease_rows(kidney).values())
-    training_rows, _columns, counts = _prepare_training_rows(kidney, rows, [egfr_evidence, {}])
+    training_rows, counts = _prepare_training_rows(kidney, rows, [egfr_evidence, {}])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "3": 1, "4": 0, "6": 1}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 1, "lab": 2} and counts["n_excluded_lab_evidence"] == 2
     assert albuminuria_criterion.measurement == "urine_albumin_creatinine_ratio"
@@ -843,7 +843,7 @@ def test_hypertension_cases_need_codes_first_line_support_or_repeated_systolic_r
     assert rows["5"]["has_ambiguous_code"] is True and rows["6"]["has_ambiguous_code"] is True
     assert rows["7"]["has_control_exclusion_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(hypertension, list(rows.values()), [evidence])
+    training_rows, counts = _prepare_training_rows(hypertension, list(rows.values()), [evidence])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "8": 1, "9": 0, "11": 0}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 2, "lab": 1} and counts["n_excluded_lab_evidence"] == 1
     assert counts["n_excluded_ambiguous_code"] == 2 and counts["n_excluded_one_date"] == 1
@@ -871,7 +871,7 @@ def test_coronary_artery_disease_cases_come_from_codes_or_revascularization(cdr:
     assert rows["3"]["case_procedure_dates"] == 1
     assert rows["7"]["phenotype_occurrence_count"] == 2 and rows["7"]["has_ambiguous_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(coronary, list(rows.values()), [])
+    training_rows, counts = _prepare_training_rows(coronary, list(rows.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "3": 1, "8": 0, "9": 1}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 2, "procedure": 2} and counts["n_excluded_one_date"] == 1
     assert counts["n_excluded_control_exclusion"] == 2 and counts["n_excluded_ambiguous_code"] == 1
@@ -900,7 +900,7 @@ def test_asthma_cases_need_two_dates_or_repeated_controllers_and_copd_is_ambiguo
     assert rows["3"]["case_medication_dates"] == 1
     assert rows["4"]["case_medication_dates"] == 0 and rows["4"]["has_control_exclusion_medication"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(asthma, list(rows.values()), [])
+    training_rows, counts = _prepare_training_rows(asthma, list(rows.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "7": 0}
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 1
     assert counts["n_excluded_ambiguous_code"] == 2
@@ -933,7 +933,7 @@ def test_hyperlipidemia_cases_come_from_codes_ldl_lowering_support_or_repeated_l
     assert rows["2"]["case_medication_dates"] == 1
     assert rows["3"]["case_medication_dates"] == 0 and rows["3"]["has_control_exclusion_medication"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(hyperlipidemia, list(rows.values()), [evidence])
+    training_rows, counts = _prepare_training_rows(hyperlipidemia, list(rows.values()), [evidence])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "2": 1, "7": 1, "9": 0, "10": 0}
     assert counts["n_cases_by_evidence"] == {"diagnosis": 2, "lab": 1} and counts["n_excluded_lab_evidence"] == 1
     assert counts["n_excluded_one_date"] == 1 and counts["n_excluded_control_exclusion"] == 2
@@ -962,7 +962,7 @@ def test_breast_cancer_cases_are_invasive_and_female_and_controls_are_women_of_4
     assert rows["3"]["phenotype_occurrence_count"] == 0 and rows["3"]["has_control_exclusion_code"] is True
     assert rows["5"]["phenotype_occurrence_count"] == 2 and rows["5"]["has_ambiguous_code"] is True
 
-    training_rows, _columns, counts = _prepare_training_rows(breast, list(rows.values()), [])
+    training_rows, counts = _prepare_training_rows(breast, list(rows.values()), [])
     # Person 7 is 33 at the end of observation, under the controls' 40; persons 2 and 8 are men.
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 1, "4": 1, "6": 0}
     assert counts["n_excluded_sex"] == 2 and counts["n_excluded_age"] == 1
@@ -996,7 +996,7 @@ def test_pre_landmark_depth_leaves_out_every_day_no_control_can_have(cdr: _Cdr):
     assert rows["2"]["pre_landmark_condition_dates"] == 1
     assert rows["3"]["phenotype_occurrence_count"] == 2 and rows["3"]["pre_landmark_condition_dates"] == 1
 
-    training_rows, _columns, _counts = _prepare_training_rows(coronary, list(rows.values()), [])
+    training_rows, _counts = _prepare_training_rows(coronary, list(rows.values()), [])
     covariates = {row["person_id"]: (row["target"], row["log1p_pre_landmark_condition_dates"]) for row in training_rows}
     assert covariates == {"1": (1, 0.0), "2": (1, math.log1p(1)), "3": (1, math.log1p(1))}
 
@@ -1022,7 +1022,7 @@ def test_pre_landmark_depth_of_a_control_is_every_condition_date_to_the_landmark
     assert rows["1"]["condition_dates"] == len(set(control_days))
     assert rows["2"]["case_medication_dates"] == 1 and rows["2"]["pre_landmark_condition_dates"] == 2
 
-    training_rows, _columns, _counts = _prepare_training_rows(hypertension, list(rows.values()), [{}])
+    training_rows, _counts = _prepare_training_rows(hypertension, list(rows.values()), [{}])
     covariates = {row["person_id"]: (row["target"], row["log1p_pre_landmark_condition_dates"]) for row in training_rows}
     assert covariates == {"1": (0, math.log1p(3)), "2": (1, math.log1p(2))}
 

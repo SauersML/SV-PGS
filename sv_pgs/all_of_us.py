@@ -29,10 +29,6 @@ MIN_DISEASE_OCCURRENCES = 2
 # procedure code of the disease: a case of the first year does not get a larger value for it.
 EHR_DEPTH_LANDMARK_DAYS = 365
 LOGGER = logging.getLogger(__name__)
-# Every phenotype adjusts for biological sex (All of Us
-# person.sex_at_birth_concept_id), not gender identity; ancestry enters
-# through genetic PCs, not self-reported race or ethnicity.
-PHENOTYPE_CATEGORICAL_COVARIATES = ("sex_at_birth_concept_id",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1437,7 +1433,8 @@ def lab_criterion_evidence(criterion: LabCriterion, people: Sequence[PersonOccas
 
 
 def disease_covariate_columns() -> tuple[str, ...]:
-    """Covariates of a disease fit, before one-hot expansion of sex at birth."""
+    """Covariates of a disease fit. Every phenotype adjusts for sex at birth, not gender identity; ancestry enters through genetic
+    PCs, not self-reported race or ethnicity."""
     return (
         "age_at_observation_end",
         "age_at_observation_end_squared",
@@ -1458,9 +1455,7 @@ def prepare_all_of_us_disease_sample_table(
     lab_evidence = [
         fetch_all_of_us_lab_criterion_rows(criterion, client=client) for criterion in disease_definition.lab_criteria
     ]
-    training_rows, encoded_categorical_columns, phenotype_counts = _prepare_training_rows(
-        disease_definition, rows, lab_evidence
-    )
+    training_rows, phenotype_counts = _prepare_training_rows(disease_definition, rows, lab_evidence)
     reported = _reported_disease_counts(len(rows), len(training_rows), phenotype_counts)
     LOGGER.info("Prepared All of Us phenotype rows: n_cases=%s n_controls=%s", reported["n_cases"], reported["n_controls"])
 
@@ -1474,21 +1469,15 @@ def prepare_all_of_us_disease_sample_table(
         "observation_start_date",
         "observation_end_date",
         "age_at_first_condition",
-        "age_at_observation_end",
-        "age_at_observation_end_squared",
-        "age_at_observation_end_x_female",
-        "log1p_pre_landmark_condition_dates",
-        *encoded_categorical_columns,
+        *disease_covariate_columns(),
     )
     return _write_prepared_phenotype(
         output_path, disease_definition, build_all_of_us_disease_sql(disease_definition),
         build_all_of_us_disease_query_parameters(disease_definition), header, training_rows,
         {
-            "billing_project": _resolve_billing_project(client),
             "covariate_columns": disease_covariate_columns(),
             "min_condition_dates": MIN_DISEASE_OCCURRENCES,
             **reported,
-            "encoded_categorical_covariates": encoded_categorical_columns,
         },
     )
 
@@ -1913,10 +1902,10 @@ def build_all_of_us_measurement_targets(
     definition: MeasurementDefinition,
     rows: Iterable[Mapping[str, Any]],
     working_bytes: int,
-) -> tuple[list[dict[str, Any]], tuple[str, ...], dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Turn the measurement query's rows, one per person, into training rows.
 
-    Returns (training rows, one-hot covariate columns, summary for the metadata).
+    Returns (training rows, summary for the metadata).
     A person's readings are their occasions through the trait's value formula,
     so a person whose eGFR needs the sex at birth they lack is dropped. Their
     occasions are the untreated ones when there are any, otherwise
@@ -2007,7 +1996,6 @@ def build_all_of_us_measurement_targets(
             "age_at_measurement_x_female": mean_age if is_female else 0.0,
             "sex_at_birth_concept_id": person.sex_at_birth_concept_id,
         })
-    encoded_categorical_columns = _add_one_hot_omop_categorical_covariates(training_rows, PHENOTYPE_CATEGORICAL_COVARIATES)
     unrecognized_unit_persons: Counter[str] = Counter()
     for person in people:
         unrecognized_unit_persons.update(person.unrecognized_unit_labels)
@@ -2040,7 +2028,7 @@ def build_all_of_us_measurement_targets(
         "target_mean": float(np.mean(targets)),
         "target_sd": float(np.std(targets)),
     }
-    return training_rows, encoded_categorical_columns, summary
+    return training_rows, summary
 
 
 def _untreated_equivalent(values: np.ndarray, slopes: np.ndarray, treatment: TreatmentRule) -> tuple[np.ndarray, np.ndarray]:
@@ -2080,7 +2068,7 @@ def _occasion_design(ages: np.ndarray, female: np.ndarray, sex_levels: list[str]
 
 
 def measurement_covariate_columns() -> tuple[str, ...]:
-    """Covariates of a trait's fit, before one-hot expansion of sex at birth.
+    """Covariates of a trait's fit.
 
     The occasion count is not one: how often a trait is measured depends on
     its level, and with T = beta x + u and K = a T + v, regressing T on (x, K)
@@ -2104,9 +2092,7 @@ def prepare_all_of_us_measurement_sample_table(
 ) -> AllOfUsPreparedPhenotype:
     definition = resolve_measurement_definition(trait)
     rows = fetch_all_of_us_measurement_rows(definition, client=client)
-    training_rows, encoded_categorical_columns, summary = build_all_of_us_measurement_targets(
-        definition, rows, detect_compute_budget().host_bytes
-    )
+    training_rows, summary = build_all_of_us_measurement_targets(definition, rows, detect_compute_budget().host_bytes)
     reported = _reported_trait_counts(summary)
     LOGGER.info(
         "Prepared All of Us trait %s: n_persons=%s measurement model: %s; repeatability=%s mean_reliability=%.3f",
@@ -2124,16 +2110,12 @@ def prepare_all_of_us_measurement_sample_table(
         "occasion_count",
         "target_reliability",
         "measurement_source",
-        "age_at_measurement",
-        "age_at_measurement_squared",
-        "age_at_measurement_x_female",
-        *encoded_categorical_columns,
+        *measurement_covariate_columns(),
     )
     return _write_prepared_phenotype(
         output_path, definition, build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition),
         header, training_rows,
         {
-            "billing_project": _resolve_billing_project(client),
             "covariate_columns": measurement_covariate_columns(),
             "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
             "target_definition": (
@@ -2148,7 +2130,6 @@ def prepare_all_of_us_measurement_sample_table(
             ),
             **summary,
             **reported,
-            "encoded_categorical_covariates": encoded_categorical_columns,
         },
     )
 
@@ -2256,7 +2237,7 @@ def _prepare_training_rows(
     disease_definition: DiseaseDefinition,
     rows: list[dict[str, Any]],
     lab_evidence: Sequence[dict[str, dict[str, Any]]],
-) -> tuple[list[dict[str, Any]], tuple[str, ...], dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Apply DiseaseDefinition's case and control rules to the disease query's rows.
 
     ``lab_evidence`` holds, per lab criterion, fetch_all_of_us_lab_criterion_rows.
@@ -2333,19 +2314,12 @@ def _prepare_training_rows(
         row["age_at_observation_end_squared"] = age * age
         row["age_at_observation_end_x_female"] = age if row.get("sex_at_birth_name") == "female" else 0.0
         row["log1p_pre_landmark_condition_dates"] = math.log1p(int(row["pre_landmark_condition_dates"]))
-    encoded_categorical_columns = _add_one_hot_omop_categorical_covariates(
-        training_rows, PHENOTYPE_CATEGORICAL_COVARIATES
-    )
-    return (
-        training_rows,
-        encoded_categorical_columns,
-        {
-            "n_cases": case_evidence_counts.total(),
-            "n_controls": len(training_rows) - case_evidence_counts.total(),
-            "n_cases_by_evidence": dict(sorted(case_evidence_counts.items())),
-            **{name: exclusion_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS},
-        },
-    )
+    return training_rows, {
+        "n_cases": case_evidence_counts.total(),
+        "n_controls": len(training_rows) - case_evidence_counts.total(),
+        "n_cases_by_evidence": dict(sorted(case_evidence_counts.items())),
+        **{name: exclusion_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS},
+    }
 
 
 def _as_date(value: Any) -> datetime.date:
@@ -2445,56 +2419,6 @@ def _require_env(name: str) -> str:
                 "and a single '.' separator."
             )
     return stripped
-
-
-def _resolve_billing_project(client: bigquery.Client | None) -> str:
-    if client is not None:
-        client_project = getattr(client, "project", None)
-        if isinstance(client_project, str) and client_project.strip():
-            return client_project.strip()
-    return _require_env("GOOGLE_PROJECT")
-
-
-def _add_one_hot_omop_categorical_covariates(
-    rows: list[dict[str, Any]],
-    categorical_columns: tuple[str, ...],
-) -> tuple[str, ...]:
-    encoded_column_names: list[str] = []
-    for categorical_column in categorical_columns:
-        # Every observed level gets a column. The reference level is chosen
-        # once, downstream, by aou_runner._expand_one_hot_covariates (it drops
-        # the majority level); dropping one here as well merged two levels
-        # into the reference.
-        encoded_concept_ids = sorted(
-            {
-                _parse_concept_id(categorical_column, row.get(categorical_column))
-                for row in rows
-                if row.get(categorical_column) not in (None, "")
-            }
-        )
-        column_names = tuple(
-            f"{categorical_column}_{concept_id}"
-            for concept_id in encoded_concept_ids
-        )
-        encoded_column_names.extend(column_names)
-        for row in rows:
-            row_concept_id = row.get(categorical_column)
-            parsed_concept_id = (
-                _parse_concept_id(categorical_column, row_concept_id)
-                if row_concept_id not in (None, "")
-                else None
-            )
-            for concept_id, column_name in zip(encoded_concept_ids, column_names, strict=True):
-                row[column_name] = 1 if parsed_concept_id == concept_id else 0
-            row.pop(categorical_column, None)
-    return tuple(encoded_column_names)
-
-
-def _parse_concept_id(column_name: str, value: Any) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError("Invalid " + column_name + ": " + str(value)) from error
 
 
 def _format_value(value: Any) -> str:
