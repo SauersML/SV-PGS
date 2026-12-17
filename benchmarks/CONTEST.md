@@ -91,6 +91,20 @@ Written on 16 December 2026, before any of these traits was drawn. The aim is th
 - **Cost:** the other methods need about 17 minutes on 8 cores for a trait, so about 600 core-hours for the 264 open traits. SV-PGS needs about as much for each version that is tried, and the final test the same again for both.
 - **Expected** is in `results/contest_few_cases/predicted.tsv`.
 
+## Many acting variants and few cases, against ridge regression
+
+Written on 17 December 2026, before any of these traits was drawn. On three seeds of the part above SV-PGS was behind ridge regression in most of these cells, and three seeds decide almost nothing.
+
+- **Traits:** `infinitesimal` with 0.5, 1, 2 and 5% cases, at heritability 0.05 and 0.008: eight cells. People, records and measures are those of the part above.
+- **Seeds:** 342 to 365, twenty-four for each cell. Nobody has used them.
+- **Methods:** `ridge`, `logistic_ridge` and one version of SV-PGS. That version is chosen on other traits, its commit is written here before anybody reads a result of these seeds, and it is fitted once.
+- **Verdict:** by the rules above, for each heritability over the four case shares together, with one value for each seed, against both ridges, in `r2`, log loss and slope. The eight cells are shown below it and decide nothing.
+- **Expected:** in `r2` over the four case shares ridge regression is ahead by 0.003 at heritability 0.05 (0 to 0.01) and by 0.008 at 0.008 (0 to 0.02).
+
+## Three sizes
+
+SV-PGS and nine other tools at 10,000, 30,000 and 100,000 people, measured and yes/no traits, few and many acting variants: design, bar and expectation are in `results/contest_sizes/README.md`, written before a trait was drawn.
+
 ## Sizes
 
 1. 10,000 training people at heritability 5%, where every method runs.

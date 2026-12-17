@@ -17,7 +17,7 @@ from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, 
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step
-from tests.stores import write_store
+from tests.stores import all_codes, write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
 _DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
@@ -89,7 +89,7 @@ def _solved(problem):
     """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
     statistics = problem.statistics
     gaussian = DualGaussian(
-        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, cpu_budget(), 1 << 26)),
+        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(problem.store), statistics, cpu_budget(), 1 << 26)),
         training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
     )
     oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))

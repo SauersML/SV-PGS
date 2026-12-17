@@ -12,6 +12,7 @@ import errno
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -32,10 +33,13 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.full_data_fit import fit_bytes, order_bytes
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
+from sv_pgs.stage2_wiring import fit_places
 from sv_pgs.units import discard
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
 
 
@@ -223,11 +227,24 @@ def _made(path: Path) -> Path:
     return path
 
 
+def test_a_record_that_varies_only_as_a_covariate_does_has_no_effect(tmp_path: Path, one_fixed_point: None) -> None:
+    """The start lattice reached to the largest effect any record allows, which was infinite for one the covariates explain."""
+    generator = np.random.default_rng(9)
+    group = np.arange(150) % 5 == 0
+    milli = (generator.binomial(2, 0.3, size=(40, 150)) * 1000).astype(np.int64)
+    milli[7] = 1000 * group
+    write_store(tmp_path / "store", [{"chr22": milli}])
+    targets = 0.5 * milli[3] / 1000 + group + generator.normal(size=150)
+    (scoring,) = _fit(DosageStore.open(tmp_path / "store"), group.astype(float), targets[:, None], np.ones((150, 1), dtype=bool), tmp_path / "work", 1).scoring
+    np.testing.assert_array_equal(scoring.store_rows, np.delete(np.arange(40), 7))
+    assert np.isfinite(scoring.coefficients).all() and abs(scoring.alpha[1] - 1) < 1
+
+
 @pytest.mark.parametrize(
     ("case", "reason"),
     [
         ("monomorphic_store", "no store record carries signal"),
-        ("monomorphic_on_training", "monomorphic on these training rows"),
+        ("monomorphic_on_training", "no candidate record varies on these training rows"),
         ("covariates_explain_the_target", "explain every training target to working precision"),
     ],
 )
@@ -414,6 +431,12 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
     assert np.all(np.std(shared - own, axis=0) <= np.std(own, axis=0) / 8)
 
 
+def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
+    codes = SimpleNamespace(nbytes=3 << 30)
+    assert stage2_wiring._share(cpu_budget(4 << 30), codes) == 1 << 29
+    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes) == 1 << 29
+
+
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """Three traits on three training sets. The search of the first has no room (a stub), and the second has no more people than covariates: both are
     failed, each with its reason, and the third is fitted."""
@@ -583,9 +606,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             kind, value = found.group(1), float(error.group(1))
             if kind == "inner step accepted":
                 assert not (np.isfinite(last) and value == np.inf), line
-            # The error a plan names is the certified state's. The polish of a release starts at other weights, where V may have no value yet.
-            if "a release of blocks" in line:
-                value = np.inf
             if kind != "joint trial" or line.endswith(": accepted"):
                 last = value
 
@@ -797,11 +817,12 @@ def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytes
     assert "no room (stub)" in reason and not fitted.scoring[0].store_rows.size
 
 
-@pytest.mark.parametrize("gives_up", [None, 0, 1])
-def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
+@pytest.mark.parametrize(("gives_up", "tries"), [(None, False), (0, False), (1, False), (None, True)])
+def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None, tries: bool) -> None:
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones certify and the model is converged; its certificate counts the stage and its reasons name it. The densities alone are
-    searched again, from a start of their own, and where that gives up too it is one stage that did."""
+    ones settle; the certificate counts the stage and its reasons name it. The densities alone are searched again, from a
+    start of their own, and where that gives up too it is one stage that did. The model is converged only where the last
+    stage ``tries`` every weight: one it left untried could gain anything."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
@@ -814,8 +835,10 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         # Only the densities' searches try a weight, and only they end below a place they had.
         fell = 2.5 if densities else 0.0
         if densities:
-            courses[0].tried[prior.smoothing_blocks[0].name] = 1, 0.0
+            courses[0].tried.add(prior.smoothing_blocks[0].name)
         tried.append(len(courses[0].tried))
+        if tries:
+            courses[0].tried.update(block.name for block in prior.smoothing_blocks)
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
             dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
@@ -827,10 +850,13 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
-    assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
+    assert certificate.prior_settled[0] and certificate.outer_criterion_met[0] == tries and certificate.open_stages[0] == (gives_up is not None)
+    if tries:
+        assert certificate.never_tried[0] == 0 and certificate.untried_weights[0] == ""
+        return
     # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
     assert tried == [1] * (1 + again) + [1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
-    # The verdict on the saved model names them, though it converged.
+    # The verdict on the saved model names them.
     assert "pooled roughness" in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
     parts = fit_model.certificate_parts(certificate, 1)
     assert any(note.endswith(f"never tried: {certificate.untried_weights[0]}") for note in ending_notes(parts.terms, 0))
@@ -840,3 +866,21 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     else:
         (reason,) = named
         assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
+
+
+def test_the_fits_and_their_orders_stay_within_their_share_of_the_memory() -> None:
+    """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
+    one model holds, for one model as for many; and half of a model's part is always left to its work."""
+    orders, alone = 64, 0
+    for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
+        held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
+        further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+        for fits in (1, 3, 100):
+            for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
+                seats, room, beside = fit_places(share, fits, orders, members, samples, covariates)
+                assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
+                if share >= 2 * held:
+                    assert seats * (held + (beside - 1) * further + room) <= share
+                    assert room >= share // (2 * seats)
+                    alone += fits == 1 and beside > 1
+    assert alone

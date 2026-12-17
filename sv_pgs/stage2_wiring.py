@@ -6,9 +6,9 @@ sums, its blocks and the prior's schema depend on rows, covariates and records, 
 each model has a fit of its own, with its lattice, hyperparameters, noise and certificate: the fit it has alone. They run side by side
 (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
-Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
-held. A binary model is fitted on its quadratic sites (``binary_likelihood``), and its reported noise variance is that problem's
-known unit noise, which its predictive never reads.
+A group's genotypes are read from the store once and stay packed in memory for its whole fit (``training_codes``). A group for
+which the host has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
+(``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
 Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Where the records are
 cut into blocks comes from the data and ``product_statistics.BLOCK_RECORDS``. Free memory decides how many blocks are held or worked on at
@@ -23,7 +23,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Mapping, Sequence
 
 import numba
 import numpy as np
@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -44,20 +44,20 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, lattice_end, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
-from sv_pgs.product_statistics import BLOCKS_READ, block_borders, compute_product_statistics
+from sv_pgs.product_statistics import BLOCK_RECORDS, compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
-from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes
+from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.training_codes import TrainingCodes, packed_bytes, sampled
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
 
@@ -248,6 +248,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refreshes=0,
         passes=0,
         # There is no outer loop to stop and no fixed point to perturb: the covariate least squares is exact.
+        prior_settled=np.ones(1, dtype=bool),
         outer_criterion_met=np.ones(1, dtype=bool),
         restored_best=np.zeros(1, dtype=bool),
         budget_unresolved=np.zeros(1, dtype=np.int64),
@@ -260,8 +261,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         untried_weights=np.array([""]),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
-        closed_places=((),),
-        closed_gains=((),),
     )
     return _ModelFit(
         scoring=scoring,
@@ -309,7 +308,7 @@ def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, 
     empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
         empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
-        certificate=dataclasses.replace(empty.certificate, outer_criterion_met=np.zeros(1, dtype=bool)),
+        certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
     )
 
 
@@ -318,6 +317,7 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     unresolved trial."""
     return dataclasses.replace(
         certificate, refusals=(*certificate.refusals, reason),
+        prior_settled=np.zeros_like(certificate.prior_settled, dtype=bool),
         outer_criterion_met=np.zeros_like(certificate.outer_criterion_met, dtype=bool),
         unresolved=np.asarray(certificate.unresolved) + 1,
     )
@@ -349,23 +349,27 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
+def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int) -> tuple[int, int, int]:
+    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
+    of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
+    first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
+    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
+    further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+    seats = max(1, min(fits, share // (2 * held)))
+    part = share // seats
+    beside = max(1, min(orders, 1 + (part // 2 - held) // further))
+    return seats, max(min(share, HOST_PIECE_BYTES), part - held - (beside - 1) * further), beside
+
+
 def stage2_source(
-    store: DosageStore, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, training_columns: I64Array,
-    code_cache: CodeCache | None = None, codes: TrainingCodes | None = None,
+    codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, fits: int = 1,
 ) -> StreamedDualSource | ShardedDualSource:
-    """Stage 2's reads of the store on a model's training samples: sharded by LD block over every CUDA device of the
-    budget where it has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's
-    images summed on the first), else streamed on the one device or the host; on a device each block's codes are kept
-    as a restart unit where ``code_cache`` names the store (``StoreGenotypeBlockSource._iter_prepared``). A read takes
-    its blocks from their restart units where every block has one, else from ``codes``, the training codes Stage 0's
-    pass kept (``training_codes``), while they are held, else from the store."""
+    """The blocks of Stage 0's ``statistics`` on the fit's ``codes``: sharded by LD block over every CUDA device of the budget where it
+    has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's images summed on the first), else
+    on the one device or the host. ``fits`` read it (``DualTileSource.fits``)."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
-        return ShardedDualSource.from_statistics(
-            store, statistics, budget, workspace_bytes, sample_indices=training_columns, code_cache=code_cache, codes=codes,
-        )
-    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(
-        store, statistics, budget, workspace_bytes, sample_indices=training_columns, code_cache=code_cache, codes=codes,
-    ))
+        return ShardedDualSource.from_statistics(codes, statistics, budget, workspace_bytes)
+    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes), fits)
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
@@ -377,40 +381,44 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 3}
+UNIT_VERSIONS = {"stage0": 4}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
-def _require_memory(store: DosageStore, candidates: I64Array, people: int, covariates: int, binary: bool, on_host: bool) -> None:
-    """MemoryError, before a record is read, where the host can't hold what one model's fit of all the candidates takes at the
-    least: the codes of the blocks at work, and beside two of them the fit's state and, ``on_host``, the likelihood's arrays. Smaller
-    blocks would fit, and be another fit."""
+def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
+    """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
+    packed genotypes, the fit's state and, ``on_host``, the likelihood's arrays, else the two blocks being uploaded."""
     broker = current_broker()
     if broker is None:
         return
-    borders, records = block_borders(DosageStoreTileSource(store, candidates)), candidates.shape[0]
-    widest = int(np.concatenate([np.diff(cuts) for cuts in borders.values()]).max())
-    block = people * widest
-    needed = max(BLOCKS_READ * block, 2 * block + state_bytes(people, records, covariates) + (likelihood_bytes(people, records, 0 if binary else covariates) if on_host else 0))
-    free = broker.reclaimable(HOST)
+    people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
+    working = likelihood_bytes(people, records, 0 if binary else covariates) if on_host else 2 * people * min(records, BLOCK_RECORDS)
+    beside = state_bytes(people, records, covariates) + working
+    # The genotypes are read as bytes before they are packed, also the sample that says how small they become.
+    sample = sampled(candidates)
+    needed = beside + sample.shape[0] * people
+    if needed <= free:
+        needed = beside + packed_bytes(store, sample, columns) * records // sample.shape[0]
     if needed > free:
-        raise MemoryError(
-            f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free "
-            f"(one block of {widest:,} records takes {block / 1e9:.3f} GB)"
-        )
+        raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
+
+
+def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
+    """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
+    genotypes leave. Those are in the host's memory; a card's own copy of them gives way to what a fit needs there."""
+    return (budget.working_bytes - (codes.nbytes if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
-    store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array, units: Path, store_key: str,
-    seed: int, keep: Callable[[], TrainingCodes | None],
+    store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, units: Path, store_key: str, seed: int,
 ) -> Unit:
     """The group's Stage 0 unit in ``units`` (``_fit_group``), made (``product_statistics``) where there is none of these inputs. Its facts are
     the store's content, the candidate records, the training rows, covariates and targets in their order, the host's threads, since the
-    products' last digits go by them, the random columns' ``seed`` and Stage 0's version. ``keep`` gives the codes to fill on the way."""
+    products' last digits go by them, the random columns' ``seed`` and Stage 0's version."""
     unit = Unit(units / "stage0", facts({
-        "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
+        "store": store_key, "candidates": codes.candidates, "training": codes.columns, "covariates": covariates, "targets": targets,
         "threads": numba.get_num_threads(), "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
     }))
     if unit.record() is not None:
@@ -418,7 +426,7 @@ def _stage0(
         return unit
     log(f"stage2 wiring: making Stage 0: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, candidates, training_columns, covariates, targets, folder / "ld", seed, keep))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed))
     return unit
 
 
@@ -457,8 +465,8 @@ def _fit_group(
 
     - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
-    - ``units``: the folder, by default one in ``work_dir``, of Stage 0 and the codes
-      (``sv_pgs.units``), each read again where its facts are the same. A ``store_key`` of None makes them this call's alone. A fit
+    - ``units``: the folder, by default one in ``work_dir``, of Stage 0
+      (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
       stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been."""
     units = units if units is not None else work_dir / "units"
     store_key = store_key if store_key is not None else uuid.uuid4().hex
@@ -510,28 +518,15 @@ def _fit_group(
     candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
-    _require_memory(store, candidates, training_columns.size, covariates.shape[1], binary, budget.device_kind == "cpu")
+    _require_memory(store, candidates, training_columns, covariates.shape[1], binary, budget.device_kind == "cpu")
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
-    # Stage 2's codes, kept from Stage 0's own reads (``training_codes``) where this job makes Stage 0: the resident codes then
-    # read nothing from the store.
-    training_codes = None
-
-    def keep() -> TrainingCodes | None:
-        nonlocal training_codes
-        try:
-            training_codes = TrainingCodes(candidates, training_columns)
-        except MemoryError as error:
-            log(f"training codes: not kept: {error}")
-        return training_codes
-
-    stage0 = _stage0(store, candidates, training_columns, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), keep)
+    codes = TrainingCodes(store, candidates, training_columns)
+    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY))
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
-        if training_codes is not None:
-            training_codes.release()
-        return without_genetic_column("every candidate record is monomorphic on these training rows")
+        return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
     # The prior is over every active row: tie members keep their own class and offset (tie_members).
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
@@ -556,26 +551,22 @@ def _fit_group(
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
-    # A binary model's start is an equal-weight problem (``BernoulliSites.start``).
+    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
-    share = budget.working_bytes // 2
-    source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
-    # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
-    # fit's first pass is then a device pass.
+    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
+    share = _share(budget, codes)
+    source = stage2_source(codes, statistics, budget, share, fits=count)
+    # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
     directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
-    # The models fitted side by side, and the bytes each fit works in: half of its part of the memory, and
-    # never less than a piece of its sums. On a device one at a time: its memory isn't in ``fit_bytes``.
-    seats, room = 1, share
+    # On a device one at a time: its memory isn't in ``fit_bytes``.
+    seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
-        components = 2 + (draw_count if mode_orders is None else mode_orders)
-        held = max(HOST_PIECE_BYTES, fit_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1], components))
-        seats = max(1, min(len(missing), share // (2 * held)))
-        room = share if seats == 1 else share // (2 * seats)
+        orders = draw_count if mode_orders is None else mode_orders
+        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1])
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -631,11 +622,10 @@ def _fit_group(
         def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
             return fit_empirical_bayes(
                 gaussian=gaussian, statistics=view, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], directions=directions, mode_orders=mode_orders, **start,
+                sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
-        end = lattice_end(float(start_noise[column]), offsets, own_sites)
-        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, end, int(mask[:, column].sum()))
+        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
             class_index=class_index.astype(np.int64), log_variance_offset=offsets, annotation_design=annotations.design, annotation_groups=annotations.groups,
             nodes=nodes, floor=floor, top=top,
@@ -649,7 +639,7 @@ def _fit_group(
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
             check = lattice_check(
-                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, end,
+                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
             )
             log(f"stage2 wiring: lattice check of {label} on {prior.grid_size} nodes: {check.record()}")
             if not check.refine and not check.extend:
@@ -662,7 +652,7 @@ def _fit_group(
             try:
                 # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                 # penalty weight is another weight: nothing has tried it yet.
-                courses = [dataclasses.replace(course, tried={}, refused=set()) for course in fit.courses]
+                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": [start], "courses": courses}))
             except (ArithmeticError, np.linalg.LinAlgError) as error:
                 # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check
@@ -694,12 +684,8 @@ def _fit_group(
         if kept:
             _keep(kept[model], results[model])
 
-    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side")
+    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
-    if training_codes is not None:
-        # Held to here: a device's resident set that a later peak evicts is filled again from its restart units or
-        # from them, not from the store.
-        training_codes.release()
     log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
     return [result for result in results if result is not None]
 
@@ -765,8 +751,8 @@ def fit_models(
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
     an ``identity`` none is kept. A group is taken up again unless every one of its models is there, with the request's ``seed``
     as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. Only the missing
-    ones are fitted. A group's other units (Stage 0 and its
-    codes) are in ``restart``/model<first> and go once its models are kept."""
+    ones are fitted. A group's Stage 0 is in
+    ``restart``/model<first> and goes once its models are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
     # Stage 0 runs on the processors; Stage 2's reads are sharded over the devices by LD block (``stage2_source``).
@@ -839,8 +825,9 @@ def fit_models(
                 if unit.record() is None:
                     _keep(unit, fit)
             log(f"stage2 wiring: completed models {label} in {elapsed:.3f} seconds")
-        # The group's Stage 0 and codes are read by no restart now that its models are kept, by no later group and not by scoring, which
-        # the fit already ran: each is removed as its group ends, so the disk never holds more than one group's.
+        gc.collect()  # the group's genotypes go before the next group's are read
+        # The group's Stage 0 is read by no restart now that its models are kept, by no later group and not by scoring, which
+        # the fit already ran: it is removed as its group ends, so the disk never holds more than one group's.
         for folder in (units, group_dir):
             if folder.exists():
                 discard(folder)

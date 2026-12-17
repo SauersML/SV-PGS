@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, profile_log, rivals, simulate, speed
+from benchmarks import compare_commits, contest, methods, profile_log, rivals, run_commit, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -256,6 +256,47 @@ def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized
     np.testing.assert_allclose(means, dosages.mean(axis=0), rtol=1e-6)
 
 
+@pytest.mark.parametrize("standardized", [False, True])
+def test_ridge_by_record_and_by_person_are_the_same(capsys, standardized):
+    rng = np.random.default_rng(4)
+    codes = 127 * rng.binomial(2, 0.4, size=(60, 90)).astype(np.uint8)
+    codes[50:] = codes[:10]  # records that say the same leave directions without variance
+    covariates = rng.normal(size=(90, 2))
+    outcome = codes[:20].sum(axis=0) / 127 + covariates[:, 0] + 2 * rng.normal(size=90)
+    fits = [fit(codes, covariates, outcome, standardized) for fit in (methods.ridge_by_record, methods.ridge_by_person)]
+    heritabilities = [float(line.split()[-1]) for line in capsys.readouterr().out.splitlines()]
+    assert 0.05 < heritabilities[0] < 0.95 and abs(heritabilities[0] - heritabilities[1]) < 2e-4
+    np.testing.assert_allclose(fits[0][0], fits[1][0], rtol=1e-6)
+    np.testing.assert_allclose(fits[0][1], fits[1][1], atol=1e-3 * np.abs(fits[1][1]).max())
+
+
+def test_the_genetic_covariance_by_record_and_by_person_is_the_same(monkeypatch):
+    monkeypatch.setattr(methods, "CHUNK", 16)
+    rng = np.random.default_rng(6)
+    dosages, root, within = rng.normal(size=(70, 25)), rng.uniform(0.1, 0.5, size=70), rng.normal(size=(70, 3))
+    record, person = methods.ByRecord(dosages), methods.ByPerson(dosages @ dosages.T)
+    np.testing.assert_allclose(record.times(within[:, 0]), person.times(within[:, 0]))
+    (one, volume), (other, same) = record.inverse(0.7, root), person.inverse(0.7, root)
+    np.testing.assert_allclose(volume, same)
+    np.testing.assert_allclose(one(within), other(within))
+    np.testing.assert_allclose(one(within[:, 0]), other(within[:, 0]))
+
+
+def test_a_quantitative_prediction_fits_the_covariates_beside_the_score(tmp_path):
+    rng = np.random.default_rng(8)
+    covariates = rng.normal(size=(200, 3))
+    codes = 127 * rng.binomial(2, 1 / (1 + np.exp(-covariates[:, 0])), size=(30, 200)).astype(np.uint8)  # the first covariate moves every record
+    outcome = codes[:5].sum(axis=0) / 127 + covariates @ [1.0, -2.0, 0.5] + 3 + rng.normal(size=200)
+    np.save(tmp_path / "codes.npy", np.tile(codes, 2))  # the people held out are the training people again
+    np.savez(tmp_path / "records.npz", position=np.arange(30))
+    np.savez(tmp_path / "people.npz", training=np.arange(400) < 200, covariates=np.tile(covariates, (2, 1)))
+    np.savez(tmp_path / "traits.npz", trait=np.tile(outcome, 2))
+    scores = methods.fit_and_score("ridge", "trait", tmp_path, 1)
+    left = outcome - scores["predictive_mean"]
+    np.testing.assert_allclose(np.column_stack([np.ones(200), covariates]).T @ left, 0, atol=1e-8)
+    assert left.var() < 0.8 * compare_commits.beyond(covariates, outcome).var()
+
+
 @pytest.mark.parametrize("method", ["ridge", "gblup"])
 def test_a_record_that_is_the_same_for_all_training_people_has_no_effect(tmp_path, method):
     rng = np.random.default_rng(5)
@@ -454,6 +495,11 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
 
 
+def test_a_block_cap_that_changes_nothing_is_an_error(tmp_path):
+    with pytest.raises(SystemExit, match="a cap of 512 changes nothing"):
+        run_commit.whole(tmp_path, tmp_path, "10", "512", "all", "quantitative")
+
+
 def test_a_method_multiplies_on_the_cores_that_its_row_names(tmp_path, monkeypatch):
     def measured(command, log, folder, environment, limit):
         np.savez(command[-2], genetic_mean=np.array([float(environment[name]) for name in methods.THREADS]))
@@ -571,6 +617,19 @@ def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
     np.testing.assert_allclose(np.column_stack([np.ones(400), covariates]).T @ left, 0, atol=1e-3)
     np.testing.assert_allclose(effects, variance * (centred @ left), atol=2e-4)
     assert np.corrcoef(effects @ centred, genetic)[0, 1] > 0.7
+
+
+def test_a_chance_of_exactly_one_has_a_finite_log_loss(tmp_path):
+    rng = np.random.default_rng(9)
+    score, outcome = rng.normal(size=300), (rng.random(300) < 0.3).astype(float)
+    (tmp_path / "trait").mkdir()
+    np.savez(tmp_path / "traits.npz", trait=outcome, genetic_trait=score, genetic_risk_trait=np.full(300, 0.3))
+    np.savez(tmp_path / "people.npz", training=np.arange(300) < 100, covariates=rng.normal(size=(300, 2)))
+    chances = np.full(200, 0.3)
+    chances[:2] = 1.0, 0.0
+    np.savez(tmp_path / "trait" / "bayesr.npz", genetic_mean=score[100:], predictive_mean=chances)
+    found = contest.measures(tmp_path, tmp_path / "trait" / "bayesr.json")
+    assert np.isfinite(found["expected_log_loss"]) and found["log_loss_saved"] < 0 and np.isfinite(found["log_density"])
 
 
 def test_a_yes_no_score_is_measured_against_the_true_risk():
