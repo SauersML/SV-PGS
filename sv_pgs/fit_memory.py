@@ -69,7 +69,7 @@ _POINTS = ("where it stands", "where a weight was released", "where a polish lef
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, and ``traits`` the most models of one set. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -80,6 +80,7 @@ class FitSize(NamedTuple):
     threads: int
     sets: int = 1
     traits: int = 1
+    tables: bool = True
     columns: int = CURVATURE_COLUMNS
     strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
@@ -113,7 +114,7 @@ def design_bytes(size: FitSize) -> int:
 def once_bytes(size: FitSize) -> int:
     """What all fits of the group share: the sums of a product and the look at the end of a solve are one fit's at a time."""
     shared = sums_bytes(size.people, 1) + look_bytes(min(PIECE, size.records))
-    return unasked_bytes(size) + size.genotypes + shared + table_bytes(size.records)
+    return unasked_bytes(size) + size.genotypes + shared + (table_bytes(size.records) if size.tables else 0)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:

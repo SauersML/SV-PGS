@@ -45,7 +45,7 @@ def _term(codes: np.ndarray, blocks: list[int], shares: np.ndarray, weights: np.
     """The term of members on the ``record`` each, a trait's only covariate the intercept."""
     source, record = Source(codes, blocks), np.arange(codes.shape[1]) if record is None else record
     pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
-    return linked_effects.linked_effects(piece_sweeps.held_tables(source, pieces, record), pieces, shares, codes.shape[0] - 1, weights, EXACT)
+    return linked_effects.linked_effects(piece_sweeps.held_tables(source, pieces, record).__getitem__, pieces, shares, codes.shape[0] - 1, weights, EXACT)
 
 
 def _joint(codes: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:

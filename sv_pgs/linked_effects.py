@@ -38,7 +38,7 @@ bends by no more than t_P: a move of the s_P that leaves half of sum_P t_P (thei
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import NamedTuple, Sequence
+from typing import Callable, NamedTuple
 
 import numba
 import numpy as np
@@ -66,9 +66,9 @@ class LinkedEffects(NamedTuple):
     negative: int
 
 
-def linked_effects(tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Array, free: int, weights: F64Array | None, tolerance: float) -> LinkedEffects:
-    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares``. ``tables`` are those of ``pieces`` (``piece_sweeps.held_tables``),
-    ``free`` the trait's people less its covariates' rank, ``weights`` its weights of the people, 0 for one it leaves out."""
+def linked_effects(table_of: Callable[[int], np.ndarray], pieces: Pieces, shares: F64Array, free: int, weights: F64Array | None, tolerance: float) -> LinkedEffects:
+    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares``. ``table_of`` gives the table of each of
+    ``pieces`` when its turn comes (``piece_sweeps.held_tables``, ``wide_sweeps.card_tables``); signs of the members in it change nothing here. ``free`` the trait's people less its covariates' rank, ``weights`` its weights of the people, 0 for one it leaves out."""
     parts, people = np.split(shares[pieces.members], pieces.bounds[1:-1]), float(free)
     # The covariates take as large a share of the people at every weight.
     each_weighs = np.ones(1) if weights is None else weights / np.mean(weights)
@@ -84,7 +84,7 @@ def linked_effects(tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Arra
     # Each piece has a thread of its own, and none for its matrix products.
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
         while True:
-            found = list(pool.map(lambda table, part, scale: _inverted(_filled(table, part, scale)), tables, parts, scales))
+            found = list(pool.map(lambda piece, part, scale: _inverted(_filled(table_of(piece), part, scale)), range(len(parts)), parts, scales))
             values, pivots, negative = map(np.array, zip(*(one[:-1] for one in found)))
             if np.any(negative):
                 return LinkedEffects(np.nan, np.full(shares.shape, np.nan), pivots, int(np.sum(negative)))
