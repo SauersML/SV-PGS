@@ -19,12 +19,10 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.ld_reach import AUTOSOMES, real_map
+from benchmarks.ld_reach import stretch
 
 SEED = 20261217
 LENGTH = 2_000_000
-WIDEST_GAP = 100_000
-"""The most bases between two neighbouring points of the recombination map."""
 OLDEST = 7_310
 """People in the oldest epoch, as in ``evolve.slim``."""
 BURN_IN = 10 * OLDEST
@@ -71,16 +69,6 @@ PLACE_VARIANCE = {"weak": 1.5e-6, "middle": 3.4e-6, "strong": 1.35e-5}
 always has about the variance of a trait with a heritability of .5 over 2,900 megabases, .00017."""
 
 
-def stretch(maps: Path, seed: int):
-    """The recombination of a random stretch of the genome, drawn again where the map has a gap, as at a centromere."""
-    rng = np.random.default_rng([SEED, seed, 4])
-    while True:
-        chromosome = int(rng.choice(22, p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
-        rates = real_map(maps, chromosome, int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - LENGTH)), LENGTH)
-        if np.diff(rates.position).max() < WIDEST_GAP:
-            return rates
-
-
 def layout(folder: Path, seed: int, strength: str, maps: Path) -> None:
     """Write the region's elements, units and recombination map to ``folder``. The places are those of the seed, whatever the strength."""
     rng = np.random.default_rng([SEED, seed])
@@ -115,7 +103,7 @@ def layout(folder: Path, seed: int, strength: str, maps: Path) -> None:
     (folder / "elements.csv").write_text("start,end,unit\n" + "".join(f"{start},{end},{unit}\n" for start, end, unit in pieces))
     rows = zip(gene.astype(int), harm, *effects)
     (folder / "units.csv").write_text(f"gene,harm,{','.join(TRAITS)}\n" + "".join(",".join(f"{value:.6g}" for value in row) + "\n" for row in rows))
-    rates = stretch(maps, seed)
+    rates = stretch(maps, LENGTH, np.random.default_rng([SEED, seed, 4]))
     ends = rates.position[1:].astype(np.int64) - 1
     (folder / "recombination.csv").write_text("rate,end\n" + "".join(f"{rate:.8g},{end}\n" for rate, end in zip(rates.rate, ends)))
 
