@@ -2,7 +2,7 @@
 
 *The fits are running. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
 
-**Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
+**Question.** In a real cohort of the shape 12,000 individuals and very many variants, with linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?
 
 **Answer.** Not known yet.

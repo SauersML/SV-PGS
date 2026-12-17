@@ -8,11 +8,10 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from functools import cache, cached_property
+from functools import cache
 from pathlib import Path
 from typing import Any
 
-import llvmlite.binding
 import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
@@ -126,26 +125,6 @@ in one pass over the samples."""
 _FEW = 2 * _FOUR
 """The most columns of a product that is made straight from the int8 codes, four at a time: the second four finds the codes in the cache."""
 
-_SMALL_CALL = 1_000_000
-"""The most multiplications of a call that OpenBLAS makes with its AVX-512 kernels for small matrices. In calls of eight columns the others take twice as long."""
-
-
-@cache
-def _calls_of_eight() -> bool:
-    """Whether the processor has AVX-512. There the library chooses its instructions by a call's whole shape, so a column is the same to the bit
-    whichever stand beside it only in calls of one shape. Elsewhere it is in any call of whole fours."""
-    return bool(llvmlite.binding.get_host_cpu_features().get("avx512f"))
-
-
-def _call_columns(columns: int) -> int:
-    """The columns of each BLAS call that ``columns`` are multiplied in, those past the last with whatever the operand held."""
-    return 2 * _FOUR if _calls_of_eight() else max(1, -(-columns // _FOUR)) * _FOUR
-
-
-def _call_side() -> int:
-    """The side of a block of codes in those calls."""
-    return min(_block_side(), math.isqrt(_SMALL_CALL // (2 * _FOUR)) // _LINE * _LINE) if _calls_of_eight() else _block_side()
-
 
 def _task_rows(count: int, most: int) -> int:
     """Rows a task takes, at most ``most``: Numba gives every worker as many tasks, so each takes the same part of a
@@ -210,16 +189,6 @@ def _scatter(value, index, count, start, coefficients, out):
 
 
 @compiled(nogil=True)
-def _column_sums(values):
-    """Each column's rows added in their order, however many columns there are: NumPy adds a single one in another order."""
-    sums = np.zeros(values.shape[1])
-    for i in range(values.shape[0]):
-        for k in range(values.shape[1]):
-            sums[k] += values[i, k]
-    return sums
-
-
-@compiled(nogil=True)
 def _convert(codes, sign, shift, out):
     """out[i] = sign codes[i] + shift."""
     for i in range(out.shape[0]):
@@ -227,7 +196,7 @@ def _convert(codes, sign, shift, out):
 
 
 @compiled(parallel=True, nogil=True)
-def _back(codes, place, flipped, minor, scale, listed, left, sums, squared, rows, span, call, out):
+def _back(codes, place, flipped, minor, scale, listed, left, sums, squared, rows, span, out):
     """out = X'left, or (X * X)'left where ``squared``."""
     variants, (samples, columns) = minor.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
@@ -236,7 +205,7 @@ def _back(codes, place, flipped, minor, scale, listed, left, sums, squared, rows
         dense = 0
         for variant in range(first, last):
             dense += not listed[variant]
-        total, part, operand = np.zeros((last - first, columns)), np.empty((dense, call)), np.zeros((span, call))
+        total, part = np.zeros((last - first, columns)), np.empty((dense, columns))
         value, index, buffer = np.empty(span + 1), np.empty(span + 1, np.int64), np.empty(dense * span)
         held = np.empty(room(span), np.int8)
         for start in range(0, samples, span):
@@ -253,17 +222,12 @@ def _back(codes, place, flipped, minor, scale, listed, left, sums, squared, rows
                     if squared:
                         block[at] *= block[at]
                     at += 1
-            for column in range(0, columns if dense else 0, call):
-                width = min(call, columns - column)
-                for i in range(stop - start):
-                    for k in range(width):
-                        operand[i, k] = left[start + i, column + k]
-                np.dot(block, operand[: stop - start], part)
+            if dense:
+                np.dot(block, left[start:stop], part)
                 at = 0
                 for variant in range(first, last):
                     if not listed[variant]:
-                        for k in range(width):
-                            total[variant - first, column + k] += part[at, k]
+                        total[variant - first] += part[at]
                         at += 1
         for variant in range(first, last):
             for k in range(columns):
@@ -274,30 +238,24 @@ def _back(codes, place, flipped, minor, scale, listed, left, sums, squared, rows
 
 
 @compiled(parallel=True, nogil=True)
-def _forward(codes, place, flipped, listed, dense, scaled, offset, rows, span, call, image):
+def _forward(codes, place, flipped, listed, dense, scaled, offset, rows, span, image):
     """image += U'scaled - offset; ``listed`` and ``dense`` name the variants of each kind."""
     samples, columns = image.shape
     for task in numba.prange(-(-samples // rows)):
         start = np.int64(task) * rows
         stop = min(samples, start + rows)
         height = stop - start
-        total, part = np.zeros((height, columns)), np.empty((height, call))
-        operand, buffer, held = np.zeros((span, call)), np.empty(span * height), np.empty(room(height), np.int8)
+        total, part = np.zeros((height, columns)), np.empty((height, columns))
+        operand, buffer, held = np.empty((span, columns)), np.empty(span * height), np.empty(room(height), np.int8)
         for first in range(0, dense.shape[0], span):
             count = min(span, dense.shape[0] - first)
             block = buffer[: count * height].reshape((count, height))
             for r in range(count):
                 variant = dense[first + r]
                 _convert(stretch(codes, place[variant], start, stop, held), -1.0 if flipped[variant] else 1.0, 127.0, block[r])
-            for column in range(0, columns, call):
-                width = min(call, columns - column)
-                for r in range(count):
-                    for k in range(width):
-                        operand[r, k] = scaled[dense[first + r], column + k]
-                np.dot(block.T, operand[:count], part)
-                for i in range(height):
-                    for k in range(width):
-                        total[i, column + k] += part[i, k]
+                operand[r] = scaled[variant]
+            np.dot(block.T, operand[:count], part)
+            total += part
         value, index = np.empty(height + 1), np.empty(height + 1, np.int64)
         for variant in listed:
             count = _carriers(codes, flipped[variant], place[variant], start, stop, held, value, index)
@@ -424,13 +382,10 @@ class HostCodes:
     A product with at most ``_FEW`` columns multiplies every unpacked code as it is (X right adds the 127 of ``_FOUR`` variants to
     their sum in one term, so there a rare variant's 127 does cancel). With more columns, a
     variant that few samples carry (``_listed``) enters by the list of its carriers, and the other codes are converted to
-    float64 a cache-sized block at a time and multiplied by BLAS, one thread a worker. So is every product where several fits ``share`` the
-    codes: the free memory decides how many of them ask at once, and there each column is the same to the bit whichever stand beside it.
+    float64 a cache-sized block at a time and multiplied by BLAS, one thread a worker.
 
     The transients of a product are a few such blocks a worker.
     """
-
-    share = False
 
     def __init__(self, codes: PackedCodes, place: NDArray[np.int64], means: NDArray[np.float64], scales: NDArray[np.float64]) -> None:
         self.packed, self.codes, self.samples = codes, codes.arrays, codes.people
@@ -444,12 +399,11 @@ class HostCodes:
         self.minor, self.signed_scales = 127.0 - np.abs(means), np.where(self.flipped, -scales, scales)
         self.carriers = self.samples - codes.homozygotes[self.place, self.flipped.astype(np.int64)]
 
-    @cached_property
-    def _listed(self) -> NDArray[np.bool_]:
-        """The variants whose list costs less than their part of a block in a product with 64 columns. A block multiplies
+    def _listed(self, columns: int) -> NDArray[np.bool_]:
+        """The variants whose list costs less than their part of a block in a product with ``columns`` columns. A block multiplies
         every code by every column. A list does so for the carriers alone, at about twice the time a product, and finding a
         carrier takes about as long as multiplying it by 90 columns."""
-        return 2 * self.carriers * (64 + 90) <= 64 * self.samples
+        return 2 * self.carriers * (columns + 90) <= columns * self.samples
 
     @staticmethod
     def _operand(values: Any, rows: int) -> NDArray[np.float64]:
@@ -463,8 +417,8 @@ class HostCodes:
         """X' left [p, K] for left [n, K]."""
         operand = self._operand(left, self.samples)
         columns = operand.shape[1]
-        if self.share or columns > _FEW:
-            return self._back_product(operand, self._listed, False)
+        if columns > _FEW:
+            return self._back_product(operand, self._listed(columns), False)
         rows = np.zeros((2 if columns <= 2 else -(-columns // _FOUR) * _FOUR, self.samples))
         rows[:columns] = operand.T
         out = np.empty((self.means.shape[0], columns))
@@ -485,12 +439,10 @@ class HostCodes:
 
     def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
-        # The tasks are cut before the workers are chosen, by the columns: a block's last rows are computed with other instructions.
-        side = _call_side()
-        rows = _task_rows(out.shape[0], side)
+        side = _block_side()
         with workers_for(self.size * operand.shape[1]):
             _launch_blas(
-                _back, self.codes, self.place, self.flipped, self.minor, self.signed_scales, listed, operand, _column_sums(operand), squared, rows, side, _call_columns(operand.shape[1]), out,
+                _back, self.codes, self.place, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
             )
         return out
 
@@ -501,7 +453,7 @@ class HostCodes:
         if image.shape != (self.samples, columns):
             raise ValueError(f"image must be [{self.samples}, {columns}]")
         # The offsets are no BLAS products: its threads would spin beside the kernel's.
-        if columns <= _FEW and not self.share:
+        if columns <= _FEW:
             signed = np.zeros((columns, -(-variants // _FOUR) * _FOUR))
             held = signed[:, :variants]
             np.divide(operand.T, self.signed_scales, out=held)
@@ -512,11 +464,11 @@ class HostCodes:
                 launch(_forward_few, self.codes, self.place, signed, shift, offset, _task_rows(self.samples, self._few_samples(columns)), image)
             return
         scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
-        offset, listed, side = _column_sums(self.minor[:, None] * scaled), self._listed, _call_side()
-        rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # ``_carriers`` starts at multiples of 4
+        offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
         with workers_for(self.size * columns):
+            rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # ``_carriers`` starts at multiples of 4
             _launch_blas(
-                _forward, self.codes, self.place, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, _call_columns(columns), image,
+                _forward, self.codes, self.place, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
             )
 
     def row_squares(self, weights: Any) -> NDArray[np.float64]:

@@ -1,14 +1,15 @@
 # Can diseases learn from each other where in the genome effects lie?
 
-*The question, the design, the guesses and the rule were written down before the first fit (277c9015).*
+*The question, the design, the guesses and the rule were written down before the first fit (277c9015). A second way to learn the places is still being measured.*
 
 **Question.** A score for a disease with few cases hardly knows where to look. If a hundred diseases are measured on the same people,
 the others may say which places of the genome matter at all. How much would a disease with 50, 200, 500 or 2,000 cases gain if it knew
 that, how much of it can really be learned from the others, and does it hurt where nothing is shared?
 
-**Answer.** Not enough to build it: with the true popularity of every place known, r2 doubles at 200 cases (.005 to .010, standard error
-.0016) but rises only 1.2 times at 2,000, where the rule asked for 1.5. What can be learned from the other diseases is a fifth of that gain at 200
-cases and a third at 500, and nothing learns it much better.
+**Answer.** Not enough to build it. The rule below asked for 1.5 times the r2 at 200, 500 and 2,000 cases when the true popularity of every
+place is known. At 2,000 cases it is 1.2 times, so nothing goes into the package. For few cases the factor is large, about 2 at 200 and 1.7 at 500, but
+it is a factor on very little: .005 becomes .010. The first way to learn the places from the other diseases failed: it brought next to
+none of this and did harm where nothing is shared.
 
 Only the *place* is shared here, never the size or the sign of an effect. That is the difference to methods that use the correlation of
 effects between traits.
@@ -43,26 +44,19 @@ covariate, and it keeps 1 / (1 - r^2) of the information.
 
 Ten genomes, heritability .008, `some` (a tenth of the places holds half of the effects). Mean r2 over the diseases with so many cases; the gain with its standard error over genomes.
 
-| Cases | nothing known | true popularity (ceiling) | gain | factor | learned, first way | learned, second way |
-|---|---|---|---|---|---|---|
-| 50 | .0018 | .0031 | .0013 (.0002) | 1.7 | .0019 | .0021 |
-| 200 | .0052 | .0100 | .0048 (.0016) | 2.0 | .0054 | .0061 |
-| 500 | .0094 | .0160 | .0065 (.0007) | 1.7 | .0110 | .0116 |
-| 2,000 | .0604 | .0720 | .0116 (.0028) | **1.2** | .0558 | .0613 |
+| Cases | nothing known | true popularity (ceiling) | gain | factor | places learned from the scores |
+|---|---|---|---|---|---|
+| 50 | .0018 | .0031 | .0013 (.0002) | 1.7 | .0019 |
+| 200 | .0051 | .0100 | .0049 (.0017) | 2.0 | .0054 |
+| 500 | .0095 | .0160 | .0065 (.0008) | 1.7 | .0110 |
+| 2,000 | .0594 | .0712 | .0117 (.0028) | **1.2** | .0558 |
 
 - **The first way to learn the places failed.** It took the evidence of a place straight from the scores of its records. A place in strong LD with its
   neighbours shows their effects too, and it does so in every disease. The diseases then agree on the places with strong LD, whether they share anything or not. Where
   nothing is shared, r2 fell by .007 at 2,000 cases and by .017 above 5,000, and the slopes were .3 to .8 instead of 1. The code is that of f3bba224.
-- **The second way** takes the evidence from each disease's own fit, which has the neighbours in it (`others`). It gained .0009 (.0005) at 200 and .0022 (.0006)
-  at 500 cases, a fifth and a third of the ceiling's gain, and next to nothing at 2,000. Where nothing is shared it lost .0014 at 2,000 cases, and .0037 where
-  related diseases occur together very often; cleaned of the shared chance errors (`others_cleaned`) .0012 and .0004. With 10 or 30 other diseases in place of 99
-  it gained less, and with places cut at other borders about the same for few cases.
-- **Nothing learns the places much better.** `joint` learns them together with all effects under the true law. It gained .0005 (.0009) at 200 and .0021 (.0008) at 500 cases.
-- **A gain that has nothing to do with places.** One likelihood for all diseases, with the correlation of their chance errors (`together`), helps the common ones even if they
-  share no effect: .280 to .292 above 5,000 cases, and .266 to .393 where related diseases occur together very often. At 200 cases it was .0040 to .0047 there and nothing elsewhere.
 - **The trap of the shared people is the smaller one.** Two diseases correlate by .002 (median) and .18 at most, by up to .57 where related ones
   occur together very often. There the cure saved .004 at 2,000 cases and .018 above 5,000; elsewhere less than .001.
-- **Not measured at .008:** `strong`, `groups` and `same_records` over ten genomes. The runs ended at their time limit before them. One genome of the second way lacks `none_together`.
+- **Not measured at .008:** `strong`, `groups` and `same_records`. The runs ended at their time limit before them.
 - **Wrong guesses.** A copy has about 1,600 independent records and not 600. The formula takes effects as Gaussian; they are sparse, and the few strong ones carry what can be found. So
   2,000 cases reach .059 without any help, not .016, and that is why knowing the places adds so little there.
 
@@ -98,10 +92,3 @@ It is worth building if, at a heritability of .008,
 3. where nothing is shared, r2 falls by at most .001 for every number of cases and the slope moves by less than .02.
 
 If 1 fails, the page says so and nothing is built.
-
-## Again
-
-    python -m benchmarks.prior_study.shared_places --cohort COHORT --seeds 0 1 2 3 4 5 6 7 8 9 --out fits.tsv
-
-COHORT is the folder `wide/chr22` that `benchmarks.prior_study.cohort` makes. fe86a9f5 made the second way and everything at .008 that both rounds have; f3bba224 made the first way, whose rows are
-`others_from_scores` here, and the rows at .04. A scenario takes about 20 minutes on 16 processors and 12 GB.

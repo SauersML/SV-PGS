@@ -252,7 +252,8 @@ def fit(method: str, seed: int, commit: str, out: Path, true_slope: float) -> No
         full_data_fit._timed_hyperparameters = measured_ends(engine, full_data_fit._timed_hyperparameters, frequency, ends)
         if method.startswith("better_start"):
             quadratic = json.loads((out / f"simpler_search_s{seed}.json").read_text())["quadratic"]
-            full_data_fit.initial_hyperparameters = start_at(engine, quadratic, data, seen)
+            start = start_at(engine, quadratic, data, seen)
+            full_data_fit.fit_place = lambda prior, mean_variances, *_engine: [start(prior) for _mean_variance in mean_variances]
         r2, slope = shared_people.by_the_package(*TRAIT, seed)["r2_slope"]
         row = {"r2": r2, "slope": slope, "certified": returned["certified"], "returned": returned, "ends": ends}
         last = ends[-1]

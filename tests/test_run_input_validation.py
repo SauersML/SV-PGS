@@ -8,7 +8,7 @@ import pytest
 from all_of_us.config import CONFIG_VALUES, WorkspaceConfig
 from sv_pgs.config import TraitType
 from sv_pgs.fit_model import FitRequest
-from tests.workspace import BUDGET, workspace
+from tests.test_workspace_pipeline import BUDGET, workspace
 
 
 def _request(tmp_path, **overrides):
