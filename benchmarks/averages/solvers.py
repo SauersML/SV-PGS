@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from numba import njit
+from scipy import linalg
 
 DRAWS = 64
 SWAP_LINK = 0.3
@@ -217,15 +218,18 @@ def _partners(own: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 @njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
-def _gibbs(precision, fields, base, conditional, log_prior, inverse, partners, bounds, effect, node, sweeps, swaps, seed, totals):
-    """``sweeps`` Gibbs sweeps of one piece in place, ``fields`` = score - P effect; adds every record's conditional means to ``totals``."""
+def _gibbs(precision, fields, base, conditional, log_prior, inverse, partners, bounds, effect, node, sweeps, swaps, seed, totals, shifts, spreads):
+    """``sweeps`` Gibbs sweeps of one piece in place, ``fields`` = score - P effect; adds every record's conditional means to ``totals``, the
+    shifts they came from to ``shifts`` and its conditional variances to ``spreads``."""
     np.random.seed(seed)
     count, weights = effect.size, np.empty(base.shape[1])
     for _sweep in range(sweeps):
         for j in range(count):
             shift = fields[j] + precision[j, j] * effect[j]
-            _top, mean, _spread = _law(shift, base[j], conditional[j], weights)
+            _top, mean, spread = _law(shift, base[j], conditional[j], weights)
             totals[j] += mean
+            spreads[j] += spread
+            shifts[j] += shift
             target, running, chosen = np.random.random(), weights[0], 0
             while running < target and chosen < weights.size - 1:
                 chosen += 1
@@ -254,31 +258,71 @@ def _gibbs(precision, fields, base, conditional, log_prior, inverse, partners, b
                     fields[other] -= precision[j, other] * step_j + precision[i, other] * step_i
 
 
+def _joint(own: np.ndarray, fields: np.ndarray, effect: np.ndarray, spread: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """A piece's effects given their nodes (standard deviations ``spread``) and the other pieces: their mean, and one draw of all together."""
+    core = own * spread[:, None] * spread[None, :]
+    core[np.diag_indices(len(own))] += 1.0
+    lower = linalg.cholesky(core, lower=True, overwrite_a=True, check_finite=False)
+    half = linalg.solve_triangular(lower, spread * (fields + own @ effect), lower=True, check_finite=False)
+    noise = rng.standard_normal(len(own))
+    mean, draw = (spread * linalg.solve_triangular(lower, side, lower=True, trans="T", check_finite=False) for side in (half, half + noise))
+    return mean, draw
+
+
+def _corrected(problem: Problem, borders: np.ndarray | None, mean: np.ndarray, shift: np.ndarray, spread: np.ndarray) -> np.ndarray:
+    """An average of conditional means with the noise taken out that a normal posterior would have.
+
+    The averages of the sweeps' conditional means m and of the shifts h they came from miss what holds for the posterior's own, h = a - P_off E[effects],
+    P_off being P without its diagonal. The gap a - h - P_off m has mean zero, so any fixed matrix times it may be added to m. With (P + T)^-1, T what
+    a record's own law adds to its precision, the result is the exact mean where every law is normal: there h = (diag P + T) m, and the sum is
+    (P + T)^-1 a whatever was drawn. With ``borders`` the matrix has the pieces' blocks alone."""
+    size = np.diag(problem.precision).astype(np.float64)
+    gap = problem.score - shift - problem.precision @ mean + size * mean
+    own = np.maximum(1.0 / spread - size, problem.inverse.min(axis=1))
+    found = mean.copy()
+    borders = np.array([0, problem.count]) if borders is None else borders
+    for lo, hi in zip(borders[:-1], borders[1:]):
+        matrix = problem.precision[lo:hi, lo:hi].astype(np.float64)
+        matrix[np.diag_indices(hi - lo)] += own[lo:hi]
+        found[lo:hi] += linalg.solve(matrix, gap[lo:hi], assume_a="pos", overwrite_a=True, check_finite=False)
+    return found
+
+
 def sampler(
-    problem: Problem, borders: np.ndarray, chains: int, inner: int, burn: int, kept: int, seed: int, swaps: bool = True, starts: np.ndarray | None = None,
+    problem: Problem, borders: np.ndarray, chains: int, inner: int, burn: int, kept: int, seed: int, swaps: bool = True, joint: bool = False, average: str = "sweeps",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The mean of the chains' averages, each chain's own (chains x records), and the chains' last effects."""
+    """The posterior mean, each chain's own (chains x records), and the chains' last effects. ``joint``: after a piece's sweeps all its effects are drawn
+    anew together, given their nodes. ``average``: of the "sweeps"' conditional means, of the "joint" draws' means, or the sweeps' ``_corrected``, by
+    "pieces" or as a "whole"."""
     rng, count = np.random.default_rng([seed, 3]), problem.count
     pieces = list(zip(borders[:-1], borders[1:]))
     owns = [np.ascontiguousarray(problem.precision[lo:hi, lo:hi]) for lo, hi in pieces]
     linked = [_partners(own) for own in owns]
-    totals = np.zeros((chains, count))
-    effect = np.tile(problem.first, (chains, 1)) if starts is None else starts.copy()
+    totals, shifts, spreads, together = (np.zeros((chains, count)) for _sum in range(4))
+    effect = np.tile(problem.first, (chains, 1))
     fields = problem.score - effect @ problem.precision
     node = np.zeros((chains, count), dtype=np.int64)
     for turn in range(burn + kept):
         if turn == burn:
-            totals[:] = 0.0
+            for values in (totals, shifts, spreads, together):
+                values[:] = 0.0
         for index, (lo, hi) in enumerate(pieces):
             before = effect[:, lo:hi].copy()
             for chain in range(chains):
                 inside = fields[chain, lo:hi].copy()
                 _gibbs(
                     owns[index], inside, problem.base[lo:hi], problem.conditional[lo:hi], problem.log_prior[lo:hi], problem.inverse[lo:hi], *linked[index],
-                    effect[chain, lo:hi], node[chain, lo:hi], inner, swaps, int(rng.integers(2**31)), totals[chain, lo:hi],
+                    effect[chain, lo:hi], node[chain, lo:hi], inner, swaps, int(rng.integers(2**31)), totals[chain, lo:hi], shifts[chain, lo:hi], spreads[chain, lo:hi],
                 )
+                if joint:
+                    deviation = 1.0 / np.sqrt(problem.inverse[np.arange(lo, hi), node[chain, lo:hi]])
+                    mean, effect[chain, lo:hi] = _joint(owns[index].astype(np.float64), inside, effect[chain, lo:hi], deviation, rng)
+                    together[chain, lo:hi] += mean
             fields -= (effect[:, lo:hi] - before) @ problem.precision[lo:hi]
-    means = totals / (kept * inner)
+    means, sweeps = (together / kept if average == "joint" else totals / (kept * inner)), kept * inner
+    if average in ("pieces", "whole"):
+        found = _corrected(problem, borders if average == "pieces" else None, means.mean(axis=0), shifts.mean(axis=0) / sweeps, spreads.mean(axis=0) / sweeps)
+        return found, means, effect
     return means.mean(axis=0), means, effect
 
 

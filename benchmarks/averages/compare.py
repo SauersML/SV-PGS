@@ -68,6 +68,12 @@ def ways(problem: solvers.Problem, seed: int, widths: tuple[int, int]):
     yield "sampler, 8 chains, 2 + 8 reads, no swaps", lambda: (solvers.sampler(problem, wide, 8, 10, 2, 8, seed, swaps=False)[0], {})
     yield "sampler, 8 chains, 4 + 16 reads", lambda: (solvers.sampler(problem, wide, 8, 10, 4, 16, seed)[0], {})
     yield "sampler, 4 chains, 2 + 8 reads", lambda: (solvers.sampler(problem, wide, 4, 10, 2, 8, seed)[0], {})
+    for name, options in (
+        ("joint draws", {"joint": True}), ("joint draws' means", {"joint": True, "average": "joint"}), ("corrected by pieces", {"average": "pieces"}),
+        ("corrected", {"average": "whole"}), ("joint draws, corrected", {"joint": True, "average": "whole"}),
+    ):
+        yield f"sampler, 8 chains, 2 + 8 reads, {name}", lambda options=options: (solvers.sampler(problem, wide, 8, 10, 2, 8, seed, **options)[0], {})
+    yield "sampler, 4 chains, 2 + 8 reads, joint draws, corrected", lambda: (solvers.sampler(problem, wide, 4, 10, 2, 8, seed, joint=True, average="whole")[0], {})
     yield "mixture, narrow pieces, 64 orders", lambda: solvers.mixture(problem, narrow, (32, 16, 16), seed)
     yield "mixture, narrow pieces, 16 orders", lambda: solvers.mixture(problem, narrow, (8, 8), seed)
     yield "mixture, wide pieces, 64 orders", lambda: solvers.mixture(problem, wide, (32, 16, 16), seed)
@@ -169,14 +175,14 @@ def printed(rows: list[dict], against: str = "package") -> None:
             table.setdefault(row["way"], {})[row["setting"], row["seed"]] = row
         reference = table[against]
         print(f"\n== {title}: {len(reference)} traits, {len({seed for _name, seed in reference})} seeds, {len(failed)} failed in all")
-        print(f"{'way':44}{'r2':>8}{'less ' + against:>14}{'(se)':>8}{'low 95':>8}{'worst':>8}{'slope':>7}{'off':>7}{'seconds':>9}")
+        print(f"{'way':56}{'r2':>8}{'less ' + against:>14}{'(se)':>8}{'low 95':>8}{'worst':>8}{'slope':>7}{'off':>7}{'seconds':>9}")
         for way, by in table.items():
             seeds = sorted({seed for _name, seed in by})
             less = np.array([np.mean([by[key]["r2"] - reference[key]["r2"] for key in by if key[1] == seed]) for seed in seeds])
             error = float(less.std(ddof=1) / np.sqrt(len(less))) if len(less) > 1 else np.nan
             slopes = [row["slope"] for row in by.values() if row["slope"] is not None]
             worst = min(by[key]["r2"] - reference[key]["r2"] for key in by)
-            print(f"{way:44}{np.mean([row['r2'] for row in by.values()]):8.4f}{less.mean():+14.4f}{error:8.4f}{less.mean() - 2.09 * error:+8.4f}{worst:+8.3f}"
+            print(f"{way:56}{np.mean([row['r2'] for row in by.values()]):8.4f}{less.mean():+14.4f}{error:8.4f}{less.mean() - 2.09 * error:+8.4f}{worst:+8.3f}"
                   f"{np.median(slopes):7.3f}{np.mean([row['off'] for row in by.values()]):7.3f}{np.mean([row['seconds'] for row in by.values()]):9.2f}")
         for part in ("sweeps", "rounds", "solutions", "moved"):
             shown = {way: round(float(np.mean([row[part] for row in by.values()])), 2) for way, by in table.items() if all(row.get(part) is not None for row in by.values())}
