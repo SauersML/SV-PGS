@@ -228,6 +228,8 @@ def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray,
     for turn in range(turns):
         group = moving[turn::turns]
         found.update(zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))))
+    if not np.isfinite(means).all():
+        raise ValueError(f"the effects' means aren't numbers in {np.count_nonzero(~np.isfinite(means))} records")
     return [found[at] for at in moving], means
 
 
