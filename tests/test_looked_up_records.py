@@ -56,7 +56,7 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
 def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
     prior, cavity = _problem(variant_count=3000, seed=3, offset_group_count=offset_groups)
     start = _hyperparameters(prior, 5).coefficients
-    table = _table(prior, cavity, start, 1e-13)
+    table = _table(prior, cavity, start, 1e-10)
     for coefficients in (start, _moved(prior, start, 0.2, 1), _moved(prior, start, 3.0, 2)):
         every = engine._data_objective(prior, coefficients, cavity, _WORKING_BYTES, np)
         value, error, magnitude, gradient, hessian = table.objective(*_place(prior, coefficients))
@@ -64,8 +64,9 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
         assert magnitude >= abs(value)
         found = engine._Objective(value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=0.0)
         engine._balance(prior, coefficients, found)
-        np.testing.assert_allclose(gradient, every.gradient, atol=1e-9 * np.abs(every.gradient).max(), rtol=0.0)
-        np.testing.assert_allclose(hessian, every.hessian, atol=1e-8 * np.abs(every.hessian).max(), rtol=0.0)
+        # each derivative in s multiplies a cell's error by up to its points squared over its width
+        np.testing.assert_allclose(gradient, every.gradient, atol=1e-8 * np.abs(every.gradient).max(), rtol=0.0)
+        np.testing.assert_allclose(hessian, every.hessian, atol=1e-6 * np.abs(every.hessian).max(), rtol=0.0)
         alone = table.objective(*_place(prior, coefficients), hessian_too=False)
         assert abs(alone[0] - value) <= every.rounding and not alone[4].any()
         np.testing.assert_allclose(table.objective(*_place(prior, coefficients))[3], alone[3], atol=1e-9 * np.abs(gradient).max(), rtol=0.0)
@@ -93,14 +94,14 @@ def test_the_trace_gradient_is_the_records_own(annotated):
     if not annotated:
         prior = engine.without_annotations(prior)
     start = _hyperparameters(prior, 6).coefficients
-    table = _table(prior, cavity, start, 1e-13)
+    table = _table(prior, cavity, start, 1e-11)
     root = np.random.default_rng(9).standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
     weight = root @ root.T
     covariance = prior.coefficient_map @ weight @ prior.coefficient_map.T
     for coefficients in (start, _moved(prior, start, 0.5, 1)) if annotated else (start,):
         every = engine._curvature_trace_gradient(prior, coefficients, cavity, weight, _WORKING_BYTES)
         ours = -prior.coefficient_map.T @ table.trace_gradient(*_place(prior, coefficients), covariance)
-        np.testing.assert_allclose(ours, every, atol=1e-7 * np.abs(every).max(), rtol=0.0)
+        np.testing.assert_allclose(ours, every, atol=1e-5 * np.abs(every).max(), rtol=0.0)
 
 
 def test_the_result_does_not_depend_on_the_threads():

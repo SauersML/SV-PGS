@@ -256,122 +256,128 @@ def _gather(rows, number, width, n, m, wanted, place, level, design, basis, near
     whole vectors."""
     count = rows.shape[0]
     full = (count + 7) // 8 * 8
-    x, y, step = basis[0, 1], near[-1], 2.0 / width
+    step = 2.0 / width
     for i in range(count):
         j = rows[i]
-        x[i] = step * place[j] - 2.0 * number - 1.0
-        near[0, i], near[1, i], y[i] = 1.0, level[j], 2.0 * level[j]
+        basis[0, 1, i] = step * place[j] - 2.0 * number - 1.0
+        near[0, i], near[1, i] = 1.0, level[j]
         if wanted != _VALUE:
             for e in range(design.shape[1]):
                 columns[e, i] = design[j, e]
     for i in range(count, full):
-        x[i], near[0, i], near[1, i], y[i] = 0.0, 0.0, 0.0, 0.0
+        basis[0, 1, i], near[0, i], near[1, i] = 0.0, 0.0, 0.0
         columns[:, i] = 0.0
     for degree in range(2, m):
-        into, last, before = near[degree], near[degree - 1], near[degree - 2]
         for i in range(full):
-            into[i] = y[i] * last[i] - before[i]
+            near[degree, i] = 2.0 * near[1, i] * near[degree - 1, i] - near[degree - 2, i]
     basis[0, 0, :full], basis[1:, 0, :full] = 1.0, 0.0
     basis[1, 1, :full], basis[2:, 1, :full] = step, 0.0
     for degree in range(2, n):
         for derivative in range(wanted + 1):
-            into, last, before = basis[derivative, degree], basis[derivative, degree - 1], basis[derivative, degree - 2]
-            lower, factor = basis[max(derivative - 1, 0), degree - 1], 2.0 * derivative * step
+            lower, factor = max(derivative - 1, 0), 2.0 * derivative * step
             for i in range(full):
-                into[i] = 2.0 * x[i] * last[i] - before[i] + factor * lower[i]
+                basis[derivative, degree, i] = (
+                    2.0 * basis[0, 1, i] * basis[derivative, degree - 1, i] - basis[derivative, degree - 2, i] + factor * basis[lower, degree - 1, i]
+                )
     return full
 
 
 @numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _add_products(own, columns, full, into):
-    """into[e] += sum_i own[i] columns[e, i], ``_ROWS`` columns at a time."""
-    for first in range(0, columns.shape[0], _ROWS):
-        a, b, c, d, e, f, g, h = columns[first : first + _ROWS]
+def _add_products(work, own, columns, stop, full, out, row, start):
+    """out[row, start + e] += sum_i work[own, i] columns[e, i] for e below ``stop``, ``_ROWS`` columns at a time. Here and below arrays are
+    indexed whole: a view of a row is counted by Numba, which takes longer than the row's own sum."""
+    for first in range(0, stop, _ROWS):
         q = r = s = t = u = v = w = x = 0.0
         for i in range(full):
-            q += own[i] * a[i]
-            r += own[i] * b[i]
-            s += own[i] * c[i]
-            t += own[i] * d[i]
-            u += own[i] * e[i]
-            v += own[i] * f[i]
-            w += own[i] * g[i]
-            x += own[i] * h[i]
-        into[first] += q
-        into[first + 1] += r
-        into[first + 2] += s
-        into[first + 3] += t
-        into[first + 4] += u
-        into[first + 5] += v
-        into[first + 6] += w
-        into[first + 7] += x
+            factor = work[own, i]
+            q += factor * columns[first, i]
+            r += factor * columns[first + 1, i]
+            s += factor * columns[first + 2, i]
+            t += factor * columns[first + 3, i]
+            u += factor * columns[first + 4, i]
+            v += factor * columns[first + 5, i]
+            w += factor * columns[first + 6, i]
+            x += factor * columns[first + 7, i]
+        at = start + first
+        out[row, at] += q
+        out[row, at + 1] += r
+        out[row, at + 2] += s
+        out[row, at + 3] += t
+        out[row, at + 4] += u
+        out[row, at + 5] += v
+        out[row, at + 6] += w
+        out[row, at + 7] += x
 
 
 @numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _combine(factors, columns, full, into):
-    """into[i] = sum_e factors[e] columns[e, i], ``_ROWS`` columns at a time."""
-    into[:full] = 0.0
+def _combine(factors, row, start, columns, full, work, into):
+    """work[into, i] = sum_e factors[row, start + e] columns[e, i], ``_ROWS`` columns at a time."""
+    for i in range(full):
+        work[into, i] = 0.0
     for first in range(0, columns.shape[0], _ROWS):
-        a, b, c, d, e, f, g, h = columns[first : first + _ROWS]
-        q, r, s, t, u, v, w, x = factors[first : first + _ROWS]
+        at = start + first
+        q, r, s, t = factors[row, at], factors[row, at + 1], factors[row, at + 2], factors[row, at + 3]
+        u, v, w, x = factors[row, at + 4], factors[row, at + 5], factors[row, at + 6], factors[row, at + 7]
         for i in range(full):
-            into[i] += q * a[i] + r * b[i] + s * c[i] + t * d[i] + u * e[i] + v * f[i] + w * g[i] + x * h[i]
+            work[into, i] += (
+                q * columns[first, i] + r * columns[first + 1, i] + s * columns[first + 2, i] + t * columns[first + 3, i]
+                + u * columns[first + 4, i] + v * columns[first + 5, i] + w * columns[first + 6, i] + x * columns[first + 7, i]
+            )
 
 
 @numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _add_record_sums(full, m, kept, basis, near, columns, wanted, coefficients, out, work, slope, curvature):
-    """What ``_gather``'s records add to the sums of ``_record_sums``."""
-    first, second, both = work[0], work[1], work[2]
-    first[:full], second[:full] = 0.0, 0.0
+def _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficients, at_point, out, at_sum, work, slopes, curvatures, part):
+    """What ``_gather``'s records add to the sums of ``_record_sums``: ``at_point`` is their cell's first row of ``coefficients``, ``at_sum``
+    of ``out``."""
+    for i in range(full):
+        work[0, i], work[1, i] = 0.0, 0.0
     for l in range(m):
-        there = near[l]
-        for degree in range(kept[l]):
-            index, own = degree * m + l, basis[0, degree]
-            into, total = out[index], 0.0
+        for degree in range(kept[t, l]):
+            index, total = degree * m + l, 0.0
             for i in range(full):
-                total += own[i] * there[i]
-            into[0] += total
+                total += basis[0, degree, i] * near[l, i]
+            out[at_sum + index, 0] += total
             if wanted == _VALUE or degree == 0:
                 continue
-            factor, own = coefficients[index, 0], basis[1, degree]
+            factor = coefficients[at_point + index, 0]
             if wanted == _SLOPE:
                 for i in range(full):
-                    first[i] += factor * own[i] * there[i]
+                    work[0, i] += factor * basis[1, degree, i] * near[l, i]
                 continue
-            twice = basis[2, degree]
             for i in range(full):
-                both[i] = own[i] * there[i]
-                second[i] += factor * twice[i] * there[i]
-            _add_products(both, columns, full, into[1:])
+                work[2, i] = basis[1, degree, i] * near[l, i]
+                work[1, i] += factor * basis[2, degree, i] * near[l, i]
+            _add_products(work, 2, columns, columns.shape[0], full, out, at_sum + index, 1)
     if wanted == _SLOPE:
-        _add_products(first, columns, full, slope)
+        _add_products(work, 0, columns, columns.shape[0], full, slopes, part, 0)
     if wanted == _CURVATURE:
         for e in range(columns.shape[0]):
             for i in range(full):
-                both[i] = second[i] * columns[e, i]
-            _add_products(both, columns[: (e // _ROWS + 1) * _ROWS], full, curvature[e])
+                work[2, i] = work[1, i] * columns[e, i]
+            _add_products(work, 2, columns, (e // _ROWS + 1) * _ROWS, full, curvatures, part * columns.shape[0] + e, 0)
 
 
 @numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _add_trace_sums(full, m, kept, basis, near, columns, covariance, coefficients, out, work, slope):
+def _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coefficients, at_point, out, at_sum, work, slopes, part):
     """What ``_gather``'s records add to the sums of ``_record_sums`` for the trace gradient."""
-    form, along, both = work[0], work[1], work[2]
-    form[:full], along[:full] = 0.0, 0.0
+    for i in range(full):
+        work[0, i], work[1, i] = 0.0, 0.0
     for e in range(columns.shape[0]):
-        _combine(covariance[e], columns, full, both)
+        _combine(covariance, e, 0, columns, full, work, 2)
         for i in range(full):
-            form[i] += both[i] * columns[e, i]
+            work[0, i] += work[2, i] * columns[e, i]
     for l in range(m):
-        there = near[l]
-        for degree in range(1, kept[l]):
-            table, total = coefficients[degree * m + l], 0.0
-            once, twice, thrice = basis[1, degree], basis[2, degree], basis[3, degree]
-            _combine(table[2:], columns, full, both)
+        for degree in range(1, kept[t, l]):
+            index, total = degree * m + l, 0.0
+            value, trace = coefficients[at_point + index, 0], coefficients[at_point + index, 1]
+            _combine(coefficients, at_point + index, 2, columns, full, work, 2)
             for i in range(full):
-                total += twice[i] * there[i] * form[i]
-                along[i] += there[i] * (table[1] * once[i] + table[0] * thrice[i] * form[i] + 2.0 * twice[i] * both[i])
-            out[degree * m + l, 0] += total
-    _add_products(along, columns, full, slope)
+                total += basis[2, degree, i] * near[l, i] * work[0, i]
+                work[1, i] += near[l, i] * (
+                    trace * basis[1, degree, i] + value * basis[3, degree, i] * work[0, i] + 2.0 * basis[2, degree, i] * work[2, i]
+                )
+            out[at_sum + index, 0] += total
+    _add_products(work, 1, columns, columns.shape[0], full, slopes, part, 0)
 
 
 @numba.njit(cache=True, parallel=True, error_model="numpy")
@@ -388,10 +394,10 @@ def _record_sums(
     room = np.zeros(count + 1, dtype=np.int64)
     for part in range(count):
         room[part + 1] = room[part] + begin[reach[part, 1] + 1] - begin[reach[part, 0]]
-    apart, slopes, curvatures = np.zeros((room[-1], each)), np.zeros((count, size)), np.zeros((count, size, size))
+    apart, slopes, curvatures = np.zeros((room[-1], each)), np.zeros((count, size)), np.zeros((count * size, size))
     first_stretch, most = np.searchsorted(starts, parts[:-1], side="right") - 1, max(2, in_scale.max())
     for part in numba.prange(count):
-        basis, near = np.empty((4, most, _TOGETHER)), np.empty((max(2, in_signal.max()) + 1, _TOGETHER))
+        basis, near = np.empty((4, most, _TOGETHER)), np.empty((max(2, in_signal.max()), _TOGETHER))
         columns, work, order = np.zeros((size, _TOGETHER)), np.empty((3, _TOGETHER)), np.empty(_NEAR, dtype=np.int64)
         t, start = first_stretch[part], parts[part]
         while start < parts[part + 1]:
@@ -412,15 +418,14 @@ def _record_sums(
                 if ends[c] == first:
                     continue
                 slot = slot_of[begins[t] + low + c - lowest[t]]
-                table = coefficients[begin[slot] : begin[slot + 1]]
-                into = apart[room[part] + begin[slot] - begin[reach[part, 0]] :][: n * m]
+                at_sum = room[part] + begin[slot] - begin[reach[part, 0]]
                 for these in range(first, ends[c], _TOGETHER):
                     rows = order[these : min(these + _TOGETHER, ends[c])]
                     full = _gather(rows, low + c, width[t], n, m, wanted, place, level, design, basis, near, columns)
                     if wanted <= _CURVATURE:
-                        _add_record_sums(full, m, kept[t], basis, near, columns, wanted, table, into, work, slopes[part], curvatures[part])
+                        _add_record_sums(full, m, kept, t, basis, near, columns, wanted, coefficients, begin[slot], apart, at_sum, work, slopes, curvatures, part)
                     else:
-                        _add_trace_sums(full, m, kept[t], basis, near, columns, covariance, table, into, work, slopes[part])
+                        _add_trace_sums(full, m, kept, t, basis, near, columns, covariance, coefficients, begin[slot], apart, at_sum, work, slopes, part)
                 first = ends[c]
             start = stop
     sums = np.zeros((begin[-1], each))
@@ -428,8 +433,8 @@ def _record_sums(
         sums[begin[reach[part, 0]] : begin[reach[part, 1] + 1]] += apart[room[part] : room[part + 1]]
         if part:
             slopes[0] += slopes[part]
-            curvatures[0] += curvatures[part]
-    return sums, slopes[0], curvatures[0]
+            curvatures[:size] += curvatures[part * size : (part + 1) * size]
+    return sums, slopes[0], curvatures[:size]
 
 
 @numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
@@ -441,32 +446,36 @@ def _point_sums(tasks, masses, weights, shares, squares_too):
     summed, outer, cross = np.zeros((count, nodes)), np.zeros((count, squares, nodes)), np.zeros((count, squares, size))
     for task in numba.prange(count):
         position, start, stop = tasks[task]
-        deviations, scaled, beside, mass = np.empty((_ROWS, nodes)), np.empty((_ROWS, nodes)), np.empty((_ROWS, size)), masses[position]
+        deviations, scaled, beside = np.empty((_ROWS, nodes)), np.empty((_ROWS, nodes)), np.empty((_ROWS, size))
         for first in range(start, stop, _ROWS):
             here = min(_ROWS, stop - first)
             deviations[here:], scaled[here:] = 0.0, 0.0
             for i in range(here):
-                share, weight, own, other = shares[first + i], weights[first + i, 0], deviations[i], scaled[i]
+                weight = weights[first + i, 0]
                 for k in range(nodes):
-                    own[k] = share[k] - mass[k]
-                    other[k] = weight * own[k]
-                    summed[task, k] += other[k]
+                    deviations[i, k] = shares[first + i, k] - masses[position, k]
+                    scaled[i, k] = weight * deviations[i, k]
+                    summed[task, k] += scaled[i, k]
             if not squares_too:
                 continue
             for i in range(_ROWS):
                 for column in range(size):
                     beside[i, column] = weights[first + i, 1 + column] if i < here else 0.0
-            a, b, c, d, e, f, g, h = deviations
-            aa, bb, cc, dd, ee, ff, gg, hh = beside
             for k in range(nodes):
-                q, r, s, t, u, v, w, x = scaled[:, k]
-                into = outer[task, k]
+                q, r, s, t = scaled[0, k], scaled[1, k], scaled[2, k], scaled[3, k]
+                u, v, w, x = scaled[4, k], scaled[5, k], scaled[6, k], scaled[7, k]
                 for l in range(k + 1):
-                    into[l] += q * a[l] + r * b[l] + s * c[l] + t * d[l] + u * e[l] + v * f[l] + w * g[l] + x * h[l]
-                q, r, s, t, u, v, w, x = deviations[:, k]
-                into = cross[task, k]
+                    outer[task, k, l] += (
+                        q * deviations[0, l] + r * deviations[1, l] + s * deviations[2, l] + t * deviations[3, l]
+                        + u * deviations[4, l] + v * deviations[5, l] + w * deviations[6, l] + x * deviations[7, l]
+                    )
+                q, r, s, t = deviations[0, k], deviations[1, k], deviations[2, k], deviations[3, k]
+                u, v, w, x = deviations[4, k], deviations[5, k], deviations[6, k], deviations[7, k]
                 for l in range(size):
-                    into[l] += q * aa[l] + r * bb[l] + s * cc[l] + t * dd[l] + u * ee[l] + v * ff[l] + w * gg[l] + x * hh[l]
+                    cross[task, k, l] += (
+                        q * beside[0, l] + r * beside[1, l] + s * beside[2, l] + t * beside[3, l]
+                        + u * beside[4, l] + v * beside[5, l] + w * beside[6, l] + x * beside[7, l]
+                    )
     in_class, outers, crosses = np.zeros((classes, nodes)), np.zeros((classes, squares, nodes)), np.zeros((classes, squares, size))
     for k in numba.prange(nodes):
         for task in range(count):
@@ -486,25 +495,28 @@ def _point_forms(tasks, within, between, shares, applied, tables):
     whole = nodes // _ROWS * _ROWS
     for task in numba.prange(tasks.shape[0]):
         position, start, stop = tasks[task]
-        own, beside, product = within[position], between[position], np.empty(nodes)
+        product = np.empty(nodes)
         for point in range(start, stop):
-            share, table = shares[point], tables[point]
             product[:] = 0.0
             for k in range(0, whole, _ROWS):
-                q, r, s, t, u, v, w, x = share[k : k + _ROWS]
-                a, b, c, d, e, f, g, h = own[k : k + _ROWS]
+                q, r, s, t = shares[point, k], shares[point, k + 1], shares[point, k + 2], shares[point, k + 3]
+                u, v, w, x = shares[point, k + 4], shares[point, k + 5], shares[point, k + 6], shares[point, k + 7]
                 for l in range(nodes):
-                    product[l] += q * a[l] + r * b[l] + s * c[l] + t * d[l] + u * e[l] + v * f[l] + w * g[l] + x * h[l]
+                    product[l] += (
+                        q * within[position, k, l] + r * within[position, k + 1, l] + s * within[position, k + 2, l] + t * within[position, k + 3, l]
+                        + u * within[position, k + 4, l] + v * within[position, k + 5, l] + w * within[position, k + 6, l] + x * within[position, k + 7, l]
+                    )
             for k in range(whole, nodes):
                 for l in range(nodes):
-                    product[l] += share[k] * own[k, l]
-            table[1:], tau = 0.0, 0.0
+                    product[l] += shares[point, k] * within[position, k, l]
+            tables[point, 1:], tau = 0.0, 0.0
             for k in range(nodes):
-                applied[point, k] = own[k, k] - 2.0 * product[k]
-                tau += share[k] * (own[k, k] - product[k])
+                share, own = shares[point, k], within[position, k, k]
+                applied[point, k] = own - 2.0 * product[k]
+                tau += share * (own - product[k])
                 for column in range(size):
-                    table[2 + column] += share[k] * beside[k, column]
-            table[1] = tau
+                    tables[point, 2 + column] += share * between[position, k, column]
+            tables[point, 1] = tau
 
 
 @numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
@@ -514,17 +526,17 @@ def _point_slopes(tasks, between, weights, by_form, shares, applied):
     apart = np.zeros((count, nodes))
     for task in numba.prange(count):
         position, start, stop = tasks[task]
-        beside, inner = between[position], np.empty(nodes)
+        inner = np.empty(nodes)
         for point in range(start, stop):
-            share, weight, mean = shares[point], weights[point], 0.0
+            mean = 0.0
             for k in range(nodes):
                 total = 0.0
                 for column in range(size):
-                    total += beside[k, column] * weight[1 + column]
-                inner[k] = weight[0] * applied[point, k] + 2.0 * total
-                mean += share[k] * inner[k]
+                    total += between[position, k, column] * weights[point, 1 + column]
+                inner[k] = weights[point, 0] * applied[point, k] + 2.0 * total
+                mean += shares[point, k] * inner[k]
             for k in range(nodes):
-                apart[task, k] += share[k] * (inner[k] - mean + by_form[point])
+                apart[task, k] += shares[point, k] * (inner[k] - mean + by_form[point])
     found = np.zeros((between.shape[0], nodes))
     for task in range(count):
         found[tasks[task, 0]] += apart[task]

@@ -180,7 +180,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('looked_up_records.py', '_NEAR'): ('definitional', frozenset({4096}), 'records sorted by their cell together, whose rows of 20 design columns are 640 KiB, a second-level cache; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_PARTS'): ('definitional', frozenset({64}), 'parts of the records summed apart, as many whatever the threads; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_ROWS'): ('definitional', frozenset({8}), 'rows that _point_sums and _point_forms name (a to h); it orders the terms of a sum and changes nothing else'),
-    ('looked_up_records.py', '_add_products'): ('definitional', frozenset({3, 4, 5, 6, 7}), 'the columns that its unrolled loop body names (q to x)'),
     ('looked_up_records.py', '_EXP_TAYLOR'): ('derived', frozenset({14}), 'Taylor terms of exp to r^13 / 13!, below 1e-17 of 1 from the next on where |r| <= log(2) / 2'),
     ('looked_up_records.py', '_FRACTION_BITS'): ('spec', frozenset({52}), 'IEEE 754 binary64: 52 fraction bits'),
     ('looked_up_records.py', '_EXPONENT_BIAS'): ('spec', frozenset({1023.0}), 'IEEE 754 binary64: the exponent is stored plus 1023'),
