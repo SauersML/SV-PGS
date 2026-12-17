@@ -1546,10 +1546,14 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return solved
 
+    def _less_penalty(self, elbo: float, weights: F64Array, coefficients: F64Array) -> float:
+        # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
+        return elbo - _penalty_value(self.prior, np.where(weights == np.inf, -np.inf, weights), coefficients)[0]
+
     def ended_at(self, model: int, fit: OuterFit, tolerance: float) -> float:
         """The most the model's evidence can be where its search ended: its ELBO less the penalty, which a V over an almost flat direction can
         exceed, and its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches."""
-        ended = float(self.elbo[model]) - _penalty(self.prior, fit.hyperparameters)
+        ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
     def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
@@ -1604,13 +1608,20 @@ class _FullDataMeanField:
 
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
+        ``tolerance``, both less the penalty at the weights it ended at: a freer prior always reaches a higher ELBO, and the loop
+        may have refused it for that. Returns each model's hyperparameters and which models are not where the loop ended, those back at their start
         (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
-            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
-                self._restore_state(best[0], model)
-                chosen[model], restored[model] = best[1], True
+            if best is None:
+                continue
+            ended, (state, visited) = hyperparameters[model], best
+            weights = ended.log_smoothing
+            if np.any((weights == np.inf) & (visited.log_smoothing < np.inf)):
+                continue
+            if self._less_penalty(state.elbo, weights, visited.coefficients) > self._less_penalty(float(self.elbo[model]), weights, ended.coefficients) + tolerance:
+                self._restore_state(state, model)
+                chosen[model], restored[model] = visited, True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
         nothing: list = [None] * self.model_count
         self.best, self._best_factored, self.start = list(nothing), list(nothing), list(nothing)
@@ -2273,12 +2284,6 @@ def fit_empirical_bayes(
     )
 
 
-def _penalty(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> float:
-    """What the prior's density loses to its smoothness penalty: nothing for a weight at infinity, whose penalized directions are zero."""
-    weights = hyperparameters.log_smoothing
-    return _penalty_value(prior, np.where(weights == np.inf, -np.inf, weights), hyperparameters.coefficients)[0]
-
-
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...], restored: BoolArray,
     courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int, working_bytes: int, gram_route: bool,
@@ -2621,10 +2626,11 @@ def _over_variances(
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
     refused: list[str] = []
     held = sorted(held, key=lambda point: -float(point.elbo[0]))
-    penalty, expected = _penalty(prior, given), expected_heritability(prior, given.coefficients)
+    expected = expected_heritability(prior, given.coefficients)
 
-    def odds(at: float, point: _Component) -> float:
-        return expected(at - float(np.log(point.noise if point.binary is None else LOGISTIC_VARIANCE)))
+    def judged(at: float, point: _Component) -> tuple[float, float]:
+        beside = point.noise if point.binary is None else LOGISTIC_VARIANCE
+        return main._less_penalty(float(point.elbo[0]), given.log_smoothing, given.coefficients), expected(at - float(np.log(beside)))
 
     def oracle_at(point: _Component) -> "_FullDataMeanField":
         start = np.zeros((prior.variant_count, main.model_count))
@@ -2643,10 +2649,10 @@ def _over_variances(
 
     first = step
     # Above a fit near no effect, the first variance with any of the prior below it.
-    while heritability_prior(odds(first, held[0])) <= tolerance:
+    while heritability_prior(judged(first, held[0])[1]) <= tolerance:
         first += step
     highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-    walk = variance_walk((float(held[0].elbo[0]) - penalty, odds(0.0, held[0])), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    walk = variance_walk(judged(0.0, held[0]), min(float(lattice[0]) - highest, -step), first, step, tolerance)
     solved: dict[float, list[_Component]] = {0.0: list(held)}
     oracle, at = oracle_at(held[0]), next(walk)
     while True:
@@ -2654,7 +2660,7 @@ def _over_variances(
         if point is not None:
             solved[at] = [point]
         try:
-            at = walk.send(None if point is None else (float(point.elbo[0]) - penalty, odds(at, point)))
+            at = walk.send(None if point is None else judged(at, point))
         except StopIteration as ended:
             masses = ended.value
             break
