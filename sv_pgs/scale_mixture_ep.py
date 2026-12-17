@@ -4013,7 +4013,8 @@ def _maximize_evidence(
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
     at an extreme weight. Once the interior ascent converges, every finite weight is compared with its infinity edge,
     and the best edge that raises V past the tolerance is taken; an edge weight is released where the certified V is higher at the
-    centre of its resolvable range or at a place where the model at the edge promises a gain (``_promised_places``). Those are
+    centre of its resolvable range or at a place where the model at the edge promises a gain (``_promised_places``), or, where V has no value
+    at any of these, at the first place on the way from there to the edge that has one. Those are
     trials, not a proof over the range: a V above the edge's only elsewhere keeps the block at its edge. So what they found is returned
     for each weight left there. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
@@ -4113,7 +4114,9 @@ def _maximize_evidence(
             promised = _promised_places(prior, weights, infinite, asked, coefficients, cavity, working_bytes, resolved, middle, upper, tolerance) if asked else []
             for position, places in zip(asked, promised):
                 trial_infinite, count, highest = infinite - {position}, 0, -np.inf
-                for place in (middle[position], *places):
+                waiting = [middle[position], *places]
+                while waiting:
+                    place = waiting.pop(0)
                     trial_weights = weights.copy()
                     trial_weights[position] = place
                     trial = _edge_evidence(
@@ -4121,6 +4124,10 @@ def _maximize_evidence(
                         screen=current_value + tolerance,
                     )
                     if trial is None:
+                        # Where the penalty is too weak to hold x, V has no value and no fit can end. Towards the edge it holds every
+                        # direction, so the trial goes half the way there, up to one unit of the log weight before the end.
+                        if not waiting and not count and upper[position] - place > 1.0:
+                            waiting.append(0.5 * (place + upper[position]))
                         continue
                     value = trial if isinstance(trial, float) else trial[1].value
                     count, highest = count + 1, max(highest, value)

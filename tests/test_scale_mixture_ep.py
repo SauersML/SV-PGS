@@ -1048,6 +1048,38 @@ def test_trials_of_a_closed_weight_start_where_its_penalty_is_seen(monkeypatch, 
     assert tried and all(np.all(weights >= seen - 1e-9) for weights in tried)
 
 
+@pytest.mark.parametrize("seen", [True, False], ids=["near the edge", "nowhere"])
+def test_a_trial_without_a_value_goes_on_towards_the_edge(monkeypatch, seen):
+    """V has no value at the middle of any weight's range, only in its upper eighth: the weight is judged at the first place there. Where V has
+    a value nowhere, the trials end short of the edge, and the weight has no answer."""
+    prior, cavity = annotated_problem(101)
+    start = initial_hyperparameters(prior)
+    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
+    lower, upper = np.array(bounds).T
+    edge_evidence, tried = engine._edge_evidence, {}
+
+    def trial(view, weights, infinite, *arguments, screen=None, **keywords):
+        if screen is None:
+            return edge_evidence(view, weights, infinite, *arguments, **keywords)
+        (position,) = set(range(len(bounds))) - infinite
+        tried.setdefault(position, []).append(float(weights[position]))
+        return screen - 1.0 if seen and upper[position] - weights[position] <= (upper - lower)[position] / 8.0 else None
+
+    monkeypatch.setattr(engine, "_edge_evidence", trial)
+    monkeypatch.setattr(engine, "_promised_places", lambda _prior, _weights, _infinite, asked, *arguments: [[] for _position in asked])
+    weights, _coefficients, _evidence_there, found = engine._maximize_evidence(
+        prior, np.full(len(bounds), np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, bounds, _EVIDENCE_TOLERANCE,
+    )
+    assert np.all(weights == np.inf) and set(found) == set(tried) == set(range(len(bounds)))
+    for position, (count, gained) in found.items():
+        left = upper[position] - np.array(tried[position])
+        assert left.size > 1 and np.allclose(left[1:], 0.5 * left[:-1])
+        if seen:
+            assert count == 1 and gained == pytest.approx(_EVIDENCE_TOLERANCE - 1.0)
+        else:
+            assert count == 0 and 0.0 < left[-1] <= 1.0 < left[-2]
+
+
 def _ascended(prior, cavity):
     flat = initial_hyperparameters(prior).coefficients
     start = _corrected(prior, np.zeros(2), _evidence(prior, np.zeros(2), flat, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
@@ -3556,4 +3588,6 @@ def test_an_annotation_that_matters_is_never_left_out_of_a_certified_fit():
         (fit,) = fit_hyperparameters(searched, [start], partial(unlinked.fixed_points, searched, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
         start = fit.hyperparameters
     assert np.isfinite(start.log_smoothing[-1]), fit.refusal or "certified without the annotation"
-    assert not fit.certified or _most_gained_by_opening_one(prior, cavity, fit, 17) <= 2.0 * _EVIDENCE_TOLERANCE
+    # The effects share one variance along the annotation, so the density ends on one node, and V sees its roughness only near the edge.
+    assert fit.certified, fit.refusal
+    assert _most_gained_by_opening_one(prior, cavity, fit, 17) <= 2.0 * _EVIDENCE_TOLERANCE
