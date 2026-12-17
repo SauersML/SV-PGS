@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
@@ -9,6 +10,7 @@ import pickle
 import shutil
 import threading
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -827,19 +829,50 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
 @pytest.mark.parametrize("made_again", [False, True])
 @pytest.mark.parametrize("lost_there", [False, True])
 def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path, made_again: bool, lost_there: bool) -> None:
-    """Also where the mirror lacks a file of it that is still here, which is sent."""
-    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    push(run, DirectoryRemote(mirror))
-    pushed, record = _tree(mirror), f"store/{COMPLETE_FILE}"
+    """Also where the mirror lacks a file of it that is still here, which is sent, and wherever a push before was cut off."""
+    run, whole = _run(tmp_path / "run"), tmp_path / "whole"
+    push(run, DirectoryRemote(whole))
+    pushed = _tree(whole)
     shutil.rmtree(run / "store" / "store")
     if made_again:
-        _write(run / record, '{"key": "b", "finished": "later"}')
+        _write(run / "store" / COMPLETE_FILE, '{"key": "b", "finished": "later"}')
     if lost_there:
-        (mirror / "store" / KEY_FILE).unlink()
-    push(run, DirectoryRemote(mirror))
-    if made_again and lost_there:
-        pushed[record] = (run / record).read_bytes()
-    assert _tree(mirror) == pushed
+        (whole / "store" / KEY_FILE).unlink()
+
+    class CutOff(DirectoryRemote):
+        """Loses its connection after ``left`` changes."""
+
+        left = 0
+
+        def _change(self) -> None:
+            if CutOff.left == 0:
+                raise ConnectionError("cut off")
+            CutOff.left -= 1
+
+        def upload(self, path: Path, name: str) -> None:
+            self._change()
+            super().upload(path, name)
+
+        def write(self, name: str, content: bytes) -> None:
+            self._change()
+            super().write(name, content)
+
+        def delete(self, names: Iterable[str]) -> None:
+            self._change()
+            super().delete(names)
+
+    for changes in itertools.count():
+        mirror, CutOff.left, ended = tmp_path / f"mirror{changes}", changes, True
+        shutil.copytree(whole, mirror)
+        try:
+            push(run, CutOff(mirror))
+        except (PushIncomplete, ConnectionError):
+            ended = False
+        push(run, DirectoryRemote(mirror))
+        assert _tree(mirror) == pushed
+        if ended:
+            break
+    assert changes
 
 
 @pytest.mark.parametrize("finished_there", [True, False])
