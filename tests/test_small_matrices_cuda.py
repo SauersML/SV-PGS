@@ -8,7 +8,7 @@ from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.small_matrices import SmallMatrices
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def _matrices(count: int, size: int) -> np.ndarray:

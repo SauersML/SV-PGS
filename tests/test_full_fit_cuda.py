@@ -12,9 +12,9 @@ from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.budgets import cpu_budget
 from tests.stores import SAMPLES, TRAINING, trait_store
-from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget
+from tests.test_sweep_models_cuda import _cuda_budget
 
-pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def _scores(store, covariates, targets, budget, work_dir: Path):
@@ -29,10 +29,8 @@ def _scores(store, covariates, targets, budget, work_dir: Path):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("devices", [1, 2])
+@pytest.mark.parametrize("devices", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
 def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: pytest.CaptureFixture[str], devices: int) -> None:
-    if DEVICE_COUNT < devices:
-        pytest.skip("needs two CUDA devices")
     store, covariate, quantitative, genetic = trait_store(tmp_path / "store", 7)
     binary = np.random.default_rng(8).random(SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
     problem = store, np.column_stack([np.ones(SAMPLES), covariate]), np.column_stack([quantitative, binary])
@@ -45,7 +43,7 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: p
     assert "resident genotype codes are held on every device" in log and "store_read" not in log and "evicted" not in log
     assert np.all(host.means.std(axis=0) > 0.0)
     # A difference counts against what the fit itself leaves open: the posterior standard deviation of a person's score.
-    # On two Tesla V100 the largest was 4.4e-8 of it, and 3.4e-8 of a variance, with one device and two, over both routes.
+    # On two Tesla V100 the largest was 4.4e-8 of it, and 3.4e-8 of a variance, with one device and two.
     # Both came from the binary trait. The bounds leave 200 times that for other devices and libraries.
     assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 1e-5
     np.testing.assert_allclose(device.variances, host.variances, rtol=1e-5)

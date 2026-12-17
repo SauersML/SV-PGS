@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from scipy.special import log_softmax
 
-from sv_pgs import engine_kernels
+from sv_pgs import engine_kernels, memory_broker
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.scale_mixture_ep import (
     Cavity,
@@ -37,7 +37,7 @@ from tests.test_scale_mixture_ep import (
 )
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 _UNIT = np.finfo(np.float64).eps / 2.0
 # exp, log and log1p: within 4 ulp on the host (numpy's AVX-512 float64 loops, from SVML) and 1 ulp on the device
@@ -318,12 +318,12 @@ def test_cuda_chunking_leaves_every_row_unchanged():
 
 
 @pytest.mark.parametrize("rows_per_chunk", [None, 7])
-def test_cuda_objective_matches_the_host_to_rounding(rows_per_chunk):
+def test_cuda_objective_matches_the_host_to_rounding(monkeypatch, rows_per_chunk):
     """With a whole class per chunk (batches of several rows and zero padding) and with seven rows per chunk (a batch each)."""
     prior, cavity = _problem(variant_count=500, seed=11)
     per_row = engine_kernels._objective_row_bytes(prior.grid_size, prior.scale_size) + engine_kernels._objective_batch_bytes(prior.grid_size, prior.scale_size)
-    working_bytes = prior.variant_count * per_row if rows_per_chunk is None else rows_per_chunk * per_row
-    _assert_objective_matches(prior, _hyperparameters(prior, 12).coefficients, cavity, working_bytes)
+    monkeypatch.setattr(engine_kernels, "DEVICE_PIECE_BYTES", prior.variant_count * per_row if rows_per_chunk is None else rows_per_chunk * per_row)
+    _assert_objective_matches(prior, _hyperparameters(prior, 12).coefficients, cavity, _WORKING_BYTES)
 
 
 def test_cuda_negative_cavity_precisions_match_the_host_while_every_component_is_proper():
@@ -401,9 +401,8 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
         np.testing.assert_array_equal(getattr(moments, name), getattr(expected, name))
 
 
-def test_the_line_values_stay_inside_a_tight_device_ledger():
-    """``_line`` on the device under a ledger whose device pool leaves 32 MiB, with a host budget of 16 GiB: its chunks
-    (fixed rows' kernels and the fused moving rows) are sized from the device's remainder, so no allocation is
+def test_the_line_values_stay_inside_a_tight_device_ledger(monkeypatch):
+    """``_line`` on the device under a ledger whose device pool leaves room for two pieces, with a host budget of 16 GiB: no allocation is
     refused, and the values are the host's (bench-sim chr22: chunks sized from the host's budget were refused)."""
     from sv_pgs.memory_broker import memory_scope
     from sv_pgs.scale_mixture_ep import device_scope
@@ -416,6 +415,7 @@ def test_the_line_values_stay_inside_a_tight_device_ledger():
     still[prior.coefficient_size - prior.scale_size :] = 0.0
     steps = np.array([-1.0, 0.0, 0.7])
     host_bytes = 1 << 34
+    monkeypatch.setattr(memory_broker, "DEVICE_PIECE_BYTES", 1 << 24)
     for direction in (moving, still):
         expected = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, _WORKING_BYTES)(steps)
         pool = cupy.get_default_memory_pool()

@@ -64,6 +64,7 @@ import numpy as np
 import scipy.linalg
 from scipy.special import digamma, polygamma
 from scipy.stats import chi2
+from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.compiled import compiled
@@ -1230,6 +1231,9 @@ def _carried(start: _State, model: _Model) -> _State:
     return _State(start.fixed_effects, start.level_variance, *_separated(*moved))
 
 
+# One thread for BLAS, as in ``stage2_wiring.fit_models``: with sixteen the fit of 30,000 people took over twice as long, and
+# their number showed in its last digits.
+@threadpool_limits.wrap(limits=1, user_api="blas")
 def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionModelFit:
     """The fit at the Box-Cox exponent maximizing the profile evidence (``_profiled``).
 

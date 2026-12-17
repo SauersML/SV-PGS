@@ -11,7 +11,7 @@ from tests.test_code_products import _reference_digits, _signed_codes, _standard
 
 cupy = _try_import_cupy()
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def _tiles(rng: np.random.Generator, variants: int, samples: int, workspace_bytes: int = 1 << 33):

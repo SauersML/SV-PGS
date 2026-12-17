@@ -18,8 +18,7 @@ from tests.dense_sweep import oracle_sweep
 from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_alone, batched_sweeps, sweep_problem
 
 cupy = _try_import_cupy()
-DEVICE_COUNT = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
-pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def _assert_reference(outcomes, reference) -> None:
@@ -60,7 +59,7 @@ def test_a_sweep_ends_with_a_model_for_every_block_the_device_holds() -> None:
         assert_same_as_alone(batched_sweeps(cupy, kernels, problem, (0,) * models, 2), lambda _model: alone)
 
 
-@pytest.mark.skipif(DEVICE_COUNT < 2, reason="needs two CUDA devices")
+@pytest.mark.cuda(2)
 def test_a_sweep_over_two_devices_is_the_one_device_sweep() -> None:
     """Blocks on devices 0, 1 and 0: each block's launches on its own device, the residuals handed over between them.
     The members' arithmetic is the one-device sweep's to the bit (same kernels, same sample blocks, exact copies); the
@@ -128,14 +127,12 @@ def _store_oracles(tmp_path: Path, budget):
     return oracle, starts
 
 
-@pytest.mark.parametrize("devices", [1, 2])
+@pytest.mark.parametrize("devices", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
 def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, devices: int) -> None:
     from sv_pgs import full_data_fit
     from sv_pgs.memory_broker import memory_scope
 
     monkeypatch.setattr(full_data_fit, "card_codes", lambda *_given: None)  # in panels on one card, too
-    if DEVICE_COUNT < devices:
-        pytest.skip("needs two CUDA devices")
     budget = _cuda_budget(devices)
     # Inside the fit's ledger, as the fits run: the panel Grams are admitted to each device's own pool.
     with memory_scope(budget):

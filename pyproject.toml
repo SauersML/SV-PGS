@@ -61,6 +61,7 @@ sv_pgs = ["cuda/*.cu", "cuda/*.h"]
 testpaths = ["tests"]
 markers = [
     "slow: takes over a minute; CI leaves it out (-m 'not slow') and the full run before landing takes it",
+    "cuda(count): needs a graphics card, or count of them; pytest -m cuda runs all of these",
 ]
 
 [dependency-groups]

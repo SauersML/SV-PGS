@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.genotype_buffers import SampleLayout
-from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, read_block
-from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, extent_from_profile, lag_excess_rows, lag_pairs, lag_profile
 from sv_pgs.ld_partition import fixed_point_pair_weights
 
 
@@ -125,64 +120,3 @@ def reference_cuts(costs: NDArray[np.int64], allowed: NDArray[np.bool_], block_c
         cuts.append(position)
         position = predecessor[position]
     return [0] + cuts[::-1]
-
-
-def stored_lag_profile(gram: np.ndarray, sample_count: int) -> tuple[np.ndarray, np.ndarray]:
-    """One block's lag profile and pairs from its Gram as stored, in the row chunks Stage 0 sums it in."""
-    stored = np.asarray(gram, dtype=np.float32)
-    width, diagonal = stored.shape[0], np.diagonal(stored).astype(np.float64)
-    parts = (lag_excess_rows(stored, diagonal, first, min(first + LAG_PROFILE_ROWS, width), sample_count) for first in range(0, width, LAG_PROFILE_ROWS))
-    return lag_profile(parts, width), lag_pairs(width, width)
-
-
-def copied_band_store(
-    ld: Any, sample_count: int, directory: Path, level: float, null_scale: float,
-) -> BandStore:
-    """The summary band by the direct route: each Stage 0 block's Gram read, its LD extent measured on it and every part
-    copied out of it at once. Written whole, ``gram_space.summary_band`` writes the same files, byte for byte."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    widths: list[int] = []
-    within_offsets: list[int] = []
-    cross_offsets: list[int] = []
-    extents: list[dict] = []
-    positions = {"within": 0, "cross": 0}
-    handles = {name: open(directory / file_name, "wb") for name, file_name in _BAND_FILES.items()}
-
-    def write(name: str, values: np.ndarray) -> int:
-        offset = positions[name]
-        handles[name].write(np.ascontiguousarray(values, dtype=np.float32))
-        positions[name] += int(values.size)
-        return offset
-
-    try:
-        previous: slice | None = None
-        for block in range(ld.block_count):
-            width = int(ld.block_width(block))
-            if width == 0:
-                previous = None
-                continue
-            within = read_block(ld, "within", block)
-            extent = int(extent_from_profile(*stored_lag_profile(within, sample_count), int(sample_count), width, level, null_scale)) if width > 1 else 1
-            parts = max(1, -(-width // extent))
-            cuts = np.linspace(0, width, parts + 1).round().astype(np.int64)
-            spans = [slice(int(cuts[part]), int(cuts[part + 1])) for part in range(parts)]
-            extents.append({"block": block, "width": width, "extent": extent, "parts": parts})
-            first_cross = -1
-            if previous is not None and ld.has_adjacent(block):
-                adjacent = read_block(ld, "cross", block - 1)
-                first_cross = write("cross", adjacent[previous, spans[0]])
-                del adjacent
-            for position, span in enumerate(spans):
-                widths.append(span.stop - span.start)
-                within_offsets.append(write("within", within[span, span]))
-                cross_offsets.append(first_cross if position == 0 else write("cross", within[spans[position - 1], span]))
-            previous = spans[-1]
-            del within
-    finally:
-        for handle in handles.values():
-            handle.close()
-    stored = sum(positions.values()) * np.dtype(np.float32).itemsize
-    index = {"widths": widths, "within_offsets": within_offsets, "cross_offsets": cross_offsets, "extents": extents, "stored_bytes": stored}
-    (directory / _BAND_INDEX).write_text(json.dumps(index), encoding="utf-8")
-    return BandStore(directory)
