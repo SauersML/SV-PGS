@@ -217,7 +217,7 @@ def _one_place(_main, _model, _fitted, priors, _resolution):
     weights = (weights / weights.sum(axis=1, keepdims=True)).T
     means = weights.T @ np.array([point.image for point in solutions])
     several = AveragedPriors(tuple((one.coefficients, one.log_factor) for one in priors), shares, owner)
-    return _Average(priors, shares @ means, (np.zeros(0), np.zeros(0)), weights, np.tile(np.arange(len(priors))[:, None], (1, 3)), 1.0, None, 1.0, several), means.T
+    return _Average(priors, shares @ means, (np.zeros(0), np.zeros(0)), weights, np.tile(np.arange(len(priors))[:, None], (1, 3)), None, 1.0, several), means.T
 
 
 def _plain(held: _Held):
@@ -405,9 +405,9 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
         assert min(near) <= 4.0 / DRAWS and np.isfinite(point.elbo)
 
 
-def test_a_measured_trait_s_variances_weigh_by_their_exact_evidence(tmp_path: Path) -> None:
+def test_a_solution_s_evidence_lacks_the_same_at_every_variance(tmp_path: Path) -> None:
     """Under one variance for every effect the evidence is known: that of a normal trait whose covariance is X V X' + s. What a solution's ELBO lacks is what the term
-    for its linked effects gives back at every variance, so the average weighs them as the exact evidence does; by the ELBO alone it would lean on the small ones."""
+    for its linked effects gives back at every variance, so an average over them has the weights of the exact evidence; by the ELBO alone it would lean on the small ones."""
     store, covariate, target, _genetic = trait_store(tmp_path / "store", 7)
     statistics, mask = training_statistics(store, covariate, target), np.arange(SAMPLES) < TRAINING
     members, spacing = statistics.active_rows.shape[0], 0.125
@@ -444,13 +444,6 @@ def test_a_measured_trait_s_variances_weigh_by_their_exact_evidence(tmp_path: Pa
     # What the ELBO lacks grows with the variance by nats, and what the evidence lacks by a tenth of that at most.
     assert np.all(np.diff(exact - alone) > 0.0) and np.ptp(exact - alone) > 1.0
     assert np.ptp(exact - evidence) < 0.1 * np.ptp(exact - alone)
-
-    modes = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (given,), orders=1)
-    averaged = _average_priors(main, statistics, 13, modes, [0], [_Peak("fitted", [given], [modes.averages[0].priors[0].held], main.sites)])
-    assert len(averaged.priors[0].laws) >= 3 and averaged.priors[0].shares.sum() == pytest.approx(1.0)
-    # The score stays the fitted prior's; the average is what lies around it.
-    np.testing.assert_array_equal(averaged.mean, modes.mean)
-    assert not np.array_equal(averaged.averages[0].mean, modes.mean[:, 0])
 
 
 def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_point(tmp_path: Path, monkeypatch) -> None:

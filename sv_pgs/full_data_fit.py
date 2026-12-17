@@ -2418,7 +2418,7 @@ def _searched_fit(
     courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior | None], draw_count: int, working_bytes: int,
 ) -> FullDataFit:
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its sampled ``posteriors`` and, for the models without one, its mode ``mixture``."""
-    mean, noise = mixture.mean.copy(), mixture.noise.copy()
+    mean, noise = mixture.mean.copy(), np.asarray(fixed_points.noise, dtype=np.float64).copy()
     for model, posterior in enumerate(posteriors):
         if posterior is not None:
             mean[:, model], noise[model] = posterior.mean, posterior.noise
@@ -2490,12 +2490,11 @@ def _searched_fit(
 
 
 def _ridge_mean(
-    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], draw_count: int,
-    noise: F64Array | None = None,
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], noise: F64Array, draw_count: int,
 ) -> F64Array:
     """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
     gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
-    group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
+    group's mean by their prior variances. ``noise``: each model's noise variance."""
     ties = statistics.ties
     offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
     variances = np.array([float(moment.mean_variance) for moment in moments])
@@ -2503,8 +2502,7 @@ def _ridge_mean(
     shift = np.zeros_like(precision)
     xp, columns = gaussian.array_module, len(moments)
     group_variance = xp.asarray(1.0 / group_sites(ties, precision, shift)[0])
-    noises = xp.asarray([float(moment.noise) for moment in moments] if noise is None else noise, dtype=xp.float64)
-    models = DualModels(gaussian.sample_weights / noises[None, :], group_variance, gaussian.covariates, xp)
+    models = DualModels(gaussian.sample_weights / xp.asarray(noise, dtype=xp.float64)[None, :], group_variance, gaussian.covariates, xp)
     right = mean_right_hand_side(models, gaussian.targets, 0.0)
     dual, _norms = certified_block_cg(gaussian.source, models, right, xp.arange(columns), xp.full(columns, np.sqrt(1.0 / draw_count)), gaussian.count, "ridge")
     left = models.sample_to_design(dual, xp.arange(columns))
@@ -2524,7 +2522,7 @@ problems was .0010 (standard error .0003) below that of 64 orders with 8, and .0
 class _Mixture:
     """``_mode_mixture``'s result: the weighted mean (members x models), per model its components' (shift h, omega), components x
     members, their weights (components x places) and each member's place, its ``BinaryComponent`` (None for a quantitative one), its count of
-    components, its noise variance under the whole mixture, the largest mean move and noise gain over its components (each at
+    components, the largest mean move and noise gain over its components (each at
     its own fixed point), how many of its solves ended at their budget and what they leave to be said, its number of effects the data determine,
     the priors it is averaged over (``FullDataFit.component_priors``), and all of that as each model's ``_Average``."""
 
@@ -2534,7 +2532,6 @@ class _Mixture:
     places: tuple[I64Array, ...]
     binaries: tuple[BinaryComponent | None, ...]
     counts: I64Array
-    noise: F64Array
     mean_move: F64Array
     noise_gain: F64Array
     unresolved: I64Array
@@ -2698,9 +2695,8 @@ def _mode_mixture(
         # over-shrinks (bench-sim scenario_001 [sim]: calibration slope 2.33, r2 below the infinitesimal ridge's), and
         # the evidence weights decide between the basins.
         main._sync()
-        noise = np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments])
         admit(*solved("ridge", lambda: type(main)(
-            gaussian, *settings, working_bytes, seed, main.noise.copy(), start_mean=_ridge_mean(gaussian, statistics, prior, moments, draw_count, noise),
+            gaussian, *settings, working_bytes, seed, main.noise.copy(), start_mean=_ridge_mean(gaussian, statistics, prior, moments, main.noise, draw_count),
             sites=list(main.sites), metric_of=main,
         ), searching))
     tried = range(1, orders + 1) if searching else range(0)
@@ -2726,8 +2722,13 @@ def _mode_mixture(
     side_by_side(gaussian.source, tried, beside, in_order)
 
     main._sync()
-    averages = [_average(main, model, given.coefficients, [_Prior(given.coefficients, 0.0, 1.0, held[model])], resolution)[0] for model, given in enumerate(hyperparameters)]
-    for model, one in enumerate(held):
+    averages = []
+    for model, (given, one) in enumerate(zip(hyperparameters, held)):
+        alone = [_Prior(given.coefficients, 0.0, 1.0, one)]
+        if not chosen[model] and main.sites[model] is None:  # its chains start from the fixed point, and nothing is weighed
+            averages.append(_Average(alone, main.mean[:, model], one.laws, np.ones((1, 1)), np.zeros(main.mean.shape[0], dtype=np.int64), None, float(main.effective[model]), None))
+            continue
+        averages.append(_average(main, model, given.coefficients, alone, resolution)[0])
         log(
             f"mode mixture: model {model}: {len(one.components)} solutions, weighed at {averages[model].weights.shape[1]} places of the genome; "
             f"ELBO {one.components[0].elbo:.6f} at the main one, {max(component.elbo for component in one.components):.6f} at the highest, "
@@ -2757,7 +2758,7 @@ class _Prior(NamedTuple):
 
 class _Average(NamedTuple):
     """One model's solutions averaged over its ``priors``: the mean, their laws (shift and omega, components x members), the weights (components x places) and
-    each member's place, the noise variance, ``BinaryComponent``, the number of effects the data determine, and what a scorer needs to know of
+    each member's place, the ``BinaryComponent``, the number of effects the data determine, and what a scorer needs to know of
     several priors."""
 
     priors: Sequence[_Prior]
@@ -2765,7 +2766,6 @@ class _Average(NamedTuple):
     laws: tuple[F32Array, F32Array]
     weights: F64Array
     place: I64Array
-    noise: float
     binary: BinaryComponent | None
     effective: float
     several: AveragedPriors | None
@@ -2785,7 +2785,6 @@ def _mixed(averages: Sequence[_Average], unresolved: I64Array, refusals: Sequenc
         places=tuple(average.place for average in averages),
         binaries=tuple(average.binary for average in averages),
         counts=np.array([len(own) for own in components], dtype=np.int64),
-        noise=np.array([average.noise for average in averages]),
         mean_move=np.array([max(component.mean_move for component in own) for own in components]),
         noise_gain=np.array([max(component.noise_gain for component in own) for own in components]),
         unresolved=unresolved,
@@ -2828,15 +2827,9 @@ def _average(main: "_FullDataMeanField", model: int, fitted: F64Array, priors: S
         mean += one.share * (first + places.step)
         variance += one.share * places.variance
         spread += one.share * (places.spread + np.square(moves[:, number] - move))
-    noise, binary = float(main.noise[model]), None
-    if main.sites[model] is not None:
-        binary = main.binary_component(model, mean, variance, spread)
-    else:
-        # The noise's stationary value under the whole mixture: E ||y_P - Xp beta||^2 over the residual dimension.
-        within = float(np.sum((residual - move) ** 2) + variance @ main.member_squares[:, model] + np.sum(spread))
-        noise = within / float(main.residual_dimension[model])
+    binary = None if main.sites[model] is None else main.binary_component(model, mean, variance, spread)
     if len(priors) == 1 and priors[0].coefficients is fitted and not priors[0].log_factor:
-        return _Average(priors, mean, priors[0].held.laws, found[0].weights, found[0].place, noise, binary, float(main.effective[model]), None), present[:, None] + moves
+        return _Average(priors, mean, priors[0].held.laws, found[0].weights, found[0].place, binary, float(main.effective[model]), None), present[:, None] + moves
     # Every prior has places of its own, numbered on from the last one's.
     components, places = (np.cumsum([0, *(own.weights.shape[axis] for own in found)]) for axis in range(2))
     weights = np.zeros((components[-1], places[-1]))
@@ -2849,7 +2842,7 @@ def _average(main: "_FullDataMeanField", model: int, fitted: F64Array, priors: S
     # Each solution's number of effects by its weight, averaged over the members.
     held = sum(share * np.bincount(own, minlength=weights.shape[1]) for share, own in zip(shares, place)) / mean.shape[0]
     effective = float(np.array([component.effective for one in priors for component in one.held.components]) @ weights @ held)
-    return _Average(priors, mean, laws, weights, place, noise, binary, effective, several), present[:, None] + moves
+    return _Average(priors, mean, laws, weights, place, binary, effective, several), present[:, None] + moves
 
 
 def _over_variances(
@@ -2869,7 +2862,7 @@ def _over_variances(
     ranked = sorted(held.components, key=lambda point: -point.evidence)
     penalty = -main._less_penalty(0.0, given.log_smoothing, given.coefficients)
     expected = expected_heritability(prior, given.coefficients, own)
-    beside = float(np.log(main.noise[model] if main.sites[model] is None else LOGISTIC_VARIANCE))
+    beside = float(np.log(LOGISTIC_VARIANCE))
 
     def odds(at: float) -> float:
         return expected(at - beside)
@@ -2959,8 +2952,7 @@ def _average_priors(
     is its edge with one variance for every effect (``fit_place``: a log-normal one lattice step wide, every penalty weight at infinity). With few cases
     they are often within a nat of each other while their scores differ several times in size or one of them is nothing, and neither is the better one
     in general. Each has the same share beforehand, and its evidence is its solutions' (``_Component.evidence``) less its smoothness penalty, averaged over the factor
-    (``_over_variances``). Under each prior the solutions have their weights by place. A measured trait keeps its score at the fitted prior, and the average gives the
-    uncertainty around it: its intervals gain by the average, its scores haven't been shown to. A model whose priors' scores lie further from their average than
+    (``_over_variances``). Under each prior the solutions have their weights by place. A model whose priors' scores lie further from their average than
     that is from nothing says so (``model_acceptance.SIZE_OPEN``)."""
     tolerance = 0.5 / main.draw_count
     averages, unresolved, refusals = list(mixture.averages), mixture.unresolved.copy(), list(mixture.refusals)
@@ -3006,11 +2998,7 @@ def _average_priors(
                 f"model {model}: {SIZE_OPEN}the priors its fit averages over give scores of spread {spreads.min():.3g} to {spreads.max():.3g}, which lie "
                 f"{apart:.3g} from their average of spread {whole:.3g}"
             )
-    mixed = _mixed(averages, unresolved, refusals)
-    for model in models:
-        if main.sites[model] is None:
-            mixed.mean[:, model] = mixture.mean[:, model]
-    return mixed
+    return _mixed(averages, unresolved, refusals)
 
 
 def _law_priors(prior: ScaleMixturePrior, fitted: F64Array, given: AveragedPriors | None, records: I64Array | slice = slice(None), folder: Path | None = None) -> dict[str, Any]:
