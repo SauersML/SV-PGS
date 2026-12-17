@@ -76,6 +76,17 @@ $$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\t
 with $F$ at fixed $(P_j,h_j)$ and $A$ its curvature there, so that $(P,h,\sigma^2)$ respond to second order. It is zero where $G$ is quadratic.
 Mixed terms between directions are left out.
 
+**A yes/no trait is averaged over priors** (`prior_average`, `full_data_fit`). With few cases $V$ is nearly flat: the learned densities and one
+variance for every effect are often within a nat of each other, while one of them gives a score several times as large as the other's, or none.
+So both are kept, with equal shares beforehand, and each is solved again with every $u_j$ multiplied by a factor $a$. Prior $k$ at factor $a$ and mode $c$ weighs
+
+$$w_{kac}\propto\Pi_k(a)\,e^{\mathrm{ELBO}_{kac}-\frac12x_k'S_\rho x_k},$$
+
+$\Pi_k(a)$ being the share of the prior on the trait's heritability that lies nearest to what prior $k$ expects at $a$, the mean of $W/(W+\pi^2/3)$ over its draws of
+$W=\sum_j\beta_j^2$. That prior is log-normal in $h^2/(1-h^2)$ with median 0.1 and standard deviation 2 in the log, a choice made on simulated traits.
+A saved model holds every component with its own prior. Where the components' scores lie further from their average than the average lies from zero, the
+fit says that the data leave its scores open. Two approximations: the ELBO is a lower bound, which can miss more under one prior than under another, and only two shapes are averaged.
+
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
 correlation 0 or 0.8, a fifth of them with an effect, noise known, four data sets per setting. The summed prior variance came out 1.2

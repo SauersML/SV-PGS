@@ -2648,6 +2648,74 @@ def _mode_mixture(
     )
 
 
+def _over_variances(
+    main: "_FullDataMeanField", statistics: GenotypeSufficientStatistics, seed: int, model: int, given: MixtureHyperparameters, held: Sequence[_Component],
+    sites: Sequence[BernoulliSites | None],
+) -> tuple[list[tuple[float, float, _Component]], list[str]]:
+    """One prior averaged over a factor on all its variances: its (log mass, log factor, component)s, and what had no fixed point.
+
+    ``held`` are its modes at the fitted variance. ``variance_walk`` chooses the factors and weighs them by the evidence of the highest mode and by
+    ``heritability_prior`` at the heritability the prior expects there. At each that holds more than 1 / (2K) of the average every mode is solved
+    again from where it stands at the fitted variance, and weighs its own evidence."""
+    prior, tolerance = main.prior, 0.5 / main.draw_count
+    lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
+    step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
+    refused: list[str] = []
+    held = sorted(held, key=lambda point: -float(point.elbo[0]))
+    penalty, expected = _penalty(prior, given), expected_heritability(prior, given.coefficients)
+
+    def odds(at: float) -> float:
+        return expected(at - float(np.log(LOGISTIC_VARIANCE)))
+
+    def oracle_at(point: _Component) -> "_FullDataMeanField":
+        start = np.zeros((prior.variant_count, main.model_count))
+        start[:, model] = point.mean
+        return type(main)(main.gaussian, statistics, prior, main.draw_count, main.working_bytes, seed, main.noise.copy(), **main._siblings, start_mean=start, sites=list(sites))
+
+    def solved_at(oracle: "_FullDataMeanField", at: float) -> _Component | None:
+        # From the last factor's solution where that lies on the way from the fitted one, else from there.
+        if not 0.0 < float(oracle.log_shift[model]) / at < 1.0:
+            oracle._cold_state(model)
+        oracle.log_shift[model] = at
+        if oracle._solved([given] * main.model_count, [model]):
+            return _component(oracle, model)
+        refused.append(f"model {model}: no fixed point with its prior variances times {np.exp(at):.3g}, and the average over them is without it")
+        return None
+
+    first = step
+    # Above a fit near no effect, the first variance with any of the prior below it.
+    while heritability_prior(odds(first)) <= tolerance:
+        first += step
+    highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
+    walk = variance_walk((float(held[0].elbo[0]) - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    solved: dict[float, list[_Component]] = {0.0: list(held)}
+    oracle, at = oracle_at(held[0]), next(walk)
+    while True:
+        point = solved_at(oracle, at)
+        if point is not None:
+            solved[at] = [point]
+        try:
+            at = walk.send(None if point is None else (float(point.elbo[0]) - penalty, odds(at)))
+        except StopIteration as ended:
+            masses = ended.value
+            break
+    oracle._panel_grams.clear()
+    total = np.logaddexp.reduce(list(masses.values()))
+    kept = sorted((at for at in masses if at != 0.0 and masses[at] - total > np.log(tolerance)), key=lambda at: (at > 0.0, abs(at)))
+    best = {at: float(solved[at][0].elbo[0]) for at in (0.0, *kept)}
+    # The other modes at the same variances: an average with one mode there would lean on it.
+    for other in held[1:]:
+        if float(other.elbo[0]) - best[0.0] <= np.log(tolerance) or not kept:
+            continue
+        oracle = oracle_at(other)
+        for at in kept:
+            point = solved_at(oracle, at)
+            if point is not None and all(main._move_square(point.mean - one.mean, point.residual - one.residual, model) > 4.0 / main.draw_count for one in solved[at]):
+                solved[at].append(point)
+        oracle._panel_grams.clear()
+    return [(masses[at] + float(point.elbo[0]) - best[at], at, point) for at in (0.0, *kept) for point in solved[at]], refused
+
+
 def _average_priors(
     main: "_FullDataMeanField", statistics: GenotypeSufficientStatistics, seed: int, hyperparameters: Sequence[MixtureHyperparameters], mixture: _Mixture,
     models: Sequence[int], one_variance: Callable[[], tuple["_FullDataMeanField", list[MixtureHyperparameters]]],
@@ -2657,14 +2725,10 @@ def _average_priors(
 
     With few cases the two are often within a nat of each other in evidence while their scores differ several times in size or one of them is
     nothing, and neither is the better one in general. Both have the same share beforehand. A prior's evidence is its ELBO less its
-    smoothness penalty, averaged over a factor on all its variances by ``variance_walk`` with ``heritability_prior`` at the heritability it
-    expects there. At each factor that holds more than 1 / (2K) of its prior's average every mode is solved again from where it stands at the
-    fitted variance, and weighs its own evidence. ``one_variance`` returns the oracle at that prior's highest variance (``fit_place``); where it
-    has no fixed point the fitted prior stands alone. A model whose components' scores lie further from their average than that is from
-    nothing says so (``model_acceptance.SIZE_OPEN``)."""
-    prior, tolerance = main.prior, 0.5 / main.draw_count
-    lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
-    step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
+    smoothness penalty, averaged over a factor on all its variances (``_over_variances``). ``one_variance`` returns the oracle at that
+    prior's highest variance (``fit_place``); where it has no fixed point the fitted prior stands alone. A model whose components' scores
+    lie further from their average than that is from nothing says so (``model_acceptance.SIZE_OPEN``)."""
+    tolerance = 0.5 / main.draw_count
     points, priors = [list(held) for held in mixture.points], [[None] * len(held) for held in mixture.points]
     shares = [mixture.weights[: len(held), model].copy() for model, held in enumerate(points)]
     effective, unresolved, refusals = mixture.effective.copy(), mixture.unresolved.copy(), list(mixture.refusals)
@@ -2675,61 +2739,10 @@ def _average_priors(
         refusals.append(f"the average over one variance for every effect is missing: {error}")
 
     def averaged(model: int, given: MixtureHyperparameters, held: Sequence[_Component], sites: Sequence[BernoulliSites | None]) -> list[tuple[float, float, _Component]]:
-        """One prior's (log mass, log factor on its variances, component)s, its modes at the fitted variance ``held``."""
-        held = sorted(held, key=lambda point: -float(point.elbo[0]))
-        penalty, expected = _penalty(prior, given), expected_heritability(prior, given.coefficients)
-
-        def odds(at: float) -> float:
-            return expected(at - float(np.log(LOGISTIC_VARIANCE)))
-
-        def oracle_at(point: _Component) -> "_FullDataMeanField":
-            start = np.zeros((prior.variant_count, main.model_count))
-            start[:, model] = point.mean
-            return type(main)(main.gaussian, statistics, prior, main.draw_count, main.working_bytes, seed, main.noise.copy(), **main._siblings, start_mean=start, sites=list(sites))
-
-        def solved_at(oracle: "_FullDataMeanField", at: float) -> _Component | None:
-            # From the last factor's solution where that lies on the way from the fitted one, else from there.
-            if not 0.0 < float(oracle.log_shift[model]) / at < 1.0:
-                oracle._cold_state(model)
-            oracle.log_shift[model] = at
-            if oracle._solved([given] * main.model_count, [model]):
-                return _component(oracle, model)
-            unresolved[model] += 1
-            refusals.append(f"model {model}: no fixed point with its prior variances times {np.exp(at):.3g}, and the average over them is without it")
-            return None
-
-        first = step
-        # Above a fit near no effect, the first variance with any of the prior below it.
-        while heritability_prior(odds(first)) <= tolerance:
-            first += step
-        highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-        walk = variance_walk((float(held[0].elbo[0]) - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
-        solved: dict[float, list[_Component]] = {0.0: list(held)}
-        oracle, at = oracle_at(held[0]), next(walk)
-        while True:
-            point = solved_at(oracle, at)
-            if point is not None:
-                solved[at] = [point]
-            try:
-                at = walk.send(None if point is None else (float(point.elbo[0]) - penalty, odds(at)))
-            except StopIteration as ended:
-                masses = ended.value
-                break
-        oracle._panel_grams.clear()
-        total = np.logaddexp.reduce(list(masses.values()))
-        kept = sorted((at for at in masses if at != 0.0 and masses[at] - total > np.log(tolerance)), key=lambda at: (at > 0.0, abs(at)))
-        best = {at: float(solved[at][0].elbo[0]) for at in (0.0, *kept)}
-        # The other modes at the same variances: an average with one mode there would lean on it.
-        for other in held[1:]:
-            if float(other.elbo[0]) - best[0.0] <= np.log(tolerance) or not kept:
-                continue
-            oracle = oracle_at(other)
-            for at in kept:
-                point = solved_at(oracle, at)
-                if point is not None and all(main._move_square(point.mean - one.mean, point.residual - one.residual, model) > 4.0 / main.draw_count for one in solved[at]):
-                    solved[at].append(point)
-            oracle._panel_grams.clear()
-        return [(masses[at] + float(point.elbo[0]) - best[at], at, point) for at in (0.0, *kept) for point in solved[at]]
+        parts, refused = _over_variances(main, statistics, seed, model, given, held, sites)
+        unresolved[model] += len(refused)
+        refusals.extend(refused)
+        return parts
 
     for model in models:
         parts = [(mass, None if at == 0.0 else (hyperparameters[model].coefficients, at), point) for mass, at, point in averaged(model, hyperparameters[model], points[model], main.sites)]
