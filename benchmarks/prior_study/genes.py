@@ -166,13 +166,13 @@ def priors(base: dict[str, np.ndarray], table: dict[str, np.ndarray], variance: 
     return {"truth": everything, "own": variants_only, "genes": genes_only}
 
 
-def write_cohort(base: Path, out: Path, genes: int, variants: float, everywhere: float) -> None:
-    """``base`` with ``genes`` genes behind its last record, with ``variants`` variants each on average."""
+def write_cohort(base: Path, out: Path, genes: int, variants: float, everywhere: float, draw: int) -> None:
+    """``base`` with ``genes`` genes, the ``draw``-th set of them, behind its last record, with ``variants`` variants each on average."""
     samples, records, table = (dict(np.load(base / name)) for name in ("samples.npz", "variants.npz", "study_table.npz"))
     codes = np.load(base / "observed_truth.npy", mmap_mode="r")
     if GENE_CLASS in table["class_labels"]:
         raise SystemExit(f"the base cohort has records of the class {GENE_CLASS}, which stands for the genes' own")
-    rng = np.random.default_rng([STUDY_SEED, 2_000])
+    rng = np.random.default_rng([STUDY_SEED, 2_000, draw])
     first = int(records["pos"].max()) + GENE_SPACING
     dosages, fields, gene = [], [], []
     for index in range(genes):
@@ -285,13 +285,14 @@ def main() -> None:
     parser.add_argument("--genes", type=int, default=100)
     parser.add_argument("--variants", type=float, default=23.0, help="the mean number of variants of a gene: 17.5 small ones and a quarter SVs")
     parser.add_argument("--everywhere", type=float, default=0.0, help="the share of the variants that every ancestry group has")
+    parser.add_argument("--draw", type=int, default=0, help="which set of genes: another number, other genes with other carriers")
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--seeds", type=int, default=16)
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS))
     parser.add_argument("--heritabilities", nargs="+", type=float, default=[0.001, 0.01], help="the expected variance of the added part")
     args = parser.parse_args()
     if not (args.out / "study_table.npz").exists():
-        write_cohort(args.base, args.out, args.genes, args.variants, args.everywhere)
+        write_cohort(args.base, args.out, args.genes, args.variants, args.everywhere, args.draw)
     write_traits(args.base, args.out, args.scenarios, args.heritabilities, range(args.first, args.first + args.seeds))
 
 

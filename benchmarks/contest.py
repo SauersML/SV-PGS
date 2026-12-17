@@ -35,7 +35,7 @@ from queue import SimpleQueue
 import numpy as np
 from scipy.stats import t as student
 
-from benchmarks import compare_commits, methods
+from benchmarks import compare_commits, methods, profile_log
 from benchmarks.prior_study.traits import CONTEST, FEW_CASES, OPEN_SEEDS
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
@@ -45,13 +45,16 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "logistic_ridge": "this 
          "gmrm": "GMRM f561d2c4", "bayesr": "GMRM f561d2c4", "gvamp": "gVAMP 44117e98", "prscs": "PRS-CS fbc9ec01", "elastic": "LDAK 7.01", "megaprs": "LDAK 7.01", "megaprs_annotated": "LDAK 7.01"}
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
-           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size")
+           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size",
+           "open_gain", "best_other", *profile_log.ROW)
 """Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The
 variances are those of the genetic value in the test people: what a quantitative fit of SV-PGS expects, and the true one.
 ``cases`` are the training people's. The expected
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
-alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value."""
+alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value. The columns
+after it are SV-PGS's own alone (``profile_log``); a fit stopped at the time limit has those that its log gives."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
+"""What the table shows: four for accuracy, then the fit's own."""
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
@@ -159,6 +162,12 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
     return found
 
 
+def finished(cohort: Path, result: Path) -> dict:
+    """What a fit's file says and how accurate its scores are. Older files hold numbers for accuracy too; they are dropped."""
+    run = json.loads(result.read_text())
+    return run if "failed" in run else {key: value for key, value in run.items() if key not in MEASURES[:4]} | measures(cohort, result)
+
+
 def processor() -> str:
     cpuinfo = Path("/proc/cpuinfo")
     lines = cpuinfo.read_text().splitlines() if cpuinfo.exists() else []
@@ -187,6 +196,8 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         else:
             put(target.with_suffix(".npz"), lambda path: np.savez(path, **scores))
             result, found = result | measured, measures(cohort, target)
+        for log in Path(scratch).glob("work.*/fit.log"):
+            result |= profile_log.row(log.read_text())
     put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
@@ -266,8 +277,7 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     for cohort, (ending, (kind, _)) in product(folders, RECORDS.items()):
         for path in sorted(path for path in (out / f"{cohort.name}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
             scenario, seed = path.parent.name.rsplit("_s", 1)
-            run = json.loads(path.read_text())
-            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = run if "failed" in run else run | measures(cohort.with_name(f"{cohort.name}{ending}"), path)
+            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = finished(cohort.with_name(f"{cohort.name}{ending}"), path)
             fits.setdefault((kind, scenario), set()).add((seed, cohort))
     commits = {run["commit"] for (_, _, name), found in runs.items() if name == "svpgs" for run in found.values()}
     if len(commits) > 1:
@@ -349,9 +359,8 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
         for path in sorted((out / cohort.name).glob("*/*.json")):
             if path.stem not in names or not any(fnmatch(path.parent.name, pattern) for pattern in patterns):
                 continue
-            run = json.loads(path.read_text())
+            run = finished(cohort, path)
             reason = run.get("failed", "").strip()
-            run |= {} if reason else measures(cohort, path)
             outcome = traits[path.parent.name][training]
             name, _, seed = path.parent.name.rpartition("_s")
             scenario, _, heritability = name.rpartition("_h") if "_h" in name else (cohort.name, "", None)  # a gene's expression has its own cohort

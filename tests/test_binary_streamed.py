@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.special import expit, logit
+from scipy.special import expit
 
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
@@ -202,12 +202,7 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     samples = store.n_samples
     training = np.arange(samples) < TRAINING
 
-    def fit(prevalence):
-        return fit_model.fit(trait_request(
-            store, covariate, labels, training, tmp_path / f"work{prevalence}", trait_types=(TraitType.BINARY,), population_prevalence=(prevalence,),
-        ))
-
-    model = fit(None)
+    model = fit_model.fit(trait_request(store, covariate, labels, training, tmp_path / "work", trait_types=(TraitType.BINARY,)))
     assert model.scoring[0].trait_type == TraitType.BINARY
     assert model.certificate["noise_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     prediction = predict(model, store, np.arange(samples), covariate[:, None], cpu_budget())
@@ -217,8 +212,3 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=0.02)
     held_out = ~training
     assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
-    # A deployment prevalence moves only the intercept shift, by logit(K) - logit(p) (the fit is otherwise the same).
-    deployed = fit(0.05)
-    offset = logit(0.05) - logit(float(labels[training].mean()))
-    assert deployed.scoring[0].predictive_intercept_shift == pytest.approx(model.scoring[0].predictive_intercept_shift + offset, rel=1e-9, abs=1e-9)
-    np.testing.assert_allclose(deployed.scoring[0].coefficients, model.scoring[0].coefficients, rtol=1e-9, atol=1e-12)

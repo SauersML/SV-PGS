@@ -44,7 +44,7 @@ from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, 
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
-from sv_pgs.model_acceptance import acceptance
+from sv_pgs.model_acceptance import FIT_FAILED, acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
@@ -54,13 +54,13 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
+from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs.units import Unit, clean, discard, facts
-from sv_pgs import warm_seeds
-from sv_pgs.warm_seeds import Seed
+from sv_pgs.warm_seeds import Seed, start_components
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -526,7 +526,7 @@ def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units:
     return BandStore(unit.place)
 
 
-def _mixture_start(starts: Sequence[tuple[F64Array, F64Array]], settled: Sequence[bool]) -> MixtureStart:
+def _mixture_start(starts: Sequence[tuple[F64Array, F64Array]]) -> MixtureStart:
     """Each model's start components (components x members) and their noises, one per model, as a ``MixtureStart``: a
     model with fewer is padded with its last."""
     counts = np.array([components.shape[0] for components, _noises in starts], dtype=np.int64)
@@ -535,7 +535,7 @@ def _mixture_start(starts: Sequence[tuple[F64Array, F64Array]], settled: Sequenc
         padded.append([(components[min(index, count - 1)], noises[min(index, count - 1)]) for (components, noises), count in zip(starts, counts)])
     return MixtureStart(
         means=tuple(np.column_stack([mean for mean, _noise in models]) for models in padded),
-        noises=tuple(np.array([noise for _mean, noise in models]) for models in padded), counts=counts, settled=np.array(settled, dtype=bool),
+        noises=tuple(np.array([noise for _mean, noise in models]) for models in padded), counts=counts,
     )
 
 
@@ -554,7 +554,6 @@ def _fit_group(
     annotated_prior: bool = True,
     units: Path | None = None,
     store_key: str | None = None,
-    seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
@@ -570,10 +569,8 @@ def _fit_group(
     A binary model passes the separation check first. Stage 0 then runs on the sites at the training prevalence
     p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
 
-    - ``seeds`` (one per model or None; quantitative models): earlier fits to start from (``warm_seeds``), used where every
-      model of the fit has one. A seeded fit with no certified start is fitted from the prior, and its certificate says so.
-    - ``mode_orders``: every mode search is the seeded one, from ``mode_seeds``' components (a sequence per model), then the
-      model's own seed's, the ridge start and that many orders (``full_data_fit._mode_mixture``).
+    - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
+      the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0, the far-field scale, the band and the codes
       (``sv_pgs.units``), each read again where its facts are the same. A ``store_key`` of None makes them this call's alone. A fit
       stopped while it learns its prior or searches its modes starts both again, so it is the fit it would have been."""
@@ -669,9 +666,6 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     nodes, floor, top = _covering_lattice([stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)])
-    seeded = seeds is not None and not binary
-    if seeded:
-        nodes = warm_seeds.seed_lattice([seeds[model] for model in genetic], nodes)
     prior = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
@@ -681,14 +675,6 @@ def _fit_group(
         floor=floor,
         top=top,
     )
-    # Each genetic model's start from its seed, where it has one (``warm_seeds.warm_start``).
-    warm: list[warm_seeds.WarmStart | None] = [None] * count
-    if seeded:
-        warm = [
-            None if seeds[model] is None
-            else warm_seeds.warm_start(seeds[model], prior, member_rows, np.asarray(statistics.scales, dtype=np.float64), table.variant_class)
-            for model in genetic
-        ]
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
@@ -769,37 +755,25 @@ def _fit_group(
             # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
             sample_weights=np.column_stack([entry.weights for entry in fit_sites]) if binary else None,
         )
-        # The models' seeds continue them where every one has a start; otherwise the fit starts from the prior.
-        starting = [warm[column] for column in columns]
-        continuation = {} if any(entry is None for entry in starting) else {
-            "starts": [entry.hyperparameters for entry in starting], "start_noise": np.array([entry.noise for entry in starting]),
-            "start_mean": np.column_stack([entry.mean for entry in starting]),
-        }
+        modes = {}
         if mode_orders is not None and not binary:
-            # The seeded search's starts (``warm_seeds.start_components``): the mode seeds' in their order, which both arms
-            # share, then the model's own seed's where it is none of them.
-            records = int(np.asarray(table.variant_class).shape[0])
-            scales = np.asarray(statistics.scales, dtype=np.float64)
+            records, scales = int(np.asarray(table.variant_class).shape[0]), np.asarray(statistics.scales, dtype=np.float64)
             mapped = [
-                warm_seeds.start_components(
-                    [*(() if mode_seeds is None else mode_seeds[genetic[column]]), None if seeds is None else seeds[genetic[column]]],
-                    member_rows, scales, records, draw_count,
-                )
-                for column in columns
+                start_components(() if mode_seeds is None else mode_seeds[genetic[column]], member_rows, scales, records, draw_count) for column in columns
             ]
             if all(components.shape[0] > 0 for components, _noises in mapped):
-                continuation["mixture_start"] = _mixture_start(mapped, [False] * len(columns))
+                modes["mixture_start"] = _mixture_start(mapped)
             else:
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
-        elif continuation:
-            continuation["mixture_start"] = _mixture_start([(entry.components, entry.component_noises) for entry in starting], [entry.settled for entry in starting])
-        seed_notes = {} if any(entry is None for entry in starting) else {position: (entry.note,) for position, entry in enumerate(starting)}
+        # The seconds of each ``finish``.
+        closing: list[float] = []
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
         def finish(fit: FullDataFit, fitted_prior: ScaleMixturePrior, finished: Sequence[int], open_checks: dict[int, str]) -> None:
             """The models ``finished`` from ``fit`` on ``fitted_prior``'s lattice: their scoring models, noise,
             hyperparameters, certificates (with the lattice check each one's fit left open) and prior digest."""
+            started = time.perf_counter()
             scoring = scoring_models(fit, fitted_prior, view, [trait_type] * len(columns), draw_count, seed=_seed(seed, 2))
             digest = _prior_schema_digest(
                 nodes=fitted_prior.log_variance_grid, floor=np.array([fitted_prior.kernel_floor]), top=np.array([fitted_prior.kernel_top]),
@@ -808,7 +782,7 @@ def _fit_group(
             )
             for model in finished:
                 certificate = _model_certificate(fit.certificate, model, joint)
-                certificate = dataclasses.replace(certificate, refusals=(*certificate.refusals, *notes, *seed_notes.get(model, ())))
+                certificate = dataclasses.replace(certificate, refusals=(*certificate.refusals, *notes))
                 if model in open_checks:
                     certificate = _with_refusal(certificate, open_checks[model])
                     log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {open_checks[model]}")
@@ -826,6 +800,7 @@ def _fit_group(
                     ) if name in member_annotations else ""
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
+            closing.append(time.perf_counter() - started)
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
@@ -851,22 +826,8 @@ def _fit_group(
         # there and is finished; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
         # models are fitted again on the lattice moved for them, and those are checked there.
         fit_prior = prior
-        modes = {name: value for name, value in continuation.items() if name == "mixture_start"}
         try:
-            try:
-                fit = solve(fit_prior, on_band, **continuation)
-            except (FloatingPointError, np.linalg.LinAlgError) as error:
-                if not seed_notes:
-                    raise
-                # The seeds' start has no certified fixed point: the fit from the prior, as without seeds.
-                log(f"stage2 wiring: the fit of {len(columns)} models from their seeds has no certified start ({error}); fitted again from the prior")
-                seed_notes = {
-                    position: (f"{entry.note}; from it the fit had no certified start, so it was fitted from the prior: {error}",)
-                    for position, entry in enumerate(starting)
-                }
-                # The seeded search keeps its mode starts.
-                modes = {} if mode_orders is None else modes
-                fit = solve(fit_prior, on_band, **modes)
+            fit = solve(fit_prior, on_band, **modes)
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
@@ -916,6 +877,7 @@ def _fit_group(
         finally:
             if fit_band is not None and fit_band is not band:
                 fit_band.release()
+        timing("closing", sum(closing), models=len(columns), products=gaussian.count.passes)
         if on_band:
             banded.update(columns)
         noted.update({column: notes for column in columns})
@@ -934,7 +896,7 @@ def _fit_group(
                     else f"alone on the sample route it had no certified start: {error}"
                 ))
         null = null_model(model, notes[-1])
-        results[model] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, "; ".join(notes)))
+        results[model] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, FIT_FAILED + "; ".join(notes)))
 
     everyone = list(range(count))
     routes = [False] if band is None else [True, False]
@@ -1020,14 +982,13 @@ def fit_models(
     annotated_prior: bool = True,
     restart: Path | None = None,
     identity: Mapping[str, str] | None = None,
-    seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> FittedModels:
     """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do).
 
     Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
-    ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them, and the seeds); without
+    ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
     an ``identity`` none is kept. A group is fitted again unless every one of its models is there, with the request's ``seed``
     as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. A group's
     other units (Stage 0, the band and its codes) are in ``restart``/model<first> and go once its models are kept."""
@@ -1086,7 +1047,6 @@ def fit_models(
                         annotated_prior,
                         units,
                         None if identity is None else identity["store"],
-                        None if seeds is None else [seeds[int(model)] for model in group],
                         **({} if mode_orders is None else {
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),
@@ -1095,7 +1055,7 @@ def fit_models(
                 # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
                 # its own), so it costs its models, not the request: each is quarantined (``_failed_group``) and
                 # kept like any finished one, and every other group is fitted.
-                group_fits = _failed_group(group_covariates, group_targets, trait_types[first], draw_count, f"models {label}: the fit failed: {error}")
+                group_fits = _failed_group(group_covariates, group_targets, trait_types[first], draw_count, f"models {label}: {FIT_FAILED}{error}")
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
                 with unit.make() as folder:
