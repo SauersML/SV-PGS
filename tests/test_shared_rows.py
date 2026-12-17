@@ -2,7 +2,8 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs import shared_rows
+from sv_pgs.shared_codes import GROUP, SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
 VARIANTS, PEOPLE = 1_300, 3_000  # three groups of variants, the last one short, and three blocks of people
@@ -116,14 +117,33 @@ def test_people_in_several_stretches_are_added_in_one_order():
     dense.accumulate(right, dense_image)
     np.testing.assert_allclose(image, dense_image, rtol=0, atol=1e-12 * np.abs(dense_image).max())
     np.testing.assert_array_equal(two, image[:, 65:67])
-    turns, _room = shared._turns(shared._tiles(70), int(shared._part.ahead[-1]), image.size)
-    assert len(turns) > 1  # so the columns went in turns
     try:
         for threads in range(1, workers):
             numba.set_num_threads(threads)
             np.testing.assert_array_equal(shared.back(left), found)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_wide_products_go_in_turns_that_give_every_column_what_it_has_alone(monkeypatch):
+    """With room for one group's sums, few groups and tiles go together: the sums keep to the room, all groups have their turn, and no bit depends on the
+    columns beside one."""
+    rng, columns = np.random.default_rng(14), 300
+    dense, shared = _both(_cohort(0.02, True))
+    room = max(PEOPLE, int(np.diff(shared._part.ahead[shared._part.start]).max()) + GROUP)
+    monkeypatch.setattr(shared_rows, "_ROOM", room)
+    left, right = rng.standard_normal((PEOPLE, columns)), rng.standard_normal((VARIANTS, columns))
+    turns = list(shared._turns(columns))
+    assert sum(part.groups.size for part, _stretches, wide, _at in turns if wide[0, 0] == 0) == shared._part.groups.size < len(turns)
+    assert max(at[-1] for *_turn, at in turns) <= max(PEOPLE * columns, room * shared_rows._WIDTHS[0])
+    back, image, expected, alone = shared.back(left), np.zeros((PEOPLE, columns)), np.zeros((PEOPLE, columns)), np.zeros((PEOPLE, 3))
+    shared.accumulate(right, image)
+    dense.accumulate(right, expected)
+    shared.accumulate(right[:, 200:203], alone)
+    np.testing.assert_allclose(back, dense.back(left), rtol=0, atol=1e-12 * np.abs(back).max())
+    np.testing.assert_allclose(image, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    np.testing.assert_array_equal(shared.back(left[:, 200:203]), back[:, 200:203])
+    np.testing.assert_array_equal(alone, image[:, 200:203])
 
 
 def test_products_refuse_a_record_twice_or_outside_the_form():
