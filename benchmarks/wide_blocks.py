@@ -5,7 +5,7 @@
 A pass goes through the records in blocks. A block starts from exact products x'W e, updates its members in order for some rounds, each step
 corrected by a Gram, and then moves e by the true genotypes. So the Gram has no part where every step is zero. ``own`` is each trait's X'WX;
 ``common`` is the genotypes' correlation without weights, one for all traits, scaled by each trait's exact x'Wx. The noise, the prior and the
-weights are held: this is the inner problem of a fit. ``reference`` is the first method (panels of 32 with their own Gram, as in the package).
+weights are held: this is the inner problem of a fit. ``reference`` is the first method; the last, panels of 32 with their own Gram, is the package's.
 Per block the exact change of the objective is known at no cost; ``rises`` counts the blocks that raised it.
 """
 from __future__ import annotations
@@ -28,8 +28,8 @@ ANCESTRY = (0.2, 1.5)
 """The standard deviation of the covariates' part of the liability: mild, and so strong that the weights follow ancestry and age."""
 NODES = 138
 METHODS = (
-    (32, "own", 1, 1), (1_024, "common", 1, 1), (1_024, "common", 4, 1), (4_096, "common", 4, 1), (4_096, "common", 4, 32), (4_096, "common", 1, 1), (1_024, "own", 4, 1),
-    (1_024, "common", 4, 8), (32, "common", 1, 1), (4_096, "common", 16, 1),
+    (1_024, "common", 4, 1), (1_024, "common", 1, 1), (1_024, "common", 4, 8), (4_096, "common", 4, 1), (4_096, "common", 4, 32), (1_024, "own", 4, 1), (4_096, "common", 16, 1),
+    (256, "common", 1, 1), (32, "own", 1, 1),
 )
 """The records of a block, whose Gram, the rounds in a block, and how many members of it step at once, each from its own stretch."""
 MOST = 400
