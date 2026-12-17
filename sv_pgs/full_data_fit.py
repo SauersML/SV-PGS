@@ -1615,10 +1615,16 @@ class _FullDataMeanField:
         ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
+    def leaves_open(self, model: int, fit: OuterFit, tolerance: float) -> bool:
+        """Whether another start can still find a better prior than ``fit``, which this oracle stands at: the search missed its criterion with sweeps
+        left, or met it where the data determine less than ``tolerance`` of one effect. Without effects the evidence is flat, whatever a
+        prior with effects would reach, so every search that comes there meets its criterion."""
+        return not self.allowance_spent[model] and (not fit.certified or float(self.effective[model]) <= tolerance)
+
     def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
-        """Each model whose own search missed its criterion with sweeps left where ``other``'s ended, if that met the criterion and has as much evidence
-        (``ended_at``), or missed it too and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995). Returns the fits and which models
-        came from ``other``."""
+        """Each model whose own search left something open (``leaves_open``) where ``other``'s ended, if that met the criterion and has as much evidence
+        (``ended_at``), more where its own met it too, or missed it and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995).
+        Returns the fits and which models came from ``other``."""
         kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
 
         def own(state: _ModelState) -> _ModelState:
@@ -1627,13 +1633,13 @@ class _FullDataMeanField:
             return self._charged(replace(state, version=self.version))
 
         for model, (fit, another) in enumerate(zip(fits, others)):
-            if fit.certified or self.allowance_spent[model]:
+            if not self.leaves_open(model, fit, tolerance):
                 continue
             there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
-            taken[model] = there - here > (-tolerance if another.certified else 1.0)
+            taken[model] = there - here > ((tolerance if fit.certified else -tolerance) if another.certified else 1.0)
             log(
                 f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
-                f"{another.certified} against False: {'taken' if taken[model] else 'left'}"
+                f"{another.certified} against {fit.certified}: {'taken' if taken[model] else 'left'}"
             )
             if not taken[model]:
                 continue
@@ -2021,9 +2027,9 @@ def fit_empirical_bayes(
             fixed_points, starts = one_variance(base)
             before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
             fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
-                # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
-                # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
+            if any(fixed_points.leaves_open(model, fit, 0.5 / draw_count) and not allowance_spent[model] for model, fit in enumerate(fits)):
+                # One variance is an edge of the densities, and their search can be refused its first step there, or end there at once where the
+                # best one variance is none. They are then learned from a start of their own as well, and such a model keeps the end with more evidence.
                 fixed_points._panel_grams.clear()
                 from_edge = list(courses), allowance.copy(), allowance_spent.copy()
                 # Each search has the sweeps and the notes of its own.
