@@ -892,6 +892,7 @@ class _FullDataMeanField:
             squares += tile.weighted_row_squares(variances[start:stop])
             image += tile.matmat(scaled)
             moment += regressions.T @ scaled
+        self.gaussian.count.note(1, 0.0, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
         variance = squares + xp.sum((basis @ moment - 2.0 * image) * basis, axis=1)
@@ -1085,6 +1086,7 @@ class _FullDataMeanField:
     def _sample_residuals(self, models: Sequence[int]) -> list[F64Array]:
         """y_P - Xp m at the current means of each of ``models``: one read of the store."""
         images = self._image(self.mean[:, models], models)
+        self.gaussian.count.note(len(models), 0.0, "residual")
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     def _residual_of(self, model: int) -> F64Array:
@@ -1213,6 +1215,7 @@ class _FullDataMeanField:
         # A model whose sweep is not finite is refused, and its check says nothing.
         if self._kernels.checking:
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
+        self.gaussian.count.note(len(models), 0.0, "sweep")
         self.passes += 1
         self.model_passes[models] += 1
         return {
@@ -1231,23 +1234,24 @@ class _FullDataMeanField:
             for model, values in zip(sorted(requests), sweeps.residuals()):
                 self.residual[model] = values
 
-    def _check_residuals(self, models: Sequence[int]) -> None:
-        """After a device route's solves of ``models``, solved or refused: each residual its sweeps carried is y_P - Xp m at
+    def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:
+        """After a device route's solves of ``models``, solved or refused, and on any route at the state a fit returns (``returned``):
+        each residual the sweeps carried is y_P - Xp m at
         the means they left, by one pass of products no sweep kernel has a part in. Sweeps after an error in the carried
         residual solve for targets off by it, and their ELBO still rises, so no later sweep would tell. Rounding is far
         below half the digits of y_P, the bound here; a residual off by more, or not finite where the means are, is a
         kernel's or the card's fault, which no smaller step mends, so it ends the fit instead of refusing the trial.
         Means that are not finite are the sweeps' own refusal. A round whose every cold solve is skipped has no models."""
-        if self._layout is None or not self._kernels.checking or not models:
+        if not models or not (returned or self._layout is not None and self._kernels.checking):
             return
         started = time.perf_counter()
         residuals = self._sample_residuals(models)
         seconds = time.perf_counter() - started
-        timing("residual_check", seconds, models=len(models), per_model=seconds / len(models))
-        for model, residual in zip(models, residuals, strict=True):
-            size, off = float(np.linalg.norm(self.projected_targets[model])), float(np.linalg.norm(self.residual[model] - residual))
-            if np.all(np.isfinite(residual)) and not off <= np.sqrt(_EPSILON) * size:
-                raise RuntimeError(f"model {model}: the device sweeps' residual is not that of their means (off by {off / size:.3g} of the targets)")
+        off = [float(np.linalg.norm(self.residual[model] - residual) / np.linalg.norm(self.projected_targets[model])) for model, residual in zip(models, residuals, strict=True)]
+        timing("residual_check", seconds, models=len(models), per_model=seconds / len(models), off=max(off))
+        for model, residual, apart in zip(models, residuals, off):
+            if np.all(np.isfinite(residual)) and not apart <= np.sqrt(_EPSILON):
+                raise RuntimeError(f"model {model}: the sweeps' residual is not that of their means (off by {apart:.3g} of the targets)")
 
     def _elbo(self, model: int, divergence: float, weighted_variance: float, residual_square: float, sizes: float) -> tuple[float, float]:
         """This model's ELBO after a sweep and its rounding bound: a binary model's quadratic objective at unit
@@ -2143,11 +2147,16 @@ def fit_empirical_bayes(
     unresolved = allowance_spent.astype(np.int64)
     certified = np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0)
 
+    if not gram_route:
+        fixed_points._check_residuals(range(gaussian.model_count), returned=True)
+
     def search(models: Sequence[int]) -> FullDataFit:
+        started = time.perf_counter()
         mixture = _mode_mixture(
             fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
             orders=mode_orders, models=models,
         )
+        timing("mode_search", time.perf_counter() - started, models=len(models))
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
             mixture, draw_count, working_bytes, gram_route,
@@ -2299,9 +2308,10 @@ def _mode_mixture(
 
     The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of K random within-block
-    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one within the draws'
-    resolution ||Xp d||^2 / sigma^2 <= 1/K of it, is merged into it. No more than K orders are tried, since the scorer's K
-    draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
+    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one with
+    ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least half their weight, so their average
+    moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of one mode can be that far
+    apart. No more than K orders are tried, since the scorer's K draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
     order that moved nothing left which mode a fit scores to the chance of its first orders. After them the search is
     settled where its last admitted order moved the model's weighted fitted values within the resolution, and else ends
     unresolved, as it does with no admitted order. A refused order spends its attempt.
@@ -2371,7 +2381,7 @@ def _mode_mixture(
         oracle._panel_grams.clear()
         for model in models:
             for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
-                if moved(oracle, model, kept, kept_residual) <= 1.0 / draw_count:
+                if moved(oracle, model, kept, kept_residual) <= 4.0 / draw_count:
                     if float(oracle.elbo[model]) > float(elbos[model][index][0]):
                         for values, piece in zip(columns, pieces(oracle, model)):
                             values[model][index] = piece
