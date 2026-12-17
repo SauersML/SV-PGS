@@ -1551,13 +1551,13 @@ class _FullDataMeanField:
                 log(f"mean-field oracle: {kept[model].refusal}")
         return kept
 
-    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], evidence: Sequence[float], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
-        """Each model whose search ended without a V (``evidence`` NaN) back at its highest-ELBO refreshed state where that is above
-        where the outer loop ended by more than ``tolerance``: the ELBO lacks V's price for a finite penalty weight. Returns each model's hyperparameters and which models are not where the loop ended, those back at their start
+    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
+        """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
+        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
         (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
-            if np.isnan(evidence[model]) and best is not None and best[0].elbo > self.elbo[model] + tolerance:
+            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
@@ -2133,7 +2133,7 @@ def fit_empirical_bayes(
             fixed_points, starts = one_variance(base)
             before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
             fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
+            if False:
                 # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
                 # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
                 fixed_points._panel_grams.clear()
@@ -2170,7 +2170,7 @@ def fit_empirical_bayes(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
-    hyperparameters, restored = fixed_points.restore_best(hyperparameters, [fit.evidence for fit in fits], 0.5 / draw_count)
+    hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
     for model in np.flatnonzero(restored):
         refusals.append(
             f"model {int(model)}: the fit returns its {'start' if fixed_points.kept_start[model] else 'best-ELBO state'}, not the one the outer loop ended at; the outer loop's "
