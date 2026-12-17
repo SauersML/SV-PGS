@@ -168,13 +168,14 @@ _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSE
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
-of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
-loop's own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of
-EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
-was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
-take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
-stays within their errors of the place it last rose to."""
+of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. Before
+the first certified state a climb of x's own objective E - P by more than the tolerance ends such a row too. The loop's
+own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of EB without
+one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified was 4 trials
+and the walks that never certified ran 35-38 [sim]; twice the first. Where E has no value a walk can take longer: the
+normal-means fixture from smoothing weights 2.0 takes 17 trials [sim], and its test raises the budget. It is also the
+number of polished places in a row that a search may plan from while V stays within their errors of the place it last
+rose to."""
 PLAN_PASSES = 50_000
 """The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
 plan ends in exact arithmetic, most of them because each round has to gain more than the tolerance or the rounding, but nothing
@@ -5171,8 +5172,8 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
-    # no-progress budget (``EB_STALL_TRIALS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state) or, before
+    # its first one, since E - P last climbed at its start's weights: its no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
     # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
     # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
@@ -6031,6 +6032,9 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
+                elif searching and there - peak > tolerance:
+                    # Above the walk's highest place, not only above the last: steps up and down in turn are no climb.
+                    stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem

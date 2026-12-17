@@ -1492,6 +1492,40 @@ def test_a_plan_that_never_ends_costs_its_model_its_certificate_and_no_more(monk
     np.testing.assert_array_equal(ended.hyperparameters.coefficients, stuck.coefficients)
 
 
+@pytest.mark.parametrize(("case", "trials"), [("flat", 8), ("up and down", 8), ("a climb of twelve", 20)])
+def test_a_search_without_a_certified_state_ends_at_the_budget_after_its_last_climb(monkeypatch, case, trials):
+    """No place has a certified value and the gradients call every step an ascent. E - P stands still; or falls by just less
+    than the tolerance and rises by just more, in turn; or climbs a nat a step twelve times and then stands still."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, solved = start.coefficients.size, []
+
+    def evidence(coefficients) -> float:
+        steps = round(float(np.sum(coefficients - start.coefficients)) * np.sqrt(size))
+        if case == "up and down":
+            return _EVIDENCE_TOLERANCE * (0.02 * (steps // 2) - 0.99 * (steps % 2))
+        return 0.0 if case == "flat" else float(min(steps, 12))
+
+    def fixed_points(hyperparameters):
+        coefficients = hyperparameters[0].coefficients
+        solved.append(coefficients)
+        assert len(solved) <= 4 * engine.EB_STALL_TRIALS, "the search goes round"
+        return [_stub_point(prior, cavity, evidence_offset=evidence(coefficients) - _data_value(prior, coefficients, cavity, _WORKING_BYTES))]
+
+    def no_hyper_step(*arguments, **keywords):
+        raise FloatingPointError("no certified maximum in the test")
+
+    ascent = np.full(size, 1.0 / size)
+    _stub_engine(
+        monkeypatch, outer_state=lambda *arguments: None, hyper_step=no_hyper_step, gradient=lambda *arguments: ascent,
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, ascent, 0.5 * float(ascent @ ascent)),
+    )
+    monkeypatch.setattr(engine, "_proposal", lambda *arguments: ascent / np.sqrt(size))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert not fit.certified and "no certified rise of V in 8 trials" in fit.refusal
+    assert fit.iterations == trials
+
+
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
     # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.
