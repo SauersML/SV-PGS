@@ -307,9 +307,6 @@ class _RefusingLaw:
     def tile(self, start: int, stop: int) -> np.ndarray:
         raise AssertionError("mean prediction asked for posterior draws")
 
-    def tile_row_bytes(self) -> int:
-        return 0
-
 
 def test_mean_prediction_generates_no_draw_and_forms_no_weight_matrix_over_the_rows():
     random_generator = np.random.default_rng(21)
@@ -345,25 +342,3 @@ def test_a_budget_for_one_model_at_a_time_scores_in_batches_to_the_same_values()
     assert np.array_equal(batched.means, whole.means)
     for model_index, model in enumerate(models):
         assert_within(batched.variances[:, model_index], whole.variances[:, model_index], 2.0 * dense_reference(codes, model)[3])
-
-
-def test_a_product_mixture_law_scores_to_the_dense_reference_of_its_own_draws():
-    """The law's draws are generated a block of rows at a time inside the read; the scores are those of the same draws
-    formed whole (the law is counter-based, so both see the same numbers)."""
-    from sv_pgs.draw_laws import ProductMixtureDraws
-
-    random_generator = np.random.default_rng(23)
-    codes = random_codes(random_generator, variant_count=100, sample_count=40)
-    base = two_fold_models(codes, random_generator)[0]
-    rows = base.store_rows.shape[0]
-    law = ProductMixtureDraws(
-        class_index=np.zeros(rows, dtype=np.int64), log_scale=np.full(rows, -4.0), omega=np.outer([40.0, 20.0], np.ones(rows)),
-        log_density=np.log(np.full((1, 5), 0.2)), log_variance_grid=np.linspace(-4.0, 2.0, 5),
-        shift=random_generator.normal(size=(2, rows)), weights=np.array([[0.5, 0.2], [0.5, 0.8]]), place=np.arange(rows) % 2, key=(3, 4), draw_count=6,
-    )
-    model = replace(base, posterior_draws=law, covariate_draws=np.repeat(base.alpha[:, None], 6, axis=1))
-    plan = ScoringPlan.from_models([model])
-    scores = score_genetic(InMemoryCodes(codes), plan, cpu_budget(plan, sample_count=40, block_rows=7, threads=2))
-    mean_score, mean_bound, variance, variance_bound = dense_reference(codes, model)
-    assert_within(scores.means[:, 0], mean_score, mean_bound)
-    assert_within(scores.variances[:, 0], variance, variance_bound)

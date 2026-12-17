@@ -168,11 +168,6 @@ def test_the_same_trait_twice_has_bounded_weights() -> None:
     assert np.diag(weights)[2:] == pytest.approx(np.ones(8), abs=0.05)
 
 
-def test_the_law_s_own_mean() -> None:
-    mean = np.array([0.3, -0.1, 0.0])
-    assert normal_law(mean, np.array([0.2, 0.4, 0.1]), 8).means(0, 3) == pytest.approx(mean, abs=1e-12)
-
-
 def test_each_trait_keeps_its_own_records_and_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Trait 1's people say nothing about some of the records, and each of two traits adjusts for a column of its own."""
     rng = np.random.default_rng(4)

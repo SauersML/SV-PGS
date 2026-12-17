@@ -36,7 +36,6 @@ from all_of_us.score import batch_unit, opened_store, read_scores, reported_trai
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
-from sv_pgs.draw_laws import tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.units import Unit, facts
@@ -77,22 +76,12 @@ class VariantEffects:
         return self.second_moment / (self.unit * self.unit)
 
 
-def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
-    """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draw law a tile of rows
-    at a time within ``working_bytes``. They are what the trait's own data say, without what related traits add to its score (``sv_pgs.related_traits``)."""
-    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.array(scoring.coefficients, dtype=np.float64)
+def variant_effects(scoring: Any, codes_per_unit: NDArray) -> VariantEffects:
+    """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows: what the trait's own data say, without what related traits add to its score (``sv_pgs.related_traits``)."""
+    rows, law = np.asarray(scoring.store_rows, dtype=np.int64), scoring.posterior_draws
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-    law, count = scoring.posterior_draws, rows.shape[0]
-    variance, positive, negative = np.empty(count), np.empty(count), np.empty(count)
-    step = tile_rows(law, working_bytes)
-    for start in range(0, count, step):
-        stop = min(start + step, count)
-        tile = slice(start, stop)
-        if scoring.draw_spread is not None:
-            coefficients[tile] = law.means(start, stop)
-        mean = coefficients[tile]
-        variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean)
-    return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
+    positive = np.asarray(law.positive, dtype=np.float64)
+    return VariantEffects(rows, np.asarray(law.mean, dtype=np.float64) * unit, np.sqrt(law.variance) * unit, positive, 1.0 - positive, unit)
 
 
 def length_bins(lengths: F64Array) -> NDArray:
@@ -502,7 +491,7 @@ def _effects_batch(
         fitted = checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, trait_name).place)
         require_scorable(fitted)
         scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
-        effects = variant_effects(scoring, records.codes_per_unit, run.budget.host_bytes // 2)
+        effects = variant_effects(scoring, records.codes_per_unit)
         rows = effects.store_rows
         _record_effects(records, scoring, effects, cohort.trait_types[trait] == TraitType.BINARY).to_csv(
             folder / table_name, sep="\t", index=False, float_format="%.6g",

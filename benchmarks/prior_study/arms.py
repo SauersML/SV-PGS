@@ -47,6 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import numpy as np
 from scipy.optimize import brentq
@@ -70,11 +71,10 @@ from sv_pgs.dosage_store import (
     VariantTable,
     write_dosage_store,
 )
-from sv_pgs.draw_laws import DrawLaw
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, prior_over, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, class_log_density, log_scale, prior_over, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "svs_given", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
@@ -587,14 +587,34 @@ def learning_watched() -> Iterator[Watched]:
         yield seen
 
 
-def law_and_stages(captured: list[tuple], effects: np.ndarray) -> tuple:
-    """The prior and the stages of the fit that ended with these ``effects``: a finished fit comes back from its file, so its numbers name it. A fit that
-    failed has no effects and no law."""
+@contextlib.contextmanager
+def laws_learned(watched: Any = None) -> Iterator[list[tuple]]:
+    """Of every fit that is scored inside: its effects, the prior it was finished on, the law it learned (at the trait's records, one of class c has the variance
+    exp(log_scale + nodes) with the chances exp(log_density[c])), and the stages that ``watched`` had seen by then."""
+    scoring, learned = stage2_wiring.scoring_models, []
+
+    def scored(fit: Any, *arguments: Any, records: np.ndarray | None = None, **options: Any) -> Any:
+        found = scoring(fit, *arguments, records=records, **options)
+        prior, coefficients, own = fit.prior, fit.hyperparameters[0].coefficients, slice(None) if records is None else records
+        law = {
+            "class_index": np.array(prior.class_index)[own], "log_scale": log_scale(prior, coefficients)[own], "log_density": class_log_density(prior, coefficients),
+            "nodes": np.array(prior.log_variance_grid),
+        }
+        learned.append((np.array(found[0].coefficients), prior, law, () if watched is None else tuple(watched.stages)))
+        return found
+
+    with replaced(stage2_wiring, scoring_models=scored):
+        yield learned
+
+
+def learned_with(learned: list[tuple], effects: np.ndarray) -> tuple:
+    """The prior, the law and the stages of the one of ``laws_learned`` that ended with these ``effects``: a finished fit comes back from its file, so its numbers name it.
+    A fit that failed has no effects and no law."""
     if not np.any(effects):
-        return None, ()
-    for own, prior, stages in reversed(captured):
+        return None, None, ()
+    for own, *found in reversed(learned):
         if np.array_equal(own, effects):
-            return prior, stages
+            return tuple(found)
     raise RuntimeError("a fit ended with effects that no scored fit had")
 
 
@@ -614,14 +634,6 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         classes[:] = codes[VariantClass.SNV.value]
     if arm == "svs_given":
         classes[truth["class_index"] == 1] = codes[VariantClass.DELETION.value]  # any other class: they are the only ones in it
-    captured: list[tuple] = []
-    production_scoring = stage2_wiring.scoring_models
-
-    def capture(fit, prior, statistics, *arguments, **options):
-        scored = production_scoring(fit, prior, statistics, *arguments, **options)
-        captured.append((np.array(scored[0].coefficients), prior, tuple(seen.stages)))
-        return scored
-
     covariates, near = cohort.covariates[cohort.training], None
     if arm == "full_near_start":
         genotypes, _means = centred(cohort)
@@ -633,7 +645,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        with store, arm_prior(arm, truth, cohort.quality, near), learning_watched() as seen, replaced(stage2_wiring, required=False, scoring_models=capture):
+        with store, arm_prior(arm, truth, cohort.quality, near), learning_watched() as seen, laws_learned(seen) as learned:
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
@@ -646,15 +658,12 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     for index, folder in enumerate(folders):
         scoring = fitted.scoring[index]
         # The prior each model was finished on, and the stages of its fit; a fit that failed has none and is scored as no genetic effect.
-        prior, stages = law_and_stages(captured, np.asarray(scoring.coefficients))
-        law = scoring.posterior_draws
+        prior, law, stages = learned_with(learned, np.asarray(scoring.coefficients))
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
-            "prior_variance": None if prior is None else law_variance(law),
+            "prior_variance": None if prior is None else np.asarray(scoring.posterior_draws.prior_variance),
             "prior": None if prior is None else {
-                # With "component_prior", the scale and density hold several priors, one per component of weight "component_weights" each.
-                **({} if getattr(law, "prior", None) is None else {"component_prior": law.prior, "component_weights": np.asarray(law.weights, dtype=np.float64) @ sum(share * np.bincount(place, minlength=law.weights.shape[1]) for share, place in law.priors()) / law.shape[0]}),
-                "class_index": law.class_index, "log_scale": law.log_scale, "log_density": law.log_density, "nodes": law.log_variance_grid,
+                **law,
                 "rows": np.asarray(scoring.store_rows), "deviation": np.abs(np.asarray(scoring.signed_scales)) / CODES_PER_DOSAGE, "noise": float(fitted.noise_variance[index]),
             },
             "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
@@ -816,13 +825,6 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
             parts[:, 1 + index] += truth["per_allele"][rows][members] @ centred[members]
     parts[:, 0] = parts[:, 1:].sum(axis=1)
     return parts
-
-
-def law_variance(law: DrawLaw) -> np.ndarray:
-    """The learned prior's variance of each record's effect on its standardized genotype, from the law a fit saves: beta_j ~ sum_k
-    pi_ck N(0, u_j e^t_k) has u_j sum_k pi_ck e^t_k. Weight on variances the data hardly limit counts in full, so its sum can be far
-    above the genetic variance in a fit that predicts well. Averaged over the priors of the law's components."""
-    return law.over_priors(lambda scales, density: np.exp(scales) * (np.exp(density) @ np.exp(law.log_variance_grid))[law.class_index])
 
 
 def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:

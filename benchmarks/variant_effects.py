@@ -21,7 +21,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from itertools import product
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -31,7 +31,7 @@ from scipy.stats import norm
 
 from benchmarks import drivers, panel_people
 from benchmarks.simulate import CODES_PER_ALLELE
-from sv_pgs.draw_laws import law_from_arrays
+from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, covariances, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 500_000_000
@@ -101,7 +101,7 @@ class Part(NamedTuple):
 
 @dataclass(frozen=True)
 class Drawn:
-    """Draws of the ``effects`` [records, draws] per allele, with what ``effects_by_type.drawn`` asks of a fit's law."""
+    """Draws of the ``effects`` [records, draws] per allele, with what ``effects_by_type.drawn`` asks of a fit's."""
 
     effects: np.ndarray
 
@@ -109,8 +109,9 @@ class Drawn:
     def shape(self) -> tuple[int, ...]:
         return self.effects.shape
 
-    def tile_row_bytes(self) -> int:
-        return 0
+    @property
+    def draw_count(self) -> int:
+        return self.shape[1]
 
     def tile(self, start: int, stop: int) -> np.ndarray:
         return self.effects[start:stop]
@@ -187,13 +188,8 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         elif not ending["components"] or ending["found_nothing"] == "yes":
             continue
         else:
-            names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
-            arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
-            fitted, scales, settled = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64), ending["settled"] == "yes"
-            del arrays["coefficients"], arrays["noise"]
-            if "weights" in arrays:  # an average over solutions, not a sampled posterior
-                arrays["weights"] = arrays["weights"] / arrays["weights"].sum(axis=0, dtype=np.float64)
-            law = law_from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
+            fitted, scales, settled = kept[f"trait{trait}_store_rows"], kept[f"trait{trait}_signed_scales"].astype(np.float64), ending["settled"] == "yes"
+            law = SampledDraws.from_arrays({field.name: kept[f"trait{trait}_{field.name}"] for field in fields(SampledDraws)})
         frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
         types = variant_types(classes[fitted], length)
         layout = Layout.of(types, records["chromosome"][fitted], records["position"][fitted], frequency, length)

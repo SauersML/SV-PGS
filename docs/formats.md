@@ -136,15 +136,20 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
-`converged` says, per model, whether its fit reached its own stopping criterion, which does not include the numerical error
+`converged` says, per model, whether its fit settled. A measured trait learns the law of its effects twice, from starts far from each other: it has settled where
+both give the same scores or the trait can't tell the two laws apart, and their numbers have stopped moving. The certificate's `law_apart` is the r2 lost between the two starts, with its standard error
+`law_apart_error`, `law_evidence` the nats by which the trait tells their laws apart, `law_chance` the r2 lost to chance in the chains, and `law_drift` how many standard errors the numbers still moved.
+Where it has not settled, the scores are those of the laws it had, with their variances.
+
+For a yes/no trait `converged` says whether the search for its prior reached its own stopping criterion, which does not include the numerical error
 of the steps it is made of, with every part of the prior tried. Where it is false, the scores are the best state the fit
 reached, not its solution. Where it is true, it speaks for the place the fit reached, which need not be the best one.
 `never_tried` counts those of a model's `penalty_weights` that the fit never tried to release, or for which no trial gave the evidence a value; each can switch on a part of
 the prior, such as an annotation, and a fit with one left has not converged. If that is all it lacks, its scores keep their
-variances. If its search stopped short of the criterion, both variances are NaN, except where the posterior was sampled (measured
-traits on processors): these are then the variances at the prior the search stopped at. `converged` speaks for the search alone,
-not for the sampling, whose own error `fit` prints. `fit` and `score` print a warning with the
+variances. If its search stopped short of the criterion, both variances are NaN. `fit` and `score` print a warning with the
 reasons and with what is left open, these weights by name.
+
+`converged` does not speak for the sampling of a measured trait's posterior, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
 the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are

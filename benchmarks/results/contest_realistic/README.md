@@ -37,6 +37,20 @@ traits have both numbers as published, on a whole chromosome, so that every tool
 - **The sampling method** is a third row: posterior means by sampling, under a law learned from the samples. It is a program of its own at first, `benchmarks/averages/learn_law.py`, and not the package's
   `fit`: it works from the table of all pairs of records, which suits the 40,000 records here but not millions, and gives scores without an interval. It fits seeds 2000000 to 2000005, first
   `real_most_polygenic`, then `real_measured`, on the same type of processor as the other rows. Its hash follows here before its first fit. If it is changed after these seeds were read, they are no test of it any more, and a verdict needs seeds nobody has read.
+- **The sampling method inside the package** is a row of its own: the first settled commit of `main` whose `fit` learns a measured trait's law from samples of its effects and takes the posterior means from
+  them too. Its hash follows here before its first fit. It fits the two measured kinds, seeds 2000000 to 2000005. This rule was written on 17 December 2026, before that commit existed and after `r2` and slopes of
+  `ddc6839d` on some of these seeds had been read.
+  - **One trait goes first, alone:** seed 2000002 of `real_most_polygenic`. Of the three seeds of this kind read so far it is the one on which `ddc6839d` shrank its score most: the slope against the true genetic
+    value was 1.45 there (1.16 and 1.36 on the others, 1.32 on average). The other eleven follow if this fit ends by itself, names no fault, and has a slope against the true genetic value closer to 1 than 1.32, so
+    between 0.68 and 1.32. Its `r2` decides nothing here. If the fit says that it did not converge, the other eleven wait until the reason is known.
+  - **If the version is changed after this first fit,** the next one starts with the same trait. Every try is listed here with its numbers. From the second try on the trait has helped to build the version, and the
+    table is shown with it and without it.
+  - **What this choice does to the table:** a trait picked because `ddc6839d` did badly on it flatters whatever comes after. The gain over `ddc6839d` is therefore also shown on the other five seeds alone.
+  - **In the table** a fit that ends without converging isn't a failed one. It counts with the `r2` it has, and the table says how many converged.
+  - **The bar:** if the commit is released for yes/no traits of this size before its first fit, it is the second commit above, the bar is judged on it, and it also fits seeds 2000006 to 2000011 of all four kinds.
+    Otherwise it stays a row of its own for the measured kinds and the bar doesn't use it, also if that release comes later.
+  - **The version that samples but learns its law as before** fits at most three of these traits, and only if the whole one is more than 0.01 in `r2` behind the best other tool on one of the two kinds, counted on the
+    seeds it finished. It shows which half is at fault and is no part of the bar.
 - **More few cases:** the version the bar is judged on, and the sampling method where it fits yes/no traits, get 36 seeds of `real_few_cases_binary_1`, 2000000 to 2000035, beside LDpred2, the elastic net
   and MegaPRS, in a table of its own; the bar keeps the twelve seeds planned first. Between seeds the difference of two tools' `r2` has a standard deviation of about 0.035 (SV-PGS `ddc6839d` less
   LDpred2 on five seeds: 0.034; LDpred2 less MegaPRS on twelve: 0.036). With 36 seeds a true difference of 0.02 shows with a chance of 90%, with 25 to 28 of 80%, and with 13 to 15 the 95% interval
@@ -73,7 +87,7 @@ The first four conditions of `contest_sizes`, word for word, over these four kin
   first condition, because the tools lie close together where the signal is this weak.
 - **SV-PGS from one start** is 0.00 to 0.03 in `r2` below the later commit, most where few records act.
 - **SBayesR** gets through on at least 40 of the 48 traits, unlike on 5 Mb.
-- **The 90% interval of a person's score** holds the true genetic value of 66 to 85% of the people, as in `interval_coverage`, and a fit whose search for the prior did not settle gives none. (Until 16:10 on 17 December this said "did not converge", which is more: a fit that settled with a part of the prior never tried has an interval.) This column was added on
+- **The 90% interval of a person's score** holds the true genetic value of 66 to 85% of the people, as in `interval_coverage`, and a fit whose search for the prior did not settle gives none. (Until 16:05 on 17 December this said "did not converge", which is more: a fit that settled with a part of the prior never tried has an interval.) This column was added on
   17 December 2026, after the first `r2` of SV-PGS here had been read and before the share was calculated for any fit. It is shown only and is no condition of the bar.
 - **Ridge regression** is within 0.02 of the best tool for the most polygenic trait and clearly behind for the disease and the few cases.
 

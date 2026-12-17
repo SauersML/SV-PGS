@@ -14,20 +14,30 @@ from scipy.special import expit
 from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.effect_law import nodes_of, second_moment
 from sv_pgs.full_data_fit import (
-    AveragedPriors, _Average, _average, _average_priors, _Component, _FullDataMeanField, _Held, _law_priors, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
+    AveragedPriors, _Average, _average, _average_priors, _Component, _drawn_posterior, _FullDataMeanField, _Held, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
     moment_starts, stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, size_prior, variance_walk
+from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, law_heritability, size_prior, variance_walk
 from sv_pgs.prior_search import fit_place
 from sv_pgs.scale_mixture import (
-    AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, log_scale, over_more_records, prior_over, prior_records,
-    scale_mixture_prior,
+    AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, over_more_records, prior_over, prior_records,
+    prior_second_moment, scale_mixture_prior,
 )
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
+
+
+def test_the_best_other_solution_counts_by_the_share_of_its_prior() -> None:
+    # A quarter on the fitted prior, whose own solution has .2 at both of its places and the other one .8; three quarters on a prior with one.
+    average = _Average((), np.zeros(2), (np.zeros(0), np.zeros(0)), np.array([[0.2, 0.2, 0.0], [0.8, 0.8, 0.0], [0.0, 0.0, 1.0]]), np.array([[0, 1], [2, 2]]), 1.0, None, 1.0,
+                       AveragedPriors(((np.zeros(1), 0.0), (np.zeros(1), 0.0)), np.array([0.25, 0.75]), np.array([0, 0, 1])))
+    assert average.best_other == pytest.approx(np.log(0.75 / 0.05))
+    alone = average._replace(weights=np.ones((1, 1)), place=np.zeros(2, dtype=np.int64), several=None)
+    assert np.isnan(alone.best_other)
 
 
 def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> None:
@@ -46,7 +56,23 @@ def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> Non
     # Without a record of its own, or with one whose variance is no number, it costs this trait its fit and no other (``stage2_wiring._NO_FIT``).
     for nothing in (OwnPlaces(places[:0], offsets[:0]), OwnPlaces(places, np.where(np.arange(places.size) == 3, np.nan, offsets))):
         with pytest.raises(FloatingPointError, match="no heritability is expected"):
-            size_prior(group, coefficients, nothing)
+            size_prior(expected_heritability(group, coefficients, nothing))
+
+
+def test_a_learned_law_expects_the_heritability_that_its_effects_have() -> None:
+    """Against effects drawn from it, with a chance to act and a scale for each record. A record that isn't the trait's own has no part in it."""
+    generator, records = np.random.default_rng(11), 400
+    columns, numbers = generator.normal(size=(records, 1)), np.array([-2.5, -4.0, 0.2, -10.0, 1.5, 0.8])
+    law, own = nodes_of(numbers, columns, generator.normal(scale=0.5, size=records)), generator.random(records) < 0.8
+    weight = np.where(law.acts, law.acting[:, None], 1.0 - law.acting[:, None]) * np.exp(law.log_weight)
+    node = (generator.random((4_000, records, 1)) > np.cumsum(weight, axis=1)[:, :-1]).sum(axis=2)
+    squares = np.exp(law.log_variance[node] + law.log_scale) * np.square(generator.standard_normal(node.shape))
+    np.testing.assert_allclose(squares[:, own].mean(), second_moment(law)[own].mean(), rtol=0.03)
+    whole, expected = squares[:, own].sum(axis=1), law_heritability(law, own)
+    for log_factor in (-3.0, 0.0, 2.0):
+        drawn = whole * np.exp(log_factor)
+        share = 1.0 / (1.0 + np.exp(-expected(log_factor)))
+        assert share == pytest.approx(np.mean(drawn / (1.0 + drawn)), abs=5.0 * np.std(drawn / (1.0 + drawn)) / np.sqrt(drawn.size) + 0.002), log_factor
 
 
 def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
@@ -54,7 +80,8 @@ def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
     generator, nodes = np.random.default_rng(9), np.linspace(-20.0, 0.0, 41)
     own = prior_over(prior_records(generator.integers(0, 2, 3_000), np.zeros((3_000, 0))), log_variance_offset=np.zeros(3_000), annotation_groups=(), nodes=nodes, floor=nodes[0], top=nodes[-1])
     coefficients = log_normal_hyperparameters(own, -11.0, 2.0).coefficients
-    expected, density = expected_heritability(own, coefficients), size_prior(own, coefficients)
+    expected = expected_heritability(own, coefficients)
+    density = size_prior(expected)
     places = np.linspace(-30.0, 30.0, 6_001)
     share = np.exp([density(place) for place in places])
     share /= share.sum()
@@ -284,7 +311,7 @@ def test_an_average_whose_solves_stand_still_ends_and_says_what_it_leaves_out(mo
         tried.append(len(_Stub.asked))
         left_out = [note for note in averaged.refusals if "are not in the average over them" in note]
         assert bool(left_out) == (sweeps > 1) and averaged.unresolved[0] == len(left_out)
-        assert averaged.counts[0] >= 1 and averaged.priors[0].shares.sum() == pytest.approx(1.0) and np.isfinite(averaged.mean).all()
+        assert averaged.counts[0] >= 1 and averaged.averages[0].several.shares.sum() == pytest.approx(1.0) and np.isfinite(averaged.mean).all()
     assert tried[1] == 2 < tried[0]
 
 
@@ -367,11 +394,12 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
     _modes, together = average([0, 1])
     for column in range(2):
         modes, alone = average([column])
-        count, several = alone.weights[0].shape[0], (alone.priors[0], together.priors[column])
-        np.testing.assert_allclose(together.weights[column].sum(axis=0), 1.0, rtol=1e-12)
+        mine, theirs = alone.averages[0], together.averages[column]
+        count, several = mine.weights.shape[0], (mine.several, theirs.several)
+        np.testing.assert_allclose(theirs.weights.sum(axis=0), 1.0, rtol=1e-12)
         assert together.counts[column] == count
-        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-6, atol=1e-9)
-        np.testing.assert_array_equal(together.places[column], alone.places[0])
+        np.testing.assert_allclose(theirs.weights, mine.weights, rtol=1e-6, atol=1e-9)
+        np.testing.assert_array_equal(theirs.place, mine.place)
         np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-6, atol=1e-9)
         assert (several[0] is None) == (several[1] is None)
         if several[0] is not None:
@@ -382,7 +410,7 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
                 assert own == pytest.approx(other)
     # What the last one, the weak trait, had before and has now.
     assert np.std(alone.mean[:, 0]) > 100.0 * np.std(modes.mean[:, 0])
-    average, priors, main = alone.averages[0], alone.priors[0], oracle_of([1])
+    average, priors, main = alone.averages[0], alone.averages[0].several, oracle_of([1])
     assert len({id(coefficients) for coefficients, _factor in priors.laws}) == 2, "both priors have a part"
     means = _means(main, average, prior)
     np.testing.assert_allclose(priors.shares @ means, alone.mean[:, 0], rtol=1e-5, atol=1e-9)
@@ -396,11 +424,23 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
     np.testing.assert_allclose(images, main._image(_means(main, again, prior).T, 0), rtol=1e-4, atol=1e-6)
     assert not any(SIZE_OPEN in note for note in alone.refusals)
 
-    law = _law_priors(prior, fitted[1].coefficients, priors)
+    # Its draws are of the average itself, and a trait's own records among a group's draw the numbers they draw alone.
+    count, own = prior.variant_count, np.arange(1, prior.variant_count, 2)
+    posterior = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 4_000, 13, None, 1 << 26, None)
+    mixing = np.random.default_rng(14).choice([-1.0, 1.0], (count, 20))  # sums over the effects: one effect alone can be far off, where a few draws hold most of its variance
+    np.testing.assert_array_equal(posterior.mean, average.mean)
+    scores = posterior.draws.T.astype(np.float64) @ mixing
+    assert np.all(np.abs(scores.mean(axis=0) - posterior.mean @ mixing) <= 6.0 * scores.std(axis=0) / np.sqrt(4_000))
+    np.testing.assert_allclose(posterior.positive, np.mean(posterior.draws > 0.0, axis=1), atol=6.0 * 0.5 / np.sqrt(4_000))
+    expected = [np.exp(factor) * prior_second_moment(prior, replace(fitted[1], coefficients=coefficients)) for coefficients, factor in priors.laws]
+    np.testing.assert_allclose(posterior.prior_variance, priors.shares @ expected, rtol=1e-12)
+    part = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 8, 13, OwnPlaces(own, prior.log_variance_offset[own]), 1 << 12, None)
+    few = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 8, 13, None, 1 << 22, None)
+    np.testing.assert_allclose(part.variance[own], few.variance[own], rtol=1e-12)
+    assert part.draws.shape == (count, 8) and not part.draws[::2].any() and np.all(part.draws[own] != 0.0)
+
     for index, point in enumerate(average.components):
         coefficients, factor = priors.laws[priors.owner[index]]
-        np.testing.assert_allclose(law["log_scale"][law["prior"][index]], log_scale(prior, coefficients) + factor)
-        np.testing.assert_allclose(law["log_density"][law["prior"][index]], class_log_density(prior, coefficients))
         shifted = replace(prior, log_variance_offset=prior.log_variance_offset + factor)
         oracle = oracle_of([1], shifted)
         assert oracle([replace(fitted[1], coefficients=coefficients)])[0] is not None
@@ -452,7 +492,8 @@ def test_a_measured_trait_s_variances_weigh_by_their_exact_evidence(tmp_path: Pa
 
     modes = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (given,), orders=1)
     averaged = _average_priors(main, statistics, 13, modes, [0], [_Peak("fitted", [given], [modes.averages[0].priors[0].held], main.sites)])
-    assert len(averaged.priors[0].laws) >= 3 and averaged.priors[0].shares.sum() == pytest.approx(1.0)
+    several = averaged.averages[0].several
+    assert len(several.laws) >= 3 and several.shares.sum() == pytest.approx(1.0)
     # The score stays the fitted prior's; the average is what lies around it.
     np.testing.assert_array_equal(averaged.mean, modes.mean)
     assert not np.array_equal(averaged.averages[0].mean, modes.mean[:, 0])
@@ -464,6 +505,8 @@ def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_po
     oracle_of, statistics, prior = _yes_no_traits(tmp_path)
     main = oracle_of([0, 1])
     fit = fit_empirical_bayes(gaussian=main.gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=main.sites, mode_orders=1)
+    averages, drawn = [], full_data_fit._drawn_posterior
+    monkeypatch.setattr(full_data_fit, "_drawn_posterior", lambda *given: (averages.append(given[2]), drawn(*given))[1])
     whole = fit.search([0, 1])
 
     def without(*_arguments):
@@ -472,7 +515,7 @@ def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_po
     monkeypatch.setattr(full_data_fit, "fit_place", without)
     alone = fit.search([0, 1])
     for model in range(2):
-        several = [one.component_priors[model] for one in (whole, alone)]
+        several = [one.several for one in averages[model::2]]
         shapes = [set() if one is None else {coefficients.tobytes() for coefficients, _factor in one.laws} for one in several]
         assert len(shapes[1]) <= 1 and (model == 0 or len(shapes[0]) == 2)
         note = f"model {model}: the average over its priors is without one variance for every effect"

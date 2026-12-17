@@ -1,6 +1,7 @@
 """The ways to average a posterior with many solutions (``benchmarks.averages``), where the answer is known."""
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -155,20 +156,19 @@ def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
         np.testing.assert_allclose(half, expected, rtol=2e-3, atol=1e-3)
 
 
-def test_frequency_moves_the_variance_per_allele_by_a_power_that_bends_among_rare_records():
+def test_frequency_moves_the_variance_per_allele_by_a_power():
     spread, names = np.array([1e-4, 1e-3, 0.012, 0.1, 0.5]), np.array([], dtype=str)
     records = {"annotation_names": names, "kind": np.zeros(spread.size, dtype=np.int64), "sv_length": np.array([1, 5, 40, 1, 1])}
     numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0])
-    for bend in (0.0, 0.012):
-        _design, columns, base = learn_law.columns_of(records, spread, bend)
-        np.testing.assert_allclose(np.exp(base).mean(), 1.0)
-        per_allele = learn_law.each(numbers, columns, base)[1] - np.log(spread)
-        np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread + bend)))
+    _design, columns, base = learn_law.columns_of(records, spread)
+    np.testing.assert_allclose(np.exp(base).mean(), 1.0)
+    per_allele = learn_law.each(numbers, columns, base)[1] - np.log(spread)
+    np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread)))
 
 
 def test_only_a_structural_variant_has_a_length():
     records = {"annotation_names": np.array([], dtype=str), "kind": np.array([0, 3, 4, 5, 6]), "sv_length": np.array([1, 5000, 100, 1000, 10000])}
-    design, columns, _base = learn_law.columns_of(records, np.full(5, 0.3), 0.012)
+    design, columns, _base = learn_law.columns_of(records, np.full(5, 0.3))
     assert design.names == ("frequency", "SV", "SV length")
     np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
@@ -312,9 +312,20 @@ def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_nor
     solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
     assert np.abs(solution - exact).max() < 1e-4
     for start in (solution, np.zeros(count)):
-        chains = np.mean([means for turn, (means, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
+        chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
         error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
         assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error
+
+
+def test_intervals_from_free_states_hold_nine_people_in_ten(capsys):
+    rng, people = np.random.default_rng(11), 4000
+    mean = 2.0 * rng.standard_normal(people)
+    states = {way: mean + rng.standard_normal((12, 32, people)) for way in ("fitted", "moving")}
+    reads_needed.planned("trait law", {way: mean + 0.1 * (own - mean) for way, own in states.items()}, states, mean + rng.standard_normal(people))
+    told = [json.loads(line.split(" ", 4)[4]) for line in capsys.readouterr().out.splitlines()]
+    assert len(told) == 2 and set(told[0]) == {"8 x (2+8)", "16 x (2+4)", "32 x (2+2)", "8 x (4+8)", "16 x (4+4)", "32 x (4+2)", "32 x (2+8)", "32 x (9+2)"}
+    for plan in (own for way in told for own in way.values()):
+        assert abs(plan["truth"] - 0.88) < 0.03 and abs(plan["draws"] - 0.88) < 0.02 and abs(plan["loss"]) < 0.002
 
 
 def test_a_distance_from_the_limit_has_no_chance_in_it():

@@ -212,15 +212,14 @@ def best(study: drivers.Study) -> list[dict[str, float]]:
 def exact_under_learned(study: drivers.Study, kept: Mapping[str, np.ndarray], trait: int) -> dict[str, float]:
     """The score of the exact posterior mean under the prior and noise that a fit learned for a measured trait: what is lost between this one
     and the fit's own is its approximation's part, what is lost before it the learned prior's."""
-    law = {name: kept[f"trait{trait}_{name}"] for name in ("store_rows", "signed_scales", "class_index", "log_scale", "log_density", "log_variance_grid", "noise")}
-    training = study.training
+    law, training = {name: kept[f"trait{trait}_{name}"] for name in ("store_rows", "signed_scales", "class_index", "log_scale", "log_density", "nodes", "noise")}, study.training
     columns = study.codes[law["store_rows"]].astype(np.float64) / law["signed_scales"][:, None]
     columns -= columns[:, :training].mean(axis=1, keepdims=True)
     basis = np.linalg.qr(np.column_stack([np.ones(training), study.covariates[:training]]))[0]
     design = columns[:, :training] - (columns[:, :training] @ basis) @ basis.T
     gram = design @ design.T
     noise = float(law["noise"])
-    found = gibbs.sample(gram, design @ study.traits[:training, trait], noise, law["log_density"].astype(np.float64), law["class_index"], np.exp(law["log_scale"][:, None].astype(np.float64) + law["log_variance_grid"]), SWEEPS, 1, chains=2, draws=1)
+    found = gibbs.sample(gram, design @ study.traits[:training, trait], noise, law["log_density"].astype(np.float64), law["class_index"], np.exp(law["log_scale"][:, None].astype(np.float64) + law["nodes"]), SWEEPS, 1, chains=2, draws=1)
     return drivers.judged(study, trait, found.mean.mean(axis=0) @ columns[:, -drivers.TEST :]) | {"noise": noise}
 
 

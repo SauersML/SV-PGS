@@ -3,11 +3,13 @@ run-name: "${{ github.ref_name }}: ${{ inputs.tests }}"
 
 # Started by hand on any branch, for a quick look at the tests a change touches before it goes to main:
 #   gh workflow run chosen-tests.yml --ref BRANCH -f tests="tests/test_cohort.py tests/test_round.py::test_name"
+# Many tests go in parts, each a job of its own that the others don't stop:
+#   gh workflow run chosen-tests.yml --ref main -f tests='["tests/test_cohort.py tests/test_cli.py", "tests/test_round.py"]'
 on:
   workflow_dispatch:
     inputs:
       tests:
-        description: "Test files (their fast tests run) or single tests, file::name (these run even if marked slow), separated by spaces"
+        description: "Test files (their fast tests run) or single tests, file::name (these run even if marked slow), separated by spaces; or a JSON list of such texts, one for each job"
         required: true
 
 permissions:
@@ -20,9 +22,13 @@ env:
 jobs:
   chosen-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ${{ fromJSON(startsWith(inputs.tests, '[') && inputs.tests || format('["{0}"]', inputs.tests)) }}
     env:
-      TESTS: ${{ inputs.tests }}
+      TESTS: ${{ matrix.tests }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
       NUMBA_NUM_THREADS: 2

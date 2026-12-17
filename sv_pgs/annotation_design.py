@@ -267,8 +267,8 @@ class LawColumns:
     """The columns over which the laws of the effects are learned from samples, made of all records that the traits have between them. Every trait has the same
     ones in the same order, less the same means, and the same record is the average one: so a number of a law means the same in every trait.
 
-    "frequency" is log(Var(G) + ``bend``). An effect of one unit of G has a variance that goes with (Var(G) + ``bend``) to the published power, so its number is
-    how far a trait is from that. "SV" is the step to a structural variant. "SV length" is the log of its length, and the mean of theirs for every other record
+    "frequency" is log Var(G). An effect of one unit of G has a variance that goes with Var(G) to the published power, so its number is how far a trait is from
+    that. "SV" is the step to a structural variant. "SV length" is the log of its length, and the mean of theirs for every other record
     and where the length isn't known, so that the step keeps its own number. Then come the columns of the annotations, a factor's by its legend, a quantity
     in units of its standard deviation, and a yes or no as 0 or 1.
 
@@ -283,12 +283,11 @@ class LawColumns:
     _columns: tuple[_LawColumn, ...]
     """Those after the frequency."""
     _log_reliability: F64Array
-    _bend: float
 
     @classmethod
     def of(
         cls, variance: F64Array, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, annotations: Mapping[str, np.ndarray],
-        legends: Mapping[str, Sequence[str]], bend: float = RARE_VARIANCE,
+        legends: Mapping[str, Sequence[str]],
     ) -> LawColumns:
         """``variance`` is Var(D), the stored dosage's in units of an allele or a copy, and Var(G) = Var(D) / r^2 the true genotype's
         (``imputation_reliability``)."""
@@ -296,11 +295,11 @@ class LawColumns:
         middle = float(length[known].sum() / max(np.count_nonzero(known), 1))
         always = ((structural, float(structural.mean())), (np.where(known, length, middle), middle))
         columns = (*(_LawColumn(name, values.__getitem__, mean) for name, (values, mean) in zip(_ALWAYS[1:], always)), *_law_annotations(annotations, legends))
-        frequency, scale = _frequency_and_scale(variance, log_reliability, bend)
+        frequency, scale = _frequency_and_scale(variance, log_reliability)
         return cls(
             names=(_ALWAYS[0], *(column.name for column in columns)), means=np.array([frequency.mean(), *(column.mean for column in columns)]),
             spreads=np.array([1.0, *(column.spread for column in columns)]), level=float(np.log(np.exp(scale).mean())),
-            _columns=columns, _log_reliability=log_reliability, _bend=bend,
+            _columns=columns, _log_reliability=log_reliability,
         )
 
     def at(self, rows: I64Array | slice, variance: F64Array) -> tuple[F64Array, F64Array]:
@@ -309,7 +308,7 @@ class LawColumns:
 
         The scale is that of the standardized dosage's effect and so has Var(D): with r^2 in it as well an imputed record would be shrunk twice. A column that is
         the same in all of a trait's records only adds to the numbers that every record has, and the trait tells no more than their sum."""
-        frequency, scale = _frequency_and_scale(variance, self._log_reliability[rows], self._bend)
+        frequency, scale = _frequency_and_scale(variance, self._log_reliability[rows])
         columns = np.empty((frequency.shape[0], len(self.names)))
         columns[:, 0] = frequency
         for place, column in enumerate(self._columns, 1):
@@ -319,9 +318,10 @@ class LawColumns:
         return columns, scale - self.level
 
 
-def _frequency_and_scale(variance: F64Array, log_reliability: F64Array, bend: float) -> tuple[F64Array, F64Array]:
-    frequency = np.log(variance / np.exp(log_reliability) + bend)
-    return frequency, np.log(variance) + FREQUENCY_SLOPE[0] * frequency
+def _frequency_and_scale(variance: F64Array, log_reliability: F64Array) -> tuple[F64Array, F64Array]:
+    stored = np.log(variance)
+    frequency = stored - log_reliability
+    return frequency, stored + FREQUENCY_SLOPE[0] * frequency
 
 
 def most_law_columns(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> int:

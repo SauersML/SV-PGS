@@ -7,6 +7,8 @@
 //     mean = (h / P) E[s],    variance = E[s] / P + (h / P)^2 Var[s].
 // Z has no zero where a's imaginary part is below 2 pi (``condensed_records``), so the series converges for |d| < 2 pi. Its first term left
 // out is at most (d / 2)^4 / 24 times a fifth cumulant of numbers in (0, 1): 3e-6 at |d| = .3, 4e-4 at |d| = 1.
+#define INFINITY __int_as_float(0x7F800000)  // there is no <math.h> where a kernel is compiled at run time
+
 struct Law { float at, share, second, third, fourth, log_normalizer; };  // the law at a = ``at``: c1 to c4 and log Z
 
 // The largest exponent of a node that has a weight, which is the highest such node's. One without could take all others below what a float holds.

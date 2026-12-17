@@ -1,18 +1,18 @@
 """``effects_by_type``: every quantity against its definition, written out plainly on the same draws."""
 from __future__ import annotations
 
-import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
-from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
+from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, covariances, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
 )
+from tests.oracles import draws_of
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
 
@@ -34,7 +34,7 @@ def study() -> dict[str, np.ndarray]:
     return {
         "types": variant_types(classes, length), "chromosome": np.repeat([1, 2], RECORDS // 2), "position": np.concatenate([np.sort(rng.integers(0, 10**6, RECORDS // 2)) for _ in range(2)]),
         "frequency": rng.uniform(0.001, 0.999, RECORDS), "length": length, "codes": codes / codes.std(axis=1, keepdims=True), "unit": rng.uniform(1, 5, RECORDS),
-        "law": law,
+        "law": draws_of(law),
     }
 
 
@@ -150,7 +150,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     plan = Layout.of(types, np.ones(records, dtype=np.int64), np.arange(records), np.full(records, 0.3), np.where(types == SNV, 1.0, 500.0))
     held = 0
     for repeat in range(200):
-        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), place=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
+        law = SampledDraws(effects=np.zeros((records, 64), dtype=np.float32), **{name: np.zeros(records) for name in ("mean", "variance", "positive", "prior_variance")}, key=seed_key(repeat))
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))
