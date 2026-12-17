@@ -204,7 +204,7 @@ def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
 def test_many_models_sweep_as_they_do_alone_to_rounding() -> None:
     """More models than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
     problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), (0, 1, 2) * 3
-    assert len(columns) > host_sweep._FEW
+    assert len(columns) > host_sweep._FOUR
     alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
     for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
         for row, model in enumerate(columns):

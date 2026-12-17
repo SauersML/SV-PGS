@@ -4,7 +4,7 @@ Every causal record is learned with the exact posterior under the prior its effe
 records were known. The versions differ in what the score may choose from:
 
 - ``best sum``: the record and the best sum of all others, taken as one known record. This is what
-  ``sv_study_prediction`` assumed. A real score has to learn from the trait which records carry the effect.
+  the first prediction, at the tag ``experiment/theory``, assumed. A real score has to learn from the trait which records carry the effect.
 - ``closest record``: the record and the one closest to it.
 - ``all neighbours``: every record within 500 kb with a correlation above .1, one of which has the effect.
 
@@ -33,6 +33,8 @@ from __future__ import annotations
 import argparse
 import csv
 import multiprocessing
+from collections.abc import Sequence
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +46,6 @@ from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.sv_gain import held_out_groups, pooled_ratio
 from benchmarks.prior_study.tagging import beyond
 from benchmarks.prior_study.traits import STUDY_SEED, SV_SCENARIOS, draw_effects, information, stream
-from benchmarks.sv_abroad import Slabs, posterior
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 CAUSAL = 0.01
@@ -56,9 +57,29 @@ BLOCK = 2_048
 ARMS = ("without", "classes", "one density")
 VERSIONS = {("sum", False): "best sum", ("sum", True): "best sum, other weights counted", ("single", False): "closest record",
             ("single", True): "closest record, other weights counted", ("all", True): "all neighbours, other weights counted", ("background", True): "background"}
+Slabs = tuple[tuple[float, float], ...]
+"""One record's prior: its effect is normal with variance v with probability p for each (p, v), and otherwise zero."""
 Placed = dict[str, np.ndarray]
 WORK: tuple
 """The study and the traits, for the processes that share them."""
+
+
+def posterior(estimate: np.ndarray, gram: np.ndarray, priors: Sequence[Slabs]) -> np.ndarray:
+    """[draws, records]: the exact posterior means of the effects. The data are ``estimate``, x'y over the noise's
+    standard deviation, with x'x = ``gram``."""
+    logs, means = [], []
+    for case in product(*(((1.0 - sum(chance for chance, _variance in slabs), 0.0), *slabs) for slabs in priors)):
+        chances, variances = np.array(case).T
+        on = np.flatnonzero(variances)
+        weight, mean = np.full(len(estimate), np.log(chances).sum()), np.zeros_like(estimate)
+        if on.size:
+            covariance = np.linalg.inv(gram[np.ix_(on, on)] + np.diag(1.0 / variances[on]))
+            mean[:, on] = estimate[:, on] @ covariance
+            weight += 0.5 * (np.linalg.slogdet(covariance)[1] - np.log(variances[on]).sum() + np.einsum("ij,ij->i", estimate[:, on], mean[:, on]))
+        logs.append(weight)
+        means.append(mean)
+    weights = np.exp(np.array(logs) - np.max(logs, axis=0))
+    return np.einsum("cd,cdr->dr", weights / weights.sum(axis=0), np.array(means))
 
 
 def learned(effect: float, link: float, priors: list[Slabs], typed: bool, where: dict[str, tuple[float, float, float]]) -> Placed:
