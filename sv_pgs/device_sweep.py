@@ -422,7 +422,7 @@ class CudaPanelKernels:
         """A block's codes as ``panel_step`` takes them: with their rows' means and scales."""
         return tile.aligned_codes, self.cupy.ascontiguousarray(tile.means), self.cupy.ascontiguousarray(tile.scales)
 
-    def piece_grams(self, *arguments: Any) -> list[tuple[Any, Any]]:
+    def piece_grams(self, *arguments: Any) -> list[Any]:
         return _piece_grams(self.cupy, *arguments)
 
     def node_terms(
