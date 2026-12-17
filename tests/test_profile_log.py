@@ -213,6 +213,15 @@ def test_the_search_for_other_solutions_is_the_solves_between_the_loops() -> Non
         assert [found[name] for name in parts] == expected
 
 
+def test_a_solution_counts_by_the_share_of_its_prior(tmp_path: Path) -> None:
+    # A quarter on the fitted prior, whose own solution has .2 at both of its places and the other one .8; three quarters on a prior with one.
+    law = {"weights": np.array([[0.2, 0.2, 0.0], [0.8, 0.8, 0.0], [0.0, 0.0, 1.0]]), "place": np.array([[0, 1], [2, 2]]), "shares": np.array([0.25, 0.75])}
+    terms = {"mixture_components": np.array([3]), "remaining_gain": np.array([0.5])}
+    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **{f"scoring/0/draw_law/{name}": values for name, values in law.items()})
+    (tmp_path / "model.json").write_text(json.dumps({"model_names": ["trait"], "refusals": [], "acceptance": {"accepted": True, "issues": []}}))
+    assert profile_log.verdict(tmp_path) == {"converged": "yes", "open_gain": "0.5", "best_other": f"{np.log(0.75 / 0.05):.3g}"}
+
+
 @pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])
 def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
     from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
