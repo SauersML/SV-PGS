@@ -514,6 +514,17 @@ def test_the_derived_spacing_certifies_the_lattice_sum():
     assert np.sum(np.abs(coarse - reference)) <= tolerance
 
 
+def test_a_lattice_that_ends_below_its_records_still_carries_a_density():
+    """No effect clears the noise, and the end lies below everything the records show: a lattice cut there had fewer nodes than a density needs."""
+    precision, offset = np.array([40.0, 30.0, 25.0]), np.zeros(3)
+    nodes, floor, top = derived_lattice(precision, np.zeros(3), offset, 1e-3, highest=-np.inf)
+    assert floor == top and nodes.shape[0] > engine.ROUGHNESS_ORDER
+    prior = scale_mixture_prior(
+        class_index=np.zeros(3, np.int64), log_variance_offset=offset, annotation_design=np.zeros((3, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
+    )
+    assert prior.grid_size == nodes.shape[0]
+
+
 def test_the_derived_lattice_is_uniform_and_covers_the_kernel_range():
     _class_index, offset, _design, _groups, cavity = _data(60, 27)
     nodes, floor, top = derived_lattice(cavity.precision, cavity.shift, offset, 1e-3)
