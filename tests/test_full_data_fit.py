@@ -73,7 +73,7 @@ def test_a_measured_traits_noise_and_mean_are_those_of_its_draws(tmp_path: Path)
     draws scatter about the mean that is scored."""
     problem = trait_problem(tmp_path, 7)
     fit = problem.fit()
-    assert fit.certificate.sampled[0]
+    assert fit.certificate.sampled[0] and 0.0 < fit.certificate.chains_error[0] < 0.1
     posterior, basis = fit.posteriors[0], np.linalg.qr(problem.covariates[:TRAINING])[0]
     project = lambda values: values - basis @ (basis.T @ values)
     columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING, None])

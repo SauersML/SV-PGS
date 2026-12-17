@@ -221,10 +221,12 @@ class FitCertificate:
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
     # has to know that rule to avoid overclaiming.
     # ``sampled``: the model's posterior is sampled at the prior it returns (``posterior_chains``), so its draws spread as that posterior does wherever
-    # the search of the prior ended.
+    # the search of the prior ended. ``chains_error``: how far its chains' halves lie apart, as a share of the score's variance; NaN for one not sampled. The other
+    # terms don't know of it.
     prior_settled: BoolArray
     outer_criterion_met: BoolArray
     sampled: BoolArray
+    chains_error: F64Array
     # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
@@ -2384,7 +2386,7 @@ def fit_empirical_bayes(
                 )
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, courses, unresolved, (*refusals, *without, *mixture.refusals),
-            mixture, [posteriors[model] for model in range(gaussian.model_count)], np.isin(np.arange(gaussian.model_count), measured), draw_count, working_bytes,
+            mixture, [posteriors[model] for model in range(gaussian.model_count)], draw_count, working_bytes,
         )
 
     return EmpiricalBayesFit(
@@ -2396,11 +2398,11 @@ def fit_empirical_bayes(
 
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...],
-    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior], sampled: BoolArray, draw_count: int,
-    working_bytes: int,
+    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", posteriors: Sequence[Posterior], draw_count: int, working_bytes: int,
 ) -> FullDataFit:
-    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its models' ``posteriors``; ``mixture`` is the average of those not ``sampled`` by chains."""
+    """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its models' ``posteriors``; ``mixture`` is the average of those that no chains sampled."""
     mean, noise = np.column_stack([posterior.mean for posterior in posteriors]), np.array([posterior.noise for posterior in posteriors])
+    chains_error = np.array([posterior.error for posterior in posteriors])
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
     untried = [sorted(names - course.tried) for names, course in zip(infinite, courses)]
@@ -2447,7 +2449,8 @@ def _searched_fit(
             passes=fixed_points.passes,
             prior_settled=settled,
             outer_criterion_met=settled & np.array([not names for names in untried]),
-            sampled=sampled,
+            sampled=~np.isnan(chains_error),
+            chains_error=chains_error,
             restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,
@@ -3019,7 +3022,7 @@ def _drawn_posterior(
         draws[here] = drawn
         variance[here], positive[here] = law.marginals(piece.start, piece.stop, mean[here])
     expected = sum(share * np.exp(factor) * prior_second_moment(prior, replace(fitted, coefficients=coefficients)) for share, (coefficients, factor) in zip(shares.tolist(), laws))
-    return Posterior(mean=mean, variance=variance, positive=positive, prior_variance=expected, draws=draws, noise=noise)
+    return Posterior(mean=mean, variance=variance, positive=positive, prior_variance=expected, draws=draws, noise=noise, error=float("nan"))
 
 
 def scoring_models(

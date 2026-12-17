@@ -84,7 +84,7 @@ def null_genetic_model(covariate_fit: CovariateFit, draw_count: int, reason: str
         mean_move=zero, draw_tolerance=np.full(1, 1.0 / draw_count), noise_gain=zero, effective_effects=zero, prediction_move=zero, prediction_tolerance=zero, fell=zero,
         outer_iterations=none, halvings=none, unresolved=none, budget_unresolved=none, mixture_components=none, open_stages=none, penalty_weights=none, never_tried=none,
         refused_releases=none, untried_weights=np.array([""]), refusals=(reason,), outer_history=((),), refreshes=0, passes=0,
-        prior_settled=np.ones(1, dtype=bool), outer_criterion_met=np.ones(1, dtype=bool), sampled=np.zeros(1, dtype=bool), restored_best=np.zeros(1, dtype=bool),
+        prior_settled=np.ones(1, dtype=bool), outer_criterion_met=np.ones(1, dtype=bool), sampled=np.zeros(1, dtype=bool), chains_error=np.full(1, np.nan), restored_best=np.zeros(1, dtype=bool),
         state_digest=state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])])[None, :],
     )
     return ModelFit(

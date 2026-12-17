@@ -89,7 +89,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.zeros(2, dtype=np.int64), "untried_weights": np.array(["", ""]), "prior_settled": np.array([True, True]), "sampled": np.zeros(2, dtype=bool), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
+            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.zeros(2, dtype=np.int64), "untried_weights": np.array(["", ""]), "prior_settled": np.array([True, True]), "sampled": np.zeros(2, dtype=bool), "chains_error": np.full(2, np.nan), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
             "effective_effects": np.array([5.0, 0.4]), "draw_tolerance": np.full(2, 1.0 / _DRAWS),
         },
         fit_counts={"refreshes": 3, "passes": 41},

@@ -49,6 +49,8 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, se
 def _factor(log_density: Callable[[float], float], random: np.random.Generator) -> float:
     """The log of a factor drawn from ``log_density``, starting at 0 (slice sampling)."""
     level = log_density(0.0) - random.exponential()
+    if not np.isfinite(level):
+        raise FloatingPointError(f"the overall size of the effects has a log density of {level} where its chain stands.")
     low = -random.random()
     high = low + 1.0
     while log_density(low) > level:
@@ -83,7 +85,7 @@ def rescaled(
 @dataclass(frozen=True)
 class Posterior:
     """A model's posterior: its effects' ``mean``, ``variance``, how often each was ``positive`` and its variance under the learned prior [members], ``draws`` of all of them together
-    [members, K], and the average ``noise`` variance."""
+    [members, K], the average ``noise`` variance, and the ``error`` of a sampled mean: how far its chains' halves lie apart, as a share of the score's variance (NaN: not sampled)."""
 
     mean: F64Array
     variance: F64Array
@@ -91,6 +93,7 @@ class Posterior:
     prior_variance: F64Array
     draws: F32Array
     noise: float
+    error: float
 
 
 def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int, own: OwnPlaces | None = None) -> Posterior:
@@ -149,11 +152,13 @@ def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Arr
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * CHAINS)
     wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart[:, None], mean[:, None]))
+    error = wrong / whole if whole else 0.0
     log(
         f"posterior: model {model}: {CHAINS} chains, {BURN} + {READS} reads of {PASSES} passes; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at the fixed point; "
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "
-        f"the chains' error is {wrong / whole if whole else 0.0:.3g} of the score's variance"
+        f"the chains' error is {error:.3g} of the score's variance"
     )
     return Posterior(
         mean=mean, variance=spread, positive=positive, prior_variance=expected * float(np.mean(np.exp(sizes))), draws=draws, noise=float(np.mean(noises)),
+        error=error,
     )

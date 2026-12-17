@@ -323,7 +323,7 @@ def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_
 
     fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
     reads = len(gaussian.count.records)
-    assert not fit.certificate.sampled[0]
+    assert not fit.certificate.sampled[0] and np.isnan(fit.certificate.chains_error[0])
     model, = scoring_models(fit, statistics, [TraitType.BINARY], seed=12)
     assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
     effects = model.posterior_draws.tile(0, statistics.active_rows.shape[0])

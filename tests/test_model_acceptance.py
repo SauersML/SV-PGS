@@ -29,6 +29,10 @@ def test_acceptance_fails_unresolved_fits_but_allows_null_notes():
     verdict = acceptance(good | {'effective_effects': np.array([1e-3]), 'draw_tolerance': np.array([1 / 64])}, notes)
     assert verdict['accepted'] and [issue['detail'] for issue in verdict['issues'] if issue['code'] == 'fit_ending'] == [
         'model 0: it found no genetic variance it can measure, so its genetic scores have no variance']
+    # So does one whose chains disagree by more than its draws' own error. A trait that no chains sampled has no such number.
+    said = {error: [issue['detail'] for issue in acceptance(good | {'effective_effects': np.array([1.0]), 'draw_tolerance': np.array([1 / 64]), 'chains_error': np.array([error])}, notes)['issues']
+                    if issue['code'] == 'fit_ending'] for error in (0.03, 0.01, np.nan)}
+    assert [len(details) for details in said.values()] == [1, 0, 0] and 'its chains leave an error of 0.03' in said[0.03][0]
 
 
 def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
