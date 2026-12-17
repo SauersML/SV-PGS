@@ -99,10 +99,10 @@ class DirectoryRemote:
         for name in names:
             path = self._root / name
             path.unlink(missing_ok=True)
-            # A GCS prefix with no object left is gone; so is a directory here.
-            while path.parent != self._root and not any(path.parent.iterdir()):
-                path = path.parent
-                path.rmdir()
+            # A GCS prefix with no object left is gone; so is a directory here, unless it is not empty or another thread removed it first.
+            with contextlib.suppress(OSError):
+                for folder in path.relative_to(self._root).parents[:-1]:
+                    (self._root / folder).rmdir()
 
 
 def bring(run_directory: Path, remote: Remote, bases: Iterable[Remote] = (), arms: Iterable[str] = ARMS) -> None:

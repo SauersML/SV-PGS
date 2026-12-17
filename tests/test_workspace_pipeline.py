@@ -756,10 +756,13 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
         return ""
 
     assert not any(map(stopped, STEP_NAMES))
-    # A finished store is repeated only by its own step, which reads no other.
+    # A finished store of this version is repeated only by its own step, which reads no other. One of another version, or of none, is lost
+    # in any case, and the run stops before it changes the samples it was made from.
     (tmp_path / "store").mkdir()
-    (tmp_path / "store/_COMPLETE.json").write_text("{}")
-    assert {name: stopped(name) for name in STEP_NAMES if stopped(name)} == {"store": "store"} and stopped("store", refit=True) == "store"
+    for versions, stops in ((None, {"samples": "store", "store": "store"}), ({"store": STEP_VERSIONS["store"]}, {"store": "store"})):
+        (tmp_path / "store/_COMPLETE.json").write_text(json.dumps({} if versions is None else {"versions": versions}))
+        assert {name: stopped(name) for name in STEP_NAMES if stopped(name)} == stops
+    assert stopped("store", refit=True) == "store"
     # A region's fit with one saved model is repeated by every step up to it, unless a person says so.
     (tmp_path / "regions/apoe/fit/models/snv_indel/gout").mkdir(parents=True)
     (tmp_path / "regions/apoe/fit/models/snv_indel/gout" / RECORD).write_text("{}")
