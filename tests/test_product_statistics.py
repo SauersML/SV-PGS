@@ -21,7 +21,8 @@ SAMPLES, TRAINING, WORKSPACE = 500, 400, 1 << 28
 
 def _problem(root: Path, seed: int):
     """Two chromosomes, with exact copies of both signs in each and one record far from the record it copies, and a third whose only
-    record is constant."""
+    record is constant. In the second, record 160 has the smallest variance there is, 161 three carriers, and 162 varies among the other
+    people only."""
     rng = np.random.default_rng(seed)
     halves = {}
     for name, records in (("chr20", 1), ("chr21", 300), ("chr22", 170)):
@@ -29,9 +30,13 @@ def _problem(root: Path, seed: int):
         codes[1::10] = codes[0::10][: codes[1::10].shape[0]]
         codes[6::10] = 254 - codes[5::10][: codes[6::10].shape[0]]
         codes[150:151] = codes[3:4]
+        codes[160:163] = 0
         halves[name] = np.rint(codes / 127.0 * 1000.0).astype(np.int64)
-    write_store(root, [halves])
     training = np.sort(rng.choice(SAMPLES, TRAINING, replace=False))
+    halves["chr21"][160, training[0]] = 8  # one code step, the smallest variance there is
+    halves["chr21"][161, training[:3]] = 1000
+    halves["chr21"][162, np.setdiff1d(np.arange(SAMPLES), training)] = 1000
+    write_store(root, [halves])
     covariates = np.column_stack([np.ones(TRAINING), rng.standard_normal((TRAINING, 3))])
     return DosageStore.open(root), training, covariates, rng.standard_normal((TRAINING, 2))
 
@@ -65,6 +70,7 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
     found = compute_product_statistics(store, codes, covariates, targets, tmp_path / "products", 1, cpu_budget(), WORKSPACE)
     expected = _dense(store, training, covariates, targets)
+    assert np.isin([161, 162, 163], expected.active_rows).tolist() == [True, True, False]  # after chr20's one record
     assert found.ld.block_count == 3  # one a chromosome, so copies are looked for in all of it
     for name in ("active_rows", "means", "scales", "block_of_reduced"):
         np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
@@ -143,6 +149,21 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
     shared = np.searchsorted(second, first)
     np.testing.assert_allclose(scores[1][shared], scores[0], atol=1e-9)
     np.testing.assert_allclose(crosses[1][shared], crosses[0], atol=1e-9)
+    store.close()
+
+
+def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column_space(tmp_path: Path) -> None:
+    """As a disease of one sex does to the covariates every trait shares: its indicator of the sex is the constant, and what goes with the
+    other sex is zero."""
+    store, training, covariates, targets = _problem(tmp_path / "store", 5)
+    codes = TrainingCodes(store, np.arange(store.n_variants), training)
+    basis = compute_product_statistics(store, codes, covariates, targets, tmp_path / "basis", 1, cpu_budget(), WORKSPACE)
+    restricted = np.column_stack([covariates, np.ones(TRAINING), np.zeros(TRAINING)])
+    found = compute_product_statistics(store, codes, restricted, targets, tmp_path / "restricted", 1, cpu_budget(), WORKSPACE)
+    assert found.covariate_rank == basis.covariate_rank == 4
+    for index in range(3):
+        np.testing.assert_allclose(found.ld.block(index).projected_score, basis.ld.block(index).projected_score, atol=1e-9)
+    np.testing.assert_allclose(found.ld.ld_diagonal(), basis.ld.ld_diagonal(), rtol=1e-10)
     store.close()
 
 

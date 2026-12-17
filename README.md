@@ -79,7 +79,7 @@ A fit goes through the library in this order:
 | Step | Modules |
 |---|---|
 | Check the request, open the genotypes | `fit_model`, `dosage_store` |
-| Read every genotype once, divide the genome into blocks of linked variants | `genotype_statistics`, `ld_partition` |
+| Read every genotype twice for each variant's mean, spread, copies and product with the traits | `product_statistics`, `genotype_statistics` |
 | Build the prior and learn it from the data | `annotation_design`, `scale_mixture_ep` |
 | Fit the effects under it | `stage2_wiring`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
 | Save the model, score people | `artifact`, `fast_scoring` |
