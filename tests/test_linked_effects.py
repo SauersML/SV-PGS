@@ -69,9 +69,11 @@ def test_windows_without_directions_take_no_part(monkeypatch: pytest.MonkeyPatch
     windows = _windows(records, [120])
     assert np.flatnonzero(windows.ranks == 0).tolist() == [0, 2, 5]
     found = linked_effects(windows, np.arange(120), variance, squares, noise)
-    term, negative = _dense(records, np.arange(120), variance, noise)
-    assert found.negative == negative
-    np.testing.assert_allclose(found.term, term, rtol=1e-5, atol=1e-4)
+    # Windows are linked through those between them, so one without directions parts the records on its two sides.
+    stretches = [np.arange(20, 40), np.arange(60, 100)]
+    parts = [_dense(records, stretch, variance[stretch], noise) for stretch in stretches]
+    assert found.negative == sum(negative for _term, negative in parts)
+    np.testing.assert_allclose(found.term, sum(term for term, _negative in parts), rtol=1e-5, atol=1e-4)
 
 
 def test_records_without_a_variance_have_no_part() -> None:

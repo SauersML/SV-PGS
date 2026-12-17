@@ -142,6 +142,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('dosage_store.py', '_column_metadata'): ('spec', frozenset({3}), 'Zarr format version 3'),
     ('dosage_store.py', 'chromosome_number'): ('spec', frozenset({22}), 'human autosomes chr1-chr22'),
     ('dosage_store.py', 'DEFAULT_INNER_CHUNK_ROWS'): ('derived', frozenset({64}), 'minimax-regret chunk rows over read runs no shorter than the smallest Stage 0 tile, from the measured read-path cost fit'),
+    ('linked_effects.py', 'linked_effects'): ('math', frozenset({0.25}), '-log|I + A| / 2 to second order, for a symmetric A without a diagonal: the sum of its squared elements over 4'),
     ('window_rounds.py', 'WINDOW'): ('derived', frozenset({1024}), 'records whose loadings fit a second-level cache at 250 directions; a round ends where every record is exact, so it changes the number of rounds and their time alone'),
     ('window_rounds.py', '_PEOPLE'): ('derived', frozenset({8192}), 'chance correlation of two records among them is 1 / sqrt(8192) = .011; the directions steer a round and enter no result'),
     ('window_rounds.py', '_UNPACKED'): ('derived', frozenset({32}), 'byte accounting: 32 records of 100,000 people in float64 are 26 MB a thread'),
