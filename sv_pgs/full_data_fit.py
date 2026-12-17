@@ -434,12 +434,14 @@ def _draw_tiles(law: ProductMixtureDraws, first: int, last: int, working_bytes: 
 def _draw_predictors(source: Any, wanted: list[tuple[ProductMixtureDraws, TieGroups, int]]) -> BlockWork:
     """X b (n x draws) for the draws b of each (law, tie groups, working bytes), which are made where their block is read."""
     ends = np.cumsum([law.draw_count for law, _ties, _working_bytes in wanted]).tolist()
+    starts = np.array([start for start, _stop in source.block_bounds])
+    # A block's members are one run, since ties lie within blocks: from its groups' first member to the next block's.
+    runs = [[*np.searchsorted(np.maximum.accumulate(ties.group), starts).tolist(), ties.member_count] for _law, ties, _working_bytes in wanted]
 
     def block(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
-        effects = np.zeros((stop - start, ends[-1]))
-        for (law, ties, working_bytes), end in zip(wanted, ends):
-            members = np.flatnonzero((ties.group >= start) & (ties.group < stop))
-            for piece, drawn in _draw_tiles(law, int(members[0]), int(members[-1]) + 1, working_bytes):
+        effects, index = np.zeros((stop - start, ends[-1])), int(np.searchsorted(starts, start))
+        for (law, ties, working_bytes), run, end in zip(wanted, runs, ends):
+            for piece, drawn in _draw_tiles(law, run[index], run[index + 1], working_bytes):
                 effects[:, end - law.draw_count : end] += row_sums(ties.group[piece] - start, ties.sign[piece], drawn, stop - start)
         tile.accumulate_matmat(effects, image, 0.5 * _EPSILON)
 
