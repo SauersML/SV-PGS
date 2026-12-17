@@ -1054,7 +1054,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
 def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> None:
     """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
-    one model holds, for one model as for many; and half of a model's part is always left to its work. With a card there are two shares to stay within, and
+    one model holds, for one model as for many; and half of a model's part is always left to its work, and never less than a piece of its sums. With a card there are two shares to stay within, and
     a card that has more than enough changes nothing."""
     orders, alone = 64, 0
     for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
@@ -1070,7 +1070,7 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
                     few, work, orders_beside, _turns = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
                     assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
                     assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
-                assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
+                assert 1 <= seats <= fits and 1 <= beside <= orders and room >= HOST_PIECE_BYTES
                 if share >= 2 * held:
                     assert seats * (held + (beside - 1) * further + room) <= share
                     assert room >= share // (2 * seats)

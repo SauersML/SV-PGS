@@ -35,7 +35,8 @@ from pathlib import Path
 from queue import SimpleQueue
 
 import numpy as np
-from scipy.stats import norm, t as student
+from scipy.stats import norm
+from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods, profile_log
 from benchmarks.prior_study.traits import CONTEST, FEW_CASES, OPEN_SEEDS
