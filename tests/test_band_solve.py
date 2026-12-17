@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.band_solve import ThinPreparation, inverse_form, inverse_forms
+from sv_pgs.band_solve import ThinPreparation, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_starts
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
 from tests.stores import DRAWS
@@ -105,30 +105,6 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     if directions == 40 and over == "all" and not wider:  # as many as a block has records, and weights that vary by .7 of their mean
         bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8)[2]
         assert 2 * products <= bare, (products, bare)
-
-
-def test_several_forms_share_their_products_and_are_each_its_own() -> None:
-    """One is singular: that is its answer, and the others' stay what they are alone, to the last digit."""
-    generator = np.random.default_rng(8)
-    count = 60
-    totals = [np.diag(np.logspace(0, decades, count)) + (lambda noise: noise @ noise.T / count)(generator.standard_normal((count, count))) for decades in (0, 2, 4)]
-    totals.insert(1, np.diag(np.concatenate([[0.0], np.ones(count - 1)])))
-    rights = [generator.standard_normal((count, columns)) for columns in (2, 3, 1, 4)]
-    problems = [(lambda values, total=total: values / np.maximum(np.diagonal(total), 1.0)[:, None], right, 1e-8) for total, right in zip(totals, rights)]
-    rights[1][:, 0] = np.eye(count)[:, 0]
-    calls: list[list[int]] = []
-
-    def product(asked: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
-        calls.append(sorted(asked))
-        return {index: totals[index] @ values for index, values in asked.items()}
-
-    answers = inverse_forms(product, problems)
-    assert isinstance(answers[1], np.linalg.LinAlgError)
-    for index in (0, 2, 3):
-        form, rank, products = inverse_form(lambda values: totals[index] @ values, *problems[index])
-        np.testing.assert_array_equal(answers[index][0], form)
-        assert answers[index][1:] == (rank, products) and sum(index in asked for asked in calls) == products
-    assert len(calls) == max(sum(index in asked for asked in calls) for index in range(4)) and calls[0] == [0, 1, 2, 3]
 
 
 def test_a_singular_precision_has_no_form() -> None:
