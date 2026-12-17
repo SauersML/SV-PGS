@@ -62,7 +62,8 @@ None of the tables was made from associations with traits. An annotation that wa
 the `record`'s row in the store, `chromosome`, `position`, `gene`, `change`, `working_copies` and `coding_share`.
 `working_copies` is what one allele adds: -1 for a broken or removed gene, 1 for a gene doubled as a whole. It is empty where the
 effect isn't known: amino acids changed, a part of the gene doubled, or a stop or shifted frame so near the end that the cell keeps
-the RNA. Everything refers to the gene's MANE Select transcript; a variant can spare it and break another one.
+the RNA. A record without a line isn't known to change a protein, which doesn't mean that it is harmless. Everything refers to
+the gene's MANE Select transcript; a variant can spare it and break another one.
 
 ## The cohort: `sv-pgs fit`
 

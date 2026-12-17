@@ -1,6 +1,6 @@
 import numpy as np
 
-from benchmarks.function_prior import CAUSAL, ENRICHMENT, fitted_mean, law, merged, priors
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, columns_for, fitted_mean, law, merged, priors
 
 
 def test_merged_intervals_cover_the_same_bases_and_lie_apart() -> None:
@@ -49,6 +49,18 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     np.testing.assert_allclose(known["annotations"][0][3_000:20_000], share[3_000], rtol=0.02)
     np.testing.assert_allclose(known["classes"][0][small], share[small].mean())
     np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=1e-4)
+
+
+def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:
+    counts, structural = made()
+    annotations, expected = {"gene_change": np.arange(20_003) % 7, "conservation": np.arange(20_003.0)}, np.ones(20_003)
+    sets = {name: columns_for(name, annotations, expected, structural, np.ones(20_003)) for name in COLUMNS}
+    assert {name: len(columns) for name, (columns, _legends) in sets.items()} == {"none": 1, "true": 2, "annotations": 3, "useless": 3, "annotations and useless": 5}
+    columns, legends = sets["annotations and useless"]
+    assert set(legends) == {"gene_change", "useless_gene_change"}
+    other = columns["useless_conservation"].astype(int)
+    assert np.array_equal(np.sort(other), np.arange(20_003)) and np.array_equal(structural[other], structural) and np.mean(other == np.arange(20_003)) < 0.01
+    np.testing.assert_array_equal(columns["useless_gene_change"], annotations["gene_change"][other])
 
 
 def test_a_fitted_mean_is_the_mean_of_each_group() -> None:
