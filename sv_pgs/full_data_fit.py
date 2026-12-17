@@ -48,6 +48,7 @@ from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryCo
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.site_response import site_response
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
 from sv_pgs.mean_field import tilted_laws
@@ -1241,6 +1242,19 @@ class _FullDataMeanField:
         ``model``'s metric or each column in its own of r models."""
         return self._in_metric(_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
 
+    def _whole(self, model: int, metric: tuple) -> F64Array:
+        """Every member's column in ``model``'s metric, weighted and projected (people x members): dense, for small sets alone."""
+        if not hasattr(self, "_plain"):
+            count = self.ties.group_count
+            self._plain = np.empty((self.sample_count, count))
+            for start in range(0, count, 512):
+                groups = np.arange(start, min(start + 512, count))
+                unit = np.zeros((count, groups.size))
+                unit[groups, np.arange(groups.size)] = 1.0
+                self._plain[:, groups] = to_host(_times(self.gaussian.source, unit))
+            self.gaussian.count.note(count, "experiment")
+        return self._in_metric(self._plain, model, metric)[:, self.ties.group] * self.ties.sign
+
     def _in_metric(self, image: Any, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """``_image`` from the plain X c."""
         models, root = self._metric(metric)
@@ -1965,6 +1979,11 @@ class _FullDataMeanField:
         # fixtures B differs by 0.05-0.2% and 1/2 log|B + S| by at most 0.02 nats at genetic scale 0.5, below the 1% by which a
         # quantitative fixture's B, whose response is exact, differs from its own differences [sim].
         known_noise = self.sites[model] is not None
+        if known_noise:
+            # Read here: a later trial may move the sites before the curvature is asked for.
+            likelihood_rows = self.training[:, model] > 0.0
+            predictor = tuple(np.asarray(values)[likelihood_rows] for values in self._predictor_moments(model, state.moments.mean, state.moments.variance)[:2])
+            basis = np.asarray(to_host(self.models.covariates @ self.regressions[model][1]), dtype=np.float64)[likelihood_rows]
         split = cache(lambda: MemberSplit(self.ties, _beside(omega, state.moments.variance)))
 
         def norm(direction: F64Array) -> float:
@@ -1990,10 +2009,29 @@ class _FullDataMeanField:
                     noise_response = None if known_noise else (
                         float(self.residual_dimension[model]), *self._higher_moments(hyperparameters.coefficients, omega, moments.shift),
                     )
-                    return mean_field_curvature(
+                    answer = mean_field_curvature(
                         moves, count, omega, (moments.mean, moments.variance, moments.shift), noise_response,
                         lambda right: self._inverse_form(right, split(), omega, noise, model, metric, relative_tolerance)[:2], room,
                     )
+                if not known_noise:
+                    return answer
+                began = time.perf_counter()
+                by_mean, by_variance = np.zeros((omega.size, count)), np.zeros((omega.size, count))
+                for rows, fields, means, seconds, density, scale in moves._parts(moves._along):
+                    own = self.prior.scale_design[rows] @ scale
+                    by_mean[rows] = means @ density + fields[:, 6:7] * own
+                    by_variance[rows] = seconds @ density + fields[:, 7:8] * own - 2.0 * fields[:, :1] * by_mean[rows]
+                third, fourth = self._higher_moments(hyperparameters.coefficients, omega, moments.shift)
+                root = np.asarray(metric[1])[likelihood_rows, model]
+                held, free, told = site_response(
+                    by_mean, by_variance, (np.asarray(moments.variance, dtype=np.float64), third, fourth), np.asarray(omega, dtype=np.float64),
+                    self._whole(model, metric)[likelihood_rows], basis, predictor, root, 1e-6,
+                )
+                log(
+                    f"eb sites: {count} directions, {told['steps']} steps (code {told['code']}), {time.perf_counter() - began:.1f} s; added {told['added']:.4g} beside {told['held']:.4g}, "
+                    f"asymmetry {told['asymmetry']:.2g} of it, dense and package apart by {np.linalg.norm(held - answer[0]) / max(told['added'], 1e-300):.2g} of it"
+                )
+                return answer[0] + free - held, answer[1]
 
             try:
                 answer = once("curvature", solved)
