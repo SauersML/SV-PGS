@@ -2,7 +2,7 @@
 
     python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--beside 4] [--columns in_exon] [--bend 0]
 
-COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``. The rounds are ``learn_on_genotypes.learned`` with every start of every trait as a law
+COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``. The rounds are ``law_learning.learned`` with every start of every trait as a law
 of its own: all laws' chains are columns of the same reads, and what has an entry for each record stays on the card.
 
 OUT.npz has the numbers of all laws with their quadratic, from which a law can be made for any records with the same columns. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -19,13 +19,14 @@ import numpy as np
 
 from benchmarks.averages import learn_law
 from benchmarks.averages.card_law import CardStarts
-from benchmarks.averages.learn_on_genotypes import Engine, averaged, columns_of, learned, on_genotypes, opened, peak
+from benchmarks.averages.learn_on_genotypes import Engine, columns_of, on_genotypes, opened, peak
 from benchmarks.averages.on_card import scores_of, traits_of
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from sv_pgs.annotation_design import RARE_VARIANCE
+from sv_pgs.law_learning import averaged, learned
 
 
 def main() -> None:
