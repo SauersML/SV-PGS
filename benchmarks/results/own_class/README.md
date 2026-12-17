@@ -91,6 +91,18 @@ Because `leaning` was thought of with those results in view, it is judged on the
 A fourth kind runs on the fresh seeds too. In `larger` the class has an effect as seldom as the others, 1%, but with 3 times the variance. Real SVs may well lie there, and it is where a wrong lean would show.
 `own` - `together` is expected to be 0 at .05 and -.012 to -.018 at .005: too little to be told apart, so a prior of its own costs as much as for `alike`.
 
+## Do the chains find everything?
+
+*Added after all rows but one seed of the weak traits were in, and before any of this was run.* On the fresh seeds at .005 `leaning` cost nothing, but where SVs are `apart` with 176 variants
+it had only .015 (.008) of the .091 (.024) that `own` gains. .07 was expected. Both chains of every fit had begun with the class like the others.
+So they can agree because neither has left that place, and then the number says nothing about leaning.
+
+Four chains of 6,000 sweeps, four times as long, now see the same traits: two begin with the class like the others and two with 30% of it having an effect.
+`either` and `leaning` are run on the fresh seeds at .005 (`apart` with 176 and 44, `between` and `alike` with 176), and at .05 (`apart` with 176).
+
+- Expected: the two ends agree within .005 in mean r2 in every cell, and `leaning` - `together` for `apart` with 176 at .005 stays at .015 (0 to .04). I'm not sure of it.
+- **If the ends differ by more than .005 on average in a cell, or if the longer chains' mean differs from the first ones' by more than .005**, the first rows of that method at that heritability aren't used for any verdict.
+
 ## How it will be read
 
 1. **`own` costs too much** where it is below `together` by more than .003 on average and by more than two standard errors.

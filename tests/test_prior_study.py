@@ -575,7 +575,7 @@ def test_a_class_learned_with_the_others_or_by_itself_is_what_the_sampler_of_the
     gram, score, group, level = _two_classes(True)
     for name, groups in (("together", np.zeros_like(group)), ("own", group)):
         known, _present, prior = posterior_mean(gram, score, 1.0, np.full(score.size, CAUSAL), level, *linked(gram), 100, 400, 5, groups)
-        mean, learned, shared = learned_mean(gram, score, 1.0, level, group, RULES[name], *linked(gram), 100, 400, 5)
+        mean, learned, shared = learned_mean(gram, score, 1.0, level, group, RULES[name], *linked(gram), 100, 400, 5, CAUSAL)
         np.testing.assert_allclose(mean, known, rtol=1e-6, atol=1e-12)
         np.testing.assert_allclose(learned[: len(prior)], prior)
         assert shared == (name == "together")
@@ -612,14 +612,15 @@ def test_a_class_leans_on_the_others_as_the_integral_over_the_width_says():
 
 
 def test_the_evidence_decides_whether_a_class_has_a_prior_of_its_own():
-    from benchmarks.prior_study.ceiling import linked
-    from benchmarks.prior_study.own_class import EITHER, learned_mean
+    from benchmarks.prior_study.ceiling import CAUSAL, linked
+    from benchmarks.prior_study.own_class import EITHER, FAR, learned_mean
 
-    shared = {}
-    for apart in (False, True):
-        gram, score, group, level = _two_classes(apart)
-        shared[apart] = learned_mean(gram, score, 1.0, level, group, EITHER, *linked(gram), 400, 2_000, 6)[2]
-    assert shared[True] < 0.01 and shared[False] > 0.5
+    for begin in (CAUSAL, FAR):
+        shared = {}
+        for apart in (False, True):
+            gram, score, group, level = _two_classes(apart)
+            shared[apart] = learned_mean(gram, score, 1.0, level, group, EITHER, *linked(gram), 400, 2_000, 6, begin)[2]
+        assert shared[True] < 0.01 and shared[False] > 0.5
 
 
 def test_a_class_of_svs_is_drawn_learned_and_scored(small_cohort, tmp_path, monkeypatch):

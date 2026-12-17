@@ -52,6 +52,9 @@ RULES = {"together": TOGETHER, "own": OWN, "either": EITHER, "leaning": LEANING}
 WIDTHS = np.array([0.1, 0.3, 1.0, 3.0])
 """How far a class may be from the others, in log odds and in log variance: at the first it is as good as one with them, and at the
 last a share or a variance 20 times theirs is nothing unusual."""
+FAR = 0.3
+"""The class's share of records with an effect where every second chain begins. The first begins with the others': chains that begin
+there alone can agree because none of them has left."""
 STEPS = 10
 """How often ``lean`` moves every number in a sweep. It needs only the classes' sums, so this costs nothing beside the sweep."""
 
@@ -108,15 +111,15 @@ def lean(place, counted, width) -> float:
 
 
 @numba.njit(cache=True, nogil=True)
-def learned_mean(gram, score, noise, level, group, rule, starts, partners, burn, sweeps, seed):
+def learned_mean(gram, score, noise, level, group, rule, starts, partners, burn, sweeps, seed, begin):
     """The effects' posterior mean, the mean share and log variance of the two classes, and how often they had one prior. For
-    ``LEANING`` that is how often the class was held at the smallest width."""
+    ``LEANING`` that is how often the class was held at the smallest width. ``begin`` is the class's share in the first sweep."""
     np.random.seed(seed)
     records = score.size
     beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
-    conditional, offset, causal, variance = np.zeros(records), np.full(records, -np.inf), np.full(records, CAUSAL), level.copy()
+    conditional, offset, causal, variance = np.zeros(records), np.full(records, -np.inf), np.where(group == 1, begin, CAUSAL), level.copy()
     counted, learned, shared = np.zeros((2, 3)), np.zeros((2, 2)), 0
-    place, width = np.array([[np.log(CAUSAL / (1.0 - CAUSAL)), 0.0], [np.log(CAUSAL / (1.0 - CAUSAL)), 0.0]]), 1.0
+    place, width = np.array([[np.log(CAUSAL / (1.0 - CAUSAL)), 0.0], [np.log(begin / (1.0 - begin)), 0.0]]), 1.0
     conditional_terms(gram, noise, causal, variance, conditional, offset)
     room = int(np.diff(starts).max())
     here, there = np.empty(room), np.empty(room)
@@ -215,7 +218,7 @@ def main() -> None:
             if method == "best":
                 means.append(posterior_mean(single, score, noise, trait["causal"], trait["variance"], *places, burn, args.sweeps, start, ALL_GIVEN)[0])
                 continue
-            mean, prior, together = learned_mean(single, score, noise, level, trait["group"], RULES[method], *places, burn, args.sweeps, start)
+            mean, prior, together = learned_mean(single, score, noise, level, trait["group"], RULES[method], *places, burn, args.sweeps, start, FAR if number % 2 else CAUSAL)
             means.append(mean)
             learned.append(prior)
             shared.append(together)
