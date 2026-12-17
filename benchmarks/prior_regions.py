@@ -283,7 +283,9 @@ def sampled(kind: np.ndarray, share: int, draw: int, svs: bool) -> np.ndarray:
         # The largest keys u^(1 / w) are a draw without replacement with chances in proportion to w (Efraimidis and Spirakis 2006).
         chosen = np.argsort(np.log(rng.random(REGIONS)) / np.maximum(weight, 0.5))[::-1][: REGIONS // share]
     else:
-        chosen = np.arange(int(rng.integers(REGIONS)) % share, REGIONS, share)
+        # The first draw starts at a random region and each further one a region later: no two have a region in common.
+        first = int(np.random.default_rng([SEED, 1]).integers(REGIONS)) + draw - 1
+        chosen = np.arange(first % share, REGIONS, share)
     return np.sort(np.concatenate([regions[index] for index in chosen]))
 
 

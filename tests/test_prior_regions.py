@@ -38,7 +38,7 @@ def test_a_draw_holds_its_share_and_its_smaller_ones():
     for svs in (False, True):
         half, eighth = (sampled(kind, share, 3, svs) for share in (2, 8))
         assert (half.size, eighth.size) == (3_200, 800) and np.isin(eighth, half).all()
-    assert not np.array_equal(sampled(kind, 8, 1, False), sampled(kind, 8, 2, False))
+    assert all(not np.intersect1d(sampled(kind, share, 1, False), sampled(kind, share, 2, False)).size for share in (2, 4, 8, 16))
 
 
 def test_regions_with_more_structural_variants_are_drawn_more_often():
