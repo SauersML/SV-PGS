@@ -270,6 +270,8 @@ def tables(folder: Path) -> dict[str, str]:
             for third, label in enumerate(("lowest", "middle", "highest")):
                 part = ordered[third * len(ordered) // 3 : (third + 1) * len(ordered) // 3]
                 values = [study["y"] for study in part]
+                if len(values) < 2:
+                    continue
                 low, high = (math.exp(part[at][name]) if name in LOGARITHMIC else part[at][name] for at in (0, -1))
                 table.append({"outcome": outcome, "knob": name, "third": label, "from": low, "to": high, "studies": len(part), "mean": fmean(values), "se": stdev(values) / math.sqrt(len(values))})
     return made | ({"summary.tsv": table_text(("outcome", "knob", "third", "from", "to", "studies", "mean", "se"), table)} if table else {})
