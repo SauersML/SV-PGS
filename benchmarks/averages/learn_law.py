@@ -35,6 +35,7 @@ from itertools import product
 from pathlib import Path
 
 import numpy as np
+from scipy.special import log_ndtr
 
 from benchmarks.averages.law_slopes import placed
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
@@ -254,6 +255,14 @@ def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count:
     return Posterior(centre + total / count, draws, matters / count)
 
 
+def level_of(above: float, squares: float, per_variance: float) -> float:
+    """An effect's expected variance per standard deviation, from what the squares of the standardized products are ``above`` 1 in all, the sum of all ``squares`` of correlations and what that sum adds
+    to ``above`` for each unit of variance. By chance ``above`` errs by sqrt(2 ``squares``), so it is often below zero for a trait with little signal, or with all of it in a few records. This is the
+    mean of what it allows, given that no variance is negative: ``above`` itself where the signal is clear, and about the error where it isn't."""
+    error = np.sqrt(2.0 * squares)
+    return float((above + error * np.exp(-0.5 * (above / error) ** 2 - log_ndtr(above / error)) / np.sqrt(2.0 * np.pi)) / (squares * per_variance))
+
+
 def start(name: str, mean: float, columns: int) -> np.ndarray:
     """``mean``: an effect's expected variance per standard deviation."""
     chance, width = {"few": (0.003, 1.0), "many": (0.2, 1.0), "wide": (0.95, 4.2)}[name]
@@ -285,13 +294,13 @@ class Products:
 
     def level(self) -> float:
         """An effect's mean variance per standard deviation, from the products' squares alone."""
-        diagonal, above, links, noise = np.diag(self.gram).astype(np.float64), 0.0, 0.0, self.square / self.people
+        diagonal, above, squares, noise = np.diag(self.gram).astype(np.float64), 0.0, 0.0, self.square / self.people
         for rows in self.stretches:
             there = diagonal[rows] > 0.0
             own = np.square(self.gram[rows[0] : rows[-1] + 1, rows[0] : rows[-1] + 1], dtype=np.float64)
             above += float((np.square(self.scores[rows][there]) / (diagonal[rows][there] * noise) - 1.0).sum())
-            links += float((own[np.ix_(there, there)] / diagonal[rows][there]).sum(axis=1) @ (1.0 / diagonal[rows][there])) * self.people / noise
-        return max(above, 1.0) / links
+            squares += float((own[np.ix_(there, there)] / diagonal[rows][there]).sum(axis=1) @ (1.0 / diagonal[rows][there]))
+        return level_of(above, squares, self.people / noise)
 
     def per_deviation(self) -> np.ndarray:
         """What turns the log variance of an effect per standard deviation into that of one in the products' unit."""
