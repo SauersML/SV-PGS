@@ -298,6 +298,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         open_stages=np.zeros(1, dtype=np.int64),
         penalty_weights=np.zeros(1, dtype=np.int64),
         never_tried=np.zeros(1, dtype=np.int64),
+        untried_weights=np.array([""]),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
     )
@@ -449,7 +450,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 1}
+UNIT_VERSIONS = {"stage0": 2}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
