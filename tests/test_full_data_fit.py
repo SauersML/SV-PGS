@@ -743,6 +743,8 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
 
 
 def _arrays(values) -> list[np.ndarray]:
+    if dataclasses.is_dataclass(values):
+        values = [getattr(values, field.name) for field in dataclasses.fields(values)]
     return [part for own in values for part in _arrays(own)] if isinstance(values, (list, tuple)) else [np.asarray(values)]
 
 
