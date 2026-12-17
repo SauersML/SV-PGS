@@ -328,11 +328,11 @@ def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]
     return told
 
 
-def keep_posterior(path: Path, study: Study, scorings: tuple) -> None:
-    """What a later question about the effects needs: each trait's posterior law, and the truth."""
+def keep_posterior(path: Path, study: Study, scorings: Sequence, noises: Sequence[float]) -> None:
+    """What a later question about the effects needs: each trait's posterior law and its noise, and the truth."""
     arrays = {name: study.records[name] for name in ("kind", "sv_length", "frequency", "quality")} | {name: getattr(study, name) for name in ("effects", "causal", "variance", "spread")}
-    for trait, scoring in enumerate(scorings):
-        law = scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
+    for trait, (scoring, noise) in enumerate(zip(scorings, noises, strict=True)):
+        law = scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")} | {"noise": np.array(noise)}
         arrays |= {f"trait{trait}_{name}": values for name, values in law.items()}
     single = {name for name, values in arrays.items() if values.dtype == np.float64 and not name.endswith("_weights")}  # the law checks that its weights add up to 1
     np.savez_compressed(path, **{name: values.astype(np.float32) if name in single else values for name, values in arrays.items()})
@@ -394,7 +394,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         verdicts = [profile_log.verdict(root / "model", trait) for trait in range(count)]
     terms, means = model.certificate, predicted.genetic.means
     if keep is not None:
-        keep_posterior(keep, study, model.scoring)
+        keep_posterior(keep, study, model.scoring, model.noise_variance)
     return [{
         **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
         **verdicts[trait], "seconds": seconds, "peak_gb": peak,

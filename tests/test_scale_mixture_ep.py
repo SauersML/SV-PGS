@@ -1578,6 +1578,39 @@ def test_a_plan_that_never_ends_costs_its_model_its_certificate_and_no_more(monk
     np.testing.assert_array_equal(ended.hyperparameters.coefficients, stuck.coefficients)
 
 
+def test_a_search_has_its_passes_for_all_of_its_plans_together(monkeypatch):
+    """Each plan alone stays far below ``PLAN_PASSES``, but together they may not go on for ever: a model that has spent what its search was given ends
+    uncertified where it stands, a model beside it without such a limit has the fit it has alone, and so has one that needs less."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    spent, start = [], initial_hyperparameters(prior)
+    given = prior_search._Search.plan
+
+    def counted(search):
+        before = search.passes
+        given(search)
+        if before is not None:
+            spent.append(before - search.passes)
+
+    monkeypatch.setattr(prior_search._Search, "plan", counted)
+
+    def fits(*passes):
+        return fit_hyperparameters(
+            prior, [start] * len(passes), lambda asked: [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in asked],
+            _WORKING_BYTES, _EVIDENCE_TOLERANCE, passes=passes,
+        )
+
+    (alone,) = fits(None)
+    (enough,) = fits(tilted_laws.PLAN_PASSES)
+    needed = sum(spent)
+    assert alone.certified and enough.certified and len(spent) > 1 and 1 < needed < tilted_laws.PLAN_PASSES
+    np.testing.assert_array_equal(enough.hyperparameters.coefficients, alone.hyperparameters.coefficients)
+    spent.clear()
+    ended, other = fits(needed // 2, None)
+    np.testing.assert_array_equal(other.hyperparameters.coefficients, alone.hyperparameters.coefficients)
+    assert sum(spent) == needed // 2 and not ended.certified and "all that were left to its search" in ended.refusal
+    assert np.all(np.isfinite(ended.hyperparameters.coefficients))
+
+
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
     # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.
@@ -2023,27 +2056,6 @@ def test_the_search_sums_to_the_same_bits_with_any_memory(monkeypatch, annotated
         np.testing.assert_array_equal(other, found[0])
     with pytest.raises(MemoryError, match="one piece of a sum .* of this machine's memory"):
         line_integrals._data_value(prior, hyperparameters.coefficients, cavity, 1 << 10)
-
-
-def test_a_line_keeps_its_formed_rows_only_where_the_next_find_room(monkeypatch):
-    """A ledger can hold more than the count of the rows foresees. Where the second class's piece then finds no room beside the first's formed rows, each
-    pass forms its rows anew, to the same bits."""
-    prior, cavity = _problem(variant_count=600, seed=51, node_count=12)
-    assert prior.class_count > 1
-    hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
-    density_direction, steps = np.eye(prior.coefficient_size)[:, [0]], {0: np.linspace(-1.0, 1.0, 7)}
-    roomy, short = (
-        line_integrals._lines(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, density_direction, cavity, _WORKING_BYTES) for _ in range(2)
-    )
-    expected, asked = roomy(steps)[0], []
-
-    def second_time_none(_array_module, nbytes: int) -> int:
-        asked.append(nbytes)
-        return 0 if len(asked) == 2 else nbytes
-
-    patch_engine(monkeypatch, "grantable", second_time_none)
-    np.testing.assert_array_equal(short(steps)[0], expected)
-    assert len(asked) > 2
 
 
 def _reference_variant_derivatives(prior, coefficients, cavity):

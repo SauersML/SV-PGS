@@ -68,7 +68,7 @@ the gene's MANE Select transcript; a variant can spare it and break another one.
 ## The cohort: `sv-pgs fit`
 
 `sv-pgs memory store cohort.npz` says how much memory the fit of such a file takes, and fits nothing. It doesn't grow with the number of traits: a finished one
-waits on the disk. `fit` counts the same before it begins, and ends at once where the machine is too small.
+waits on the disk. `fit` says the same before it begins, and ends at once where the machine or its graphics card is too small.
 
 An NPZ file for `people` rows and one or more models. A model is one trait on one set of training people, so the folds of
 a trait are several models.
@@ -103,7 +103,7 @@ its store and an NPZ file with `sample_indices`, the people the variance is take
 
 It writes one row per model, type of variant and quantity, with an estimate: the share of the genetic variance, the
 size of the effects beside those of small variants, how few variants hold most of the variance, and how effects change with frequency and
-length. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the search for the prior did not settle, and a
+length. A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the search for the prior did not settle, and a
 model that found no genetic variance it can measure gets a single row. The table draws no conclusions, such as that one type matters more than another, and its
 numbers don't support any yet.
 
@@ -125,9 +125,14 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 `scores.npz` holds `model_names`, `sample_indices` as they were given, and one value per person and model of:
 
 - `genetic_mean`, `genetic_variance`: the score. The variance is an estimate from 64 random draws of the effects, which
-  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. It is usually too small:
-  in simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
+  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. Where the posterior
+  is not sampled it is usually too small: in simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
   genetic value of 66 to 85% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
+  On cards, a measured trait's variance also holds what isn't known of its prior variances, and is still too small: these intervals are
+  estimated to hold 80 to 88% of the people and would have to be 6 to 28% wider. On 27 simulated traits of 10,000 people and
+  10,000 records they held 80% without the term for linked effects that weighs those variances (`linked_effects`), and 86 to 88% with an earlier form
+  of it, which was too large. Today's form is too small, by 12 to 20% at that size and 27 to 32% at 100,000 people and records. What its own
+  intervals hold hasn't been measured.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
@@ -136,7 +141,9 @@ of the steps it is made of, with every part of the prior tried. Where it is fals
 reached, not its solution. Where it is true, it speaks for the place the fit reached, which need not be the best one.
 `never_tried` counts those of a model's `penalty_weights` that the fit never tried to release, or for which no trial gave the evidence a value; each can switch on a part of
 the prior, such as an annotation, and a fit with one left has not converged. If that is all it lacks, its scores keep their
-variances; if its search stopped short of the criterion, both variances are NaN. `fit` and `score` print a warning with the
+variances. If its search stopped short of the criterion, both variances are NaN, except where the posterior was sampled (measured
+traits on processors): these are then the variances at the prior the search stopped at. `converged` speaks for the search alone,
+not for the sampling, whose own error `fit` prints. `fit` and `score` print a warning with the
 reasons and with what is left open, these weights by name.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance

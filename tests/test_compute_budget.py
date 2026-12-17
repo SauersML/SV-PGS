@@ -250,6 +250,29 @@ def test_a_card_without_room_for_a_fit_is_left_out_and_named_with_what_it_has(mo
         assert "leaves it out" not in str(raised.value)
 
 
+def test_a_command_begins_again_without_a_first_card_that_has_no_room(monkeypatch, capsys) -> None:
+    """Once: what it then sees was asked for."""
+    monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(1 << 28, 1 << 30, 1 << 30))
+    monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: 3)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")  # so that what the command sets goes with the test
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    monkeypatch.setattr(compute_budget.sys, "orig_argv", ["python", "sv-pgs", "fit", "store", "cohort.npz", "model"])
+
+    class Again(Exception):
+        pass
+
+    def begun(program: str, arguments: list[str]) -> None:
+        assert (program, arguments[1:]) == (compute_budget.sys.executable, ["sv-pgs", "fit", "store", "cohort.npz", "model"])
+        raise Again
+
+    monkeypatch.setattr(compute_budget.os, "execv", begun)
+    with pytest.raises(Again):
+        compute_budget.detect_compute_budget(command=True)
+    assert compute_budget.os.environ["CUDA_VISIBLE_DEVICES"] == "1,2" and "card 0 has 268 MB of its memory free" in capsys.readouterr().err
+    with pytest.raises(InputError, match="has 268 MB of its memory free"):
+        compute_budget.detect_compute_budget(command=True)
+
+
 def test_the_address_space_limit_caps_the_host_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # ``ulimit -v``: what RLIMIT_AS still lets the process map is its soft limit less the current VmSize.
     status = tmp_path / "status"

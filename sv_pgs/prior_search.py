@@ -1181,20 +1181,6 @@ def _places(
     )
 
 
-FREQUENCY_SLOPE = (-0.5, 0.15)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log(Var(genotype) +
-``RARE_VARIANCE``), so over log Var(genotype) among common variants. Published means there are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
-10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08 between traits, and none of these traits lies near 0: the width holds
-the methods' difference and the traits'."""
-RARE_VARIANCE = 0.012
-"""The variance of a genotype whose rarer allele has a frequency of .6 %, below which an effect's size hardly depends on frequency in the simulations
-of selection of Schoech et al. 2019. Neither paper has a measurement in people for rare variants alone."""
-STRUCTURAL_SPREAD = 1.5
-"""The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
-record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
-2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
-
-
 def fit_shift(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float, spread: float
 ) -> list[float]:
@@ -1294,8 +1280,11 @@ class _Search:
 
     def __init__(
         self, model: int, prior: ScaleMixturePrior, start: MixtureHyperparameters, point: FixedPoint, course: Course, working_bytes: int, tolerance: float,
+        passes: int | None = None,
     ) -> None:
         self.model, self.prior, self.course, self.working_bytes, self.tolerance = model, prior, course, working_bytes, tolerance
+        # The passes over the records that all its plans together have left; None: no such limit, each plan has ``PLAN_PASSES``.
+        self.passes = passes
         self.names = [block.name for block in prior.smoothing_blocks]
         try:
             correction, state = self._solve_state(start, point)
@@ -1348,16 +1337,20 @@ class _Search:
             self.height = max(self.height, state.value + state.offset - state.error)
         if self.fit is None and self.stalled >= EB_STALL_TRIALS:
             self._stall()
-        allowance = _PASSES_LEFT.set([PLAN_PASSES])
+        given = PLAN_PASSES if self.passes is None else min(PLAN_PASSES, self.passes)
+        left = [given, given]
+        allowance = _PASSES_LEFT.set(left)
         try:
             # A plan that only settled its place (x polished where it stood, a release judged) is made again at once: a fixed point solved
             # again there moves the cavity, and the place's V and curvature would be another cavity's.
             while self.fit is None and self.pending is None:
                 self.pending = self._plan()
         except PlanTooLong as error:
-            self._end_walk(None, np.inf, str(error))
+            self._end_walk(None, np.inf, str(error) if given == PLAN_PASSES else f"{error}, all that were left to its search")
         finally:
             _PASSES_LEFT.reset(allowance)
+            if self.passes is not None:
+                self.passes -= given - max(left[0], 0)
         if self.fit is not None:
             self.pending = None
         elif self.pending is not None and self.pending.newton is None:
@@ -2029,19 +2022,22 @@ class _Search:
 @_step_scoped
 def fit_hyperparameters(
     prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
-    courses: Sequence[Course] = (),
+    courses: Sequence[Course] = (), passes: Sequence[int | None] = (),
 ) -> list[OuterFit]:
     """Each model's empirical Bayes at its fixed point: the ascent of V(rho), the Laplace evidence of the penalty weights with its line-integral corrections,
     with x its inner solve (``_Search``), until at most ``tolerance`` nats of the computed V may be left. That is a criterion of convergence, no bound on V's
     error against the exact evidence (``_line_corrections``). ``courses``, one per model, take what the plans tried and what was taken back.
+    ``passes``, one per model: how many passes over the records all its plans together may take, None for no such limit. A model that spends them
+    ends uncertified where it stands.
 
     The oracle is left at the returned fixed points."""
     points = list(fixed_points(list(starts)))
     if any(point is None for point in points):
         raise FloatingPointError("a starting point has no certified fixed point")
     searches = [
-        _Search(model, prior, start, point, course, working_bytes, tolerance)
-        for model, (start, point, course) in enumerate(zip(starts, points, courses or [Course() for _start in starts])) if point is not None
+        _Search(model, prior, start, point, course, working_bytes, tolerance, most)
+        for model, (start, point, course, most) in enumerate(zip(starts, points, courses or [Course() for _start in starts], passes or [None] * len(starts), strict=True))
+        if point is not None
     ]
     # A search holds its fixed point only while it stands there.
     del points

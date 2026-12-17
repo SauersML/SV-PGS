@@ -2,6 +2,7 @@
 joins nor on where the genotypes wait."""
 from __future__ import annotations
 
+import itertools
 from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS, CudaPanelKernels
 from sv_pgs.dual_solve import DualModels, column_squares, one_read
+from sv_pgs.linked_effects import linked_effects
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import Pieces
@@ -134,6 +136,24 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
             assert not spreads[trait][~rows].any()
 
 
+def test_the_linked_effects_go_by_the_card_s_own_correlations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A piece's are the host's, times its members' signs, also where the blocks stand in another order on the card; and none of them stay on the host."""
+    monkeypatch.setattr(wide_sweeps, "_PEOPLE_A_BLOCK", TRAINING // 2)
+    budget = _cuda_budget(1)
+    with memory_scope(budget):
+        oracle_of, _starts = _store_oracles(tmp_path, budget)
+        host, device = oracle_of("host"), oracle_of("cuda")
+        pieces, sign, found = device.pieces, device.sign, device._correlations
+        assert pieces.key == host.pieces.key and device._codes._order != sorted(device._codes._order)
+        for piece, (first, last) in enumerate(itertools.pairwise(pieces.bounds)):
+            signs, beside = sign[pieces.members[first:last]].astype(np.float64), ~np.eye(last - first, dtype=bool)
+            np.testing.assert_allclose(found(piece)[beside], (signs[:, None] * host._correlations(piece) * signs)[beside], rtol=0.0, atol=2.0)
+        shares = np.random.default_rng(6).uniform(0.0, 0.95, sign.size)
+        terms = [linked_effects(oracle._correlations, pieces, shares, oracle._spanned, TRAINING - 2, None, 1e-6).term for oracle in (device, host)]
+        assert terms[1] > 1.0 and terms[0] == pytest.approx(terms[1], rel=1e-3)
+        assert list(device.gaussian.source.kept()) == [wide_sweeps.CardCodes]
+
+
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
     """Of two traits, beside two requests without a solution: a record's negative precision undoes what the data say of it, or the columns aren't finite."""
     budget = _cuda_budget(1)
@@ -162,12 +182,11 @@ def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: 
                 beside, beside.gaussian = copy(oracle), copy(oracle.gaussian)
                 beside.gaussian.source = seat
                 try:
-                    form, error, answers = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance, answers=2)
+                    form, error = beside._inverse_form(right.copy(), split, *rest, (oracle.models, oracle.root), tolerance)
                 except np.linalg.LinAlgError as refused:
                     found[number] = refused
                 else:
                     found[number] = form - split.conditional_form(right.copy()), error
-                    np.testing.assert_allclose(right.T @ answers, form[:, 4:], atol=1e-2 * np.abs(np.diagonal(form)).max())
 
             side_by_side(oracle.gaussian.source, range(requests), requests, solve, requests)
             return [found[number] for number in range(requests)]

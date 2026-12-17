@@ -25,9 +25,14 @@ uv sync                # on the processors
 uv sync --extra gpu    # or with an NVIDIA graphics card
 ```
 
-A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. The card is used when there
-is one. If it can't be used, the log says why, and the work runs on the processors; a card named in `CUDA_VISIBLE_DEVICES` that
-can't be used ends the command. Whether a card makes a whole fit faster or cheaper has not been measured yet.
+A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. There is nothing to choose:
+the same commands use every card they find. A fit's first lines say which part runs on the cards and which on the processors, and
+how much memory both need and have. Part of every fit runs on the processors, also with a card. With several cards, each holds a
+part of the genotypes, and the traits are fitted one after the other.
+
+To use only some of the cards, name them, as in `CUDA_VISIBLE_DEVICES=0`; with nothing after the `=`, the work runs on the
+processors. If a card can't be used, the log says why and what the work runs on instead; if you named it, the command ends. Whether
+a card makes a whole fit faster or cheaper has not been measured yet.
 
 ## Try it
 
@@ -35,7 +40,7 @@ This simulates 2,000 people with 500 variants, learns a score from four fifths o
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
-uv run sv-pgs memory store cohort.npz                      # how much memory the next line takes
+uv run sv-pgs memory store cohort.npz                      # what the next line runs on, and its memory
 uv run sv-pgs fit   store cohort.npz model
 uv run sv-pgs score model store people.npz scores.npz
 ```

@@ -22,7 +22,7 @@ _HALF, _SINGLE = 2, 0
 """``cudaDataType``."""
 _SINGLE_SUMS = 74
 """``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
-_VALUES, _SQUARES, _SQUARES_LOW = 0, 1, 2
+_VALUES, _SQUARES, _SQUARES_LOW, _CUBES, _FOURTHS = 0, 1, 2, 3, 4
 """What ``decode`` writes into the tile (``genotypes.cu``)."""
 _COARSELY, _FINELY, _BRIEFLY = 0, 1, 2
 """How a product's other factor is cut there: in two pieces of 11 bits, whole numbers or each value's own digits, or in one piece."""
@@ -183,7 +183,7 @@ class CardGenotypes:
             self.open(block, what, start)
 
     def open(self, block: CardBlock, what: int = _VALUES, start: int = 0) -> None:
-        """``block`` into the tile from row ``start`` on: its values, or a part of their squares."""
+        """``block`` into the tile from row ``start`` on: its values, a part of their squares, or a higher power."""
         for part in block.parts:
             records, words, given = self._brought(part, part + 1)
             kernel("genotypes", "decode", COVARIATES=1)((-(-records * words // _THREADS),), (_THREADS,), (
@@ -363,14 +363,29 @@ class CardGenotypes:
             ))
             yield slice(group.first, group.last), out[: int(records)], regressions[: int(records)]
 
-    def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32, found: Any) -> None:
-        """found += the open tile times the weights' columns [disease], or [disease][covariate] in one part."""
+    def powers(self, state: People, columns: Any) -> Iterator[Any]:
+        """Each group's sums over the people of its records' values in the tile, to the power 1 to 4, times each of the ``columns`` [.][person] in float32: [power][column][record] in float64. The higher
+        powers of dosages are rounded to float16. The next group writes over them."""
+        count = columns.shape[0]
+        peaks, sums = self.cupy.abs(columns).max(axis=1), self.cupy.empty(4 * count * self.tile.shape[0])
+        for group in self.groups:
+            records = group.last - group.first
+            found = sums[: 4 * count * records].reshape(4, count, records)
+            found[...] = 0.0
+            for own, parts in zip(found, ((_VALUES,), (_SQUARES, _SQUARES_LOW) if group.dosages else (_SQUARES,), (_CUBES,), (_FOURTHS,)), strict=True):
+                for what in parts:
+                    self.open_group(group, what)
+                    self._weights_back(state, peaks, False, np.int32(records), own, columns)
+            yield found
+
+    def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32, found: Any, columns_of: Any = None) -> None:
+        """found += the open tile times the weights' columns [disease], or [disease][covariate] in one part, or times ``columns_of`` [column][person] in place of the weights."""
         parts = 1 if by_covariate else 2
         held = 2 * self.columns // parts
         for start in range(0, peaks.size, held):
             columns = min(held, peaks.size - start)
             kernel("genotypes", "cut_weights", COVARIATES=state.wide)((-(-self.people // _THREADS), columns), (_THREADS,), (
-                state.weights, state.places, peaks, np.int32(start), np.int32(by_covariate), np.int32(self.people), self.pieces,
+                state.weights if columns_of is None else columns_of, state.places, peaks, np.int32(start), np.int32(by_covariate), np.int32(self.people), self.pieces,
             ))
             self._product(self.pieces, parts * columns, int(records), True)
             kernel("genotypes", "join_sums", COVARIATES=state.wide)((-(-int(records) * columns // _THREADS),), (_THREADS,), (

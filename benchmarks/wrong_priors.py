@@ -55,7 +55,7 @@ def widest(law) -> float:
     """The share of the learned prior's total that its widest components carry, those that hold at most ``RARE`` of the records."""
     variance, kinds = np.exp(np.asarray(law.log_variance_grid, dtype=np.float64)), np.asarray(law.class_index)
     order, rare, whole = np.argsort(-variance), 0.0, 0.0
-    for component, share in enumerate(law.weights):
+    for component, share in enumerate(getattr(law, "weights", (1.0,))):  # a sampled posterior has one prior and no solutions
         log_scale, log_density = law.prior_of(component) if getattr(law, "prior", None) is not None else (law.log_scale, law.log_density)
         weight = np.exp(np.atleast_2d(log_density))[:, order]
         weight /= weight.sum(axis=1, keepdims=True)
@@ -72,7 +72,7 @@ def linked_part(draw: correctness.Draw, scoring) -> tuple[dict, np.ndarray]:
     above the noise over its genotype's square (``variance_most`` > 1; never for a normal prior), and for a law with several priors, which has no one
     bound. Also the effects' posterior means in each solution."""
     law = scoring.posterior_draws
-    if getattr(law, "prior", None) is not None:
+    if getattr(law, "prior", None) is not None or not hasattr(law, "weights"):
         return {}, np.zeros((0, 0))
     genotypes = correctness.beyond_covariates(draw, draw.dosage[np.asarray(scoring.store_rows), : correctness.TRAINED])
     genotypes /= np.linalg.norm(genotypes, axis=1, keepdims=True)
@@ -110,11 +110,13 @@ def sampled(draw: correctness.Draw, scoring, noise: float, sweeps: int) -> tuple
     """Of the prior a fit ended with, at this noise, by chains and not by the fit: the log evidence (``gibbs.log_evidence``), with the same constant left
     out as in ``exact_evidence``, its Monte Carlo error, and each chain's posterior mean of the effects."""
     from benchmarks import gibbs
+    from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
     law = scoring.posterior_draws
     genotypes, trait = (correctness.beyond_covariates(draw, values[..., : correctness.TRAINED]) for values in (draw.dosage[np.asarray(scoring.store_rows)], draw.trait))
-    genotypes /= np.linalg.norm(genotypes, axis=1, keepdims=True)
-    log_density, square = np.atleast_2d(np.asarray(law.log_density, dtype=np.float64)), np.asarray(law.omega)[0] * noise
+    length = np.linalg.norm(genotypes, axis=1)
+    genotypes /= length[:, None]
+    log_density, square = np.atleast_2d(np.asarray(law.log_density, dtype=np.float64)), np.square(length * CODES_PER_DOSAGE / np.asarray(scoring.signed_scales, dtype=np.float64))
     variance = np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid)) * square[:, None]
     problem = (genotypes @ genotypes.T, genotypes @ trait, noise, log_density - np.logaddexp.reduce(log_density, axis=1, keepdims=True), np.asarray(law.class_index), variance, sweeps, draw.seed)
     above, error = gibbs.log_evidence(*problem)
@@ -177,7 +179,7 @@ def one(out: Path, method: str, commit: str, arm: str, seed: int, sweeps: int) -
         meta = kept["result"]["meta"]
         found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "seconds": round(meta["fit_seconds"], 2), "people_genetic": kept.get("people"), "widest": widest(kept["fitted"].scoring[0].posterior_draws)}
         part, means = linked_part(draw, kept["fitted"].scoring[0])
-        found |= part
+        found |= part or {"note": "; ".join(filter(None, (found["note"], "a law over several priors has no one bound: nothing linked, sampled or apart")))}
         if arm == "true_prior":
             found["exact"] = exact_evidence(draw, float(kept["fitted"].noise_variance[0]))
     except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row

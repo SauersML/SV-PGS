@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from collections import Counter
 import dataclasses
-import functools
-import glob
-import json
 import logging
 from pathlib import Path
 import re
@@ -23,7 +20,7 @@ from all_of_us.people import Cohort, read_cohort
 from all_of_us.run import OFFSETS, RESTART_DIRECTORY, Run, json_digest, remove_own
 from sv_pgs import fit_model
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.artifact import cohort_digest, model_subset, sites_digest
+from sv_pgs.artifact import model_subset
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
@@ -32,7 +29,6 @@ from sv_pgs.model_acceptance import acceptance, unscorable_codes
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.units import Unit, clean, empty, facts, places
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
-from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
 
@@ -253,58 +249,6 @@ def _saved_values(run: Run, cohort: Cohort) -> dict[str, dict[str, dict[str, Any
     return saved
 
 
-def _request_people(request: FitRequest, model: int) -> str:
-    """The digest of model ``model``'s training research IDs in ``request`` (``artifact.cohort_digest``)."""
-    return cohort_digest([research_id for research_id, kept in zip(request.research_ids, request.training[:, model]) if kept])
-
-
-def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> bool:
-    """Whether the saved model of ``metadata`` may seed the model ``name``: it holds a model of that name and was trained on
-    exactly the people whose digest is ``people``, so a seed never carries the outcome of a person this model holds out."""
-    return name in metadata.get("model_names", ()) and metadata.get("provenance", {}).get("cohort_digest") == people
-
-
-def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
-    """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
-    sites (``sites``); the log says why another starts no fit."""
-    found: dict[str, Mapping[str, Any]] = {}
-    for pattern in patterns:
-        for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
-            try:
-                metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                if metadata["provenance"]["sites_digest"] != sites:
-                    raise ValueError("another store's sites")
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
-                continue
-            found.setdefault(folder, metadata)
-    return found
-
-
-def _mode_seeds(run: Run, cohort: Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
-    """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``), or None where none is configured: from every
-    readable saved model that ``WorkspaceConfig.mode_seed_models`` names on this store's sites, in path order, its model of the
-    same name if that trained on the same people alone (``_seed_compatible``). Both arms get the same ones."""
-    if not run.config.mode_seed_models:
-        return None
-    sites = sites_digest(store.root)
-    modes: list[list[Seed]] = [[] for _name in request.model_names]
-    for trait, trait_name in enumerate(cohort.trait_names):
-        folders = _saved_models(run.config.mode_seed_models, sites, arm, trait_name)
-        read = functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads))
-        used: dict[str, None] = {}
-        for model in cohort.trait_models(trait).tolist():
-            name, people = request.model_names[model], _request_people(request, model)
-            for folder, metadata in folders.items():
-                if not _seed_compatible(metadata, name, people):
-                    LOGGER.info("workspace pipeline: %s is no mode seed of %s (no model of that name, or a fit over other people)", folder, name)
-                elif name in read(folder):
-                    modes[model].append(read(folder)[name])
-                    used[folder] = None
-        LOGGER.info("workspace pipeline: the %s fit of %s starts its mode search from %d saved models: %s", arm, trait_name, len(used), ", ".join(used))
-    return tuple(tuple(entry) for entry in modes)
-
-
 def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
     """``budget`` with ``fit_memory_gb`` in place of what is free on this machine. The width of the LD blocks follows the budget, so
     two arms fitted on two machines need the same; and a fit that takes more than its budget needs the rest."""
@@ -316,7 +260,7 @@ def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
     return dataclasses.replace(budget, host_bytes=host, device_bytes=(card,) * len(budget.device_bytes))
 
 
-def _unseeded_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path, budget: ComputeBudget) -> FitRequest:
+def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path, budget: ComputeBudget) -> FitRequest:
     """One arm's fit of every trait's models. Both arms have the same models in the same order and the same seed, so their probes and draws are the
     same random numbers wherever the models' layouts permit."""
     config = run.config
@@ -327,18 +271,12 @@ def _unseeded_request(run: Run, cohort: Cohort, store: DosageStore, reliability:
     )
 
 
-def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path, budget: ComputeBudget) -> FitRequest:
-    """``_unseeded_request`` with its models' mode seeds where configured (``_mode_seeds``)."""
-    request = _unseeded_request(run, cohort, store, reliability, arm, work, budget)
-    return dataclasses.replace(request, mode_seeds=_mode_seeds(run, cohort, store, request, arm))
-
-
 def _asked(run: Run, budget: ComputeBudget, ask: Callable[[FitRequest], Any]) -> dict[str, Any]:
     """``ask`` of the request of each arm that ``run`` makes, from the finished steps before the fit. Nothing is made."""
     cohort = read_cohort(run)
     with DosageStore.open(final_store(run)) as store:
         reliability = _fitted_reliability(run, store)
-        return {arm: ask(_unseeded_request(run, cohort, store, reliability, arm, Path(), budget)) for arm in run.arms}
+        return {arm: ask(_arm_request(run, cohort, store, reliability, arm, Path(), budget)) for arm in run.arms}
 
 
 def fit_ready(run: Run) -> None:
@@ -349,7 +287,7 @@ def fit_ready(run: Run) -> None:
 def fit_memory(run: Run) -> str:
     """How much memory each arm's fits take, whatever ``fit_memory_gb`` is, and what that is."""
     planned = "no fit_memory_gb is set" if run.config.fit_memory_gb is None else f"fit_memory_gb lets a fit take {run.config.fit_memory_gb[0]:g} GB"
-    reports = _asked(run, run.budget, lambda request: fit_model.memory_report(request, run.budget.host_bytes))
+    reports = _asked(run, run.budget, fit_model.memory_report)
     return "\n".join([*(f"{arm}: {report}" for arm, report in reports.items()), planned])
 
 

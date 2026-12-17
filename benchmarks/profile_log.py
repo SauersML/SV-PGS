@@ -228,7 +228,7 @@ def row(text: str) -> dict:
         return sum(found) if found else None
 
     rounds = [entry.phase for entry in profile.rounds]
-    searches = named("mode_search") or profile.searches
+    searches = named("mode_search", "posterior_chains") or profile.searches
     averages = named("variance_average")
     data = covered(phase for phase in named(*DATA) if not inside(phase, [*rounds, *searches, *averages]))
     curvature = sum(entry.curvature for entry in profile.rounds)
@@ -248,7 +248,7 @@ def row(text: str) -> dict:
 def verdict(folder: Path, model: int = 0) -> dict:
     """``converged``, ``open_gain`` and ``best_other`` of a saved model, the last two in nats: the gain its last check still
     saw, empty where it saw none that is finite, and how far the best other solution of the search lies above the fit's own,
-    empty where it found none. ``model`` counts the traits fitted together."""
+    empty where it found none or the posterior was sampled, over all solutions at once. ``model`` counts the traits fitted together."""
     import numpy as np
 
     from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
@@ -259,10 +259,11 @@ def verdict(folder: Path, model: int = 0) -> dict:
         # A solution's weight at a place of the genome is exp(its evidence there), normalized: averaged over the records and, where the trait is averaged
         # over several priors, each with places of its own, by their shares. The fit's own comes first; a shorter mixture of traits fitted together ends
         # in zeros.
-        law = f"scoring/{model}/draw_law/"
-        weights, places = arrays[law + "weights"], np.atleast_2d(arrays[law + "place"])
-        records = sum(share * np.bincount(own, minlength=weights.shape[1]) for share, own in zip(arrays.get(law + "shares", np.ones(1)), places))
-        weights = (weights @ records / max(1, places.shape[1]))[: int(terms["mixture_components"][0])]
+        law, weights = f"scoring/{model}/draw_law/", np.ones(1)
+        if law + "weights" in arrays:
+            weights, places = arrays[law + "weights"], np.atleast_2d(arrays[law + "place"])
+            records = sum(share * np.bincount(own, minlength=weights.shape[1]) for share, own in zip(arrays.get(law + "shares", np.ones(1)), places))
+            weights = (weights @ records / max(1, places.shape[1]))[: int(terms["mixture_components"][0])]
     alone = len(content["model_names"]) == 1
     decision = content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model]))
     state = "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"

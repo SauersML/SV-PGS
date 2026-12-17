@@ -21,7 +21,6 @@ from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.warm_seeds import component_mean
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource, DenseMoves
@@ -47,26 +46,20 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
         assert certificate.remaining_gain[0] <= 0.5 / DRAWS
-    assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == fit.member_components[0][0].shape[0] >= 1
+    assert certificate.budget_unresolved[0] == 0
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / DRAWS
     from sv_pgs.full_data_fit import state_digest
 
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
              np.array([float(fit.noise_variance[0])])]
-    parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0]]
-    if (several := fit.component_priors[0]) is not None:
-        parts += [several.shares, *(np.append(coefficients, factor) for coefficients, factor in several.laws)]
+    parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0], fit.posteriors[0].draws]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
     scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
-    # The draws are a law, drawn by tiles when scored; nothing members x draws is held by the scoring model.
-    from sv_pgs.draw_laws import ProductMixtureDraws
-
-    assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
-    # The solutions' laws are held once: what is scored is what the search kept.
-    for scored, kept in zip((scoring[0].posterior_draws.shift, scoring[0].posterior_draws.omega), fit.member_components[0], strict=True):
-        assert np.shares_memory(scored, kept) and kept.dtype == np.float32
+    # The draws are held once: what is scored are the states that the chains left.
+    draws = fit.posteriors[0].draws
+    assert draws.shape == (problem.prior.variant_count, DRAWS) and draws.dtype == np.float32 and np.shares_memory(scoring[0].posterior_draws.effects, draws)
     scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the Gaussian mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
@@ -75,28 +68,21 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     assert np.all(scores.variances[TRAINING:, 0] > 0.0)
 
 
-def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
-    """The residual variance beside the mixture's mean and draws is the whole mixture's, E ||y - X beta||^2 over the residual dimension with everything
-    projected off the covariates: a prediction's variance is that plus the draws'."""
+def test_a_measured_traits_noise_and_mean_are_those_of_its_draws(tmp_path: Path) -> None:
+    """Given the effects, the noise variance is ||y - X beta||^2 over a chi-square with the residual dimension's degrees, everything projected off the covariates; and the
+    draws scatter about the mean that is scored."""
     problem = trait_problem(tmp_path, 7)
     fit = problem.fit()
-    law = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)[0].posterior_draws
-    basis = np.linalg.qr(problem.covariates[:TRAINING])[0]
+    assert fit.certificate.sampled[0]
+    posterior, basis = fit.posteriors[0], np.linalg.qr(problem.covariates[:TRAINING])[0]
     project = lambda values: values - basis @ (basis.T @ values)
-    columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING])
-    components = np.stack([component_mean(law, 1 << 22, component) for component in range(law.weights.shape[0])])
-    # Under each prior: what its mean leaves, and what a place's solutions differ by together less what they do member by member. Then each member's variance under its prior.
-    variance, expected = law.marginal_summary(0, columns.shape[1], np.zeros(columns.shape[1]))[0], 0.0
-    for share, place in law.priors():
-        mean = np.sum(law.weights[:, place] * components, axis=0)
-        variance, expected = variance - share * mean**2, expected + share * np.sum((targets - columns @ mean) ** 2)
-        for number in np.unique(place):
-            own, weights = place == number, law.weights[:, number]
-            moves = components[:, own] - mean[own]
-            expected += share * (weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0))
-    expected += variance @ np.sum(columns**2, axis=0)
-    assert components.shape[0] > 1
-    np.testing.assert_allclose(fit.noise_variance[0], expected / (TRAINING - basis.shape[1]), rtol=1e-9)
+    columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING, None])
+    scores = columns @ posterior.draws
+    noises = np.sum(np.square(targets - scores), axis=0) / (TRAINING - basis.shape[1] - 2)
+    assert abs(fit.noise_variance[0] - noises.mean()) < 4.0 * noises.mean() * np.sqrt(2.0 / TRAINING)
+    centre, spread = columns @ fit.member_mean[:, 0], scores.std(axis=1, ddof=1)
+    away = (scores.mean(axis=1) - centre) / (spread / np.sqrt(DRAWS))
+    assert np.sqrt(np.mean(np.square(away))) < 2.5
 
 
 def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,7 +270,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     problem = trait_problem(tmp_path, 5, offsets=offsets, classes=lambda count: np.zeros(count, dtype=np.int64))
     statistics, prior, gaussian = problem.statistics, problem.prior, problem.gaussian()
     moments = moment_starts(statistics, prior.log_variance_offset)
-    mean = _ridge_mean(gaussian, statistics, prior, moments, DRAWS)[:, 0]
+    mean = _ridge_mean(gaussian, statistics, prior, moments, np.array([moments[0].noise]), DRAWS)[:, 0]
     covariates = problem.covariates[:TRAINING]
     projection = np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)
     design, target = projection @ problem.standardized()[:TRAINING], projection @ problem.targets[:TRAINING]
@@ -540,7 +526,9 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
     """``learned_shift`` of two traits, against shifts of up to three times its prior's spread, each with the best one variance there from an oracle
     of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
     from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
-    from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.annotation_design import RARE_VARIANCE
+    from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+    from sv_pgs.prior_search import fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -948,31 +936,6 @@ def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) 
         assert shift.tolist() == [[mode] for mode in np.float32(modes)] and omega.tolist() == [[1.0]] * len(modes)
 
 
-def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each start is solved from its own mean, whatever became of the one before it, and held once per distinct mode at its highest
-    evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
-    from sv_pgs.full_data_fit import MixtureStart
-
-    # Where each start of model 0 ends, and its evidence there: two at one new mode, one refused, one back at the main fixed point.
-    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: None, 8.0: (0.0, 0.0), 0.0: (0.0, 0.0)}
-
-    class Oracle(_TwoModels):
-        calls = []
-
-        def ends(self):
-            ended = ends[float(self.mean[0, 0])]
-            return None if ended is None else ((ended[0], 0.0), (ended[1], 0.0))
-
-    starts = [mean for mean in ends if mean]
-    start = MixtureStart(
-        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), counts=np.array([len(starts), 1]),
-    )
-    mixture, weighed = _searched(monkeypatch, Oracle(), draws=2, start=start, orders=1)
-    assert Oracle.calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
-    assert weighed == [[(0.0, 0.0), (4.0, 1.0)], [(0.0, 0.0)]]
-    np.testing.assert_array_equal(mixture.unresolved, [1, 0])
-
-
 def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     """The mode mixture of a group's oracle gives each model the mixture it gets alone: its own components, places and
     weights after all orders."""
@@ -1039,21 +1002,6 @@ def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkey
     with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
         fit_hyperparameters(prior, starts[:2], oracle, 1 << 26, 0.5 / DRAWS)
     assert len(places) == place and not oracle.refusals
-
-
-def test_a_curvature_s_solve_answers_by_member(tmp_path: Path) -> None:
-    """R^-1 c by member, tied ones too, against the form that holds T'R^-1 c, for more directions than are asked for."""
-    from sv_pgs.tie_members import MemberSplit
-
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
-    oracle = oracle_of([0, 1])
-    oracle(list(starts[:2]))
-    for model in (0, 1):
-        omega, tau, _live = oracle._sites(model)
-        right = np.random.default_rng(model).standard_normal((omega.size, 8)) / np.sqrt(oracle.variance[:, [model]])
-        form, _error, answers = oracle._inverse_form(right.copy(), MemberSplit(oracle.ties, tau), omega, float(oracle.noise[model]), model, (oracle.models, oracle.root), 1e-8, answers=2)
-        assert answers.shape == (omega.size, 2)
-        np.testing.assert_allclose(right.T @ answers, form[:, 6:], atol=1e-6 * np.abs(np.diagonal(form)).max())
 
 
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

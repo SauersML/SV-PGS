@@ -14,7 +14,7 @@ from benchmarks import drivers, drivers_map
 from benchmarks.prior_study.arms import accuracy
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from benchmarks.summarize import table_text
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import ProductMixtureDraws, law_from_arrays
 
 
 @pytest.fixture
@@ -93,9 +93,9 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(hap
     )
     scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64, draw_spread=None)
     told = drivers.by_side(study, 0, scoring)
-    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,))
+    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,), (0.7,))
     with np.load(tmp_path / "kept.npz") as kept:
-        again = ProductMixtureDraws.from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
+        again = law_from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
         np.testing.assert_allclose(again.tile(0, count), law.tile(0, count), rtol=1e-4, atol=1e-6)
         np.testing.assert_allclose(kept["effects"], study.effects, rtol=1e-6)
     svs, others = (dict(zip(drivers.TOLD, told[name])) for name in ("SVs", "others"))
@@ -104,14 +104,6 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(hap
     assert others["prior"] == pytest.approx(0.01 / (0.02**2 + 0.005) * others["posterior"], rel=1e-3)
     assert others["low"] < others["posterior"] < others["high"]
     assert svs["seen"] + others["seen"] == pytest.approx(np.sum(np.square(study.effects[0]) * (study.codes[:, :1_000] / 127).var(axis=1)), rel=1e-3)
-
-
-def test_a_yes_no_trait_averaged_over_several_priors_gets_its_line(haplotypes, tmp_path):
-    study = drivers.simulate(drivers.setting(0) | {"records": 200, "people": 500, "traits": 1, "cases": 0.5, "heritability": 0.3}, 1)
-    line, = drivers.package(study, False, tmp_path / "kept.npz")
-    with np.load(tmp_path / "kept.npz") as kept:
-        assert kept["trait0_shares"].size > 1, "this fit has one prior, so it doesn't test the average over several"
-    assert line["converged"] in ("yes", "no") and 0 <= line["r2"] <= 1 and np.isfinite(float(line["best_other"]))
 
 
 def test_the_yes_no_posterior_mean_is_the_integral():

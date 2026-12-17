@@ -4,7 +4,7 @@
 (seven fits, 1c515e1e to 892c1401). At 1c515e1e it took 28 minutes, and 3.8 hours with the same scores at 8d4c36ac. What it lacks is the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
 with 1,000 causal records took 15 minutes to converge (f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third
 processor. With 10,000 causal records the fit wasn't done after 55 minutes, and with 100 not after 52. All that finished were told to solve from the LD band, which the package no longer does. A
-disease that 10% of the people have took 21 minutes, and one that 1% have got no score at all (84a23460, and again at 5b690bb7).
+disease that 10% of the people have took 21 minutes, and one that 1% have got no score at all (84a23460, and again at 5b690bb7). At ddc6839d it gets one, after 91 minutes with 100,000 people.
 
 **Where the 28 minutes go.** Reading the data takes 248 seconds, the rounds of the three searches 366 (40% of them the curvature of the evidence, 39% the effects' means, 21% the prior's own
 work), and the search for other solutions 1,034. That last part makes 827 of the fit's 950 sweeps over the genotypes, each of 1.1 to 1.2 seconds, and it can't just be cut short: after 0, 4, 16,
@@ -31,6 +31,19 @@ rounds 349 in place of 698 (8367a624 against 4dad22be, one fit each, one after t
 The first pair ran side by side on one machine, the slope's versions on two machines of the same type, so those seconds are rougher. The learned slope was -.448 with both seeds, and the simulation's is -.38, which was also
 the centre of its prior, N(-.38, .5^2). The package has a narrower one by now, which wasn't measured here. All of this is one trait: it says what these changes cost at this size and not whether they help other traits. 6c3a1565 isn't in the
 package. All four versions are older than the repair of V, the criterion by which the weights are chosen.
+
+**Diseases with few cases end, slowly, and none converged.** The same 100,000 people and records at ddc6839d. The cases are the people with the highest values of the quantitative trait. Three fits ran beside each
+other on one machine, each on 16 cores, with a peak of 11 to 19 GB.
+
+| Cases | In the fit | Minutes | Of them the effects' means | r2 with the genetic part | Best logistic ridge |
+|---|---|---|---|---|---|
+| .5% | 509 | 75 | 70 | .064 | .050 |
+| 1% | 1,015 | 91 | 73 | .101 | .082 |
+| 3% | 3,012 | 18 | 13 | .142 | .140 |
+
+Set beforehand: every fit ends within five hours, and none is below ridge regression. Both held. Ridge was told a heritability of .05, .1 and .2, and the best of the three counts, which favours it. This is one draw of one trait, so it says
+what such a disease costs and not which method predicts better. A small fit made first to try the program went the other way: with 214 cases among 2,000 people r2 was .002, and ridge had .022.
+This version searches the prior from one start. Later ones use three, so these times are too short for them.
 
 **Genotypes or band.** Until 6382431a the package timed one sweep over the people's genotypes and one over the band, and took the faster way. At 84a23460 and 16 cores a sweep took .5 seconds over the
 genotypes of 30,000 people and 10.2 over the band; with 100,000 people it was 1.1 against 4.4. The fits marked in the notes left out that choice, so their seconds say what the band costs. Now every

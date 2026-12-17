@@ -1,4 +1,4 @@
-"""How many reads of the genotypes the sampler inside the package (``in_package``) needs when its chains start from the fit's own solution.
+"""How many reads of the genotypes the package's sampler (``posterior_chains``) needs when its chains start from the fit's own solution.
 
     python -m benchmarks.averages.reads_needed COHORT TRAIT=LAW... [--chains 8] [--inner 10] [--reads 60]
 
@@ -30,9 +30,10 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import score_beyond
 from benchmarks.law_test import Law, Trait
 from benchmarks.simulate import CODES_PER_ALLELE
+from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_chains import SUMS, _draw, _Laws, laid, links
+from sv_pgs.piece_chains import SUMS, _draw, _Laws, all_measured, laid, links
 from sv_pgs.piece_chains import Law as EffectLaw
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
 
@@ -56,7 +57,7 @@ class Piece(NamedTuple):
     first: int
     stop: int
     table: np.ndarray
-    links: tuple[np.ndarray, np.ndarray, np.ndarray]
+    links: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 
 
 def pieces_of(gram: np.ndarray, borders: np.ndarray) -> list[Piece]:
@@ -65,7 +66,7 @@ def pieces_of(gram: np.ndarray, borders: np.ndarray) -> list[Piece]:
         own = gram[first:stop, first:stop] / root[first:stop, None] / root[first:stop]
         table = np.rint(np.clip(own, -1.0, 1.0) / _UNIT).astype(np.int16)
         table[np.diag_indices(stop - first)] = round(1.0 / _UNIT)
-        found.append(Piece(first, stop, table, links(table)))
+        found.append(Piece(first, stop, table, links([table])))
     return found
 
 
@@ -79,7 +80,7 @@ def numbers_of(law: str, trait: Trait, plain: np.ndarray, offset: np.ndarray, pe
     word, width = law.split("@")[0], float(law.split("@")[1])
     place = float(word) if word else np.log((trait.variance - trait.noise) / np.exp(offset[plain > 0.0]).sum()) - 0.5 * width**2
     log_scale = np.maximum(place + offset - np.where(plain > 0.0, np.log(np.maximum(plain, 1.0) / people), 0.0), LOWEST)
-    return Numbers(np.zeros(plain.size, dtype=np.int64), squares, log_scale, np.log(learn_law.SHARES)[None], width * learn_law.SPREAD[None], trait.noise)
+    return Numbers(np.zeros(plain.size, dtype=np.int64), squares, log_scale, np.log(effect_law.SHARES)[None], width * effect_law.SPREAD[None], trait.noise)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -126,8 +127,9 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             own_law = _Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                _draw, products, np.arange(stop - first), signs[here], table, np.zeros((1, stop - first, 1), dtype=np.float32), np.ones((1, stop - first)), *linked, own_law, owner,
-                np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
+                _draw, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
+                np.ones((1, stop - first)), *linked,
+                own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
             )
             drawing += time.perf_counter() - began
             effect[:, here], single[here], means[:, here] = own, own.T, sums[:, SUMS.index("mean")] / inner

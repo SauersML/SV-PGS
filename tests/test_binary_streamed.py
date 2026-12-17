@@ -151,7 +151,8 @@ def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_
         for length in (0.03, 0.3, 30.0):
             moved = replace(start, coefficients=start.coefficients + length * way / np.linalg.norm(way))
             expected = point.rise(moved)
-            np.testing.assert_allclose(expected, _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-5, atol=1e-5)
+            dense, _least = _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision)
+            np.testing.assert_allclose(expected, dense, rtol=1e-5, atol=1e-5)
             assert None not in oracle([moved])
             parted.append(abs(float(oracle.elbo[0]) - evidence - expected))
             point.restore()
@@ -323,6 +324,7 @@ def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_
 
     fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
     reads = len(gaussian.count.records)
+    assert not fit.certificate.sampled[0]
     model, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
     assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
     law = model.posterior_draws

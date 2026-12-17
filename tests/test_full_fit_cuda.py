@@ -12,6 +12,7 @@ from sv_pgs import memory_broker, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory, write_column
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.wide_sweeps import CardCodes
 from tests.budgets import cpu_budget
 from tests.stores import SAMPLES, TRAINING, trait_store
 from tests.test_sweep_models_cuda import _cuda_budget
@@ -54,8 +55,11 @@ def test_traits_side_by_side_with_just_their_room_on_a_card_are_each_the_trait_t
     _host, card = counted[-1]
     # A piece more, since what is there before the count isn't the same to the byte in every fit.
     tight = replace(budget, device_bytes=(budget.device_bytes[0] - card.share + 3 * (card.turn + 2 * max(card.piece, card.model)) + card.piece,))
+    loaded, load = [], CardCodes._loaded
+    monkeypatch.setattr(CardCodes, "_loaded", lambda codes, source: loaded.append(id(codes)) or load(codes, source))
     capsys.readouterr()
     together = _scores(store, covariates, traits, tight, tmp_path / "together", (TraitType.BINARY,) * 3, 16)
+    assert len(loaded) == 1
     log = capsys.readouterr().err
     assert "3 models to fit, 3 side by side, 1 orders of a mode search and 3 curvatures at a time" in log and "out of memory" not in log and "no room" not in log
     # Rounding alone moved the scores of such fits by up to 1.6e-4 posterior standard deviations.

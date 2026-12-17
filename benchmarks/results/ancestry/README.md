@@ -1,6 +1,95 @@
 # How accurate are scores within each population of a study with several and mixed populations?
 
-*Design, bar and expectation were written before a trait was drawn. Not known yet.*
+**Answer.** With few acting variants and the same effects in everybody, nearly as accurate in the small populations as in Europeans. Where effects correlate by 0.7
+between populations, r2 falls from 0.94 to 0.49 in East Asians (100,000 people, few acting variants), and every tool loses about as much. In a small fit, effects of each
+ancestry's own win much of it back when the signal is clear. The package has none yet. Only 3 of the package's 337 fits converged.
+
+This is a first answer, of 17 December. With the same effects in everybody r2 is 0.99 in Europeans and 0.94 in East Asians; where effects differ it falls to 0.96, and to 0.63 in South
+Asians. No tool here models such differences. The cause of what else is lost, and a repair, are still open. All SV-PGS fits here are of commit 86ca4dd4, from before a repair of how it
+compares priors. Whether that repair changes this table is being tested.
+
+**Of the 337 fits of SV-PGS only 3 converged** (`converged` in `fits.tsv`). So each of its numbers here is over all fits, and nearly all of them are of a fit that ended before it
+met its own criterion. How much of its gap to ridge, where every variant acts, comes from that can't be read from this table.
+
+*Design, bar and expectation were written before a trait was drawn.*
+
+## The first table
+
+r2 with the true genetic value within each population (standard error), heritability 0.05, 100,000 people of the mixed study in training. *few*: 1 in 200 variants acts, *many*: all.
+*same* or *differ*: a variant's effects in the populations.
+
+| Acting variants, effects | Fit | seeds | everybody | Europeans | mixed Africans | mixed Americans | South Asians | East Asians |
+|---|---|---|---|---|---|---|---|---|
+| few, same | **SV-PGS** | 10 | .954 (.009) | .986 (.003) | .928 (.012) | .964 (.012) | .956 (.012) | .941 (.012) |
+| few, same | ldpred2 | 10 | .924 (.013) | .971 (.007) | .878 (.015) | .937 (.015) | .929 (.026) | .919 (.013) |
+| few, differ | **SV-PGS** | 9 | .721 (.034) | .955 (.008) | .795 (.026) | .853 (.025) | .634 (.061) | .486 (.075) |
+| few, differ | ldpred2 | 10 | .693 (.034) | .948 (.009) | .738 (.026) | .824 (.024) | .608 (.059) | .474 (.074) |
+| many, same | **SV-PGS** | 9 | .661 (.010) | .765 (.009) | .582 (.010) | .709 (.011) | .648 (.013) | .609 (.016) |
+| many, same | ridge | 10 | .769 (.006) | .846 (.006) | .701 (.007) | .807 (.007) | .763 (.009) | .737 (.009) |
+| many, differ | **SV-PGS** | 9 | .507 (.013) | .721 (.013) | .480 (.013) | .611 (.017) | .393 (.015) | .366 (.028) |
+| many, differ | ridge | 10 | .600 (.010) | .804 (.008) | .584 (.011) | .701 (.012) | .476 (.015) | .462 (.025) |
+| few, same, yes/no | **SV-PGS** | 10 | .845 (.027) | .914 (.017) | .801 (.019) | .880 (.022) | .846 (.037) | .796 (.053) |
+| few, same, yes/no | megaprs | 10 | .631 (.037) | .731 (.038) | .535 (.043) | .669 (.037) | .688 (.039) | .646 (.038) |
+| few, same, yes/no | ldpred2 | 10 | .789 (.027) | .880 (.024) | .702 (.027) | .823 (.028) | .815 (.039) | .787 (.030) |
+| few, differ, yes/no | **SV-PGS** | 10 | .643 (.037) | .875 (.017) | .650 (.045) | .790 (.035) | .566 (.052) | .445 (.070) |
+| few, differ, yes/no | megaprs | 10 | .440 (.040) | .701 (.042) | .412 (.043) | .556 (.044) | .413 (.044) | .319 (.055) |
+| few, differ, yes/no | ldpred2 | 10 | .572 (.044) | .837 (.028) | .555 (.045) | .707 (.041) | .534 (.053) | .399 (.070) |
+| many, same, yes/no | **SV-PGS** | 10 | .512 (.015) | .615 (.015) | .437 (.019) | .562 (.015) | .495 (.015) | .463 (.018) |
+| many, same, yes/no | ridge | 10 | .544 (.010) | .642 (.014) | .469 (.015) | .589 (.012) | .534 (.012) | .504 (.013) |
+| many, differ, yes/no | **SV-PGS** | 10 | .376 (.016) | .548 (.017) | .336 (.021) | .465 (.021) | .288 (.013) | .270 (.030) |
+| many, differ, yes/no | ridge | 10 | .411 (.013) | .583 (.017) | .379 (.018) | .496 (.018) | .325 (.011) | .304 (.028) |
+
+The same with 30,000 people:
+
+| Acting variants, effects | Fit | seeds | everybody | Europeans | mixed Africans | mixed Americans | South Asians | East Asians |
+|---|---|---|---|---|---|---|---|---|
+| few, same | **SV-PGS** | 10 | .881 (.021) | .940 (.017) | .824 (.017) | .902 (.023) | .889 (.030) | .862 (.030) |
+| few, same | ldpred2 | 10 | .876 (.021) | .935 (.017) | .818 (.015) | .898 (.022) | .877 (.036) | .862 (.028) |
+| few, differ | **SV-PGS** | 10 | .665 (.033) | .922 (.013) | .690 (.029) | .812 (.025) | .591 (.051) | .436 (.075) |
+| few, differ | ldpred2 | 10 | .658 (.033) | .913 (.012) | .673 (.025) | .798 (.025) | .583 (.057) | .457 (.075) |
+| many, same | **SV-PGS** | 10 | .557 (.019) | .673 (.016) | .470 (.020) | .608 (.018) | .541 (.022) | .506 (.026) |
+| many, same | ridge | 10 | .620 (.011) | .718 (.012) | .539 (.010) | .662 (.012) | .610 (.016) | .583 (.018) |
+| many, differ | **SV-PGS** | 10 | .423 (.020) | .618 (.018) | .373 (.018) | .518 (.022) | .322 (.022) | .318 (.032) |
+| many, differ | ridge | 10 | .469 (.014) | .663 (.013) | .427 (.012) | .560 (.016) | .365 (.018) | .357 (.027) |
+| few, same, yes/no | **SV-PGS** | 10 | .727 (.031) | .782 (.039) | .667 (.034) | .759 (.033) | .720 (.047) | .704 (.033) |
+| few, same, yes/no | megaprs | 10 | .476 (.055) | .594 (.050) | .376 (.060) | .519 (.055) | .531 (.058) | .491 (.052) |
+| few, same, yes/no | ldpred2 | 10 | .555 (.039) | .688 (.038) | .437 (.052) | .597 (.040) | .613 (.041) | .570 (.046) |
+| few, differ, yes/no | **SV-PGS** | 10 | .517 (.033) | .681 (.036) | .548 (.046) | .633 (.037) | .466 (.045) | .359 (.056) |
+| few, differ, yes/no | megaprs | 10 | .324 (.044) | .531 (.055) | .284 (.048) | .407 (.052) | .315 (.052) | .263 (.047) |
+| few, differ, yes/no | ldpred2 | 10 | .362 (.031) | .593 (.039) | .321 (.038) | .457 (.038) | .353 (.033) | .293 (.050) |
+| many, same, yes/no | **SV-PGS** | 10 | .338 (.020) | .433 (.012) | .276 (.026) | .376 (.022) | .330 (.020) | .307 (.024) |
+| many, same, yes/no | ridge | 10 | .372 (.012) | .459 (.013) | .307 (.015) | .406 (.014) | .361 (.018) | .340 (.022) |
+| many, differ, yes/no | **SV-PGS** | 10 | .254 (.013) | .380 (.020) | .224 (.014) | .321 (.019) | .189 (.012) | .180 (.026) |
+| many, differ, yes/no | ridge | 10 | .267 (.010) | .397 (.017) | .234 (.014) | .329 (.015) | .205 (.011) | .195 (.022) |
+
+- **The bar was missed.** At heritability 0.05 all 16 cells are there, 13 of them with ten seeds of SV-PGS and 3 with nine. At 0.008 every cell is there too, but only one has ten seeds; the others
+  have 8 or 9 with 30,000 people and 5 or 6 with 100,000. The missing fits were stopped before they ended, and ridge lacks three seeds in four of these cells. All numbers are in `summary.tsv`, all fits in `fits.tsv`.
+- **Few acting variants:** with 100,000 people SV-PGS is ahead of LDpred2 by 0.030 (0.007) where effects are the same and by 0.023 (0.006) where they differ; with 30,000 the two are level.
+  For yes/no traits the tool named beforehand is MegaPRS, but here LDpred2 is the better one. SV-PGS is ahead of LDpred2 by 0.056 (0.014) and 0.071 (0.022) with 100,000 people, and by
+  0.172 (0.033) and 0.155 (0.030) with 30,000.
+- **Many acting variants:** SV-PGS is behind plain ridge in every population, by 0.107 (0.004) and 0.091 (0.006) with 100,000 people, and by less with 30,000. Most of that has nothing to do with the mix: with
+  30,000 people it is behind by 0.047 (0.011) when trained on Europeans alone and by 0.064 (0.013) when trained on the mix.
+- **What the mix gives:** 30,000 people of the mixed study instead of 30,000 Europeans raise SV-PGS' r2 on `sparse_same` from 0.66 to 0.82 in mixed Africans and from 0.82 to 0.86 in East Asians, and
+  cost Europeans nothing that shows (0.943 and 0.940).
+
+## What effects of each ancestry's own win back
+
+`benchmarks/own_effects.py` is a small fit with SV-PGS' kind of prior, without and with effects that each ancestry has for itself. It is an experiment, not part of the package. Given are r2 over everybody less that of the
+same fit with shared effects, 30,000 people, few acting variants, ten seeds. The fits get the ancestry components, not the true proportions.
+
+| Effects correlate by | Heritability | solutions averaged over the size of the own effects (`own_averaged`) | one normal regression after the fit (`own_normal`) |
+|---|---|---|---|
+| 0.7 | 0.05 | +0.111 (0.021) | +0.113 (0.023) |
+| 0.7 | 0.008 | +0.002 (0.007) | -0.002 (0.008) |
+| 0.95 | 0.05 | +0.002 (0.002) | +0.001 (0.002) |
+| 0.95 | 0.008 | -0.007 (0.003) | -0.016 (0.006) |
+| 1 | 0.05 | -0.001 (0.001) | -0.004 (0.001) |
+| 1 | 0.008 | -0.006 (0.004) | -0.025 (0.010) |
+
+- With a clear signal both find the differences: r2 in East Asians rises by 0.18 and 0.17, in South Asians by 0.17 and 0.19.
+- The cheaper `own_normal` was to replace `own_averaged` if it won as much and lost no more where effects are the same. It loses more, so it doesn't.
+- With a weak signal the data can't tell whether effects differ, and allowing for it costs a little. A prior that thinks large differences less likely halves that cost, but it was
+  chosen on these seeds.
 
 ## Design
 
@@ -28,7 +117,11 @@
 ## The bar
 
 For the first table: `r2` within each population with its standard error over ten seeds, for SV-PGS and the other tool, in all 32 cells (two sizes, few or many acting variants, same or different
-effects, measured or yes/no, two strengths). A fit that fails counts as 0 for every tool. The bar for a repair is written here after this table and before the repair.
+effects, measured or yes/no, two strengths). A fit that fails counts as 0 for every tool. 
+
+For a repair in the package, written on 17 December after the first table and before any of the repair: SV-PGS with it against the same version without it, 30,000 people of the mixed study, measured traits,
+seeds 100 to 109. (1) `sparse_differ` at heritability 0.05: r2 over everybody at least 0.08 higher, and no population lower by more than two standard errors. (2) `same` and `near`, few and many acting variants, both
+strengths: r2 over everybody at most 0.003 lower in every one of these eight cells.
 
 ## What is expected
 
@@ -38,3 +131,7 @@ effects, measured or yes/no, two strengths). A fit that fails counts as 0 for ev
 4. In East Asians that gain is small too, because 900 or 3,000 of them can't show effects of their own.
 5. Trained on 30,000 Europeans instead of the mixed 30,000, r2 falls most in the mixed Africans.
 6. The other tool is ahead of SV-PGS on `infinitesimal` traits and behind on `sparse` ones, in every population alike.
+
+What came of it: 1 can only be checked where every variant acts, and there the gap to the exact score is larger outside Europe (0.045 in Europeans, up to 0.077 in East Asians). 2 holds for East Asians, while South Asians keep about two thirds.
+3 was wrong: the exact gain is largest in South Asians (0.053 (0.006)) and only 0.013 (0.003) in mixed Africans; in Europeans it is 0.009. 4 was wrong too, with 0.028 (0.008). 5 holds. 6 holds, but
+on `sparse` measured traits only with 100,000 people.

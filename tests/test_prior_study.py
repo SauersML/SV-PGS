@@ -811,7 +811,7 @@ def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
         return [object() for _model in hyperparameters]
 
     oracle.elbo = [-1.0]
-    (fit,) = arms.best_gaussian(None, None, [start], oracle, 1 << 20, 0.01, [])
+    (fit,) = arms.best_gaussian(None, None, [start], oracle, 1 << 20, 0.01, [], [])
     assert fit.hyperparameters is start and fit.certified
 
 
@@ -831,7 +831,7 @@ def test_the_one_gaussian_arm_looks_above_the_moments_only_where_the_bound_rises
 
     start = arms.MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
     moments = np.array([-10.0, -10.0])
-    fits = arms.best_gaussian(moments, prior, [start, start], oracle, 1 << 20, 0.01, [])
+    fits = arms.best_gaussian(moments, prior, [start, start], oracle, 1 << 20, 0.01, [], [])
     found = np.log([arms.prior_second_moment(prior, fit.hyperparameters)[0] for fit in fits])
     np.testing.assert_allclose(found, best, atol=arms.GAUSSIAN_SPACING)
     highest = np.max(asked, axis=0)

@@ -1,6 +1,7 @@
 """The host's sweeps over pieces (``piece_sweeps``) against the dense sweep on each model's own projected design."""
 from __future__ import annotations
 
+import copy
 import dataclasses
 import gc
 import tracemalloc
@@ -427,7 +428,7 @@ def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they
     source = Source()
 
     def swept_twice(chosen):
-        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, [parts[model] for model in chosen])
+        sweeps = PieceSweeps(source, problem["group"], problem["sign"], covariates, [copy.deepcopy(parts[model]) for model in chosen])  # they take over what they get
         for _sweep in range(2):
             residuals, totals = swept(sweeps, problem, chosen)
         return [(residuals[row], totals[row], sweeps.moments(slice(row, row + 1))) for row in range(len(chosen))]
@@ -555,6 +556,19 @@ def test_the_table_has_every_record_s_correlation() -> None:
         np.testing.assert_array_equal(piece_sweeps.correlations(tile.host_codes), table)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_a_table_can_be_that_of_some_people() -> None:
+    """Also for a record that doesn't vary among them: it has none, whatever it has over everybody."""
+    generator, samples = np.random.default_rng(15), 2_500
+    codes, some = generator.integers(-127, 128, (6, samples)).astype(np.int8), generator.random(samples) < 0.3
+    codes[2, some], codes[4, some] = codes[1, some], 90
+    rows = CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes
+    table, varies = piece_sweeps.correlations(rows, some), np.array([0, 1, 2, 3, 5])
+    expected = np.corrcoef(codes[varies][:, some].astype(np.float64))
+    np.testing.assert_allclose(table[np.ix_(varies, varies)] * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
+    assert table[1, 2] == round(1.0 / piece_sweeps._UNIT) and not table[4, varies].any() and not table[varies, 4].any()
+    np.testing.assert_array_equal(piece_sweeps.correlations(rows, np.ones(samples, dtype=bool)), piece_sweeps.correlations(rows))
 
 
 def test_a_record_that_does_not_vary_has_no_correlation_whatever_its_value() -> None:

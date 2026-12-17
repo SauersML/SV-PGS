@@ -104,6 +104,15 @@ def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, impu
     np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
 
 
+@pytest.mark.parametrize("imputed", [False, True])
+def test_products_with_a_power_of_the_codes_are_those_of_the_codes(imputed):
+    codes, values = _cohort(0.05, imputed), np.random.default_rng(5).normal(size=(PEOPLE, 3))
+    _dense, shared = _both(codes)
+    counted = (codes - (shared.shift + shared.means)[:, None]).astype(np.float64)
+    for power in (1, 2, 3, 4):
+        np.testing.assert_allclose(shared.back_powers(values, power), counted**power @ values, atol=1e-10 * 254.0**power * PEOPLE)
+
+
 def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
     rng, workers = np.random.default_rng(12), numba.get_num_threads()
@@ -194,7 +203,7 @@ def test_the_number_of_workers_changes_no_bit():
 
 def test_products_of_different_sizes_at_once_have_the_bits_they_have_alone():
     """Several threads multiply with the same genotypes, whose kept room grows meanwhile."""
-    codes, rng, columns = _cohort(0.02, True), np.random.default_rng(15), (1, 3, 8, 16, 40, 64)
+    codes, rng, columns = _cohort(0.02, True), np.random.default_rng(15), (1, 3, 8, 16, 24, 40, 64)
     lefts, rights = ({k: rng.standard_normal((rows, k)) for k in columns} for rows in (PEOPLE, VARIANTS))
 
     def products(shared, k):
@@ -255,7 +264,7 @@ def test_products_in_single_precision_are_those_in_double_to_its_digits(exceptio
 
 
 @pytest.mark.parametrize("kind", [np.float64, np.float32])
-@pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])
+@pytest.mark.parametrize("others", [1, 3, 8, 15, 20, 63, 99])
 def test_a_column_has_the_same_bits_alone_and_beside_others(others, kind):
     rng = np.random.default_rng(11)
     _, shared = _both(_cohort(0.05, True))
