@@ -1812,7 +1812,12 @@ def test_the_lattice_check_asks_for_a_longer_lattice_only_where_the_data_want_on
     assert not inside.extend and not inside.refine, inside.record()
     assert not _checked(lambda t: 3.0 * t, scale=7.0)[0].extend
     assert not _checked(lambda t: 60.0 * np.square((t - 2.1) / 8.1), scale=7.0)[0].extend
-    assert _checked(lambda t: 3.0 * t, scale=600.0)[0].extend
+    check, *state = _checked(lambda t: 3.0 * t, scale=600.0)
+    assert check.extend
+    # A lattice that ends where a larger effect is as good as another isn't extended, whatever the data want; a shorter one is.
+    end = state[0].log_variance_grid[-1]
+    assert not engine.lattice_check(*state, 1 << 24, 64, end).extend
+    assert engine.lattice_check(*state, 1 << 24, 64, end + 1.0).extend
 
 
 @pytest.mark.parametrize("scale", [30.0, 120.0, 600.0])
