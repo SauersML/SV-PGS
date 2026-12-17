@@ -112,22 +112,26 @@ def test_a_given_log_normal_lies_where_the_packages_prior_has_it():
     np.testing.assert_allclose(np.log(expected[0]), -17.1 + 4.5, atol=0.01)
 
 
-def test_the_evidence_along_widths_is_the_sum_over_unlinked_records():
+def test_the_evidence_along_a_walk_is_the_sum_over_unlinked_records():
     rng, count, people, total = np.random.default_rng(5), 3000, 100_000, np.log(2e-5)
     offset = law_slopes.placed(np.sqrt(rng.uniform(0.02, 0.5, count)))
-    variance = lambda width: np.exp(offset[:, None] + total - 0.5 * width**2 + width * learn_law.SPREAD)
-    effect = rng.standard_normal(count) * np.sqrt(variance(2.5)[np.arange(count), rng.choice(learn_law.SPREAD.size, count, p=learn_law.SHARES)])
+    sparse = np.full(count, 0.02), offset + total + np.log(50.0), 0.05, offset + total + np.log(50.0) - 16.0
+    effect = (rng.random(count) < sparse[0]) * rng.standard_normal(count) * np.exp(0.5 * sparse[1])
     scores = people * effect + np.sqrt(people) * rng.standard_normal(count)
     products = learn_law.Products.of(people * np.eye(count, dtype=np.float32), scores, people * (1.0 + float(effect @ effect)), people, 1)
+    laws, places = learn_law.walk([learn_law.log_normal(total - 4.5, 3.0, offset), learn_law.log_normal(total - 2.0, 2.0, offset), sparse])
     with ThreadPoolExecutor(4) as pool:
-        found = learn_law.along_widths(products, total, offset, [3.0, 2.8, 2.6, 2.4, 2.2, 2.0], 10, 40, pool, 3)
-    sampled, noise = learn_law.between_widths(found)[-1], found[0]["noise"]
+        found, _means, noises = learn_law.heights(products, laws, 5, 40, pool, 3)
 
-    def exact(width: float) -> float:
-        spread = variance(width) + noise / people
-        return float(np.log(np.exp(-0.5 * np.square(scores / people)[:, None] / spread) / np.sqrt(spread) @ learn_law.SHARES).sum())
+    def exact(law: learn_law.Law) -> float:
+        chance, middle, width, small = law
+        variance = np.exp(np.column_stack([small, middle[:, None] + width * learn_law.SPREAD])) + noises[0] / people
+        weight = np.column_stack([1.0 - chance, chance[:, None] * learn_law.SHARES])
+        return float(np.log((weight * np.exp(-0.5 * np.square(scores / people)[:, None] / variance) / np.sqrt(variance)).sum(axis=1)).sum())
 
-    assert abs(sampled.mean(axis=0).sum() - (exact(2.0) - exact(3.0))) < 1.0 + 4.0 * learn_law.scatter(sampled, 0)
+    for at in places[1:]:
+        height, _error, sampling = learn_law.summed(found[at])
+        assert abs(height - (exact(laws[at]) - exact(laws[0]))) < 1.5 + 4.0 * sampling
 
 
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
