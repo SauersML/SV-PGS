@@ -19,7 +19,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from sv_pgs.all_of_us import (
+from all_of_us.phenotypes import (
     DISEASE_DEFINITIONS,
     DiseaseDefinition,
     LabCriterion,
@@ -46,7 +46,7 @@ WORKING_BYTES = 1 << 28
 def _identity_transform_fit(monkeypatch) -> None:
     """The occasion model at the identity transform, for tests of the SQL feeding it (the exponent's search is
     tested in tests/test_all_of_us_phenotypes.py)."""
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
 
 DATASET = "aou_workspace.cdr_dataset"
 
@@ -240,6 +240,7 @@ SYNTHETIC_CONCEPTS = (
      "Procedure", "CPT4", "CPT4", "S", "92928"),
     (91000052, "Extracapsular cataract removal with insertion of intraocular lens prosthesis", "Procedure", "CPT4", "CPT4", "S",
      "66984"),
+    (91000053, "millimole per mole", "Unit", "UCUM", "Unit", "S", "mmol/mol"),
 )
 SYNTHETIC_CONCEPT_ANCESTORS = (
     *((concept[0], concept[0], 0, 0) for concept in SYNTHETIC_CONCEPTS),
@@ -276,15 +277,11 @@ def _duckdb_query(sql: str, parameters: dict[str, tuple[str, object]]) -> str:
     def literal(parameter_type: str, value: object) -> exp.Expression:
         if isinstance(value, list):
             return exp.Array(expressions=[literal(parameter_type, element) for element in value])
-        if value is None:
-            return exp.cast(exp.Null(), "DOUBLE" if parameter_type == "FLOAT64" else "BIGINT")
-        if parameter_type == "BOOL":
-            return exp.Boolean(this=value)
         if parameter_type == "STRING":
             return exp.Literal.string(str(value))
-        if parameter_type == "INT64":
-            return exp.cast(exp.Literal.number(str(int(value))), "BIGINT")
-        return exp.cast(exp.Literal.number(repr(float(value))), "DOUBLE")
+        # Only the types the queries use: DuckDB would take a value whatever its type is called, BigQuery refuses it.
+        duckdb_type, number = {"INT64": ("BIGINT", int), "FLOAT64": ("DOUBLE", float)}[parameter_type]
+        return exp.cast(exp.Null() if value is None else exp.Literal.number(repr(number(value))), duckdb_type)
 
     def substitute(node: exp.Expression) -> exp.Expression:
         if isinstance(node, exp.Parameter):
@@ -481,7 +478,7 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
             "level_mean": np.zeros(persons), "reliability": np.full(persons, 0.5),
         })()
 
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
     rows = cdr.measurement_rows(egfr)
     training_rows, summary = measurement_targets(egfr, rows, WORKING_BYTES)
     # A skipped sex at birth is not guessed: the eGFR is not one value, so the trait leaves the person out.
@@ -581,11 +578,19 @@ def test_diabetes_removes_every_hba1c_value_of_the_person(cdr: _Cdr):
     for person_id in (1, 2, 3):
         cdr.measurement(person_id, "2015-01-01", 5.6, concept_id=3004410, unit_concept_id=8554)
         cdr.measurement(person_id, "2016-01-01", 5.8, concept_id=3004410, unit_concept_id=None)
+    ifcc = 53.0
+    cdr.measurement(3, "2017-01-01", ifcc, concept_id=3004410, unit_concept_id=91000053)
     people = cdr.measurement_people(hba1c)
     assert _excluded(people["1"]) == {"clinical_exclusion": 2}
     assert _excluded(people["2"]) == {"clinical_exclusion": 2}
     assert _excluded(people["3"]) == {}
-    np.testing.assert_array_equal(people["3"].values, [5.6, 5.8])
+    *in_percent, converted = people["3"].values
+    assert in_percent == [5.6, 5.8]
+    # IFCC = 10.93 * NGSP - 23.50, so 53 mmol/mol is NGSP 7.0%. The two published
+    # equations are rounded forms of one line, so they agree to half a unit in the
+    # last digit of each of their four coefficients.
+    coefficient_rounding = 0.000005 * ifcc + 0.0005 + 0.005 / 10.93 + 0.005 * (ifcc + 23.50) / 10.93**2
+    assert abs(converted - (ifcc + 23.50) / 10.93) <= coefficient_rounding
 
 
 def test_physical_measurements_use_protocol_means_and_convert_inches(cdr: _Cdr):
@@ -760,6 +765,22 @@ def test_diagnosis_roots_distinct_drug_dates_and_case_procedures(cdr: _Cdr):
     training_rows, counts = cases_and_controls(cataract_definition, list(cataract.values()), [])
     assert {row["person_id"]: row["target"] for row in training_rows} == {"1": 0, "2": 0, "3": 1, "5": 1}
     assert counts["n_cases_by_evidence"] == {"procedure": 2} and counts["n_excluded_ambiguous_code"] == 1
+
+
+def test_everyone_observed_is_a_row_with_their_first_and_last_dates(cdr: _Cdr):
+    # Person 1 has three observation periods and nothing else on record, not even a sex at birth.
+    cdr.person(1, 1950, None)
+    for start, end in (("2012-01-01", "2015-01-01"), ("2010-01-01", "2024-01-01"), ("2016-01-01", "2020-01-01")):
+        cdr.observation_period(1, start, end)
+    cdr.person(2, 1950, FEMALE)
+    cdr.observation_period(2, "2010-01-01", "2024-01-01")
+    for date in ("2019-04-01", "2017-04-01", "2018-04-01"):
+        cdr.procedure(2, 91000006, date)
+    rows = cdr.disease_rows(disease_named("cataract"))
+    assert (rows["1"]["observation_start_date"], rows["1"]["observation_end_date"]) == (_date("2010-01-01"), _date("2024-01-01"))
+    assert rows["1"]["sex_at_birth_name"] is None and rows["1"]["condition_dates"] == rows["1"]["case_procedure_dates"] == 0
+    assert rows["2"]["case_procedure_dates"] == 3
+    assert rows["2"]["age_at_first_case_procedure"] == within_rounding(_age("2017-04-01", 1950), 1)
 
 
 def test_egfr_lab_criterion_counts_retained_occasions_below_sixty(cdr: _Cdr):

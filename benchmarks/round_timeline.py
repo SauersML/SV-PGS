@@ -245,9 +245,10 @@ def run_fixture(directory: Path) -> str:
     import dataclasses
     import os
 
-    from sv_pgs import all_of_us, gram_space, stage2_wiring
+    from all_of_us import phenotypes
     from all_of_us.config import WorkspaceConfig, workspace_bindings
     from all_of_us.pipeline import run_pipeline
+    from sv_pgs import gram_space, stage2_wiring
     from tests.oracles import fit_at_exponent
     from tests.test_workspace_pipeline import (
         BUDGET,
@@ -268,18 +269,18 @@ def run_fixture(directory: Path) -> str:
     bindings = dataclasses.replace(workspace_bindings(), bigquery_client=lambda: client)
     patched = {"GOOGLE_PROJECT": "billing-project", "WORKSPACE_CDR": "aou_workspace.cdr_dataset"}
     saved_environment = {name: os.environ.get(name) for name in patched}
-    saved = (all_of_us.fit_occasion_model, stage2_wiring.pass_costs)
+    saved = (phenotypes.fit_occasion_model, stage2_wiring.pass_costs)
     log = io.StringIO()
     os.environ.update(patched)
     # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run), and the pinned route.
-    all_of_us.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
+    phenotypes.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
     stage2_wiring.pass_costs = lambda band, source, array_module: FIXTURE_ROUTE
     try:
         with contextlib.redirect_stderr(log):
             run_pipeline(config, bindings, BUDGET)
             run_pipeline(config, bindings, BUDGET)
     finally:
-        all_of_us.fit_occasion_model, stage2_wiring.pass_costs = saved
+        phenotypes.fit_occasion_model, stage2_wiring.pass_costs = saved
         for name, value in saved_environment.items():
             if value is None:
                 os.environ.pop(name, None)

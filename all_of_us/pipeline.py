@@ -34,6 +34,7 @@ from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effe
 from all_of_us.fit import fit_budget, fit_step
 from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
+from all_of_us.output_tables import EXPORTABLE_FILE, exportable_tables
 from all_of_us.people import cohort_step
 from all_of_us.report import report_inputs, report_step
 from all_of_us.run import (
@@ -57,11 +58,10 @@ from all_of_us.run import (
 )
 from all_of_us.samples import samples_inputs, samples_step
 from all_of_us.score import score_step
-from all_of_us.store import store_inputs, store_step
+from all_of_us.store import NO_CALL_FILL, store_inputs, store_step
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import bytes_digest
-from sv_pgs.output_tables import EXPORTABLE_FILE, exportable_tables
 from sv_pgs.phase_timer import timing
 from sv_pgs.units import RECORD, sync
 
@@ -263,6 +263,8 @@ def _steps(run: Run, steps: Sequence[Step], through: str | None, place: str = ""
             summary = _run_step(run, step)
             if summary is not None:
                 summaries[place + step.name] = summary
+                if step.name == "store" and summary["no_calls"] and summary.get("no_call_fill") != [NO_CALL_FILL]:
+                    LOGGER.info("workspace pipeline: the store's missing calls were filled by the older rule, each with its ancestry group's own mean")
             elif step.name in CARRIED:
                 break
             if step.name == through:

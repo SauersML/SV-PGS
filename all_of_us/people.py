@@ -9,13 +9,13 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from all_of_us import probability_calibration
+from all_of_us.cohort import AncestryPcs, TraitTable, build_cohort, pipeline_half_levels
 from all_of_us.config import ALL_ROWS_MODEL, WorkspaceConfig
+from all_of_us.output_tables import read_table
 from all_of_us.run import Run, write_json
-from sv_pgs import probability_calibration
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.cohort import AncestryPcs, TraitTable, build_cohort, pipeline_half_levels
 from sv_pgs.config import TraitType
-from sv_pgs.output_tables import read_table
 from sv_pgs.sample_ids import ResearchId
 
 SEX_COLUMN = "sex_at_birth_concept_id"
@@ -103,12 +103,14 @@ def development_calibration(
     training: BoolArray, model_traits: I64Array, model_folds: I64Array, disease_count: int, families: I64Array, fraction: float, seed: int,
 ) -> BoolArray:
     """Each disease model's reserved calibration rows (``probability_calibration.calibration_mask``): whole families of its
-    development rows, so disjoint from its training and evaluation rows. They are drawn by the run's seed and the model's fold,
-    never its trait, so that diseases with the same eligible rows keep the same training rows and share the fit's store passes."""
+    development rows, so disjoint from its training and evaluation rows. The families are drawn once for all diseases of a fold, from
+    everyone whom one of them develops on, so no disease trains on people another reserves and they can share the fit's store passes."""
     calibration = np.zeros_like(training)
-    for model, trait in enumerate(np.asarray(model_traits).tolist()):
-        if trait < disease_count:
-            calibration[:, model] = probability_calibration.calibration_mask(training[:, model], families, fraction, [seed, int(model_folds[model])])
+    disease_models = np.flatnonzero(np.asarray(model_traits) < disease_count)
+    for fold in np.unique(model_folds[disease_models]):
+        models = disease_models[model_folds[disease_models] == fold]
+        reserved = probability_calibration.calibration_mask(training[:, models].any(axis=1), families, fraction, [seed, int(fold)])
+        calibration[:, models] = training[:, models] & reserved[:, None]
     return calibration
 
 

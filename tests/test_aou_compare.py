@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 
 from all_of_us.held_out import partial_r2
+from all_of_us.held_out_comparison import auc_components, paired_delta_auc, paired_delta_r2
 from benchmarks.bench_real import aou_compare
 from sv_pgs.config import TraitType
-from sv_pgs.held_out_comparison import auc_components, paired_delta_auc, paired_delta_r2
 
 
 def _binary_cohort(generator: np.random.Generator, rows: int) -> tuple[SimpleNamespace, np.ndarray]:
