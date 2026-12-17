@@ -1,9 +1,12 @@
-"""The products of records with one another, from genotypes held by what people share (``shared_codes``), exact in whole numbers.
+"""The covariances of records with one another, from genotypes held by what people share (``shared_codes``), in whole numbers.
 
 S S' is a sum over people: person i adds s_ji to record j times their line s_.i of all the records' codes. A run's few rows share these additions. So
 the lines of a block of people are added up by row, those sums by the rows of its parts, and only these are multiplied by the parts' small tables. Every
 entry of a list adds its person's line once more, times how far their code lies from the record's rule. Only the records held as their codes are multiplied
 with one another person by person.
+
+People may count by a share of their own: S W S' takes the lines times these, as whole codes again (``_weigh``), and the s_ji as they are. So it costs what S S' does. What
+the rounding adds to a line has nothing to do with the genotypes, and what it adds to all lines of a record comes off again with the mean.
 
 The lines are cut into slices of ``WIDE`` columns, so that a slice of a block's lines and the sums of it stay in a core's second-level cache. A run lies in one
 slice, and only the slices from its own on are made: the rest of S S' is their mirror image. So the records in lists alone come first. A rare one's few
@@ -27,6 +30,13 @@ _MOST = np.iinfo(np.int32).max // ((MAXIMUM_CODE - SIGNED_CODE_OFFSET) ** 2 * PE
 """The blocks of people whose products 32 bits hold, whatever their codes."""
 _FULL = np.iinfo(np.int16).max // (MAXIMUM_CODE - SIGNED_CODE_OFFSET)
 """The people whose codes 16 bits add up, whatever they are."""
+
+_SHARE_BITS = 16
+WHOLE = 1 << _SHARE_BITS
+"""The share of a person who counts in full. A code times a share has 24 bits."""
+
+_NEXT = round(WHOLE * (np.sqrt(5.0) - 1.0) / 2.0) | 1
+"""From one person's offset to the next: the golden section of ``WHOLE``, which spreads those of any people who come after each other evenly, and odd, so that all are used."""
 
 
 def _columns(rows: SharedRows) -> tuple[NDArray[np.int64], NDArray[np.int64], int, int]:
@@ -84,6 +94,16 @@ def _write_lists(form, part, column, b, people, lines):
                 for entry in range(e, end):
                     tile[np.int64(form.person[entry]), at] = form.code[entry]
             e = end
+
+
+@compiled(nogil=True)
+def _weigh(tile, shares, first, into):
+    """The lines ``tile`` of the people from ``first`` on times their ``shares``, down to whole codes from an offset of each person's own: on average over people that is what it was, however
+    small a share, and a person who counts in full or not at all has their line or none to the bit."""
+    for i in range(tile.shape[0]):
+        share, offset = shares[first + i], np.int32((first + i) * _NEXT % WHOLE)
+        for k in range(WIDE):
+            into[i, k] = np.int8((np.int32(tile[i, k]) * share + offset) >> _SHARE_BITS)
 
 
 @compiled(nogil=True)
@@ -165,15 +185,18 @@ def _add_lists(form, part, column, s, b, tile, target):
 
 
 @compiled(parallel=True, nogil=True)
-def _crosses(form, part, place, column, first, shared, counted, parts, cross):
-    """cross = S S' over the people who are ``counted``: everything goes by their lines, and the others' are 0. Each task makes a part of its own from some blocks of people; ``shared`` slices come before those of the records held as their codes."""
+def _covariances(form, part, place, column, first, shared, shares, count_of, sums, parts, cross):
+    """cross = ``count_of`` S W S' - s s', for the ``shares`` W of the people, which add up to ``count_of``, and the ``sums`` s of S W. Each task makes a part of its own from some blocks of
+    people; ``shared`` slices come before those of the records held as their codes."""
     samples, count, tasks, slices = form.near.shape[1], place.shape[0], np.int64(parts.shape[0]), parts.shape[1]
     blocks = -(-samples // form.people)
+    wholes = np.zeros((tasks, slices, WIDE), np.int32)
     for task in numba.prange(tasks):
-        own, lines, whole = parts[task], np.zeros((slices, form.people, WIDE + RUN), np.int8), np.zeros((slices, WIDE), np.int32)
+        own, lines, whole, weighed = parts[task], np.zeros((slices, form.people, WIDE + RUN), np.int8), wholes[task], np.empty((form.people, WIDE), np.int8)
         every, ruled, wide = np.empty(WIDE, np.int32), 0, np.empty((_ROWS_OF_A_BLOCK, WIDE), np.int32)
         held, few = np.empty((_ROWS_OF_A_BLOCK, WIDE), np.int16), np.empty((_ROWS_OF_A_BLOCK, WIDE), np.int32)
         seat, single = np.full(PARTS * _COPIES**PART, -1), np.zeros((slices - shared, form.people, WIDE), np.float32)
+        heavy = np.zeros((form.people, WIDE), np.float32)
         rule = np.zeros((slices, WIDE + RUN), np.int8)
         for variant in range(count):
             if form.seat[place[variant]] < 0 and form.line[place[variant]] < 0:
@@ -188,12 +211,9 @@ def _crosses(form, part, place, column, first, shared, counted, parts, cross):
                     lines[s, i] = rule[s]
             _write_runs(form, part, first, b, people, lines)
             _write_lists(form, part, column, b, people, lines)
-            for i in range(people):
-                if not counted[b * form.people + i]:
-                    for s in range(slices):
-                        lines[s, i] = 0
             for s in range(slices):
-                tile = lines[s, :people]
+                tile = weighed[:people]
+                _weigh(lines[s, :people], shares, b * form.people, tile)
                 every[:] = 0
                 for i in range(people):
                     for k in range(WIDE):
@@ -203,17 +223,18 @@ def _crosses(form, part, place, column, first, shared, counted, parts, cross):
                     if first[r] // WIDE <= s:
                         _add_run(form, part, r, b, tile, every, seat, held, wide, few, own[s, first[r] :])
                 _add_lists(form, part, column, s, b, tile, own[s])
-            for s in range(slices - shared):
-                single[s] = np.float32(0.0)
+                if s < shared:
+                    continue
+                single[s - shared], heavy[:] = np.float32(0.0), np.float32(0.0)
                 for i in range(people):
                     for k in range(WIDE):
-                        single[s, i, k] = np.float32(lines[shared + s, i, k])
-                for t in range(s + 1):
+                        single[s - shared, i, k], heavy[i, k] = np.float32(lines[s, i, k]), np.float32(tile[i, k])
+                for t in range(s - shared + 1):
                     # Below 2^24, up to which single precision holds every whole number.
-                    product = np.dot(single[t].T, single[s])
+                    product = np.dot(single[t].T, heavy)
                     for j in range(WIDE):
                         for k in range(WIDE):
-                            own[shared + s, (shared + t) * WIDE + j, k] += np.int32(product[j, k])
+                            own[s, (shared + t) * WIDE + j, k] += np.int32(product[j, k])
         for variant in range(count):
             if form.seat[place[variant]] < 0 and form.line[place[variant]] < 0:
                 for s in range(column[variant] // WIDE, slices):
@@ -222,20 +243,30 @@ def _crosses(form, part, place, column, first, shared, counted, parts, cross):
     for row in numba.prange(count):
         j = np.int64(row)
         for k in range(count):
-            left, right, total = column[j], column[k], np.int64(0)
-            if left // WIDE > right // WIDE:
-                left, right = right, left
+            # The one of the two whose lines have the shares is the same both ways, so what they round is too.
+            left, right, total, weighed_sum = j, k, np.int64(0), np.int64(0)
+            if column[j] > column[k]:
+                left, right = k, j
+            s, at = column[right] // WIDE, column[right] % WIDE
             for task in range(tasks):
-                total += np.int64(parts[task, right // WIDE, left, right % WIDE])
-            cross[j, k] = np.float64(total)
+                total += np.int64(parts[task, s, column[left], at])
+                weighed_sum += np.int64(wholes[task, s, at])
+            cross[j, k] = count_of * np.float64(total) - sums[left] * np.float64(weighed_sum)
 
 
-def crosses(rows: SharedRows, people: NDArray[np.bool_] | None = None) -> NDArray[np.float64]:
-    """S S' for the signed codes S of the records of ``rows``, over their ``people`` [n], or all."""
+def covariances(rows: SharedRows, shares: NDArray[np.int32] | None = None) -> tuple[NDArray[np.float64], float]:
+    """n S W S' - s s' for the signed codes S of the records of ``rows``, W the ``shares`` [people] of ``WHOLE`` by which each counts, or all in full; and n, what they add up to. Here s is S W's
+    sums: over n^2 these are the records' covariances among these people. Exact where a share is all or nothing."""
+    sums, count = rows.packed.sums[rows.place].astype(np.float64), float(rows.samples)
+    if shares is None:
+        shares = np.full(rows.samples, WHOLE, np.int32)
+    else:
+        # Whole numbers again, whatever the standardized products round.
+        whole = float(shares.sum(dtype=np.int64))
+        sums, count = np.rint(rows.back(shares[:, None].astype(np.float64))[:, 0] * rows.scales + rows.means * whole) / WHOLE, whole / WHOLE
     column, first, shared, slices = _columns(rows)
     blocks = -(-rows.samples // PEOPLE)
     tasks = max(min(numba.get_num_threads(), blocks), -(-blocks // _MOST))
     parts, cross = np.empty((tasks, slices, slices * WIDE, WIDE), np.int32), np.empty((rows.place.size, rows.place.size))
-    counted = np.ones(rows.samples, dtype=np.bool_) if people is None else people
-    _launch_blas(_crosses, rows.packed.arrays, rows._part, rows.place, column, first, shared, counted, parts, cross)
-    return cross
+    _launch_blas(_covariances, rows.packed.arrays, rows._part, rows.place, column, first, shared, shares, count, sums, parts, cross)
+    return cross, count

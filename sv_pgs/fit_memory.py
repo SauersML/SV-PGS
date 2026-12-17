@@ -80,8 +80,7 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them, and
-    ``partly`` whether a model has only some of the people, so that its chains go by a table of its own. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -93,7 +92,6 @@ class FitSize(NamedTuple):
     sets: int = 1
     traits: int = 1
     tables: bool = True
-    partly: bool = False
     columns: int = CURVATURE_COLUMNS
     strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
@@ -169,8 +167,8 @@ def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = Fal
     """What a model holds while its posterior is sampled, or a yes/no trait's modes are searched by ``orders``, ``beside`` at a time, whichever is more."""
     searched = fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
     sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(CHAINS, size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
-    if size.partly and not on_card:
-        sampled += table_bytes(size.records)
+    if size.tables and not on_card:
+        sampled += table_bytes(size.records)  # of the trait's own people and weights
     return max(searched, sampled) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 

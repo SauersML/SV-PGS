@@ -37,11 +37,12 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.shared_crosses import crosses
+from sv_pgs.shared_crosses import WHOLE, covariances
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
@@ -103,32 +104,32 @@ class Pieces:
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _correlate(cross, samples, sums, table):
-    """``correlations`` from the codes' products ``cross`` and their ``sums``."""
-    count = cross.shape[0]
+def _correlate(covariance, least, table):
+    """``correlations`` from the codes' ``covariance``. A variance of at most ``least`` is what rounding leaves of none."""
+    count = covariance.shape[0]
     root = np.empty(count)
     for j in range(count):
-        own, whole = samples * cross[j, j] - sums[j] * sums[j], samples * cross[j, j]
-        root[j] = 1.0 / np.sqrt(own) if own > _DOUBLE * whole else 0.0
+        root[j] = 1.0 / np.sqrt(covariance[j, j]) if covariance[j, j] > least else 0.0
     for row in numba.prange(count):
         j = np.int64(row)
         for k in range(count):
-            covariance = samples * cross[j, k] - sums[j] * sums[k]
-            table[j, k] = np.int16(np.rint(min(max(covariance * root[j] * root[k], -1.0), 1.0) / _UNIT))
+            table[j, k] = np.int16(np.rint(min(max(covariance[j, k] * root[j] * root[k], -1.0), 1.0) / _UNIT))
         table[j, j] = np.int16(np.rint(1.0 / _UNIT))
 
 
-def correlations(codes: SharedRows, people: np.ndarray | None = None) -> np.ndarray:
-    """The correlations of the columns of ``codes``, in ``_UNIT``, over their ``people`` [n], or all: they follow from the genotypes alone, whatever a model
-    adjusts for. A column that doesn't vary among them has none."""
+def correlations(codes: SharedRows, shares: np.ndarray | None = None) -> np.ndarray:
+    """The correlations of the columns of ``codes``, in ``_UNIT``, over all people alike, or each by their share (``shares_of``): they follow from the genotypes and these alone, whatever a
+    model adjusts for. A column that doesn't vary among people with a share has none."""
     table = np.empty((codes.place.size, codes.place.size), dtype=np.int16)
-    samples, sums = codes.samples, codes.packed.sums[codes.place].astype(np.float64)
-    if people is not None:
-        samples = int(np.count_nonzero(people))
-        # Whole numbers again, whatever the standardized products round.
-        sums = np.rint(codes.back(people[:, None].astype(np.float64))[:, 0] * codes.scales + codes.means * samples)
-    launch(_correlate, crosses(codes, people), samples, sums, table)
+    found, count = covariances(codes, shares)
+    launch(_correlate, found, _DOUBLE * np.square(count * CODES_PER_DOSAGE), table)
     return table
+
+
+def shares_of(weights: np.ndarray) -> np.ndarray | None:
+    """The people's ``weights`` as shares of the largest one, in ``WHOLE``; None where all are the same."""
+    shares = np.rint(weights * (WHOLE / weights.max())).astype(np.int32)
+    return None if (shares == WHOLE).all() else shares
 
 
 def table_bytes(members: int) -> int:
@@ -146,10 +147,10 @@ class _Genotypes(NamedTuple):
 
 class _Tables:
     """The genotypes of each of ``pieces``, made when a sweep first comes to it, and of those ``alone`` that a card sweeps only the tables. Their memory is one mandatory lease, taken whole before the first.
-    The tables are over ``people`` [n], or all."""
+    People count in the tables by their ``shares`` (``correlations``), or all alike."""
 
-    def __init__(self, pieces: Pieces, people: np.ndarray | None = None) -> None:
-        self._people = people
+    def __init__(self, pieces: Pieces, shares: np.ndarray | None = None) -> None:
+        self._shares = shares
         self._widths = np.diff(pieces.bounds)
         self._starts = np.concatenate([[0], np.cumsum(self._widths**2)])
         count, broker = int(self._starts[-1]), current_broker()
@@ -180,7 +181,7 @@ class _Tables:
 
     def _filled(self, piece: int, part: SharedRows, record: np.ndarray) -> np.ndarray:
         table = self._table(piece)
-        made = correlations(part, self._people)
+        made = correlations(part, self._shares)
         table[:] = made if np.array_equal(record, np.arange(part.place.size)) else made[np.ix_(record, record)]
         return table
 

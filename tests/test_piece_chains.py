@@ -75,7 +75,7 @@ def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Ad
 
 def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
     """``count`` chains of the problem's first model as one that adjusts for ``own``."""
-    given = problem | dict(covariates=own.own, factors=[covariate_whitener(np, own.own)])
+    given = problem | dict(covariates=own.own, factors=[covariate_whitener(np, own.own * problem["masks"][0][:, None])])
     return chains_of(replace(part_of(given, 0, pieces), columns=(own.columns,)), count)
 
 
@@ -228,7 +228,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._left) == len(traits) and len(chains._by_people) == len({trait == 2 for trait in traits})
+        assert len(chains._left) == len(traits) and len(chains._by_weights) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             np.testing.assert_allclose(chains._left[own], beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
         (linked, ends, partners), = chains._links.values()
@@ -238,18 +238,18 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
 
-def in_part(codes: np.ndarray, outcome: np.ndarray, training: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:
-    """Eight records in one piece, and ``count`` chains for each trait, whose people are its column of ``training``. A record that these don't vary at has a square of 0, as the package has it."""
+def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:
+    """Eight records in one piece, and ``count`` chains for each trait, in which people have its column of ``weights``. A record that these don't vary at has a square of 0, as the package has it."""
     middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.ones((codes.shape[1], 1))
-    adjusted = [own for own, _coefficients in shared_covariates(covariates, np.ones((training.shape[1], 1), dtype=bool), training)]
+    adjusted = [own for own, _coefficients in shared_covariates(covariates, np.ones((weights.shape[1], 1), dtype=bool), weights > 0.0)]
     records, pieces, problems, parts = (codes.T - middle) / scale, Pieces([np.arange(8)]), [], []
-    for own, people in zip(adjusted, training.T, strict=True):
-        basis = own.own @ covariate_whitener(np, own.own)
-        design, residual = (values - basis @ (basis.T @ values) for values in (records * people[:, None], outcome * people))
-        left, whole = np.sum(design**2, axis=0), np.sum((records * people[:, None]) ** 2, axis=0)
+    for own, root in zip(adjusted, np.sqrt(weights.T), strict=True):
+        basis = own.own * root[:, None] @ covariate_whitener(np, own.own * root[:, None])
+        design, residual = (values - basis @ (basis.T @ values) for values in (records * root[:, None], outcome * root))
+        left, whole = np.sum(design**2, axis=0), np.sum((records * root[:, None]) ** 2, axis=0)
         problems.append(dict(
             tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 8)], group=np.arange(8), sign=np.ones(8), classes=np.zeros(8, dtype=np.int64), covariates=covariates,
-            masks=people[None].astype(np.float64), projected=[design], residuals=residual[None], grid=np.log([[[1e-4, 1e-2, 0.2]]]), log_density=np.log([[[0.7, 0.2, 0.1]]]),
+            masks=root[None], projected=[design], residuals=residual[None], grid=np.log([[[1e-4, 1e-2, 0.2]]]), log_density=np.log([[[0.7, 0.2, 0.1]]]),
             log_scale=np.zeros((8, 1)), squares=np.where(left > codes.shape[1] * np.finfo(np.float64).eps * whole, left, 0.0)[:, None], noise=np.array([1.0]),
         ))
         parts.append(adjusting(problems[-1], own, pieces, count))
@@ -276,14 +276,15 @@ def have_their_posteriors(adjusted: list[Adjusted], problems: list[dict], parts:
 def test_a_trait_goes_by_the_links_among_its_own_people() -> None:
     """Four records are near copies of each other, one with the other sign, among a quarter of the people and independent among the others. The first trait is measured in that quarter
     alone. By everybody's table hardly anything would link the four: each would take all of their signal, the next pass as much with the other sign, and the chain would grow without
-    end. The second trait is measured in everybody. Both have their posterior, beside each other."""
+    end. The second trait is measured in everybody. In the third all people count, but those of the quarter fifty times as much, as in a disease that mostly they have. All three have their
+    posterior, beside each other."""
     rng, samples, count = np.random.default_rng(6), 1_600, 12
     quarter, codes = np.arange(samples) % 4 == 0, rng.integers(-60, 61, (8, samples)).astype(np.int8)
     for copy, way in ((1, 1), (2, 1), (3, -1)):
         codes[copy] = np.where(quarter & (rng.random(samples) < 0.95), way * codes[0], codes[copy])
     outcome = (codes.T - codes.mean(axis=1)) / codes.std(axis=1) @ np.array([0.3, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0])
     outcome += rng.standard_normal(samples)
-    have_their_posteriors(*in_part(codes, outcome, np.column_stack([quarter, np.ones(samples, dtype=bool)]), count), count)
+    have_their_posteriors(*in_part(codes, outcome, np.column_stack([quarter, np.ones(samples), np.where(quarter, 1.0, 0.02)]), count), count)
 
 
 def test_records_that_none_of_a_trait_s_people_carries_leave_its_posterior_alone() -> None:
@@ -295,7 +296,7 @@ def test_records_that_none_of_a_trait_s_people_carries_leave_its_posterior_alone
     codes[6] = np.where(np.isin(np.arange(samples), [1, 2, 3, 5, 6, 7]), 0, -60)
     outcome = (codes.T - codes.mean(axis=1)) / codes.std(axis=1) @ np.array([0.3, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0])
     outcome += rng.standard_normal(samples)
-    adjusted, problems, parts = in_part(codes, outcome, quarter[:, None], count)
+    adjusted, problems, parts = in_part(codes, outcome, quarter[:, None].astype(np.float64), count)
     assert problems[0]["squares"][[5, 6], 0].tolist() == [0.0, 0.0] and np.all(problems[0]["squares"][[0, 1, 2, 3, 4, 7], 0] > 0.0)
     have_their_posteriors(adjusted, problems, parts, count)
 
@@ -328,7 +329,7 @@ def ancestry_problem(seed: int, samples: int = 400) -> dict:
 
 @pytest.mark.parametrize("blocks", [4, 1], ids=["four pieces", "one piece"])
 def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_leave(blocks: int) -> None:
-    """Means, second moments and the variance of people's scores, for two traits beside each other. The second one's people have weights, which the tables know nothing of."""
+    """Means, second moments and the variance of people's scores, for two traits beside each other. The second one's people have weights of their own."""
     problem, count = ancestry_problem(3), 16
     if blocks == 1:
         joined = [np.concatenate([getattr(tile.host_codes, name) for tile in problem["tiles"]]) for name in ("means", "scales")]
@@ -354,7 +355,7 @@ def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_lea
         checks.append(("scores", squares[own] - means[own] ** 2, np.einsum("ij,jk,ik->i", scores, wanted["together"], scores)))
         for name, values, expected in checks:
             error = values.std(axis=0, ddof=1) / np.sqrt(count)
-            assert np.all(np.abs(values.mean(axis=0) - expected) <= 5.0 * error + (0.004, 0.03)[model] * np.max(np.abs(expected))), (model, name, values.mean(axis=0), expected, error)
+            assert np.all(np.abs(values.mean(axis=0) - expected) <= 5.0 * error + 0.004 * np.max(np.abs(expected))), (model, name, values.mean(axis=0), expected, error)
             assert np.max(error) < 0.05 * np.max(np.abs(expected)), (model, name, error)
 
 
@@ -365,7 +366,7 @@ def assert_residuals(problem: dict, models: np.ndarray, chains: PieceChains, res
 
 
 def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest.MonkeyPatch) -> None:
-    """From the means a chain starts at, and with people's weights and covariates that its table knows nothing of."""
+    """From the means a chain starts at, with people's weights, and with covariates that its table knows nothing of."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
     problem = made(12)
     pieces, rng, parts = Pieces(problem["member_blocks"]), np.random.default_rng(13), []

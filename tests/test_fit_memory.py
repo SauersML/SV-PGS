@@ -29,10 +29,9 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
         *([SIZE._replace(covariates=20)] if on_card else [SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(strong=2 * SIZE.strong), SIZE._replace(products=2 * SIZE.products)]),
     ]
     assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
-    assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records)
-    # The chains of a trait that some people don't have go by a table of its own. Nothing is sampled on a card.
-    partly = peak_bytes(SIZE._replace(partly=True), 16, on_card=on_card)
-    assert partly == least if on_card else least <= partly <= least + table_bytes(SIZE.records)
+    # A trait's chains go by a table of its own people and weights. Nothing is sampled on a card.
+    tables, table = least - peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card), table_bytes(SIZE.records)
+    assert tables == table if on_card else table <= tables <= 2 * table
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
