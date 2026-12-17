@@ -17,6 +17,10 @@ permissions:
 
 env:
   UV_PYTHON: "3.12"
+  # Compiled kernels come from the last short check (fits.yml), which compiles them for the same processors.
+  NUMBA_CACHE_DIR: ${{ github.workspace }}/kernels
+  NUMBA_CPU_NAME: x86-64-v3
+  NUMBA_CPU_FEATURES: ""
   UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
@@ -47,6 +51,12 @@ jobs:
 
       - name: uv sync (the locked versions, CPU only)
         run: uv sync --locked
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: kernels
+          key: kernels-newest
+          restore-keys: kernels-
 
       # pytest names a test that does not exist and stops before any runs; no test at all is an error too.
       - name: Run the tests

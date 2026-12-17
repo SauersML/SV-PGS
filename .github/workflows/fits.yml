@@ -53,16 +53,16 @@ jobs:
                   print(module.name, flush=True)
           IMPORT_EVERY_MODULE
 
-      - name: Name the day, after which compiled kernels are left behind
+      - name: Name the week, after which compiled kernels are left behind
         if: ${{ !cancelled() }}
-        run: echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
+        run: echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
 
       - uses: actions/cache/restore@v4
         if: ${{ !cancelled() }}
         with:
           path: kernels
-          key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
-          restore-keys: kernels-${{ env.DAY }}-
+          key: kernels-${{ env.WEEK }}-${{ hashFiles('sv_pgs/**/*.py') }}
+          restore-keys: kernels-${{ env.WEEK }}-
 
       - name: Run the smallest fits
         id: smallest
@@ -92,7 +92,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           path: kernels
-          key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
+          key: kernels-${{ env.WEEK }}-${{ hashFiles('sv_pgs/**/*.py') }}
 
       - name: Name the commits since the last green run
         if: failure()

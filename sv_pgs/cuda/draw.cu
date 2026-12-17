@@ -2,8 +2,8 @@
 // piece_chains.py on a card.
 //
 // A column is a chain of the trait that ``owner`` names. ``draw`` walks through a piece's records in order, one at a time: the products x'r are exact when it
-// begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, one table for all traits that have the
-// same ones, times the trait's exact x'Wx. The weights are not in the table: what they change in a correlation is made good by the next read only. Records
+// begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, times the trait's exact x'Wx. A measured trait
+// has the correlations among its own people (tables.cu). A yes/no one goes by everybody's: what its weights change in them is made good by the next read only. Records
 // that are linked must never step together, or the draws are no longer the posterior's. So only what isn't linked goes side by side: columns, and pieces from far
 // apart in the genome, which have in common what unrelated records have by chance. ``take`` then rounds the steps to what r can move by, and the caller moves r
 // by the true genotypes.
@@ -35,10 +35,10 @@
 //
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a piece), NODES, ACTING (1 where records have a chance to act, else 0), NUMBERS, SIZES (0 for measured
 // traits; for yes/no ones the points from 0 on, a multiple of 32).
-// Shapes: products, steps [column][record of the group]; correlation [piece of the group][WIDTH][WIDTH], in UNIT; starts [piece of the group + 1]: their first records;
+// Shapes: products, steps [column][record of the group]; tables [trait]: where its correlations are, [piece of the group][WIDTH][WIDTH], in UNIT; starts [piece of the group + 1]: their first records;
 // members [record of the group]: its number among all; squares, log_scale [number][trait]; classes [number]; density [trait][class][NODES];
 // node_exp [trait][NODES]; acting [number][trait]; acts [trait][NODES]: 1 or 0; rates, stretches [trait][NUMBERS][NODES]; noise, sizes, owner [column]; names [column][2]: its trait and its chain, for the random numbers alone; sets [column]: the sums it adds to;
-// bounds [record of the group + 1]: where its partners for a trade begin in partners, as places in its piece; effect [number][column];
+// links [trait]: where its records' partners for a trade are, [piece of the group][WIDTH][WIDTH / 32], a bit each; effect [number][column];
 // laws [SUMS][column][record of the group]: of the means, their squares, the variances, x'r / noise + P effect and the slopes, a chain's sums over the passes that
 // count, those after the first ``before``; sums [SUMS][number][set];
 // scales [record of the group]: a code's per unit of the record;
@@ -125,13 +125,13 @@ __device__ float log_law(const float far, const int node, const float ratio, con
 #endif
 
 extern "C" __global__ void draw(
-    const double* __restrict__ products, const short* __restrict__ correlation, const int* __restrict__ starts, const int* __restrict__ members,
+    const double* __restrict__ products, const short* const* __restrict__ tables, const int* __restrict__ starts, const int* __restrict__ members,
     const float* __restrict__ squares, const float* __restrict__ log_scale, const int* __restrict__ classes, const float* __restrict__ density,
     const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ sizes, const int* __restrict__ owner, const int* __restrict__ names,
     const float* __restrict__ acting, const float* __restrict__ acts, const float* __restrict__ rates, const float* __restrict__ stretches,
     const float* __restrict__ terms, const float* __restrict__ far, const float* __restrict__ masses, const int* __restrict__ law_of, const int own_records,
-    const int* __restrict__ bounds, const short* __restrict__ partners, const float* __restrict__ effect, double* __restrict__ steps, float* const laws,
-    const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int turn, const unsigned long long seed)
+    const unsigned* const* __restrict__ links, const float* __restrict__ effect, double* __restrict__ steps, float* const laws,
+    const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int* __restrict__ turns, const unsigned long long seed)
 {
     __shared__ float t[WIDTH], m[WIDTH], roots[WIDTH], odds[WIDTH];
     // One a thread, for the next 256 places or proposals: with less shared memory a block, more blocks run at once.
@@ -146,11 +146,19 @@ extern "C" __global__ void draw(
     #endif
     __shared__ float step_of, other_step_of;
     __shared__ int traded;
-    const int column = blockIdx.x, trait = owner[column], thread = threadIdx.x, warp = thread / 32, lane = thread % 32;
+    const int column = blockIdx.x, trait = owner[column], thread = threadIdx.x, warp = thread / 32, lane = thread % 32, turn = turns[column];
     const int start = starts[blockIdx.y], count = starts[blockIdx.y + 1] - start;
     const long long first_of_column = (long long)column * group + start;
     const int* const own_members = members + start;
-    const short* const own_correlation = correlation + (long long)blockIdx.y * WIDTH * WIDTH;
+    if (turn < 0) {  // the chain stays as it is: ``take`` finds no step
+        for (int record = thread; record < count; record += 256) {
+            steps[first_of_column + record] = (double)effect[(long long)own_members[record] * columns + column];
+            for (int law = 0; law < SUMS; ++law) laws[((long long)law * columns + column) * group + start + record] = 0.0f;
+        }
+        return;
+    }
+    const short* const __restrict__ own_correlation = tables[trait] + (long long)blockIdx.y * WIDTH * WIDTH;
+    const unsigned* const __restrict__ own_links = links[trait] + (long long)blockIdx.y * WIDTH * (WIDTH / 32);
     const float *const lattice = node_exp + (long long)trait * NODES, *const densities = density + (long long)trait * class_count * NODES;
 
     const bool sums_up = warp == 0 && lane < SUMS;  // each of these lanes one sum, which it fetches a place ahead
@@ -383,9 +391,16 @@ extern "C" __global__ void draw(
             if (first + thread < count) {  // the highest bit tells these random numbers from the draws'
                 unsigned words[4] = {(unsigned)own_members[first + thread] | 0x80000000u, (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
                 random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
-                const int one = (int)__umulhi(words[0], (unsigned)count), from = bounds[start + one], among = bounds[start + one + 1] - from;
+                const int one = (int)__umulhi(words[0], (unsigned)count);
+                const unsigned* const linked = own_links + one * (WIDTH / 32);
+                int among = 0;
+                for (int word = 0; word < WIDTH / 32; ++word) among += __popc(linked[word]);
                 if (among > 0) {
-                    const int other = partners[from + (int)__umulhi(words[1], (unsigned)among)];
+                    int left = (int)__umulhi(words[1], (unsigned)among), at = 0;  // so many partners come before the one that is proposed
+                    for (int here = __popc(linked[0]); left >= here; here = __popc(linked[++at])) left -= here;
+                    unsigned bits = linked[at];
+                    for (; left > 0; --left) bits &= bits - 1u;
+                    const int other = at * 32 + __ffs(bits) - 1;
                     pairs[thread] = one << 16 | other;
                     chance[thread] = unit_of(words[2]);
                     given[thread] = (float)own_correlation[(long long)one * WIDTH + other] * UNIT;

@@ -21,11 +21,12 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from sv_pgs import effect_law
+from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, to_host
-from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_bytes, chains_of
+from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import MomentStart
@@ -51,9 +52,6 @@ _FIRST_TURN = 20
 
 _TOLD = 6
 """How many of the rounds are told on the way, beside the last."""
-
-NO_EFFECT = float(np.log(np.finfo(np.float64).tiny))
-"""The log variance of a record without an effect. Its draws are 0 in the chains' single precision, and no other record trades effects with it."""
 
 
 class Trait(NamedTuple):
@@ -323,7 +321,7 @@ def learned(
 ) -> tuple[list[dict], np.ndarray]:
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there and the ``seconds``, and the effects' means over the last half of the rounds. Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
-    kept. The ``starts`` may be on a card (``benchmarks/averages/card_law.py``); in a fit with a journal they have ``Starts.held`` and ``go_on``."""
+    kept. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, updates, explained, rounds, share)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
@@ -333,9 +331,16 @@ def learned(
     return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, on_the_way.ways, strict=True)], starts.means()
 
 
-def under(main: Any, moment: MomentStart, law: effect_law.Nodes, places: I64Array | None = None, *, seed: int) -> Starts:
+def _begun(trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
+    """``Starts`` where the fit has its genotypes."""
+    if trait.main.gaussian.array_module is np:
+        return Starts(trait, columns, base, count, chains, passes, seed)
+    return CardStarts(trait, columns, base, count, chains, passes, passes // _BEFORE, seed)
+
+
+def under(main: Any, moment: MomentStart, law: effect_law.Nodes, places: I64Array | None = None, *, seed: int) -> Starts | CardStarts:
     """The chains of a measured trait whose law is given: as many as learn one, after as many reads of all genotypes. ``main``, ``moment`` and ``places``: ``learn``'s."""
-    side = Starts(Trait.of(main, moment.noise, places), np.zeros((law.acting.size, 0)), law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
+    side = _begun(Trait.of(main, moment.noise, places), np.zeros((law.acting.size, 0)), law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
     side.hold([law])
     for _read in range(ROUNDS // SHARE + 1):
         side.read()
@@ -358,7 +363,7 @@ class Learned(NamedTuple):
     means: np.ndarray
     """The effects' means over the last half of the rounds, by each half of the chains, per standard deviation of the genotypes' scale [starts, halves, records]; 0 for one that isn't the trait's own."""
     noise: np.ndarray
-    chains: Starts
+    chains: Starts | CardStarts
     """Where the chains stopped, with the laws of the last round."""
     verdict: Verdict
     """Whether the trait has settled."""
@@ -371,7 +376,7 @@ def learn(
     """The law of one trait from each of the ``starts``. ``main``, ``places`` and ``labels``: ``Trait``'s. ``moment``: what Stage 0 says of the trait's noise and an effect's expected variance, for a yes/no
     trait on the log odds. ``columns`` [records, columns] and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); a record outside ``places`` has a
     row of zeros, and its ``base`` isn't read."""
-    side = Starts(Trait.of(main, moment.noise, places, labels), columns, base, len(starts), chains, passes, seed)
+    side = _begun(Trait.of(main, moment.noise, places, labels), columns, base, len(starts), chains, passes, seed)
     if labels is None:
         explained = Explained(main.projected_targets[0], len(starts), chains)
     else:

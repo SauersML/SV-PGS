@@ -438,7 +438,7 @@ def test_the_memory_of_a_run_is_counted_from_its_finished_steps_and_nothing_is_m
     before = sorted(config.run_directory.rglob("*"))
     said = memory_report(config, bindings, BUDGET).splitlines()
     assert sorted(config.run_directory.rglob("*")) == before
-    sizes = [re.match(rf"{arm}: [\d,]+ people, ([\d,]+) records, \d+ traits?; genotypes", line) for arm in ARMS for line in said if line.startswith(f"{arm}: ")]
+    sizes = [re.match(rf"{arm}: [\d,]+ people, ([\d,]+) records, \d+ measured traits; genotypes", line) for arm in ARMS for line in said if line.startswith(f"{arm}: ")]
     without, with_sv = (int(size[1].replace(",", "")) for size in sizes)
     assert with_sv > without and said[-1] == "fit_memory_gb lets a fit take 3 GB"
     # The job before the fit's can ask on its own small machine, and before anybody has chosen fit_memory_gb.
