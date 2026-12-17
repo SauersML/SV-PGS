@@ -80,6 +80,11 @@ of the true values with the fit's own draws and .75 with draws that respect LD, 
 effects moved too (means of five traits; on traits whose effects follow the annotations .72, .75 and .80). So better draws alone won't make the intervals here right. For
 shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
 
+**The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
+fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws are planned in which each type here has a variance of its own that moves
+along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance. Where they
+differ clearly, the share depends on the prior and not on the data.
+
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
 
