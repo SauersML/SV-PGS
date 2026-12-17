@@ -21,7 +21,7 @@ for other solutions it keeps every order's means. Then it is counted
                   sum_b E_b(c_b) - sum_{b < b'} J_bb',    J_bb' = (X_b d_c)'(X_b' d_c') / s.
               Weights "alone" drop J; ``settled`` ones see r less the other pieces' average moves, until they agree; ``chain`` sums over all
               choices of neighbouring pieces and takes the averages of the farther ones only.
-              ``sets`` are the 64 orders in separate sets of 4 and of 8: were 4 enough, each set would give the score of all. In ``more where they
+              ``sets`` are the 64 orders in separate sets of 4, 8 and 16: were 4 enough, each set would give the score of all. In ``more where they
               differ`` the pieces in which the first 4 orders differ get all 64, the others keep the 4. ``se`` is the standard error, over the
               people held out, of the r^2 less that of all orders.
               ``between`` is the size of J, less its weighted row and column means: root mean squares over the pairs of pieces, in nats, beside what
@@ -50,7 +50,7 @@ WIDTHS = (512, 1024, 2048, 4096)
 """Records to a piece, for the weights per piece: that many each, or that many in the mean, cut where the least LD lies between them (``ld_pieces``)."""
 WIDE = (10_000, 20_000, 50_000)
 ORDERS = (1, 4, 8, 16, 64)
-SETS = (4, 8)
+SETS = (4, 8, 16)
 WAYS = ("alone", "settled", "chain")
 SOUNDED = 5000
 """People whose LD decides where the pieces are cut."""
