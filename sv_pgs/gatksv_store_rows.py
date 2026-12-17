@@ -62,8 +62,7 @@ class GatksvRows:
     """The rows, every no-call filled; a row's value is ``codes / codes_per_unit + value_origin``.
 
     ``lengths`` are the SV lengths (|SVLEN| or END span, NaN where unknown), ``filled_from_imputed`` says which rows' fills used
-    a paired imputed DS, ``clipped_counts`` how many entries' codes the stored range changed, and ``unobserved_records`` which
-    of the block's records no store sample has a call for."""
+    a paired imputed DS, and ``clipped_counts`` how many entries' codes the stored range changed."""
 
     gatksv_records: I64Array
     lengths: F64Array
@@ -72,7 +71,6 @@ class GatksvRows:
     value_origin: I64Array
     filled_from_imputed: BoolArray
     clipped_counts: I64Array
-    unobserved_records: I64Array
     reported_reliability: F64Array
     reliability_sources: U8Array
 
@@ -265,7 +263,6 @@ def gatksv_block_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_gro
         value_origin=row_origins,
         filled_from_imputed=np.array([record in strongest_pair for record in kept_records.tolist()], dtype=bool),
         clipped_counts=row_clipped,
-        unobserved_records=np.flatnonzero(observed_counts == 0).astype(np.int64),
         reported_reliability=reliability,
         reliability_sources=sources,
     )
