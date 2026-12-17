@@ -48,7 +48,7 @@ from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
@@ -331,29 +331,12 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     )
 
 
-class _TargetLd:
-    """Stage 0's LD store (``genotype_statistics.LdGramStore``) seen with one of its targets: each block's
-    projected scores are that target's column, and everything else is the store's own."""
-
-    def __init__(self, ld: LdGramStore, target: int) -> None:
-        self._ld = ld
-        self._target = target
-        self.target_count = 1
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._ld, name)
-
-    def block(self, block_index: int) -> ProjectedLdBlock:
-        block = self._ld.block(block_index)
-        return dataclasses.replace(block, projected_score=block.projected_score[:, [self._target]])
-
-
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
-    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts (C'y, y'y and each
-    block's projected scores) selected, every other part, which no target enters, shared."""
+    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
+    no target enters, shared."""
     return dataclasses.replace(
-        statistics, covariate_target=statistics.covariate_target[:, [target]], target_gram=statistics.target_gram[[target]][:, [target]],
-        ld=_TargetLd(statistics.ld, target),
+        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
+        target_gram=statistics.target_gram[[target]][:, [target]],
     )
 
 
@@ -389,24 +372,24 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 8}
+UNIT_VERSIONS = {"stage0": 9}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
-def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, genotypes: int, threads: int) -> FitSize:
-    """What decides the memory of fits of ``candidates``, whose packed codes for so many ``people`` take ``genotypes`` bytes."""
+def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, traits: int, genotypes: int, threads: int) -> FitSize:
+    """What decides the memory of fits of ``traits`` on ``candidates``, whose packed codes for so many ``people`` take ``genotypes`` bytes."""
     table = store.variant_table
     return FitSize(
-        people=people, covariates=covariates, genotypes=genotypes, table=table_size(table),
+        people=people, covariates=covariates, traits=traits, genotypes=genotypes, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=threads,
     )
 
 
-def fit_size(store: DosageStore, columns: I64Array, covariates: int, log_reliability: F64Array, budget: ComputeBudget) -> FitSize | None:
-    """``_fit_size`` of fits that train on the people in the ascending store ``columns``, before anything is read but a sample of their genotypes: None
+def fit_size(store: DosageStore, columns: I64Array, covariates: int, traits: int, log_reliability: F64Array, budget: ComputeBudget) -> FitSize | None:
+    """``_fit_size`` of a group's fits that train on the people in the ascending store ``columns``, before anything is read but a sample of their genotypes: None
     where no record can be fitted, and TooLittleMemory where not even the sample has room."""
     candidates = stage0_candidates(store, columns, log_reliability)
     if not candidates.shape[0]:
@@ -415,15 +398,15 @@ def fit_size(store: DosageStore, columns: I64Array, covariates: int, log_reliabi
     reading = read_together(store, candidates.shape[0]) * store.n_samples
     if reading > budget.host_bytes:
         raise TooLittleMemory(f"reading {store.n_samples:,} people's genotypes takes {reading / GB:.1f} GB of memory at a time, and {budget.host_bytes / GB:.1f} GB are free")
-    return _fit_size(store, candidates, columns.shape[0], covariates, held_bytes(store, candidates, columns), budget.cpu_threads)
+    return _fit_size(store, candidates, columns.shape[0], covariates, traits, held_bytes(store, candidates, columns), budget.cpu_threads)
 
 
 def request_size(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, groups: Sequence[I64Array], log_reliability: F64Array, budget: ComputeBudget,
 ) -> FitSize | None:
-    """``fit_size`` of the one of ``groups`` (``model_groups``) with the most people, and the most covariates that any model has."""
+    """``fit_size`` of the one of ``groups`` (``model_groups``) with the most people, and the most covariates that any model and the most traits that any group has."""
     widest = max((training[:, group].any(axis=1) for group in groups), key=np.count_nonzero)
-    return fit_size(store, np.sort(np.asarray(store_columns, dtype=np.int64)[widest]), int(np.sum(covariate_columns, axis=1).max()), log_reliability, budget)
+    return fit_size(store, np.sort(np.asarray(store_columns, dtype=np.int64)[widest]), int(np.sum(covariate_columns, axis=1).max()), max(map(len, groups)), log_reliability, budget)
 
 
 def require_memory(size: FitSize | None, models: int, orders: int, budget: ComputeBudget) -> None:
@@ -462,7 +445,7 @@ def _stage0(
         return unit
     log(f"stage2 wiring: making Stage 0: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, budget, workspace_bytes))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, seed, budget, workspace_bytes))
     return unit
 
 
@@ -565,7 +548,7 @@ def _fit_group(
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
-    size = _fit_size(store, candidates, training_columns.shape[0], covariates.shape[1], codes.nbytes, budget.cpu_threads)
+    size = _fit_size(store, candidates, training_columns.shape[0], covariates.shape[1], count, codes.nbytes, budget.cpu_threads)
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
@@ -755,7 +738,7 @@ def _fit_group(
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
-    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
+    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, {count} models")
     return results
 
 

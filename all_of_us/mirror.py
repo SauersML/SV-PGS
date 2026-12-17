@@ -267,7 +267,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
 
     def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
         mirrored = _records(remote, _named(held), held)
-        # A finished model first: it is the fit's newest state, and Stage 0's LD store takes minutes to send.
+        # A finished model first: it is the fit's newest state.
         for place in sorted(places(folder), key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)):
             if place.name == ARM_DONE and (failed or moved):
                 continue

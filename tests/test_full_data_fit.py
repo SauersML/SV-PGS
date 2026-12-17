@@ -332,7 +332,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(SAMPLES)])
     twins = [] if twin is None else [covariate + twin * generator.standard_normal(SAMPLES)]
     store_covariates = np.column_stack([np.ones(SAMPLES), covariate, *twins])
-    statistics = training_statistics(store, store_covariates[:, 1:], traits, tmp_path / "ld")
+    statistics = training_statistics(store, store_covariates[:, 1:], traits)
     member_count = statistics.active_rows.shape[0]
     mask = np.zeros((SAMPLES, 2))
     mask[:TRAINING] = 1.0
@@ -1103,3 +1103,25 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
     with pytest.raises(NoResponse):
         point.curvature(moves, 1, 1e-3)
     assert oracle.best[0] is first and first[1] is starts[0]
+
+
+def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
+    """Against the standardized training codes X and least squares: ||Xp d||^2 from the residuals a solve starts and ends with,
+    and the covariates' coefficients of y - X m from Stage 0's X'C."""
+    from sv_pgs.dosage_store import DosageStore
+
+    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0, 1])
+    store = DosageStore.open(tmp_path / "store")
+    signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :TRAINING].astype(np.float64) - 127.0
+    codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
+    covariates, targets = (np.asarray(values)[:TRAINING] for values in (oracle.gaussian.covariates, oracle.gaussian.targets))
+    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
+    assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
+    for model in range(2):
+        dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
+        assert dense > 1.0
+        image = oracle._in_metric(oracle._predictor(oracle.residual[model], model)[:, None], [model])
+        np.testing.assert_allclose(np.sum(np.square(image)), dense, rtol=1e-6)
+        alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
+        np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
