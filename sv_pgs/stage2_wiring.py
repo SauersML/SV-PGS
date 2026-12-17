@@ -74,7 +74,7 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import Unit, clean, discard, empty, facts
+from sv_pgs.units import UNDER_WAY, Unit, clean, discard, empty, facts
 from sv_pgs.warm_seeds import Seed, start_components
 from sv_pgs.wide_sweeps import codes_bytes
 
@@ -719,7 +719,7 @@ def _fit_group(
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        journal = units / "underway" / str(int(models[model]))
+        journal = units / UNDER_WAY / str(int(models[model]))
 
         def journaled() -> ModelFit:
             # What a fit that ran out of memory held can be in cycles.

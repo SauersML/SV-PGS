@@ -267,13 +267,17 @@ class Journal(_Course):
     def _load(self) -> None:
         for place in self._courses():
             record = self._unit(place.name).record()
-            if record is None or any(self._unit(f"held{number}").record() is None for number in record["values"]["held"]):
-                continue
-            self._here[:], self._lasting, self._running = read(place, in_memory=True)
-            self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
-            break
+            if record is not None and all(self._unit(f"held{number}").record() is not None for number in record["values"]["held"]):
+                self._here[:], self._lasting, self._running = read(place, in_memory=True)
+                self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
+                break
+            # The machine was taken away while this one was sent to the mirror, and the one before is whole there.
+            discard(place)
         else:
             empty(self._folder)
+        for place in self._folder.glob("held*"):
+            if int(place.name.removeprefix("held")) not in self._written:
+                discard(place)
 
     def pause(self) -> None:
         if self._whole is None and self._new and (self._seconds + self._last) * len(_OPEN) <= SHARE * (time.monotonic() - self._began):

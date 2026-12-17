@@ -22,7 +22,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sv_pgs.units import RECORD, discard, places, read_record, sync, write_record
+from sv_pgs.units import RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
 from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (
@@ -260,7 +260,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
     Only a push that sent everything removes what the restart folders no longer hold (``_left``), found before anything is sent:
     what took its place is then on the mirror. And only after everything else goes an arm's ARM_DONE, with which another arm's job
     takes this one's parts for whole. A push during which something moved leaves it to the next one, and there is a next one: only a
-    driver moves anything, and the job pushes once more after its driver has ended."""
+    driver moves anything, and the job pushes once more after its driver has ended. What a fit under way goes on from is pushed by itself."""
     failed: list[tuple[str, BaseException]] = []
     moved: list[str] = []
 
@@ -269,9 +269,24 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         failed.append((name, error))
 
     def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
-        mirrored = _records(remote, _named(held), held)
         # A finished model first: it is the fit's newest state.
-        for place in sorted(places(folder), key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)):
+        found = [place for place in places(folder) if UNDER_WAY not in place.relative_to(folder).parts]
+        send(sorted(found, key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)), folder, prefix, held, moved)
+
+    def push_journal(journal: str) -> None:
+        """What one fit goes on from. Fits are saved while others' saves are sent, so each is looked up when its turn comes, and what was there before
+        goes as soon as all of the new save is there, whatever else moved."""
+        folder, held = run_directory / journal, {name: found for name, found in mirrored_names.items() if journal_of(name) == journal}
+        before, released, gone = len(failed), _left(run_directory, held), []
+        # The save itself comes after the values it names.
+        found = sorted((place for place in places(folder) if place.parent == folder), reverse=True)
+        send(found, folder, journal, held, gone)
+        if found and not gone and len(failed) == before:
+            remote.delete(_left(run_directory, released))
+
+    def send(units: Iterable[Path], folder: Path, prefix: str, held: Mapping[str, Object], gone: list[str]) -> None:
+        mirrored = _records(remote, _named(held), held)
+        for place in units:
             if place.name == ARM_DONE and (failed or moved):
                 continue
             name = f"{prefix}/{place.relative_to(folder).as_posix()}"
@@ -279,15 +294,26 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
                 _push_unit(remote, place, name, held, mirrored.get(name))
             except FileNotFoundError as error:
                 LOGGER.info("run mirror: %s moved during the push (%s); what took its place is pushed next time", name, error)
-                moved.append(name)
+                gone.append(name)
             except Exception as error:  # noqa: BLE001 - one unit's refused or broken upload must not stop the others'
                 failing(name, error)
 
     folders = {f"{RESTART_DIRECTORY}/{name}": run_directory / RESTART_DIRECTORY / name for arm in (*(arms or ARMS), TABLES) for name in restart_folders(None, run_directory, arm)}
     names = {prefix: remote.objects(f"{prefix}/") for prefix in folders}
-    left = _left(run_directory, [name for held in names.values() for name in held])
+    mirrored_names = {name: found for held in names.values() for name, found in held.items()}
+    journals = {
+        place.parent.relative_to(run_directory).as_posix() for folder in folders.values() for place in places(folder) if UNDER_WAY in place.relative_to(folder).parts
+    }
+
+    def journal_of(name: str) -> str | None:
+        """The innermost of the ``journals`` that ``name`` is in."""
+        return max((journal for journal in journals if name.startswith(f"{journal}/")), key=len, default=None)
+
+    left = _left(run_directory, [name for name in mirrored_names if journal_of(name) is None])
     for prefix, folder in folders.items():
         push_units(folder, prefix, names[prefix])
+    for journal in sorted(journals):
+        push_journal(journal)
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
