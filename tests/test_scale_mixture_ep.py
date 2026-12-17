@@ -1086,6 +1086,21 @@ def test_a_weight_is_released_whose_range_has_its_gain_away_from_the_middle():
     assert free.evidence > held.evidence + 5.0
 
 
+def test_a_weight_is_opened_from_the_highest_of_its_starts(monkeypatch):
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    count = len(prior.smoothing_blocks)
+    every = frozenset(range(count))
+    direction = _restricted_prior(prior, every - {0})[1][:, 0]
+    monkeypatch.setattr(engine, "_evidence", lambda _view, weights, x, *_rest: SimpleNamespace(
+        value=float(np.linalg.norm(x)) - float(weights[0]) ** 2, gradient=np.array([-2.0 * weights[0]]), coefficients=x,
+    ))
+    monkeypatch.setattr(engine, "_corrected", lambda _view, _weights, found, *_rest: found)
+    starts = [size * direction for size in (1.0, 3.0, 2.0)]
+    place, x = engine._release(prior, np.zeros(count), every, 0, 1.0, starts, 0.5, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-3, -4.0, 4.0)
+    np.testing.assert_allclose(x, starts[1], atol=1e-12)
+    assert abs(place) < 0.1
+
+
 def test_an_edge_s_promise_is_the_evidence_s_change_where_the_objective_is_quadratic(monkeypatch):
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
     mapping, rng = prior.coefficient_map, np.random.default_rng(5)

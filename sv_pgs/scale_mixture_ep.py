@@ -4317,14 +4317,16 @@ def _edge_promises(
 
 
 def _release(
-    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], position: int, place: float, coefficients: F64Array, value: float, cavity: Cavity,
+    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], position: int, place: float, starts: Sequence[F64Array], value: float, cavity: Cavity,
     correction: CurvatureCorrection, working_bytes: int, tolerance: float, lower: float, upper: float,
 ) -> tuple[float, F64Array] | None:
     """Weight ``position``'s log weight and x where V is highest on the way uphill from ``place`` (``_uphill``), the other weights held; None where
     the certified V there isn't above ``value``, its V at infinity, by more than the tolerance.
 
-    x is followed from place to place, from ``coefficients`` at infinity on. The model's own x is no start: without LD it lay so far
-    out for a density's weight that the climb from it had a certified maximum in 16 of 144 problems [sim-only]. Where the first place
+    At the first place x climbs from each of ``starts``, and the highest is followed from place to place: on a plan of 88,637 records and 250
+    nodes three starts of one weight ended 40 nats apart, and only the second was above V at infinity [sim-only]. The model's own x
+    is no start: without LD it lay so far out for a density's weight that the climb from it had a certified maximum in 16 of 144
+    problems [sim-only]. Where the first place
     has none, the way starts halfway to the range's upper end, where V is the one at infinity. The Laplace V leads, and the line
     integrals are taken once, where it is highest."""
     view, allowed = _restricted_prior(prior, infinite - {position})
@@ -4335,10 +4337,14 @@ def _release(
         trial[position] = log_weight
         return _evidence(view, trial[finite], start, cavity, correction, working_bytes, tolerance)
 
-    here = at(place, allowed.T @ coefficients)
+    def highest(log_weight: float) -> _Evidence | None:
+        ends = [at(log_weight, allowed.T @ start) for start in starts]
+        return max((end for end in ends if end is not None), key=lambda end: end.value, default=None)
+
+    here = highest(place)
     while here is None and upper - place > 1.0:
         place = 0.5 * (place + upper)
-        here = at(place, allowed.T @ coefficients)
+        here = highest(place)
     if here is None:
         return None
     way = _uphill(place, lower, upper, 1.0, tolerance)
@@ -4457,7 +4463,7 @@ def _maximize_evidence(
                 if promised <= _WORTH_TRYING:
                     break
                 release = _release(
-                    prior, weights, infinite, position, place, coefficients, current_value, cavity, correction, working_bytes, tolerance,
+                    prior, weights, infinite, position, place, [coefficients, flat, log_normal], current_value, cavity, correction, working_bytes, tolerance,
                     float(lower[position]), float(upper[position]),
                 )
                 if release is not None:
