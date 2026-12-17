@@ -89,6 +89,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
             "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
+            "effective_effects": np.array([5.0, 0.4]), "draw_tolerance": np.full(2, 1.0 / _DRAWS),
         },
         fit_counts={"refreshes": 3, "passes": 41},
         refusals=("model 1: the test refuses it",),
@@ -456,6 +457,30 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
+
+
+def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_scores(store_root: Path, caplog) -> None:
+    """A value near 0 would claim that the scores are known exactly. The trait's own variance holds what the fit did not explain."""
+    generator = np.random.default_rng(12)
+    model = _model(generator, store_root)
+    samples, covariates = np.arange(9), generator.normal(size=(9, _COVARIATES))
+    with DosageStore.open(store_root) as store:
+        whole = predict(model, store, samples, covariates, cpu_budget())
+        for index in range(2):
+            effects = model.certificate["effective_effects"].copy()
+            for effects[index], nothing in ((0.5 / _DRAWS, False), (np.nextafter(0.5 / _DRAWS, 0.0), True)):
+                weak = replace(model, certificate={**model.certificate, "effective_effects": effects.copy()})
+                scores = predict(weak, store, samples, covariates, cpu_budget())
+                expected = whole.genetic.variances.copy()
+                expected[:, index] = np.nan if nothing else expected[:, index]
+                np.testing.assert_array_equal(scores.genetic.variances, expected)
+                np.testing.assert_array_equal(scores.genetic.means, whole.genetic.means)
+                np.testing.assert_array_equal(scores.predictive_mean, whole.predictive_mean)
+                np.testing.assert_array_equal(scores.predictive_variance, whole.predictive_variance)
+                caplog.clear()
+                weak.warn_endings()
+                said = [message.split()[0] for message in caplog.messages if "it found no genetic variance it can measure" in message]
+                assert said == [model.model_names[index]] * nothing
 
 
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
