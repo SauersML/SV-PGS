@@ -1646,12 +1646,11 @@ def test_a_halved_lattice_does_not_alias_the_fitted_density():
 
 
 def test_a_search_started_at_its_certified_optimum_certifies_again():
-    """The outer loop continued from its own certified fit (an annotated search from the base fit, a lattice check's
-    refit): its plan's step has zero length, whose joint trial is the state itself, so the remainder is known without
+    """The outer loop continued from its own certified fit (an annotated search from the base fit): its plan's step has zero length, whose joint trial is the state itself, so the remainder is known without
     a trial and the fit certifies, never ending "planned twice from one state" uncertified."""
     likelihood_precision, linear_term, nodes, prior_on = _two_windows()
     prior = prior_on(nodes)
-    # One oracle, warm between the two searches, as the refit's oracle starts at the fit's own fixed point.
+    # One oracle, warm between the two searches, as the next stage's starts at the fixed point of the one before.
     fixed_points = _dense_fixed_points(prior, likelihood_precision, linear_term)
     (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert fit.certified
@@ -1776,99 +1775,6 @@ def test_offset_group_levels_are_the_gathered_helmert_rows_and_many_groups_need_
     per_group = np.array([shift[group_of_row == group][0] for group in range(labels.shape[0])])
     np.testing.assert_allclose(shift, per_group[group_of_row], atol=1e-14)
     np.testing.assert_allclose(per_group.sum(), 0.0, atol=1e-12)
-
-
-def _checked(shape, count=50, nodes=np.linspace(-6.0, 2.0, 33), scale=30.0):
-    """The lattice check of the log density ``shape`` of the nodes, for ``count`` effects of precision 50 whose shifts spread by ``scale``."""
-    prior = scale_mixture_prior(
-        class_index=np.zeros(count, dtype=np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
-    )
-    hyperparameters = MixtureHyperparameters(prior.coefficient_map[: prior.grid_size].T @ shape(nodes), np.zeros(len(prior.smoothing_blocks)))
-    cavity = Cavity(precision=np.full(count, 50.0), shift=np.random.default_rng(7).normal(0.0, scale, count))
-    return engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64), prior, hyperparameters, cavity
-
-
-def test_the_lattice_check_asks_for_a_longer_lattice_only_where_the_data_want_one():
-    """A density well inside a fine lattice passes. One that rises to the top passes too where every effect is small: mass
-    past the top would only take from the nodes the data see. With effects far past the top the data want it."""
-    inside = _checked(lambda t: -0.5 * np.square((t + 2.0) / 0.7))[0]
-    assert not inside.extend and not inside.refine, inside.record()
-    assert not _checked(lambda t: 3.0 * t, scale=7.0)[0].extend
-    assert not _checked(lambda t: 60.0 * np.square((t - 2.1) / 8.1), scale=7.0)[0].extend
-    check, *state = _checked(lambda t: 3.0 * t, scale=600.0)
-    assert check.extend
-    # A lattice that ends where a larger effect is as good as another isn't extended, whatever the data want; a shorter one is.
-    end = state[0].log_variance_grid[-1]
-    assert not engine.lattice_check(*state, 1 << 24, 64, end).extend
-    assert engine.lattice_check(*state, 1 << 24, 64, end + 1.0).extend
-
-
-@pytest.mark.parametrize("scale", [30.0, 120.0, 600.0])
-def test_no_mass_past_the_top_adds_more_than_the_check_allows(scale):
-    """The gain the check states bounds that of every mixture of the density with one node past the top, and it is the slope
-    toward the best of them."""
-    check, prior, hyperparameters, cavity = _checked(lambda t: 0.5 * t, scale=scale)
-    nodes = prior.log_variance_grid
-    past = nodes[-1] + (nodes[1] - nodes[0]) * np.arange(1, nodes.shape[0])
-    here = engine.tilted_moments(prior, hyperparameters, cavity, 1 << 24, np).log_normalizer
-    variance = np.exp(past)[None, :]
-    kept = 1.0 + variance * cavity.precision[:, None]
-    ratio = np.exp(-0.5 * np.log(kept) + 0.5 * np.square(cavity.shift)[:, None] * variance / kept - here[:, None])
-    gains = [np.sum(np.log1p(share * (ratio - 1.0)), axis=0).max() for share in np.geomspace(1e-7, 0.5, 60)]
-    assert max(gains) <= check.gain_past_top + 1e-9
-    np.testing.assert_allclose(check.gain_past_top, max(np.sum(ratio - 1.0, axis=0).max(), 0.0), rtol=1e-9)
-
-
-def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rises_at_the_new_top():
-    """Four classes: a parabola with its peak inside, one that turns past the top, one that rises to it, one with its peak
-    past it. On the old nodes nothing changes; the second and the third stay at their lowest value past the top."""
-    nodes = np.linspace(-6.0, 2.0, 33)
-    prior = scale_mixture_prior(
-        class_index=np.arange(8) % 4, log_variance_offset=np.zeros(8), annotation_design=np.zeros((8, 0)), annotation_groups=(),
-        nodes=nodes, floor=-5.0, top=1.0,
-    )
-
-    def shapes(t):
-        return np.stack([-np.square(t + 2.0), 0.9 * np.square(t - 3.5), 3.0 * t, -0.2 * np.square(t - 4.0)])
-
-    values = shapes(nodes) - shapes(nodes).mean(axis=1, keepdims=True)
-    parts = np.vstack([values.mean(axis=0), values - values.mean(axis=0)])
-    coefficients = (parts @ prior.coefficient_map[: prior.grid_size, : prior.pooled_size]).ravel()
-    moved, continued = engine.extended_lattice(prior, MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks))))
-    wider = moved.log_variance_grid
-    expected = shapes(wider)
-    expected[1, wider > 3.5] = 0.0
-    expected[2, wider > 2.0] = 6.0
-    actual = class_log_density(moved, continued.coefficients)
-    np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
-
-
-@pytest.mark.parametrize("move, transfer", [
-    (engine.halved_lattice, engine.transfer_hyperparameters), (engine.extended_lattice, engine.density_past_top),
-])
-def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move, transfer):
-    from sv_pgs.stage2_wiring import _move_lattice
-
-    prior, _ = _problem(variant_count=30, seed=8, node_count=9)
-    first = initial_hyperparameters(prior)
-    second = MixtureHyperparameters(
-        coefficients=np.random.default_rng(92).normal(size=prior.coefficient_size),
-        log_smoothing=np.zeros(len(prior.smoothing_blocks)),
-    )
-    expected = [move(prior, hyperparameters) for hyperparameters in (first, second)]
-    calls = []
-
-    def counted(*args):
-        calls.append(1)
-        return move(*args)
-
-    shared, transferred = _move_lattice(prior, [first, second], counted, transfer)
-    assert len(calls) == 1
-    for actual, (separate, reference) in zip(transferred, expected):
-        np.testing.assert_array_equal(shared.coefficient_map, separate.coefficient_map)
-        np.testing.assert_allclose(actual.coefficients, reference.coefficients, rtol=0, atol=0)
-        np.testing.assert_array_equal(actual.log_smoothing, reference.log_smoothing)
 
 
 def test_a_finite_log_variance_past_double_precision_keeps_its_finite_normalizer():
@@ -2210,13 +2116,12 @@ def test_all_infinite_constraints_use_the_exact_null_space_without_a_dense_decom
     )
 
 
-@pytest.mark.parametrize("move", [engine.halved_lattice, engine.extended_lattice])
-def test_all_infinite_transfer_agrees_with_dense_constraint_projection(monkeypatch, move):
+def test_all_infinite_transfer_agrees_with_dense_constraint_projection(monkeypatch):
     prior, _ = _problem(variant_count=60, seed=13, node_count=13, offset_group_count=3)
     coefficients = np.random.default_rng(23).normal(size=prior.coefficient_size)
     # First transfer unconstrained nodal functions; independently project the result onto the new constraints.
     finite = MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks)))
-    moved, unconstrained = move(prior, finite)
+    moved, unconstrained = halved_lattice(prior, finite)
     constraints = []
     for block in moved.smoothing_blocks:
         embedded = np.zeros((block.factor.shape[0], moved.coefficient_size))
@@ -2229,7 +2134,7 @@ def test_all_infinite_transfer_agrees_with_dense_constraint_projection(monkeypat
         raise AssertionError("all-infinite transfer needs no dense least-squares solve")
 
     monkeypatch.setattr(np.linalg, "lstsq", forbidden)
-    _, actual = move(prior, MixtureHyperparameters(coefficients, np.full(len(prior.smoothing_blocks), np.inf)))
+    _, actual = halved_lattice(prior, MixtureHyperparameters(coefficients, np.full(len(prior.smoothing_blocks), np.inf)))
     np.testing.assert_allclose(actual.coefficients, expected, atol=2e-10)
     np.testing.assert_array_equal(actual.coefficients[moved.pooled_size:], 0.0)
 

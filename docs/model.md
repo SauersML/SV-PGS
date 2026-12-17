@@ -29,7 +29,7 @@ $$\beta_j\sim\int g_{c(j)}(t)\,N(0,u_je^t)\,dt,\qquad \log u_j=o_j+d_j'\theta,\q
   (`measurement_model`). Its coefficient is exactly 1. Imputation reliability is already in $\mathrm{Var}D_j$; it enters again
   only through $\log\mathrm{Var}G_j=\log(\mathrm{Var}D_j/r_j^2)$, an annotation (`imputation_reliability`).
 - Each variant class $c$ has its own density, $\log g_c=\bar\eta+\delta_c$, held on a uniform lattice of spacing $h$ whose weights sum
-  to 1. Penalty: $\tfrac12\lambda h^{-5}\lVert D^3\eta\rVert^2$, one $\lambda$ for $\bar\eta$ and one per $\delta_c$. As $\lambda\to\infty$ the
+  to 1. The lattice is set once, before the fit, from every effect's own likelihood (`derived_lattice`), and is part of the model. Penalty: $\tfrac12\lambda h^{-5}\lVert D^3\eta\rVert^2$, one $\lambda$ for $\bar\eta$ and one per $\delta_c$. As $\lambda\to\infty$ the
   density becomes log-normal. A deviation's location and width have a Gaussian pooling prior with a learned precision.
 - Each annotation is a smooth in $d_j'\theta$ (cubic spline, $\int f''^2$; factor levels: exchangeable), centred within class, with
   its own $\lambda$ and a ridge with its own weight on its linear part (`annotation_design`).

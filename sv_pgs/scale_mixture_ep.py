@@ -390,8 +390,7 @@ def derived_lattice(
     """The start lattice (nodes, floor, top) from each effect's own likelihood exp(-P beta^2 / 2 + h beta).
 
     The floor and top are ``kernel_floor`` and ``kernel_top`` at ``tolerance``; the spacing is
-    ``spacing_bound`` with every M_j / Z_j at its minimum of one (a fit refines it against the fitted
-    density by ``halved_lattice``); the lattice reaches past the kernel range by the range's own width on
+    ``spacing_bound`` with every M_j / Z_j at its minimum of one; the lattice reaches past the kernel range by the range's own width on
     each side, which the start density's tails (``initial_hyperparameters``) leave empty to double precision. It ends at ``highest``
     where that and the top lie below its upper end.
     """
@@ -791,19 +790,7 @@ def relattice(
         floor=floor,
         top=top,
     )
-    return moved, transfer_hyperparameters(prior, moved, hyperparameters)
-
-
-def transfer_hyperparameters(
-    prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperparameters: MixtureHyperparameters,
-) -> MixtureHyperparameters:
-    """Transfer one model to an already constructed relattice of its prior.
-
-    A jointly fitted group's models share the lattice and penalty matrices. Constructing these dense matrices once
-    per model needlessly multiplies their quadratic memory cost; only the transferred coefficients are model-specific.
-    ``moved`` must be the same schema as ``prior`` on the requested new lattice, as constructed by ``relattice``.
-    """
-    old_nodes, new_nodes = prior.log_variance_grid, moved.log_variance_grid
+    old_nodes = prior.log_variance_grid
     old_basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
     new_basis = moved.coefficient_map[: moved.grid_size, : moved.pooled_size]
     coefficients = np.asarray(hyperparameters.coefficients, dtype=np.float64)
@@ -837,7 +824,7 @@ def transfer_hyperparameters(
             constraints.append(embedded)
         constraint = np.vstack(constraints)
         moved_coefficients -= np.linalg.lstsq(constraint, constraint @ moved_coefficients, rcond=None)[0]
-    return MixtureHyperparameters(coefficients=moved_coefficients, log_smoothing=hyperparameters.log_smoothing.copy())
+    return moved, MixtureHyperparameters(coefficients=moved_coefficients, log_smoothing=hyperparameters.log_smoothing.copy())
 
 
 def halved_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
@@ -852,105 +839,6 @@ def halved_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparame
     spacing = float(nodes[1] - nodes[0])
     refined = nodes[0] - 0.25 * spacing + 0.5 * spacing * np.arange(2 * nodes.shape[0])
     return relattice(prior, hyperparameters, refined, prior.kernel_floor, prior.kernel_top)
-
-
-def extended_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
-    """The same model on the lattice of the same spacing reaching past its top by the old extent, each density
-    continued past its old top by ``density_past_top``.
-
-    Only the top is extended. Below the kernel floor every kernel is 1 to the lattice tolerance (``kernel_floor``, a
-    bound, not a comparison), so where the mass below the floor sits changes no normalizer or moment the data can see;
-    continuing a density whose mass rises toward the bottom end instead extrapolates an improper log density and moves
-    mass off the nodes the data see (41 nats on a small simulated fit whose density held 94% of its mass at the bottom
-    node [own-sim]), a different model rather than a finer quadrature of this one. Above the top no bound holds."""
-    nodes = prior.log_variance_grid
-    spacing = float(nodes[1] - nodes[0])
-    wider = nodes[0] + spacing * np.arange(2 * nodes.shape[0] - 1)
-    moved, _natural = relattice(prior, hyperparameters, wider, prior.kernel_floor, prior.kernel_top)
-    return moved, density_past_top(prior, moved, hyperparameters)
-
-
-def density_past_top(prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:
-    """``hyperparameters`` on ``extended_lattice``'s ``moved``: past the old top each class's log density is ``relattice``'s
-    polynomial, and where that still rises at the new top, the lowest value it has had since the old one.
-
-    A log density that rises without end is no density on a longer range. A fitted one often continues to one: where the
-    data leave no effect large, its log falls along a convex curve, and the parabola through its end rises again and puts
-    nearly all of the mass at the largest variances, where no fit has it. Held at its lowest value, the density has past
-    the top at each node what its own end has, so one that ends at the top with mass is still seen."""
-    natural = transfer_hyperparameters(prior, moved, replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing)))
-    past = _density_and_scale(moved, natural.coefficients)[0][:, prior.grid_size - 1 :]
-    change = np.where(past[:, -1:] > past[:, -2:-1], np.minimum.accumulate(past, axis=1) - past, 0.0)
-    if prior.class_count > 1:
-        pooled = change.mean(axis=0)
-        change = np.vstack([pooled, change - pooled])
-    coefficients = natural.coefficients.copy()
-    coefficients[: change.shape[0] * moved.pooled_size] += (change @ moved.coefficient_map[prior.grid_size - 1 : moved.grid_size, : moved.pooled_size]).ravel()
-    # The same lattice again: a block at lambda = infinity gets its constraint back.
-    return transfer_hyperparameters(moved, moved, replace(hyperparameters, coefficients=coefficients))
-
-
-@dataclass(frozen=True)
-class LatticeCheck:
-    """What the lattice may hide at a fitted state, in nats. The refined lattice (half the spacing) holds the same model:
-    ``refined_log_normalizer`` is |sum_j log Z_j' - sum_j log Z_j|, the evidence's change, and ``refined_moments`` is
-    1/2 sum_j |P_j| ((m_j' - m_j)^2 + |v_j' - v_j|), the moments' change in the metric of the data each effect sees (P_j its
-    cavity precision): the expected data fit -P (beta - h / P)^2 / 2 moves by at most this much, so an effect the data cannot
-    see counts for nothing. ``gain_past_top`` is what mass past the lattice's top could add (``_gain_past_top``).
-
-    The start lattice's floor, top and spacing come from single-variant likelihoods at the start (``derived_lattice``); a
-    fitted density sharper than those kernels, or effects larger than its top, are what they do not certify."""
-
-    refined_log_normalizer: float
-    refined_moments: float
-    gain_past_top: float
-    tolerance: float
-
-    @property
-    def refine(self) -> bool:
-        return self.refined_log_normalizer > self.tolerance or self.refined_moments > self.tolerance
-
-    @property
-    def extend(self) -> bool:
-        return self.gain_past_top > self.tolerance
-
-    def record(self) -> dict[str, float | bool]:
-        return {name: getattr(self, name) for name in ("refined_log_normalizer", "refined_moments", "gain_past_top", "tolerance", "refine", "extend")}
-
-
-def lattice_check(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int, draw_count: int, highest: float = np.inf,
-) -> LatticeCheck:
-    """``LatticeCheck`` of the fitted ``hyperparameters`` at the fitted state's ``cavity``, at the lattice tolerance
-    1 / (2K) of ``derived_lattice``'s callers. Nothing is missing past a lattice that reaches ``highest``, where it was meant to end."""
-    base = tilted_moments(prior, hyperparameters, cavity, working_bytes, np)
-    refined = tilted_moments(*halved_lattice(prior, hyperparameters), cavity, working_bytes, np)
-    moved = np.square(refined.mean - base.mean) + np.abs(refined.variance - base.variance)
-    return LatticeCheck(
-        refined_log_normalizer=abs(float(np.sum(refined.log_normalizer) - np.sum(base.log_normalizer))),
-        refined_moments=0.5 * float(np.sum(np.abs(np.asarray(cavity.precision, dtype=np.float64)) * moved)),
-        gain_past_top=0.0 if prior.log_variance_grid[-1] >= highest else _gain_past_top(prior, hyperparameters, cavity, base.log_normalizer, working_bytes),
-        tolerance=0.5 / draw_count,
-    )
-
-
-def _gain_past_top(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, log_normalizer: F64Array, working_bytes: int) -> float:
-    """The most that mass past the lattice's top can add to sum_j log Z_j at these cavities: sum_c max(0, max_t D_c(t)) over
-    ``extended_lattice``'s new nodes, D_c(t) = sum_{j in c} (K_j(t) / Z_j - 1), K_j(t) the normalizer of effect j at the
-    variance u_j e^t alone. Z_j is linear in the density, so sum_j log Z_j is concave in it and rises toward a mixture with
-    any density past the top by no more than its slope that way."""
-    nodes = prior.log_variance_grid
-    past = nodes[-1] + float(nodes[1] - nodes[0]) * np.arange(1, nodes.shape[0])
-    scales = log_scale(prior, hyperparameters.coefficients)
-    gain = 0.0
-    for class_rows in prior.class_rows:
-        slope = np.zeros(past.shape[0])
-        for rows in _row_chunks(class_rows, past.shape[0], working_bytes):
-            alone = _kernel_terms(np.zeros(past.shape[0]), scales[rows], past, cavity.precision[rows], cavity.shift[rows])[3]
-            with np.errstate(over="ignore"):  # an effect far past the top: a gain without bound
-                slope += np.expm1(alone - log_normalizer[rows, None]).sum(axis=0)
-        gain += max(float(slope.max()), 0.0)
-    return gain
 
 
 def prior_second_moment(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> F64Array:
@@ -4521,12 +4409,12 @@ where the points offer ``restore``); None for a model where none is reached."""
 
 @dataclass
 class Course:
-    """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
+    """What one model's fit has been through, over every stage: ``open``, which stages
     ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
     (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
     a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
     (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
-    weight tried in vain can still have an optimum. On another lattice a weight is another weight, not tried yet."""
+    weight tried in vain can still have an optimum."""
 
     open: list[str] = field(default_factory=list)
     tried: set[str] = field(default_factory=set)

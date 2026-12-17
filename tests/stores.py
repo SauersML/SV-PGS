@@ -25,7 +25,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
+from sv_pgs.full_data_fit import covariate_residual_variance, fit_empirical_bayes, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -160,11 +160,11 @@ class TraitProblem:
     def gaussian(self) -> DualGaussian:
         return DualGaussian(source=self.source, training=self.training, targets=self.targets[:, None], covariates=self.covariates)
 
-    def fit(self, gaussian: DualGaussian | None = None, engine: Callable = fit_full_data, **continuation):
-        """``engine``'s mean-field fit, on ``gaussian`` or on a likelihood of its own."""
-        return engine(
+    def fit(self, gaussian: DualGaussian | None = None, **options):
+        """The mean-field fit, on ``gaussian`` or on a likelihood of its own."""
+        return fit_empirical_bayes(
             gaussian=self.gaussian() if gaussian is None else gaussian, statistics=self.statistics, prior=self.prior, draw_count=DRAWS,
-            working_bytes=1 << 22, seed=13, **continuation,
+            working_bytes=1 << 22, seed=13, **options,
         )
 
     def standardized(self) -> np.ndarray:

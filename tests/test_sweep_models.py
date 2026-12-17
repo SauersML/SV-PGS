@@ -372,7 +372,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(PanelSweeps, "_shift_errors", lambda self, *state: checked.append(state[-1].shape[0]) or errors_of(self, *state))
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():
-        full_data_fit.fit_full_data(
+        full_data_fit.fit_empirical_bayes(
             gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13,
         )
     # Every panel's products are checked once in the fit, its other solves' and orders' in each block's first panel only.

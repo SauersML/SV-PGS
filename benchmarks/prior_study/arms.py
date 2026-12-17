@@ -46,7 +46,6 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 from scipy.optimize import brentq
@@ -369,10 +368,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
     def learn(*arguments) -> list[OuterFit]:
         return given_prior(*arguments) if arm == "oracle" else best_gaussian(members["moments"], *arguments)
 
-    unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
         replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
-        replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
     ):
         yield
@@ -585,9 +582,8 @@ def learning_watched() -> Iterator[list[Stage]]:
         return kept, taken
 
     def begun(**arguments):
-        if arguments.get("starts") is None:
-            stages.clear()
-            tried.clear()
+        stages.clear()
+        tried.clear()
         return whole(**arguments)
 
     with (

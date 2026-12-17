@@ -84,8 +84,6 @@ def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> d
     for reason in refusals:
         if f": {FIT_FAILED}" in reason:
             issue("fit_failed", "fatal", reason)
-        elif "lattice check unresolved" in reason:
-            issue("quadrature_unresolved", "fatal", reason)
         else:
             issue("fit_note", "info", reason)
     return {"accepted": not any(entry["severity"] == "fatal" for entry in issues), "issues": issues}

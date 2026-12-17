@@ -224,7 +224,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
-    from sv_pgs.full_data_fit import fit_full_data
+    from sv_pgs.full_data_fit import fit_empirical_bayes
     from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, trait_problem
 
     problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))
@@ -279,6 +279,6 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
         gaussian = dual_solve.DualGaussian(
             source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], covariates=problem.covariates[training],
         )
-        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
+        fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13)
         means.append(fit.member_mean[:, 0])
     assert np.corrcoef(*means)[0, 1] > 0.999

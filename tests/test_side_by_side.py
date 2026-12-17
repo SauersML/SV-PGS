@@ -159,12 +159,14 @@ def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
 
 
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sv_pgs.scale_mixture_ep import extended_lattice
+    from sv_pgs.scale_mixture_ep import relattice
     from tests.test_full_data_fit import _two_trait_oracle
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
-    longer, starts[1] = extended_lattice(prior, starts[1])
+    nodes = prior.log_variance_grid
+    wider = nodes[0] + (nodes[1] - nodes[0]) * np.arange(2 * nodes.size - 1)
+    longer, starts[1] = relattice(prior, starts[1], wider, prior.kernel_floor, prior.kernel_top)
     alone[1].prior = together[1].prior = longer
     batched = full_data_fit.PanelSweeps
     monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))

@@ -27,14 +27,6 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     problem = trait_problem(tmp_path, 7)
     gaussian = problem.gaussian()
     fit = problem.fit(gaussian)
-    # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
-    # with no more outer iterations than the fit from the prior took.
-    continued = problem.fit(
-        gaussian, starts=list(fit.hyperparameters), start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
-    )
-    if not continued.certificate.restored_best[0]:
-        assert continued.certificate.remaining_gain[0] <= 0.5 / DRAWS
-    assert continued.certificate.outer_iterations[0] <= fit.certificate.outer_iterations[0]
     certificate = fit.certificate
     # The certificate is bound to the returned state: a restored best-ELBO state withholds the outer loop's terms.
     if certificate.restored_best[0]:
@@ -73,25 +65,6 @@ def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
     assert noises.size > 1 and np.ptp(noises) > 0.0
     np.testing.assert_allclose(fit.noise_variance[0], fit.component_weights[:, 0] @ noises, rtol=1e-12)
     assert fit.noise_variance[0] != noises[0]
-
-
-def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lattice check's refit goes on from the fit it checked (``EmpiricalBayesFit.continuation``): where nothing has moved it comes
-    back to the same fixed point in at most 10 sweeps, where the first fit took dozens."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes
-
-    fit, round_of, sweeps = trait_problem(tmp_path, 7).fit, _FullDataMeanField._sweeps, []
-    monkeypatch.setattr(_FullDataMeanField, "_sweeps", lambda self, requests: sweeps.extend(requests) or round_of(self, requests))
-    first = fit(engine=fit_empirical_bayes)
-    first_sweeps = len(sweeps)
-    sweeps.clear()
-    again = fit(engine=fit_empirical_bayes, **first.continuation())
-    print(f"first fit {first_sweeps} sweeps; continued from its own fixed point {len(sweeps)}")
-    assert len(sweeps) <= 10 < first_sweeps
-    assert again.certified[0] == first.certified[0]
-    np.testing.assert_allclose(again.hyperparameters[0].coefficients, first.hyperparameters[0].coefficients, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(again.noise, first.noise, rtol=1e-3)
-    assert np.corrcoef(again.mean[:, 0], first.mean[:, 0])[0, 1] > 0.999
 
 
 def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -222,9 +195,8 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
 
 def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_returns_its_best_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With its allowance unspent, an outer loop can still end with no certified step (``NoCertifiedProgress``: B + S
-    indefinite after a walk outside every basin). A fit from the prior then returns its best-ELBO state, uncertified,
-    with the loop's error among its refusals, so the arm is scored and flagged; a continuation raises, for its caller
-    to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
+    indefinite after a walk outside every basin). The fit then returns its best-ELBO state, uncertified,
+    with the loop's error among its refusals, so the arm is scored and flagged."""
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
@@ -245,8 +217,6 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     )
     assert not any("allowance" in refusal for refusal in certificate.refusals)
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0]) and np.any(ended.member_mean[:, 0] != 0.0)
-    with pytest.raises(FloatingPointError, match=r"\(the test's\)"):
-        fit(starts=ended.hyperparameters, start_noise=np.asarray(ended.noise_variance, dtype=np.float64), start_mean=ended.member_mean)
 
 
 def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) -> None:
@@ -865,8 +835,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
 
 
 def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A linear algebra failure after the first fixed point keeps the best state and records the failure.
-    A continuation leaves its caller the earlier fit, as for no certified progress."""
+    """A linear algebra failure after the first fixed point keeps the best state and records the failure."""
     from sv_pgs import full_data_fit
 
     fit = trait_problem(tmp_path, 7).fit
@@ -882,8 +851,6 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
     assert not any("allowance" in reason for reason in ended.certificate.refusals)
     assert np.all(np.isfinite(ended.member_mean)) and np.any(ended.member_mean[:, 0] != 0.0)
     assert np.isfinite(ended.noise_variance[0])
-    with pytest.raises(FloatingPointError, match="the test's quadratic failed"):
-        fit(starts=ended.hyperparameters, start_noise=np.asarray(ended.noise_variance), start_mean=ended.member_mean)
 
 
 @pytest.mark.parametrize("columns", [[0], [0, 1]])

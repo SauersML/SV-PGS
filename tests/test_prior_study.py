@@ -848,9 +848,8 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle, 0, 0.5)
-        # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
-        arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
+        # The next fit begins a record of its own.
         arms.stage2_wiring.fit_empirical_bayes()
         fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
         arms.full_data_fit._FullDataMeanField.keep_start(oracle, fits, 0.5)

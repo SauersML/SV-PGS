@@ -8,7 +8,7 @@ banded Gram. The priors are nested: one variance for every effect first (``fit_p
 densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``keep_start``): between no effect and a weak signal the evidence has
-a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
+a valley, which a richer prior's steps can cross downwards but not back. The fit then averages over the fixed points that coordinate
 ascent has at the fitted prior (``_mode_mixture``). With K draws at scoring, everything is solved to 1 / (2K) nats, the
 draws' own resolution.
 
@@ -304,28 +304,6 @@ class FullDataFit:
     binary_components: tuple = ()
     # Each component's noise variance per model.
     component_noises: tuple[F64Array, ...] = ()
-
-
-@dataclass(frozen=True)
-class EmpiricalBayesFit:
-    """Each model's fitted hyperparameters and the fixed point they were certified at, before its modes are searched:
-    the noise variances, the members' means and cavities (precision and shift; members x models), and whether its last
-    stage's outer criterion is met. ``courses`` say what each model has been through, in the fits this one continues too: a
-    later stage starts where an earlier one gave up, and its own certificate cannot tell. ``search`` makes the fit: the mode
-    mixture of the models it is given, every other model at this fixed point alone."""
-
-    hyperparameters: tuple[MixtureHyperparameters, ...]
-    noise: F64Array
-    mean: F64Array
-    cavity_precision: F64Array
-    cavity_shift: F64Array
-    certified: BoolArray
-    courses: tuple[Course, ...]
-    search: Callable[[Sequence[int]], FullDataFit]
-
-    def continuation(self) -> dict[str, Any]:
-        """``fit_empirical_bayes``'s keywords for a fit that goes on from this fixed point."""
-        return {"starts": self.hyperparameters, "start_noise": self.noise, "start_mean": self.mean, "courses": self.courses}
 
 
 @dataclass(frozen=True)
@@ -1806,51 +1784,26 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = ""
     return fits
 
 
-def fit_full_data(**problem: Any) -> FullDataFit:
-    """``fit_empirical_bayes`` and every model's mode search."""
-    return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
-
-
-def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficientStatistics, seed: int) -> CohortDirections:
-    """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live. LD ends
-    where Stage 0's blocks are not linked."""
-    ld = statistics.ld
-    boundaries = np.asarray(ld.block_boundaries, dtype=np.int64)
-    directions = cohort_directions(source, covariates, [int(boundaries[block]) for block in range(ld.block_count) if block == 0 or not ld.has_adjacent(block)], seed)
-    broker = current_broker()
-    if broker is not None:
-        broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
-    return directions
-
-
 def fit_empirical_bayes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     sites: Sequence[BernoulliSites | None] | None = None,
-    starts: Sequence[MixtureHyperparameters] | None = None,
-    start_noise: F64Array | None = None,
-    start_mean: F64Array | None = None,
     band: GramBand | None = None,
     directions: CohortDirections | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
-    courses: Sequence[Course] = (),
-) -> EmpiricalBayesFit:
-    """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
+) -> FullDataFit:
+    """The fit of each model of ``gaussian``, its prior learned from ``prior`` on (see the module docstring). ``seed`` draws the
     orders of the mode search.
 
     - ``sites``: each binary model's starting sites (``binary_likelihood``), None for a quantitative model. ``gaussian`` is
       already in their metric, and ``statistics`` are those of the start's equal-weight problem (``BernoulliSites.start``).
-    - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
-      hyperparameters carried to this prior, in place of the nested search.
     - ``band``: sweep on the banded Gram (``_GramMeanField``).
     - ``directions``: the cohort's (``fitted_directions``), made here where the caller has none to share between fits.
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
     The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
-    (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
-    loop makes no certified progress returns its best states too, uncertified (``_ended_fits``); a continuation raises, for
-    its caller to decide (``stage2_wiring``)."""
-    continued = starts is not None
+    (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit whose outer
+    loop makes no certified progress returns its best states too, uncertified (``_ended_fits``)."""
     # The empirical Bayes' passes over the variants run on the Gaussian's device (``scale_mixture_ep.device_scope``).
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
@@ -1871,8 +1824,7 @@ def fit_empirical_bayes(
     # them.
     allowance = np.full(gaussian.model_count, EB_PASSES, dtype=np.int64)
     allowance_spent = np.zeros(gaussian.model_count, dtype=bool)
-    # Each model's course, the continued fit's first; that fit may be the one kept, so its own stays as it is.
-    courses = deepcopy(list(courses)) or [Course() for _model in range(gaussian.model_count)]
+    courses = [Course() for _model in range(gaussian.model_count)]
 
     def stage(model_prior: ScaleMixturePrior) -> str:
         return f"the stage {'with' if model_prior.annotation_groups else 'without'} annotations on {model_prior.grid_size} nodes"
@@ -1919,11 +1871,10 @@ def fit_empirical_bayes(
                 return oracle, ended(model_prior, oracle.keep_start(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
-            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
+            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError))
             if (spent or stuck) and all(best is not None for best in oracle.best):
-                # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
-                # certified progress or a failed quadratic (a continuation's caller has the fit it
-                # continued): the best-ELBO states, uncertified.
+                # Ended by its allowance where the loop then had no certified step, by no certified progress or by a failed
+                # quadratic: the best-ELBO states, uncertified.
                 log(
                     f"mean-field oracle: the outer loop raised{' after an allowance ended it' if spent else ''} ({error}): every model returns its "
                     "best-ELBO state, uncertified"
@@ -1945,54 +1896,49 @@ def fit_empirical_bayes(
         directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, seed)
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
-    if starts is not None:
-        continued_noise = noise if start_noise is None else np.where(binary, 1.0, np.asarray(start_noise, dtype=np.float64))
-        fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
-                                   model_sites)
+    # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
+    # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
+    base = without_annotations(prior) if prior.annotation_groups else prior
+    own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
+    if binary.any():
+        # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
+        fixed_points, fits = solve(base, own, noise, None, model_sites)
     else:
-        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
-        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
-        base = without_annotations(prior) if prior.annotation_groups else prior
-        own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
-        if binary.any():
-            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
-            fixed_points, fits = solve(base, own, noise, None, model_sites)
-        else:
-            fixed_points, starts = one_variance(base)
-            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
-            fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
-                # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
-                # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
-                fixed_points._panel_grams.clear()
-                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
-                # Each search has the sweeps and the notes of its own.
-                courses[:], allowance[:], allowance_spent[:] = before
-                failed = ""
-                try:
-                    others, other_fits = solve(base, own, noise, None, model_sites)
-                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
-                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
-                    log(f"eb starts: the one from one variance stands alone{failed}")
-                    # What it held can be in cycles, and the annotated stage needs the room.
-                    gc.collect()
-                else:
-                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
-                    others._panel_grams.clear()
-                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
-                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
-                for course, fit in zip(courses, fits):
-                    if failed and not fit.certified:
-                        course.open[-1] += failed
-        if prior.annotation_groups:
-            # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
-            # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
+        fixed_points, starts = one_variance(base)
+        before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
+        fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+        if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
+            # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
+            # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
+            fixed_points._panel_grams.clear()
+            from_edge = list(courses), allowance.copy(), allowance_spent.copy()
+            # Each search has the sweeps and the notes of its own.
+            courses[:], allowance[:], allowance_spent[:] = before
+            failed = ""
+            try:
+                others, other_fits = solve(base, own, noise, None, model_sites)
+            except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
+                log(f"eb starts: the one from one variance stands alone{failed}")
+                # What it held can be in cycles, and the annotated stage needs the room.
+                gc.collect()
+            else:
+                fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
+                others._panel_grams.clear()
+            courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
+            allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
             for course, fit in zip(courses, fits):
-                course.fell = max(course.fell, fit.fell)
-            starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in fits]
-            fixed_points, fits = solve(
-                prior, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), fixed_points.mean.copy(), fixed_points.sites,
-            )
+                if failed and not fit.certified:
+                    course.open[-1] += failed
+    if prior.annotation_groups:
+        # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
+        # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
+        for course, fit in zip(courses, fits):
+            course.fell = max(course.fell, fit.fell)
+        starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in fits]
+        fixed_points, fits = solve(
+            prior, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), fixed_points.mean.copy(), fixed_points.sites,
+        )
     hyperparameters = tuple(fit.hyperparameters for fit in fits)
     refusals = list(fixed_points.refusals)
     for model in np.flatnonzero(allowance_spent):
@@ -2013,27 +1959,19 @@ def fit_empirical_bayes(
         course.fell = max(course.fell, 0.0 if restored[model] else fit.fell)
         refusals.extend(f"model {model}: {note}" for note in course.open)
     unresolved = allowance_spent.astype(np.int64)
-    certified = np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0)
-
     if not gram_route:
         fixed_points._check_residuals(range(gaussian.model_count), returned=True)
 
-    def search(models: Sequence[int]) -> FullDataFit:
-        started = time.perf_counter()
-        mixture = _mode_mixture(
-            fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=mode_orders, models=models,
-        )
-        timing("mode_search", time.perf_counter() - started, models=len(models))
-        return _searched_fit(
-            gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
-            mixture, draw_count, working_bytes, gram_route,
-        )
-
-    return EmpiricalBayesFit(
-        hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
-        cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
-        certified=certified, courses=tuple(courses), search=search,
+    # The stages' closures can be in cycles that hold large arrays, and the mode search needs the room.
+    gc.collect()
+    started = time.perf_counter()
+    mixture = _mode_mixture(
+        fixed_points, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
+        orders=mode_orders,
+    )
+    timing("mode_search", time.perf_counter() - started, models=gaussian.model_count)
+    return _searched_fit(
+        gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals), mixture, draw_count, working_bytes, gram_route,
     )
 
 
@@ -2160,12 +2098,11 @@ class _Mixture:
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
-    start: MixtureStart | None = None, orders: int | None = None, models: Sequence[int] | None = None,
+    start: MixtureStart | None = None, orders: int | None = None,
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
-    effect, while the posterior mean averages them. Each model's mixture is its own, as when it is fitted alone; one
-    outside ``models`` (None: every model) is its main fixed point alone, unsearched and unsettled.
+    effect, while the posterior mean averages them. Each model's mixture is its own, as when it is fitted alone.
 
     The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of K random within-block

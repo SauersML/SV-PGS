@@ -581,10 +581,9 @@ def test_a_group_with_no_joint_start_is_fitted_model_by_model(tmp_path: Path, mo
     def refusing(**arguments):
         shared.append(arguments["directions"])
         assert arguments["directions"] is shared[0]  # the cohort's, one for every fit
-        if "starts" not in arguments:  # not continued on a lattice moved for it
-            calls.append(arguments["gaussian"].model_count)
-            if calls[-1] > 1:
-                raise FloatingPointError("a starting point has no certified fixed point (stub)")
+        calls.append(arguments["gaussian"].model_count)
+        if calls[-1] > 1:
+            raise FloatingPointError("a starting point has no certified fixed point (stub)")
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
@@ -630,24 +629,19 @@ def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path,
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     met = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "met", 5)
     engine = stage2_wiring.fit_empirical_bayes
-    calls: list[bool] = []
+    calls: list[int] = []
 
     def missing(**arguments):
-        calls.append("starts" in arguments)
+        calls.append(arguments["gaussian"].model_count)
         fit = engine(**arguments)
-
-        def search(models):
-            searched = fit.search(models)
-            gain = np.full(np.shape(searched.certificate.remaining_gain), np.inf)
-            return dataclasses.replace(searched, certificate=dataclasses.replace(
-                searched.certificate, outer_criterion_met=np.zeros(gain.shape, dtype=bool), remaining_gain=gain, prediction_move=gain,
-            ))
-
-        return dataclasses.replace(fit, certified=np.zeros_like(fit.certified), search=search)
+        gain = np.full(np.shape(fit.certificate.remaining_gain), np.inf)
+        return dataclasses.replace(fit, certificate=dataclasses.replace(
+            fit.certificate, outer_criterion_met=np.zeros(gain.shape, dtype=bool), remaining_gain=gain, prediction_move=gain,
+        ))
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", missing)
     missed = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "missed", 5)
-    assert calls.count(False) == 1
+    assert calls == [1]
     np.testing.assert_array_equal(missed.scoring[0].coefficients, met.scoring[0].coefficients)
     parts = fit_model.certificate_parts(missed.certificate, 1)
     decision = acceptance(parts.terms, parts.refusals)
@@ -722,68 +716,10 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
 
 
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (True, "memory"), (False, "certified")])
-def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
-    """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic, or a refit with no room, does the same; certified refits still advance until their lattice check
-    passes. The modes are searched once, at the fit that is kept."""
-    store, covariate, targets, training = _one_trait(tmp_path / "store")
-
-    engine = stage2_wiring.fit_empirical_bayes
-    fits, nodes, searched = [], [], []
-
-    failures = {"quadratic": np.linalg.LinAlgError, "memory": MemoryError}
-
-    def fitting(**arguments):
-        nodes.append(arguments["prior"].grid_size)
-        assert len(nodes) <= (3 if refit == "certified" else 2), "an uncertified refit moved the lattice again"
-        if len(nodes) > 1 and refit in failures:
-            raise failures[refit]("the lattice refit failed")
-        fit = engine(**arguments)
-        certified = np.full_like(fit.certified, first_certified if len(nodes) == 1 else refit == "certified")
-
-        def search(models):
-            found = fit.search(models)
-            searched.append(dataclasses.replace(found, certificate=dataclasses.replace(found.certificate, outer_criterion_met=certified)))
-            return searched[-1]
-
-        fits.append(dataclasses.replace(fit, certified=certified, search=search))
-        return fits[-1]
-
-    def check(*arguments):
-        # Two successful refits are allowed; an uncertified one must never reach the next check.
-        refine = refit != "certified" or len(nodes) < 3
-        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
-
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", check)
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
-    assert len(nodes) == (3 if refit == "certified" else 2)
-    # Refinement bisects midpoint cells without shrinking their integration interval.
-    assert nodes[1] == 2 * nodes[0]
-    kept = fits[-1] if refit == "certified" else fits[0]
-    np.testing.assert_array_equal(fitted.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)
-    (modes,) = searched
-    np.testing.assert_array_equal(modes.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)
-    np.testing.assert_array_equal(fitted.noise_variance, modes.noise_variance)
-    assert np.all(np.isfinite(fitted.scoring[0].coefficients)) and fitted.scoring[0].store_rows.size > 0
-    refusals = fitted.certificate.refusals
-    if refit == "certified":
-        assert nodes[2] == 2 * nodes[1]
-        assert not any("lattice check unresolved" in reason for reason in refusals)
-    else:
-        assert not fitted.certificate.outer_criterion_met[0]
-        assert any("lattice check unresolved" in reason for reason in refusals)
-        if refit in failures:
-            assert any("the lattice refit failed" in reason for reason in refusals)
-        elif not first_certified:
-            assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
-
-
 @pytest.mark.parametrize("gives_up", [None, 0, 1])
 def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
-    """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones certify and the model is converged; its certificate counts the stage and its reasons name it. The densities alone are
+    """The prior without annotations, then with them. Where the first gives up and the second certifies, the model is converged;
+    where the second does, it isn't. Its certificate counts the stage and its reasons name it. The densities alone are
     searched again, from a start of their own, and where that gives up too it is one stage that did."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
@@ -806,15 +742,14 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         ]
 
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3 + again), 0.0, 0.0, 0.5))
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
-    assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1]), (True, 2 * stages[0][1])]
+    assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1])]
     certificate = fitted.certificate
-    assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
-    # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
-    assert tried == [1] * (1 + again) + [1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
+    assert certificate.outer_criterion_met[0] == (gives_up != 1) and certificate.open_stages[0] == (gives_up is not None)
+    # The stage with annotations keeps what the densities' search tried, once.
+    assert tried == [1] * (1 + again) + [1] and certificate.never_tried[0] == certificate.penalty_weights[0] - 1 > 0 and certificate.fell[0] == 2.5
     # The verdict on the saved model names them, though it converged.
-    assert "pooled roughness" in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
+    assert "pooled roughness" not in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
     parts = fit_model.certificate_parts(certificate, 1)
     assert any(note.endswith(f"never tried: {certificate.untried_weights[0]}") for note in ending_notes(parts.terms, 0))
     named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]
