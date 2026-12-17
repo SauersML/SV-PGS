@@ -1,0 +1,57 @@
+scenario	heritability	trained	people	scored	measure	what	first	first_se	second	second_se	agree	together	together_se
+gene_70	0.001	EUR	10000	all	r2	oracle - oracle, own effects only	0.0015672	0.00089443	0.0023113	0.00073236	yes	0.0019392	0.000578
+gene_70	0.001	EUR	10000	all	r2	oracle - oracle, genes only	0.00035437	0.00035945	0.0011144	0.00060161	yes	0.00073437	0.00035041
+gene_70	0.001	EUR	10000	all	part_r2	oracle - oracle, own effects only	0.085592	0.030569	0.083402	0.024737	yes	0.084497	0.019662
+gene_70	0.001	EUR	10000	all	part_r2	oracle - oracle, genes only	0.0055064	0.0050692	0.00026944	0.0050197	yes	0.0028879	0.003567
+gene_70	0.001	all	10000	all	r2	oracle - oracle, own effects only	0.0015109	0.00077628	0.0002075	0.00037449	yes	0.00085922	0.00043095
+gene_70	0.001	all	10000	all	r2	oracle - oracle, genes only	0.00031094	0.00040366	-0.00023406	0.00026823	yes	3.8437e-05	0.00024233
+gene_70	0.001	all	10000	all	part_r2	oracle - oracle, own effects only	0.039396	0.015911	0.030288	0.014081	yes	0.034842	0.010623
+gene_70	0.001	all	10000	all	part_r2	oracle - oracle, genes only	0.0036019	0.0042054	0.0041164	0.0027126	yes	0.0038592	0.0025022
+gene_70	0.001	EUR	10000	all	carriers kept	oracle - oracle, own effects only	0.070404	0.032529	0.062797	0.024094	yes	0.0666	0.02024
+gene_70	0.001	EUR	10000	all	carriers kept	oracle - oracle, genes only	0.011408	0.010391	0.0029498	0.0055879	yes	0.0071791	0.0058993
+gene_70	0.001	EUR	10000	all	unseen kept	oracle - oracle, own effects only	0.078041	0.038851	0.064022	0.026424	yes	0.071031	0.023493
+gene_70	0.001	EUR	10000	all	unseen kept	oracle - oracle, genes only	0.0087326	0.011784	0.0025611	0.0062655	yes	0.0056468	0.0066731
+gene_70	0.001	EUR	10000	EUR	carriers kept	oracle - oracle, own effects only	0.039486	0.019785	0.060068	0.024347	yes	0.049777	0.015686
+gene_70	0.001	EUR	10000	EUR	carriers kept	oracle - oracle, genes only	0.023636	0.011123	0.0038166	0.0054334	yes	0.013726	0.0061894
+gene_70	0.001	EUR	10000	EUR	unseen kept	oracle - oracle, own effects only	0.035016	0.040486	0.08164	0.050046	yes	0.058328	0.032186
+gene_70	0.001	EUR	10000	EUR	unseen kept	oracle - oracle, genes only	0.040827	0.033613	-0.0027001	0.0073595	yes	0.019063	0.017204
+gene_70	0.001	EUR	10000	AFR_admixed	carriers kept	oracle - oracle, own effects only	0.052392	0.031784	0.087783	0.037872	yes	0.070088	0.024721
+gene_70	0.001	EUR	10000	AFR_admixed	carriers kept	oracle - oracle, genes only	0.012163	0.0077858	0.0017407	0.0061495	yes	0.0069521	0.0049607
+gene_70	0.001	EUR	10000	AFR_admixed	unseen kept	oracle - oracle, own effects only	0.052392	0.031784	0.087783	0.037872	yes	0.070088	0.024721
+gene_70	0.001	EUR	10000	AFR_admixed	unseen kept	oracle - oracle, genes only	0.012163	0.0077858	0.0017407	0.0061495	yes	0.0069521	0.0049607
+gene_70	0.001	EUR	10000	AMR_admixed	carriers kept	oracle - oracle, own effects only	0.086974	0.031423	0.084506	0.030748	yes	0.08574	0.021982
+gene_70	0.001	EUR	10000	AMR_admixed	carriers kept	oracle - oracle, genes only	0.0097438	0.024116	-0.0017545	0.00688	yes	0.0039946	0.012539
+gene_70	0.001	EUR	10000	AMR_admixed	unseen kept	oracle - oracle, own effects only	0.086974	0.031423	0.084506	0.030748	yes	0.08574	0.021982
+gene_70	0.001	EUR	10000	AMR_admixed	unseen kept	oracle - oracle, genes only	0.0097438	0.024116	-0.0017545	0.00688	yes	0.0039946	0.012539
+gene_70	0.001	EUR	10000	EAS	carriers kept	oracle - oracle, own effects only	0.092002	0.091595	0.062313	0.040994	yes	0.077158	0.050175
+gene_70	0.001	EUR	10000	EAS	carriers kept	oracle - oracle, genes only	0.010586	0.018535	0.0047417	0.0070213	yes	0.0076637	0.0099103
+gene_70	0.001	EUR	10000	EAS	unseen kept	oracle - oracle, own effects only	0.092002	0.091595	0.062313	0.040994	yes	0.077158	0.050175
+gene_70	0.001	EUR	10000	EAS	unseen kept	oracle - oracle, genes only	0.010586	0.018535	0.0047417	0.0070213	yes	0.0076637	0.0099103
+gene_70	0.001	EUR	10000	SAS	carriers kept	oracle - oracle, own effects only	0.082181	0.044976	0.03964	0.021	yes	0.06091	0.024819
+gene_70	0.001	EUR	10000	SAS	carriers kept	oracle - oracle, genes only	-0.001802	0.016912	0.0040266	0.0085341	yes	0.0011123	0.0094715
+gene_70	0.001	EUR	10000	SAS	unseen kept	oracle - oracle, own effects only	0.082181	0.044976	0.03964	0.021	yes	0.06091	0.024819
+gene_70	0.001	EUR	10000	SAS	unseen kept	oracle - oracle, genes only	-0.001802	0.016912	0.0040266	0.0085341	yes	0.0011123	0.0094715
+gene_70	0.001	all	10000	all	carriers kept	oracle - oracle, own effects only	0.050449	0.025285	0.027724	0.012839	yes	0.039087	0.014179
+gene_70	0.001	all	10000	all	carriers kept	oracle - oracle, genes only	0.0072372	0.0067488	0.0056946	0.0024831	yes	0.0064659	0.0035956
+gene_70	0.001	all	10000	all	unseen kept	oracle - oracle, own effects only	0.11859	0.055651	0.03675	0.018189	yes	0.077669	0.029274
+gene_70	0.001	all	10000	all	unseen kept	oracle - oracle, genes only	-0.00051145	0.0047998	0.0026929	0.001557	yes	0.0010907	0.002523
+gene_70	0.001	all	10000	EUR	carriers kept	oracle - oracle, own effects only	0.049385	0.024392	0.040582	0.026795	yes	0.044984	0.018117
+gene_70	0.001	all	10000	EUR	carriers kept	oracle - oracle, genes only	0.013694	0.0078946	0.010097	0.0061996	yes	0.011895	0.005019
+gene_70	0.001	all	10000	EUR	unseen kept	oracle - oracle, own effects only	0.1014	0.041526	0.01026	0.016736	no	0.055829	0.045569
+gene_70	0.001	all	10000	EUR	unseen kept	oracle - oracle, genes only	-0.00086674	0.00594	0.0035832	0.0018251	yes	0.0013582	0.003107
+gene_70	0.001	all	10000	AFR_admixed	carriers kept	oracle - oracle, own effects only	0.092024	0.046026	0.033224	0.021639	yes	0.062624	0.02543
+gene_70	0.001	all	10000	AFR_admixed	carriers kept	oracle - oracle, genes only	0.0025086	0.0039886	0.0035728	0.004019	yes	0.0030407	0.0028311
+gene_70	0.001	all	10000	AFR_admixed	unseen kept	oracle - oracle, own effects only	0.18546	0.093626	0.028171	0.018463	yes	0.10682	0.047715
+gene_70	0.001	all	10000	AFR_admixed	unseen kept	oracle - oracle, genes only	-0.0040842	0.00443	0.0027177	0.0018763	yes	-0.00068321	0.0024055
+gene_70	0.001	all	10000	AMR_admixed	carriers kept	oracle - oracle, own effects only	0.034582	0.04375	0.010767	0.030904	yes	0.022674	0.026782
+gene_70	0.001	all	10000	AMR_admixed	carriers kept	oracle - oracle, genes only	0.0017824	0.0081499	0.011844	0.0049594	yes	0.0068131	0.0047701
+gene_70	0.001	all	10000	AMR_admixed	unseen kept	oracle - oracle, own effects only	0.12043	0.060936	0.054194	0.025895	yes	0.08731	0.033105
+gene_70	0.001	all	10000	AMR_admixed	unseen kept	oracle - oracle, genes only	-0.008741	0.014034	0.0012507	0.0020043	yes	-0.0037451	0.007088
+gene_70	0.001	all	10000	EAS	carriers kept	oracle - oracle, own effects only	0.052766	0.05375	0.022401	0.024652	yes	0.037584	0.029567
+gene_70	0.001	all	10000	EAS	carriers kept	oracle - oracle, genes only	0.010363	0.017238	0.007852	0.0039967	yes	0.0091073	0.0088477
+gene_70	0.001	all	10000	EAS	unseen kept	oracle - oracle, own effects only	0.092839	0.059559	0.059179	0.038407	yes	0.076009	0.035434
+gene_70	0.001	all	10000	EAS	unseen kept	oracle - oracle, genes only	0.0059438	0.0058063	0.0038292	0.0022556	yes	0.0048865	0.0031145
+gene_70	0.001	all	10000	SAS	carriers kept	oracle - oracle, own effects only	0.010488	0.018935	0.024544	0.019293	yes	0.017516	0.013516
+gene_70	0.001	all	10000	SAS	carriers kept	oracle - oracle, genes only	0.0023985	0.0079338	-0.00074357	0.009197	yes	0.00082745	0.0060731
+gene_70	0.001	all	10000	SAS	unseen kept	oracle - oracle, own effects only	0.057874	0.031398	0.032557	0.014017	yes	0.045215	0.017192
+gene_70	0.001	all	10000	SAS	unseen kept	oracle - oracle, genes only	0.0045712	0.0030823	0.0017757	0.0018402	yes	0.0031734	0.0017949

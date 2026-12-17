@@ -42,6 +42,7 @@ class Size:
     causal: int
     heritability: float
     early_migration: bool = True  # between Africans and the others' ancestors; "100k" was first drawn without it
+    still_megabases: float = 0.0  # in each chromosome's middle, with a fiftieth of the recombination, as in an inversion or beside a centromere
 
 
 SIZES = {
@@ -53,6 +54,8 @@ SIZES = {
     # speed.py: 100,000 people take 40 GB of memory and 10 minutes to simulate; 2,000 people have the same records a megabase.
     "2k": Size(training=2_000, test=500, records=4_000, chromosomes=1, megabases=1.4, causal=40, heritability=0.05),
     "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, early_migration=False),
+    # Its still stretch has about 17,000 records in LD, more than two blocks of 8,192.
+    "linked": Size(training=30_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, still_megabases=6.0),
 }
 
 
@@ -79,8 +82,9 @@ def demography(early_migration: bool = True):
     return model
 
 
-def recombination_map(length: int, rng: np.random.Generator):
-    """A mean of 1.2 cM/Mb, 80% of it in 2 kb hotspots about 50 kb apart with gamma-distributed intensities."""
+def recombination_map(length: int, rng: np.random.Generator, still: int = 0):
+    """A mean of 1.2 cM/Mb, 80% of it in 2 kb hotspots about 50 kb apart with gamma-distributed intensities; then a fiftieth
+    of that in the ``still`` bases in the middle."""
     import msprime
 
     starts = np.sort(rng.choice(np.arange(1, length // 4_000), size=length // 50_000, replace=False)) * 4_000
@@ -89,16 +93,22 @@ def recombination_map(length: int, rng: np.random.Generator):
     width = np.diff(edges)
     weight = np.where(hot, rng.gamma(0.5, size=hot.size), 0.0) * width
     morgans = 1.2e-8 * length * (0.8 * weight / weight.sum() + 0.2 * width / length)
-    return msprime.RateMap(position=edges.astype(float), rate=morgans / width)
+    rate = morgans / width
+    if still:
+        low, high = (length - still) // 2, (length + still) // 2
+        finer = np.unique(np.concatenate([edges, [low, high]]))
+        rate = rate[np.searchsorted(edges, finer[:-1], side="right") - 1] / np.where((finer[:-1] >= low) & (finer[:-1] < high), 50.0, 1.0)
+        edges = finer
+    return msprime.RateMap(position=edges.astype(float), rate=rate)
 
 
-def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool):
+def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool, still: int = 0):
     """``wanted`` sites of one chromosome: positions, map positions in cM and haplotypes [sites, 2 * people], whose
     people are reordered by ``order``. At least half of the sites have a minor allele frequency of 1% or more."""
     import msprime
 
     rng = np.random.default_rng(seed)
-    rates = recombination_map(length, rng)
+    rates = recombination_map(length, rng, still)
     trees = msprime.sim_ancestry(people, demography=demography(early_migration), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
     trees = msprime.sim_mutations(trees, rate=1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     haplotypes = trees.num_samples
@@ -156,6 +166,51 @@ def principal_components(dosages: np.ndarray, count: int, rng: np.random.Generat
     return scores.astype(np.float64) * np.sqrt(centred.shape[1])
 
 
+def causal_weight(kind: np.ndarray, in_exon: np.ndarray) -> np.ndarray:
+    """How likely each record is to be causal, relative to the others."""
+    return CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
+
+
+def causal_effects(kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, count: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """``count`` causal records, structural ones and exons enriched, and their effects per allele before a trait's scale."""
+    weight = causal_weight(kind, in_exon)
+    chosen = rng.choice(kind.size, size=count, replace=False, p=weight / weight.sum())
+    return chosen, rng.normal(size=count) * EFFECT_SCALE[kind[chosen]] * (2 * frequency[chosen] * (1 - frequency[chosen])) ** (FREQUENCY_POWER / 2)
+
+
+def liability(genetic: np.ndarray, age: np.ndarray, sex: np.ndarray, heritability: float, rng: np.random.Generator) -> np.ndarray:
+    return genetic + 0.2 * age + 0.2 * (sex - 0.5) + np.sqrt(1 - heritability) * rng.normal(size=genetic.size)
+
+
+def with_cases(values: np.ndarray, share: float) -> np.ndarray:
+    return (values > np.quantile(values, 1 - share)).astype(float)
+
+
+def other_traits(cohort: Path, out: Path, count: int, cases: float | None, seed: int) -> list[str]:
+    """The cohort with ``count`` other traits in the new directory ``out``, which links to its genotypes: their names. Each has causal
+    records of its own by the cohort's rule, number and heritability; ``cases`` is the share of people with a disease, None for
+    quantitative traits. The heritability counts the variance over all people, with the differences between ancestries. It is lower
+    beyond the ancestry components, by an amount that depends on the trait's own effects: .016 of .05 for the trait of ``100k``.
+    The genetic values are the dosages', since the cohort keeps no alleles."""
+    out.mkdir(parents=True)
+    for name in ("codes.npy", "records.npz", "people.npz", "summary.json"):
+        (out / name).symlink_to((cohort / name).resolve())
+    size, codes = json.loads((cohort / "summary.json").read_text()), np.load(cohort / "codes.npy", mmap_mode="r")
+    records, covariates = np.load(cohort / "records.npz"), np.load(cohort / "people.npz")["covariates"]
+    traits, names = {}, [f"trait{index}" for index in range(count)]
+    for index, name in enumerate(names):
+        rng = np.random.default_rng([seed, index])
+        chosen, effect = causal_effects(records["kind"], records["in_exon"], records["frequency"], size["causal"], rng)
+        genetic = np.zeros(codes.shape[1])
+        for start in range(0, chosen.size, 256):
+            genetic += effect[start : start + 256] @ codes[chosen[start : start + 256]].astype(np.float32)
+        genetic = np.sqrt(size["heritability"]) / genetic.std() * (genetic - genetic.mean())
+        values = liability(genetic, covariates[:, 0], covariates[:, 1], size["heritability"], rng)
+        traits |= {name: values if cases is None else with_cases(values, cases), f"genetic_{name}": genetic}
+    np.savez(out / "traits.npz", **traits)
+    return names
+
+
 def simulate(size: Size, seed: int, out: Path) -> dict:
     """Write one cohort to the new directory ``out``: ``codes.npy`` [records, people] (dosage x 127), ``records.npz``
     (the public table), ``people.npz`` (covariates, split) and ``traits.npz`` (both traits and the genetic values)."""
@@ -171,13 +226,12 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
     wanted = np.diff(np.linspace(0, size.records, size.chromosomes + 1).astype(int))
     first = 0
     for index in range(size.chromosomes):
-        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)), size.early_migration)
+        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)), size.early_migration, int(size.still_megabases * 1e6))
         frequency = alleles.mean(axis=1)
         table = records_of(position, frequency, rng)
-        kind, weight = table["kind"], CAUSAL_WEIGHT[table["kind"]] * np.where(table["in_exon"], 5.0, 1.0)
-        chosen = rng.choice(position.size, size=causal_share[index], replace=False, p=weight / weight.sum())
-        effect = np.zeros(position.size)
-        effect[chosen] = rng.normal(size=chosen.size) * EFFECT_SCALE[kind[chosen]] * (2 * frequency[chosen] * (1 - frequency[chosen])) ** (FREQUENCY_POWER / 2)
+        kind, effect = table["kind"], np.zeros(position.size)
+        chosen, effects = causal_effects(kind, table["in_exon"], frequency, causal_share[index], rng)
+        effect[chosen] = effects
         genotypes = alleles[:, 0::2] + alleles[:, 1::2]
         genetic += effect[chosen] @ genotypes[chosen]
         large = chosen[kind[chosen] >= 3]
@@ -196,11 +250,11 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
     components = principal_components(np.concatenate(panels), PRINCIPAL_COMPONENTS, rng)
     age, sex = rng.normal(size=people), rng.integers(0, 2, people).astype(float)
     centred = scale * (genetic - genetic.mean())
-    trait = centred + 0.2 * age + 0.2 * (sex - 0.5) + np.sqrt(1 - size.heritability) * rng.normal(size=people)
+    trait = liability(centred, age, sex, size.heritability, rng)
     np.savez(out / "records.npz", class_names=np.array(CLASSES), **{name: np.concatenate([table[name] for table in tables]) for name in tables[0]})
     np.savez(out / "people.npz", covariates=np.column_stack([age, sex, components]), covariate_names=np.array(["age", "sex", *[f"pc{k + 1}" for k in range(PRINCIPAL_COMPONENTS)]]),
              training=np.arange(people) < size.training)
-    np.savez(out / "traits.npz", quantitative=trait, binary=(trait > np.quantile(trait, 1 - PREVALENCE)).astype(float), genetic=centred)
+    np.savez(out / "traits.npz", quantitative=trait, binary=with_cases(trait, PREVALENCE), genetic=centred)
     kinds = np.concatenate([table["kind"] for table in tables])
     summary = {**asdict(size), "seed": seed, "classes": dict(zip(CLASSES, np.bincount(kinds, minlength=len(CLASSES)).tolist())),
                "structural_share_of_genetic_variance": float(np.cov(scale * structural, centred)[0, 1] / centred.var())}

@@ -94,8 +94,8 @@ are described in the next section. In r2 of the genes' part, at strength 1 with 
 - **At rho 0 a learned prior should lose about .01** of the genes' part, .0002 in r2 of the whole trait, far less than the limit below.
 - **The two sets are judged together.** One set on its own is no answer.
 
-**What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; rows
-"new traits" of `predicted.tsv`.
+**What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; from
+`predicted.tsv` in [`gene_columns`](../gene_columns/README.md), where these traits' fits go too.
 
 | 10,000 of all groups, strength 1 | Own effects only | Genes only | Both | Both less own |
 |---|---|---|---|---|
@@ -156,3 +156,52 @@ densities from 100 genes costs about 1 / (people x heritability), however well i
 heritability, so the same cost weighs eight times as much here. For a heritability of 0.5 the limit is 0.0004.
 
 If this holds with the true prior but not with the learned one, the learning is what has to be repaired, and the columns wait for that.
+
+## What the fits give with the true prior
+
+These are the first 32 traits per case at strength 1 and 16 at strength 10. **They don't decide**: the learned prior on the new traits does. What they show is what
+is there to be gained, and that a fit finds it. In r2 of the genes' part, everybody, fit (calculated for the same traits):
+
+| Trained on 10,000, strength | rho | Own effects only | Genes only | Both | Both less own |
+|---|---|---|---|---|---|
+| all groups, 1 | 0 | .127 (.126) | .073 (.071) | .127 (.126) | -.000 |
+| | 0.3 | .113 (.112) | .088 (.086) | .110 (.113) | -.003, standard error .003 |
+| | 0.7 | .105 (.103) | .140 (.135) | .144 (.142) | **+.039, standard error .016** |
+| | 0.7, second genes | .071 (.070) | .097 (.094) | .101 (.098) | **+.030, standard error .014** |
+| | 1 | .088 (.085) | .197 (.184) | .197 (.184) | +.110, standard error .023 |
+| all groups, 10 | 0 | .353 (.345) | .138 (.133) | .353 (.345) | -.000 |
+| | 0.3 | .312 (.305) | .234 (.227) | .365 (.357) | +.053, standard error .013 |
+| | 0.7 | .282 (.281) | .465 (.459) | .506 (.499) | +.224, standard error .029 |
+| | 1 | .276 (.279) | .725 (.721) | .726 (.721) | +.450, standard error .035 |
+| Europeans, 1 | 0 | .101 (.100) | .034 (.032) | .101 (.100) | +.000 |
+| | 0.3 | .083 (.081) | .059 (.052) | .090 (.087) | +.007, standard error .005 |
+| | 0.7 | .066 (.066) | .146 (.142) | .152 (.152) | +.086, standard error .031 |
+| | 0.7, second genes | .077 (.077) | .160 (.154) | .160 (.157) | +.083, standard error .025 |
+| | 1 | .065 (.064) | .255 (.252) | .255 (.252) | +.190, standard error .042 |
+
+- **The fits do what was calculated.** Where nothing is shared, gene columns cost nothing; where much is shared, both gain what they should. So the way a fit
+  works out the effects loses nothing. What a learned prior loses is still open.
+- **The two sets of genes agree** at rho 0.7, .039 and .030 (`sets.tsv`). Together both gain .035 (.011), or .0009 (.0004) in r2 of the whole trait: in everybody it is little, because these variants
+  hold a fiftieth of the genetic variance.
+- **A variant's own part adds little to genes only at strength 1,** .004 (.004) at rho 0.7, and .041 (.014) at strength 10. At rho 0 it is worth .054 (.015) at strength 1:
+  genes only lose where nothing is shared, both don't.
+
+**Who carries such a variant** (`carriers.tsv`), at rho 0.7 and strength 1, trained on all groups. `kept` is the share of these variants' variance that the score explains:
+
+| | People | Own effects only | Both | Both less own |
+|---|---|---|---|---|
+| Carriers | 2,085 | .105 | .155 | +.050 (.025) |
+| Carriers, second genes | 2,303 | .075 | .103 | +.028 (.013) |
+| Carriers, both sets together | | | | +.039 (.014) |
+| Only variants never seen in training | 644 | 0 | .119 | +.119 (.056) |
+| The same, second genes | 734 | 0 | .037 | +.037 (.018) |
+| The same, both sets together | | | | +.078 (.029) |
+
+- **How far and in which direction.** These variants really move a carrier by .095 standard deviations of the trait (root mean square), and the score moves them by .037, .012 further
+  than with own effects only. The direction is right in 62% of the carriers whom these variants move, and in 73% if each counts by how far.
+- **Variants never seen** move people by .032 where the truth is .091, in the right direction in 53%, or 68% counted by how far. With own effects only these people get nothing.
+- **By ancestry, never seen, first genes:** admixed Africans .185 (.094), admixed Americans .120 (.061), Europeans .101 (.042), East Asians .093 (.060), South Asians .058 (.031). Second genes: between
+  .010 (.017) in Europeans and .059 (.038) in East Asians. Which group gains most is not settled by this.
+- **At strength 10** both keep .576 (.053) in the carriers and .400 (.057) in the never seen, own effects only .341 and 0.
+
+Of these 1,152 fits 12 didn't converge. They stay in the means, and the converged ones stand beside them in `summary.tsv`. The yes/no traits are in [`gene_sharing_yes_no`](../gene_sharing_yes_no/README.md).
