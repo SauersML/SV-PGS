@@ -19,7 +19,6 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from contextlib import nullcontext
 from typing import Any
 
 from sv_pgs.compiled import LAUNCH
@@ -178,7 +177,7 @@ class _Seat(DualTileSource):
 
     def __init__(self, meeting: _Meeting, seat: _Place) -> None:
         source = meeting.source
-        self.meeting, self.seat, self.share = meeting, seat, source.share
+        self.meeting, self.seat = meeting, seat
         self.array_module, self.sample_count, self.variant_count, self.block_bounds = source.array_module, source.sample_count, source.variant_count, source.block_bounds
 
     def together(self, work: Work, request: Any) -> Any:
@@ -203,17 +202,12 @@ class _Seat(DualTileSource):
 
 def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:
     """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all. Where ``source`` is a
-    seat among other fits, the jobs sit there in its stead. Several jobs' source is one that they ``share``, also one at a time."""
+    seat among other fits, the jobs sit there in its stead."""
     left = deque(jobs)
-    if len(left) > 1:
-        source = source.shared()
     seats = min(seats, len(left))
     if seats <= 1:
-        # A product's last digits go by the threads. So one of several jobs has as many alone as beside others: how many go at a time follows from the free
-        # memory, and how many are left from where an earlier run stopped.
-        with one_processor_free() if source.share else nullcontext():
-            for job in left:
-                run(job, source)
+        for job in left:
+            run(job, source)
         return
     meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source), ())
 
