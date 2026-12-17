@@ -245,6 +245,10 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
     assert [one[0] for one in trait.svs] == ["all", "first", "second"]
     for scored, record_row, _kind, _frequency, _strength, share, r2_trained, r2_all in trait.svs:
         assert record_row == row[0] and share == pytest.approx(trait.groups[scored][3][1]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
+    # Without the predictions what an SV holds is known all the same, and only what the others leave of it isn't.
+    alone = sv_gain.Trait(cohort, row, None, None, "all", "infinitesimal_h0.5_s0")
+    assert alone.groups["all"][3][:2] == trait.groups["all"][3][:2] and np.isnan(alone.groups["all"][3][2]) and np.isnan(alone.recovered(tmp_path)).all()
+    assert [one[:6] for one in alone.svs] == [one[:6] for one in trait.svs] and all(np.isnan(one[6:]).all() for one in alone.svs)
     cohort.codes[1] = cohort.codes[0]  # this process's copy only
     expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T, everyone).T)) > 0.9).sum(axis=0) - 1
     np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), everyone), expected)
@@ -733,8 +737,31 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_the_sparse_start_has_the_mean_variance_asked_for():
-    from benchmarks.prior_study.arms import SPARSE_SHARE, sparse_start
+def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(monkeypatch):
+    """The engine searches again from another start where a first search failed. A model that the second one saved has converged."""
+    from types import SimpleNamespace
+
+    ends = iter([(False, -9.0), (True, -7.0)])
+
+    def learn(_prior, _starts, _oracle):
+        certified, evidence = next(ends)
+        return [SimpleNamespace(certified=certified, refusal="", unresolved=0 if certified else 2, step=SimpleNamespace(evidence=evidence - model)) for model in range(2)]
+
+    monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
+    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "take_better", lambda _oracle, _other, fits, others, _tolerance: ([others[0], fits[1]], np.array([True, False])))
+    prior = SimpleNamespace(smoothing_blocks=[])
+    with arms.learning_watched() as stages:
+        first = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-9.5, -10.5])))
+        second = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-7.5, -8.5])))
+        kept, _taken = arms.full_data_fit._FullDataMeanField.take_better(None, None, first, second, 0.01)
+    assert kept == [second[0], first[1]] and len(stages) == 1
+    assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
+    assert stages[0].bounds == [-7.5, -10.5] and stages[0].criterion == [-7.0, -10.0]
+
+
+def test_the_sparse_start_has_the_mean_variance_asked_for_and_replaces_the_first_stage():
+    from benchmarks.prior_study.arms import SPARSE_SHARE, arm_prior, sparse_start
+    from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
 
     table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
@@ -745,6 +772,12 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
     density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
     np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
+    first_stage = full_data_fit.fit_place
+    with arm_prior("full_sparse_start", None, np.zeros(0), 1):
+        begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
+    assert full_data_fit.fit_place is first_stage
+    for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
+        np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
 
 
 def test_the_true_start_is_the_average_of_the_true_densities():

@@ -9,7 +9,6 @@ from scipy.special import digamma
 from benchmarks.prior_study.ceiling import ALL_GIVEN, left_by_ridge, linked, one_causal, posterior_mean, told
 from benchmarks.prior_study.ceiling_tables import recovered, tables
 from benchmarks.prior_study.tagging import products, ridge
-from benchmarks.sv_value import learned
 
 
 @pytest.mark.parametrize("storage", [np.float32, np.float64])
@@ -68,12 +67,15 @@ def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():
 def test_one_causal_record_among_copies_and_alone():
     copies = one_causal(np.ones((4, 4)), np.full(4, 20.0), np.full(4, 0.01), 5.0, 2_000, 1)
     np.testing.assert_allclose(copies[2], 0.25)
-    # alone, averaged over the effects' own distribution: the formula's learned share
+    # alone, averaged over the effects' own distribution: the integral over what the data show
     nodes, weights = np.polynomial.hermite_e.hermegauss(40)
     for signal in (3.0, 30.0):
         strengths = nodes * np.sqrt(signal)
         shares = [one_causal(np.eye(1), np.array([signal]), np.array([0.01]), strength, 40_000, at)[0] for at, strength in enumerate(strengths)]
-        np.testing.assert_allclose(weights * strengths**2 @ shares / (weights.sum() * signal), learned(signal, 0.01)[0], atol=0.01)
+        seen = np.linspace(-12, 12, 20_001) * np.sqrt(1 + signal)
+        there, absent = 0.01 * np.exp(-0.5 * seen**2 / (1 + signal)) / np.sqrt(1 + signal), 0.99 * np.exp(-0.5 * seen**2)
+        expected = signal / (1 + signal) ** 2 * np.average(there / (there + absent) * seen**2, weights=there)
+        np.testing.assert_allclose(weights * strengths**2 @ shares / (weights.sum() * signal), expected, atol=0.01)
 
 
 def test_the_data_tell_the_same_with_the_others_averaged_over_or_in_the_ridge():
