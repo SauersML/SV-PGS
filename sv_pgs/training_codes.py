@@ -45,12 +45,9 @@ def _take_rows(codes, positions, out):
 
 
 class TrainingCodes:
-    """The training samples' signed codes of Stage 0's candidate records [candidates, training samples], int8 on the
-    host, kept from Stage 0's own tiles (``CodeTee``), with which candidates a tile has filled: a cache of the host
-    ledger (the module docstring), admitted only from what the host has left and evicted whenever a lease of the fit
-    needs the room. Where the ledger cannot admit them the constructor raises ``MemoryError``; a tile they cannot take
-    (or any failure of theirs) turns them off, and never reaches Stage 0. ``columns`` are the training samples' store
-    columns, ascending: a block source over the same samples reads from them (``serves``)."""
+    """The training samples' int8 codes of Stage 0's candidate records [candidates, samples], kept from its own tiles
+    (``CodeTee``) as a cache of the host ledger: ``MemoryError`` where it cannot admit them, evicted when a lease needs the room,
+    and off after any failure, which never reaches Stage 0. ``columns`` are the samples' store columns, ascending."""
 
     def __init__(self, candidates: I64Array, columns: I64Array) -> None:
         self.candidates = np.asarray(candidates, dtype=np.int64)
@@ -88,15 +85,12 @@ class TrainingCodes:
         consecutive among the candidates (one chromosome's tile)."""
         if self.off is not None:
             return
-        try:
-            codes, first = self.codes, int(np.searchsorted(self.candidates, rows[0]))
-            target = slice(first, first + rows.shape[0])
-            if not np.array_equal(self.candidates[target], rows):
-                raise ValueError("a Stage 0 tile's rows are not consecutive candidates")
-            _signed_columns(tile, self.columns, SIGNED_CODE_OFFSET, codes[target])
-            self.filled[target] = True
-        except Exception as error:  # the codes never fail Stage 0
-            self._drop(f"a Stage 0 tile could not be kept ({type(error).__name__}); Stage 2 reads the store")
+        codes, first = self.codes, int(np.searchsorted(self.candidates, rows[0]))
+        target = slice(first, first + rows.shape[0])
+        if not np.array_equal(self.candidates[target], rows):
+            raise ValueError("a Stage 0 tile's rows are not consecutive candidates")
+        _signed_columns(tile, self.columns, SIGNED_CODE_OFFSET, codes[target])
+        self.filled[target] = True
 
     def serves(self, columns: I64Array) -> bool:
         """Whether these are the codes of the samples ``columns`` (store columns, in a block source's order)."""
@@ -147,8 +141,8 @@ class TrainingCodes:
 
 
 class CodeTee(DosageStoreTileSource):
-    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to ``codes``,
-    which never fail the read; the tiles themselves are unchanged."""
+    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to ``codes``;
+    the tiles themselves are unchanged."""
 
     def __init__(self, store: DosageCodeStore, candidate_rows: I64Array, codes: TrainingCodes) -> None:
         super().__init__(store, candidate_rows)

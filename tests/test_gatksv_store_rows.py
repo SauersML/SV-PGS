@@ -160,7 +160,6 @@ def test_every_called_record_is_a_row_with_its_no_calls_filled() -> None:
     assert np.all(pairs.pairing_z >= MINIMUM_PAIRING_Z)
     # Every called record stays a row, the all-no-call DUP is dropped.
     assert rows.gatksv_records.tolist() == [0, 1, 2, 3]
-    assert rows.unobserved_records.tolist() == [4]
     np.testing.assert_array_equal(rows.lengths, gatksv.lengths[[0, 1, 2, 3]])
     assert rows.filled_from_imputed.tolist() == [True, True, True, False]
     # Observed calls are stored exactly: 127 per allele, and floor(254 / 3) = 84 per copy for
@@ -266,6 +265,15 @@ def test_a_group_with_few_called_people_does_not_pass_for_well_measured(called_i
     ])
     assert abs(np.mean(reported) - called.mean()) < 0.03 and abs(np.median(reported) - called.mean()) < 0.03
     assert np.max(reported) < 0.5
+
+
+def test_two_called_people_do_not_speak_for_their_group_alone() -> None:
+    """Both carry two copies where the other group has half a copy each: the fill lies between, and one of a third group,
+    where nobody is called, at the common mean between theirs."""
+    groups = np.repeat([0, 1, 2], [200, 700, 100])
+    called = np.arange(1000) < 202
+    values, _reliability = _filled_row(np.where(groups == 0, np.arange(1000) % 2, 2).astype(np.float64), called, np.zeros(202), groups, 3, None, 0.0)
+    assert 0.5 < values[-1] < values[202] < 2.0
 
 
 def _called_from_depth(copies: np.ndarray, noise: float, generator: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:

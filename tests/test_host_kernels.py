@@ -1,12 +1,10 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
-import os
 import threading
 from fractions import Fraction
 
 import numba
 import numpy as np
 import pytest
-from scipy.linalg import lapack
 
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
@@ -53,39 +51,6 @@ def test_a_fit_leaves_one_processor_free_from_four_up(monkeypatch, processors, a
         assert given == [threads]
         raise ValueError("test failure")
     assert given == [threads, asked]
-
-
-def _places() -> dict[int, set[int]]:
-    """The processors each thread of this process may use."""
-    return {int(thread): os.sched_getaffinity(int(thread)) for thread in os.listdir("/proc/self/task")}
-
-
-@pytest.mark.parametrize("spare", [0, 1, 2])
-def test_blas_threads_have_a_processor_each_during_a_factor_and_none_afterwards(monkeypatch, spare):
-    """Where they leave at most one free; the factor is the same to the last bit as from threads that move."""
-    processors = os.sched_getaffinity(0)
-    if (workers := len(processors) - spare) < 2:
-        pytest.skip("two threads need two processors")
-    monkeypatch.setattr(host_kernels.numba, "get_num_threads", lambda: workers)
-    square = np.random.default_rng(3).standard_normal((700, 700), dtype=np.float32)
-    matrix = np.asfortranarray(square @ square.T + 700.0 * np.eye(700, dtype=np.float32))
-    with host_kernels._blas().limit(limits=workers, user_api="blas"):
-        free, _failed = lapack.spotrf(matrix, lower=1)
-        before = _places()
-    with pytest.raises(ValueError, match="test failure"), host_kernels.blas_on_every_worker():
-        during = _places()
-        held, _failed = lapack.spotrf(matrix, lower=1)
-        raise ValueError("test failure")
-    assert _places() == before
-    np.testing.assert_array_equal(held, free)
-    if spare == 2:
-        assert during == before
-        return
-    libraries = [library for library in host_kernels._blas().lib_controllers if hasattr(library.dynlib, "openblas_setaffinity")]
-    assert libraries, "the locked NumPy and SciPy bring an OpenBLAS that can place its threads"
-    alone = {thread: places for thread, places in during.items() if len(places) == 1}
-    assert len(alone) == 1 + len(libraries) * (workers - 1)
-    assert len(set.union(*alone.values())) == workers and set.union(*alone.values()) <= processors
 
 
 @pytest.mark.parametrize("rows", [16, 600])
@@ -330,25 +295,12 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     matrix = rng.standard_normal((rows, across)).astype(np.float32)
     wide = (matrix.T if transposed else matrix).astype(np.longdouble)
     values = rng.standard_normal((wide.shape[1], columns))
-    product = host_kernels.promoted_product(matrix, values, transposed)
+    product, size = host_kernels.promoted_product(matrix, values, transposed, absolute=True)
+    np.testing.assert_array_equal(host_kernels.promoted_product(matrix, values, transposed), product)
     # n eps |A| |B|: what any order of summing n rounded products stays within
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
-    assert product.shape == bound.shape and np.all(np.abs(product - wide @ values) <= bound)
-
-
-@pytest.mark.parametrize("size, columns", [(1, 1), (63, 3), (64, 1), (200, 13)])
-def test_a_solve_with_a_stored_factor_is_the_substitution_s(monkeypatch, size, columns):
-    """In both directions, over corners of 64, with a factor as LAPACK leaves it: what lies above its diagonal isn't read."""
-    monkeypatch.setattr(host_kernels, "_block_side", lambda: 64)
-    rng = np.random.default_rng([size, columns])
-    stored = np.asfortranarray(rng.standard_normal((size, size)), dtype=np.float32)
-    stored[np.arange(size), np.arange(size)] = 2.0 * np.sqrt(size)
-    exact, right = np.tril(stored).astype(np.float64), rng.standard_normal((size, columns))
-    for transposed in (False, True):
-        found, matrix = right.copy(), exact.T if transposed else exact
-        host_kernels.solve_lower(stored, found, transposed)
-        # the backward error of a substitution: size eps |L| |x|
-        assert np.all(np.abs(matrix @ found - right) <= 4 * size * np.finfo(float).eps * (np.abs(matrix) @ np.abs(found) + np.abs(right)))
+    assert product.shape == size.shape == bound.shape
+    assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
 
 
 def test_dense_products_without_columns_are_zero_or_empty():

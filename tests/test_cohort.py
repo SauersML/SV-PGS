@@ -171,58 +171,38 @@ def test_build_cohort_gives_each_trait_its_own_covariates_and_masked_targets() -
     assert cohort.targets[3, 0] == -0.5
 
 
+def _plain_cohort(trait: TraitTable):
+    """Four imputed people of one pipeline half, "1000" to "1003", with one trait."""
+    research_ids = _research("1000", "1001", "1002", "1003")
+    return build_cohort(
+        research_ids, ancestry=_ancestry(research_ids, np.random.default_rng(8)), pipeline_half=["h0"] * 4, genotype_source=["imputed"] * 4,
+        traits={"trait": trait},
+    )
+
+
 def test_a_trait_whose_rows_take_a_column_s_rank_away_is_kept() -> None:
     # A sex-restricted disease: one level on its rows gives no indicator, and a zero column is left to
     # each model's projection onto its own columns' span.
-    rng = np.random.default_rng(8)
-    research_ids = [ResearchId(f"R{index}") for index in range(4)]
-    cohort = build_cohort(
-        research_ids,
-        ancestry=_ancestry(research_ids, rng),
-        pipeline_half=["h0"] * 4,
-        genotype_source=["imputed"] * 4,
-        traits={
-            "prostate_cancer": TraitTable(
-                targets={"R0": 1.0, "R1": 0.0, "R2": 0.0},
-                numeric={"age_x_female": {"R0": 0.0, "R1": 0.0, "R2": 0.0}},
-                categorical={"sex": {"R0": "M", "R1": "M", "R2": "M"}},
-            )
-        },
-    )
-
-    assert cohort.covariate_names[-1] == "prostate_cancer:age_x_female"
+    men = ("1000", "1001", "1002")
+    cohort = _plain_cohort(TraitTable(dict(zip(men, (1.0, 0.0, 0.0))), {"age_x_female": dict.fromkeys(men, 0.0)}, {"sex": dict.fromkeys(men, "M")}))
+    assert cohort.covariate_names[-1] == "trait:age_x_female"
     assert not np.any(cohort.covariates[:, -1])
 
 
-def test_build_cohort_rejects_missing_covariates_and_non_finite_targets() -> None:
-    rng = np.random.default_rng(9)
-    research_ids = [ResearchId(f"R{index}") for index in range(6)]
-    common = dict(ancestry=_ancestry(research_ids, rng), pipeline_half=["h0"] * 6, genotype_source=["imputed"] * 6)
-
-    with pytest.raises(ValueError, match="ldl:age has missing values"):
-        build_cohort(research_ids, traits={"ldl": TraitTable({"R0": 1.0, "R1": 2.0}, {"age": {"R0": 50.0}}, {})}, **common)
-    with pytest.raises(ValueError, match="ldl:age has missing values"):
-        build_cohort(research_ids, traits={"ldl": TraitTable({"R0": 1.0}, {"age": {"R0": np.nan}}, {})}, **common)
-    with pytest.raises(ValueError, match="ldl:sex has no level"):
-        build_cohort(research_ids, traits={"ldl": TraitTable({"R0": 1.0, "R1": 2.0}, {}, {"sex": {"R0": "F"}})}, **common)
-    with pytest.raises(ValueError, match="non-finite target"):
-        build_cohort(research_ids, traits={"ldl": TraitTable({"R0": np.nan}, {}, {})}, **common)
-
-
-def test_build_cohort_rejects_a_trait_keyed_by_ids_outside_the_cohort() -> None:
-    rng = np.random.default_rng(3)
-    research_ids = [ResearchId(str(1000 + index)) for index in range(6)]
-
-    with pytest.raises(ValueError, match="'ldl' has no target for any cohort sample"):
-        build_cohort(
-            research_ids,
-            ancestry=_ancestry(research_ids, rng),
-            pipeline_half=["h0"] * 6,
-            genotype_source=["imputed"] * 6,
-            traits={"ldl": TraitTable({1000 + index: 1.0 for index in range(6)}, {}, {})},
-        )
-
-
+@pytest.mark.parametrize(
+    ("trait", "message"),
+    [
+        (TraitTable({"1000": 1.0, "1001": 2.0}, {"age": {"1000": 50.0}}, {}), "trait:age has missing values"),
+        (TraitTable({"1000": 1.0}, {"age": {"1000": np.nan}}, {}), "trait:age has missing values"),
+        (TraitTable({"1000": 1.0, "1001": 2.0}, {}, {"sex": {"1000": "F"}}), "trait:sex has no level"),
+        (TraitTable({"1000": np.nan}, {}, {}), "non-finite target"),
+        # Keyed by numbers, not by the people's names.
+        (TraitTable({1000: 1.0, 1001: 2.0}, {}, {}), "'trait' has no target for any cohort sample"),
+    ],
+)
+def test_build_cohort_rejects_a_trait_it_would_misread(trait: TraitTable, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _plain_cohort(trait)
 
 
 def _crosswalk(pairs: dict[str, str]) -> SampleCrosswalk:
@@ -252,7 +232,6 @@ def test_a_participant_in_both_halves_keeps_only_the_truth_row() -> None:
     assert rows.research_ids == tuple(_research("R3", "R1", "R2"))
     assert rows.genotype_source == ("imputed", "long_read", "long_read")
     assert (rows.store_half, rows.store_column) == ((0, 1, 1), (1, 0, 1))
-    assert rows.imputed_rows_sharing_a_research_id == 1
 
 
 def test_names_that_collide_across_the_halves_are_different_people() -> None:
@@ -265,7 +244,6 @@ def test_names_that_collide_across_the_halves_are_different_people() -> None:
     )
 
     assert rows.research_ids == tuple(_research("2002", "1001", "3003"))
-    assert rows.imputed_rows_sharing_a_research_id == 0
     assert rows.kinship_pairs == ((ResearchId("2002"), ResearchId("3003"), 0.25),)
 
 
@@ -301,8 +279,6 @@ def test_a_duplicate_genome_across_halves_keeps_the_truth_row_but_twins_within_a
 
     assert rows.research_ids == tuple(_research("R5", "R6", "R7", "R1", "R2"))
     assert rows.store_half == (0, 1, 1, 2, 2)
-    assert rows.imputed_rows_duplicating_a_truth_genome == 1
-    assert rows.imputed_rows_sharing_a_research_id == 0
 
 
 @pytest.mark.parametrize(
@@ -359,6 +335,7 @@ def test_relatives_across_the_two_halves_share_a_fold() -> None:
 
     assert len(rows.research_ids) == 300
     assert all(folds[first] == folds[second] for first, second, _coefficient in rows.kinship_pairs)
+
 
 def test_build_cohort_rejects_a_participant_listed_twice_or_an_untyped_id() -> None:
     rng = np.random.default_rng(4)

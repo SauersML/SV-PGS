@@ -72,8 +72,20 @@ class Transcript:
         return 1.0 - float(np.flatnonzero(self.read == base)[0]) / self.read.size
 
 
+def _joined(parts: list[list[int]]) -> np.ndarray:
+    """The parts in ascending order, those that touch as one."""
+    found: list[list[int]] = []
+    for start, end in sorted(parts):
+        if found and start == found[-1][1]:
+            found[-1][1] = end
+        else:
+            found.append([start, end])
+    return np.array(found)
+
+
 def transcripts(gencode: Path, chrom: str) -> dict[str, Transcript]:
-    """The MANE Select transcript of each protein-coding gene of a chromosome, from a GENCODE GTF."""
+    """The MANE Select transcript of each protein-coding gene of a chromosome, from a GENCODE GTF. Its CDS lines leave out the
+    stop codon, which has lines of its own, two where a junction divides it. Here it is part of the coding sequence."""
     parts: dict[tuple[str, str], list[list[int]]] = {}
     forward = {}
     with gzip.open(gencode, "rt") as handle:
@@ -81,11 +93,11 @@ def transcripts(gencode: Path, chrom: str) -> dict[str, Transcript]:
             if not line.startswith(f"{chrom}\t") or 'tag "MANE_Select"' not in line:
                 continue
             fields = line.rstrip("\n").split("\t")
-            if fields[2] in ("exon", "CDS"):
+            if fields[2] in ("exon", "CDS", "stop_codon"):
                 gene = re.search(r'gene_id "([^"]+)"', fields[8])[1]
-                parts.setdefault((gene, fields[2]), []).append([int(fields[3]) - 1, int(fields[4])])
+                parts.setdefault((gene, "exon" if fields[2] == "exon" else "coding"), []).append([int(fields[3]) - 1, int(fields[4])])
                 forward[gene] = fields[6] == "+"
-    return {gene: Transcript(gene, ahead, np.array(sorted(parts[gene, "exon"])), np.array(sorted(parts[gene, "CDS"]))) for gene, ahead in forward.items() if (gene, "CDS") in parts}
+    return {gene: Transcript(gene, ahead, np.array(sorted(parts[gene, "exon"])), _joined(parts[gene, "coding"])) for gene, ahead in forward.items() if (gene, "coding") in parts}
 
 
 def _small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str) -> tuple[str, float] | None:
@@ -111,7 +123,8 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
             return (SAME_PROTEIN if CODE.get(before) == CODE.get(after) else OTHER_PROTEIN), codon.size / transcript.read.size
         change, base = "stop", first
     else:
-        inserted = len(alt) if any(start < first < end for start, end in transcript.coding) else 0
+        # As many bases as before shift nothing. Bases put in alone are read if both neighbours are; in place of others, where those were.
+        inserted = coding.size if len(ref) == len(alt) else len(alt) if any(start < first + bool(ref) and first < end for start, end in transcript.coding) else 0
         if not (inserted or coding.size):
             return None
         if (inserted - coding.size) % 3 == 0:
@@ -122,7 +135,8 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
 
 def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str) -> str | None:
     """What a small variant does whose first reference base is ``position``; ``sequence`` is the chromosome's. None where it
-    touches neither the coding sequence nor one of the two bases beside a coding exon."""
+    touches neither the coding sequence nor one of the two bases beside a coding exon. Codons are only read for a single
+    replaced base, so several replaced bases that make a stop are "amino acids"."""
     found = _small_change(transcript, position, ref, alt, sequence)
     return None if found is None else found[0]
 

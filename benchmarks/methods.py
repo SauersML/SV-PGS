@@ -50,11 +50,12 @@ WITHOUT_SCALE = ("megaprs", "megaprs_annotated")  # LDAK scales a score to varia
 CHUNK = 4096
 CHROMOSOME_SPACING_CM = 1e4  # keeps every window inside its chromosome
 SCRIPT = pathlib.Path(__file__).with_name("methods.R")
+THREADS = "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
 
 
 def run_r(method: str, folder: pathlib.Path, cores: int, threads: int) -> None:
     """Run one method of methods.R on ``cores`` processes, or on ``threads`` threads of one."""
-    environment = {**os.environ, **dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), str(threads))}
+    environment = {**os.environ, **dict.fromkeys(THREADS, str(threads))}
     with socket.socket() as free:  # R draws the port of its processes from the seed, so two fits at a time would take the same one
         free.bind(("", 0))
         environment["R_PARALLEL_PORT"] = str(free.getsockname()[1])
@@ -413,10 +414,12 @@ def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root
 
 
 def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
-    """Another method's seconds and peak GB, and its scores, from a process of its own."""
+    """Another method's seconds and peak GB, and its scores, from a process of its own. Its matrix products run on all its
+    ``cores``, whatever number the caller's environment sets: that may be SV-PGS's, which needs one."""
     out = root / "scores.npz"
     command = [sys.executable, "-m", "benchmarks.methods", method, trait, str(cohort), str(out), str(cores)]
-    measured, text = compare_commits.measured(command, root / "log", compare_commits.REPOSITORY, dict(os.environ), limit)
+    environment = {**os.environ, **dict.fromkeys(THREADS, str(cores))}
+    measured, text = compare_commits.measured(command, root / "log", compare_commits.REPOSITORY, environment, limit)
     return {**measured, "printed": [line for line in text.splitlines() if line.startswith(f"{method}:")]}, dict(np.load(out))
 
 
