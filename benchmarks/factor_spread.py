@@ -3,7 +3,8 @@
     uv run python -m benchmarks.factor_spread --rounds 25 > benchmarks/results/time_law/factor.tsv
 
 One band of ``BLOCKS`` blocks is factored over and over by ``sv_pgs.band_solve.BandFactor``. Every arm is a process of its own that
-changes one thing about how that happens, and the arms take turns: whatever else the machine does meets all of them. Beside each
+changes one thing about how that happens, and the arms take turns: whatever else the machine does meets all of them. Each arm also
+runs beside one and beside two programs that keep a processor busy, on whichever of ours the system puts them. Beside each
 factor's seconds stand those of its BLAS calls, the processor time, how often a thread waited or was sent off its processor, the
 memory pages that were new, the machine's load and how long a copy of ``COPIED`` bytes took just before.
 """
@@ -13,6 +14,7 @@ import argparse
 import json
 import os
 import resource
+import signal
 import subprocess
 import sys
 import time
@@ -26,6 +28,8 @@ from benchmarks.summarize import table_text
 
 BLOCKS, WIDTH, PEOPLE = 3, 3_333, 4_000
 COPIED = 1 << 28
+BUSY = (0, 1, 2)
+"""How many busy programs run beside a factor."""
 
 
 class Arm(NamedTuple):
@@ -45,7 +49,7 @@ ARMS = {
     "waiting threads never sleep": Arm(variables=(("OPENBLAS_THREAD_TIMEOUT", "30"),)),
 }
 COLUMNS = (
-    "arm", "round", "threads", "processors", "seconds", "seconds_scaling", "seconds_strsm", "seconds_ssyrk", "seconds_spotrf", "slowest_call", "processor_seconds", "system_seconds",
+    "arm", "busy", "round", "threads", "processors", "seconds", "seconds_scaling", "seconds_strsm", "seconds_ssyrk", "seconds_spotrf", "slowest_call", "processor_seconds", "system_seconds",
     "queued_seconds", "others_seconds", "waited", "sent_off", "new_pages", "tries", "load", "copy_seconds", "log_determinant", "processor", "commit",
 )
 """``queued_seconds``: how long this process's threads together were ready to run and had no processor. ``others_seconds``: the processor
@@ -180,17 +184,27 @@ def main() -> None:
     environment = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": str(len(os.sched_getaffinity(0)))}
     workers = {name: subprocess.Popen([sys.executable, "-m", "benchmarks.factor_spread", "--arm", name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=REPOSITORY,
                                       env=environment | dict(arm.variables)) for name, arm in ARMS.items()}
+    others = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _number in range(max(BUSY))]
+    for other in others:
+        other.send_signal(signal.SIGSTOP)
     print(table_text(COLUMNS, []), end="", flush=True)
-    order = list(ARMS)
+    order = [(name, busy) for busy in BUSY for name in ARMS]
     for number in range(given.rounds):
         if time.monotonic() - began > 60.0 * given.minutes:
             break
-        for name in order[:: -1 if number % 2 else 1]:
+        for name, busy in order[:: -1 if number % 2 else 1]:
             worker = workers[name]
+            for other in others[:busy]:
+                other.send_signal(signal.SIGCONT)
             worker.stdin.write("next\n")
             worker.stdin.flush()
-            row = {"arm": name, "round": number, **json.loads(worker.stdout.readline()), **same}
+            row = {"arm": name, "busy": busy, "round": number, **json.loads(worker.stdout.readline()), **same}
+            for other in others[:busy]:
+                other.send_signal(signal.SIGSTOP)
             print(table_text(COLUMNS, [row]).splitlines()[1], flush=True)
+    for other in others:
+        other.kill()
+        other.wait()
     for worker in workers.values():
         worker.stdin.close()
         worker.wait()
