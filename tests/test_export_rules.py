@@ -59,6 +59,9 @@ def test_report_cells_hide_the_levels_from_which_a_small_count_would_follow() ->
     # A total itself suppressed hides every level that is not empty.
     small = [("all", "all", HeldOutCell((np.arange(15),))), ("ancestry", "eur", HeldOutCell((np.arange(15),))), ("ancestry", "afr", HeldOutCell((np.arange(0),)))]
     assert partition_hidden(small, np.zeros(15), False) == {("ancestry", "eur"): "rows"}
+    # So does a disease's total of 5 cases, also where a level has none: its 0 would say among whom the 5 are.
+    few = [("all", "all", HeldOutCell((np.arange(400),))), ("ancestry", "eur", HeldOutCell((np.arange(300),))), ("ancestry", "afr", HeldOutCell((np.arange(300, 400),)))]
+    assert partition_hidden(few, (np.arange(400) < 5).astype(np.float64), True) == {("ancestry", "eur"): "cases", ("ancestry", "afr"): "cases"}
 
 
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
