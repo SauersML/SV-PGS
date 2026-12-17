@@ -34,8 +34,8 @@ ARM_PARTS = ("score", "effects")
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
-GROUP_PHASES = ("stage0",)
-"""The phase each fitted group runs once: its Stage 0 (``stage2_wiring``)."""
+GROUP_PHASES = ("stage0", "directions")
+"""The phases each fitted group runs once: its Stage 0 and its people's directions (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
