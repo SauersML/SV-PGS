@@ -91,6 +91,23 @@ def test_slopes_integrate_to_the_evidence_of_normal_laws():
     assert abs(weights @ slopes - (evidence(2e-3) - evidence(2e-4))) < 0.15
 
 
+def test_the_evidence_along_widths_is_the_sum_over_unlinked_records():
+    rng, count, people, total = np.random.default_rng(5), 3000, 100_000, np.log(2e-5)
+    variance = lambda width: np.exp(total - 0.5 * width**2 + width * learn_law.SPREAD)
+    effect = rng.standard_normal(count) * np.sqrt(rng.choice(variance(2.5), count, p=learn_law.SHARES))
+    scores = people * effect + np.sqrt(people) * rng.standard_normal(count)
+    products = learn_law.Products.of(people * np.eye(count, dtype=np.float32), scores, people * (1.0 + float(effect @ effect)), people, 1)
+    with ThreadPoolExecutor(4) as pool:
+        found = learn_law.along_widths(products, total, [3.0, 2.8, 2.6, 2.4, 2.2, 2.0], 10, 40, pool, 3)
+    sampled, noise = learn_law.between_widths(found)[-1], found[0]["noise"]
+
+    def exact(width: float) -> float:
+        spread = variance(width) + noise / people
+        return float(np.log(np.exp(-0.5 * np.square(scores / people)[:, None] / spread) / np.sqrt(spread) @ learn_law.SHARES).sum())
+
+    assert abs(sampled.mean(axis=0).sum() - (exact(2.0) - exact(3.0))) < 1.0 + 4.0 * learn_law.scatter(sampled, 0)
+
+
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     rng, count, people = np.random.default_rng(8), 6000, 100_000
     useful, noise = (rng.random(count) < 0.2 for _column in range(2))
