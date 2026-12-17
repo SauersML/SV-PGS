@@ -1274,8 +1274,9 @@ class _OuterTrial:
     polishes: bool = False
     # A joint trial from a place where V has no certified value.
     enters: bool = False
-    # What the weights were searched to when this trial was planned.
+    # What the weights were searched to, and the model's measured error, when this trial was planned.
     weights_tolerance: float = np.nan
+    model_error: float = np.nan
 
 
 @dataclass(frozen=True)
@@ -1341,7 +1342,7 @@ class _Search:
         # V at the polished place it last rose to for certain, its error, and the polished places planned from since (``_stuck``).
         self.risen: tuple[float, float, int] = (-np.inf, 0.0, 0)
         # What the last plan was made from (``_stuck``).
-        self.planned_at: tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None = None
+        self.planned_at: tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int], float] | None = None
         # |G - pi| at the last whole joint trial: the local model's measured error.
         self.remainder = np.inf
         # The gain promised by refused moves of a weight from or to its edge that had no certified value to judge them by. Later plans hold
@@ -1556,7 +1557,7 @@ class _Search:
                 self._restate(polished=False)
                 return reopened
         self.history.append(float(remaining))
-        stuck = self._stuck(state, held)
+        stuck = self._stuck(state, held, planned)
         if remaining > self.tolerance and stuck:
             self._uncertified(step, state.decrement, remaining, stuck)
             return None
@@ -1570,7 +1571,7 @@ class _Search:
             f"(state error {state.error:.3g}, step error {step.evidence_error:.3g}, curvature's response {self.at.correction.resolution:.2g}, "
             f"weights {step.stationarity_gain:.3g} ({weights})), {self.iterations} accepted steps, {self.halvings} halvings so far"
         )
-        return _OuterTrial(step.hyperparameters, step, remaining, remaining <= self.tolerance, predicted=predicted, weights_tolerance=planned)
+        return _OuterTrial(step.hyperparameters, step, remaining, remaining <= self.tolerance, predicted=predicted, weights_tolerance=planned, model_error=self.remainder)
 
     def _entering(self, step: HyperStep) -> _OuterTrial:
         """The joint trial from a place where V has no certified value (x outside every basin of its integrand, as at an arbitrary start)."""
@@ -1582,15 +1583,17 @@ class _Search:
         )
         return _OuterTrial(trial, step, np.inf, False, enters=True)
 
-    def _stuck(self, state: _State, held: frozenset[int]) -> str:
-        """Why further plans from here would go round in circles, or nothing: this one is the last one again, with the same blocks held, or V hasn't risen for
-        certain over ``EB_STALL_TRIALS`` polished places. An accepted step only shows that x's objective rose, so it doesn't count as a rise."""
+    def _stuck(self, state: _State, held: frozenset[int], searched: float) -> str:
+        """Why further plans from here would go round in circles, or nothing: this one is the last one again (the place, the blocks held, the weights ``searched``
+        as far, and no finer search asked for), or V hasn't risen for certain over ``EB_STALL_TRIALS`` polished places. An accepted step only shows that x's
+        objective rose, so it doesn't count as a rise."""
         current, last = self.at.hyperparameters, self.planned_at
         self.planned_at = (
-            current.coefficients.copy(), np.array(current.log_smoothing, dtype=np.float64, copy=True), state.polished, held, frozenset(self.refused_edges),
+            current.coefficients.copy(), np.array(current.log_smoothing, dtype=np.float64, copy=True), state.polished, held, frozenset(self.refused_edges), searched,
         )
         repeated = (
             last is not None and np.array_equal(last[0], self.planned_at[0]) and np.array_equal(last[1], self.planned_at[1]) and last[2:] == self.planned_at[2:]
+            and self.weight_tolerance >= searched
         )
         without_rise = False
         if state.polished and np.isfinite(state.offset):
@@ -1776,7 +1779,7 @@ class _Search:
             self._shorten(entry, newton, rise, "no certified value")
             return
         if before is None and after is None:
-            if self.last_step is not None and self._move(point) <= 2.0 * self.tolerance:
+            if (self.last_step is not None or self.departure is not None) and self._move(point) <= 2.0 * self.tolerance:
                 # The data don't see this move of x, and nothing that could be certified changes along the walk.
                 reason = "fixed point unmoved outside every basin"
                 if self.anchor is None and self.departure is not None:
@@ -1785,7 +1788,7 @@ class _Search:
                     self._stand_outside(entry, newton, trial, point, reason)
                 return
         # Whether the walk is the search for a certified place: there the mode objective's gain is the only one to measure.
-        searching = before is None and self.departure is None
+        searching = before is None and self.departure is None and self.anchor is None
         if departs:
             self.departure = self.at
         self.inner_gains = [*self.inner_gains, float(gain)] if before is not None and after is not None else []
@@ -1897,7 +1900,6 @@ class _Search:
         gain, resolution = -np.inf, left.error
         if polished is not None:
             gain, resolution = _path_gain(self.prior, left, polished, reached.hyperparameters.coefficients - back.hyperparameters.coefficients)
-        known = self.remainder
         if entry.fraction == 1.0:
             self.remainder = abs(gain - entry.predicted)
         stands = polished is not None and _rises(gain, resolution, polished, self.tolerance)
@@ -1921,7 +1923,7 @@ class _Search:
             return None
         if polished is not None and self._certified_by(entry, reached, displaced):
             return None
-        return self._shorter(entry, gain, resolution, known)
+        return self._shorter(entry, gain, resolution)
 
     def _certified_by(self, entry: _OuterTrial, reached: _Place, displaced: bool) -> bool:
         """Whether what a refused step to the plan's own weights measured, the model's remainder, certifies the fit. It then ends at the place ``reached``;
@@ -1938,9 +1940,9 @@ class _Search:
         self.displaced = displaced
         return True
 
-    def _shorter(self, entry: _OuterTrial, gain: float, resolution: float, known: float) -> _OuterTrial | None:
-        """After a refused joint trial: a shorter step of the weights, a new plan from what the trial measured (None), or the end. ``known``: the model's
-        remainder before it. x is polished at every trial, so only the weights make a step shorter; x's part of it is where the polish begins.
+    def _shorter(self, entry: _OuterTrial, gain: float, resolution: float) -> _OuterTrial | None:
+        """After a refused joint trial: a shorter step of the weights, a new plan from what the trials measured (None), or the end. x is polished at every
+        trial, so only the weights make a step shorter; x's part of it is where the polish begins.
 
         The model's maximum is at the whole step, so V sets out with a slope of twice the promise p. The quadratic with that slope through the
         ``gain`` at the fraction f is highest at p f^2 / (2 p f - gain), by p times that, which has to be more than
@@ -1964,7 +1966,7 @@ class _Search:
             if entry.predicted * fraction > resolution + self.tolerance and np.any(weights != current.log_smoothing):
                 shorter = MixtureHyperparameters(coefficients=current.coefficients + segment, log_smoothing=weights)
                 return replace(entry, hyperparameters=shorter, certifying=False, fraction=fraction)
-        if self.remainder < known or self.weight_tolerance < entry.weights_tolerance or new_edge:
+        if self.remainder < entry.model_error or self.weight_tolerance < entry.weights_tolerance or new_edge:
             # Planned again: with the smaller remainder, the weights searched further, or the edge refused.
             return None
         if not state.at_resolution and max(state.decrement, state.tail) > self.polish_tolerance:
