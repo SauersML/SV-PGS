@@ -33,6 +33,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.model_acceptance import failures
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -476,6 +477,8 @@ def test_a_model_with_no_fit_costs_the_group_no_other(tmp_path: Path, monkeypatc
     reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
     assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
     assert any("alone it had no certified start" in reason for reason in reasons)
+    first, second = failures(fitted.certificate.refusals, 2)
+    assert not first and "a starting point has no certified fixed point (stub)" in second
 
 
 @pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])

@@ -27,7 +27,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
-    "measurement": 3, "direct_sv": 4, "fit": 38, "score": 2, "report": 4, "effects": 5, "export": 2,
+    "measurement": 3, "direct_sv": 4, "fit": 39, "score": 2, "report": 4, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -88,6 +88,13 @@ def write_marker(config: WorkspaceConfig, step: str, event: str) -> None:
         (config.marker_directory / f"{utc()}_{step}_{event}").touch()
     except OSError as error:
         LOGGER.warning("workspace pipeline: marker %s_%s not written: %s", step, event, error)
+
+
+def held_key(place: Path) -> str | None:
+    """The key of the step at ``place``, or None: a finished step's is in its record, one only begun has it in KEY_FILE."""
+    if (place / COMPLETE_FILE).is_file():
+        return str(json.loads((place / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
+    return (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
 
 
 def set_aside(directory: Path, key: str) -> None:
