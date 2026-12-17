@@ -1782,13 +1782,12 @@ def fit_full_data(**problem: Any) -> FullDataFit:
 def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficientStatistics, seed: int) -> CohortDirections:
     """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live. LD ends
     where Stage 0's blocks are not linked."""
-    started, ld = time.perf_counter(), statistics.ld
+    ld = statistics.ld
     boundaries = np.asarray(ld.block_boundaries, dtype=np.int64)
     directions = cohort_directions(source, covariates, [int(boundaries[block]) for block in range(ld.block_count) if block == 0 or not ld.has_adjacent(block)], seed)
     broker = current_broker()
     if broker is not None:
         broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
-    timing("directions", time.perf_counter() - started, directions=directions.count, blocks=len(directions.loadings), groups=len(directions.middles))
     return directions
 
 
