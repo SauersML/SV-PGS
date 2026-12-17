@@ -766,7 +766,7 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
         return np.logaddexp(base, np.log(1e5) - 0.5 * np.square((steps - spike) / 1e-9))
 
     def integral() -> float:
-        return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
+        return engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     if seen_in == 1:
@@ -789,8 +789,53 @@ def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+        engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
     assert rounds == [1]
+
+
+@pytest.mark.parametrize("rise", [0.01, 0.001, 1e-9])
+def test_a_line_that_rises_without_end_is_integrated_over_its_own_basin(monkeypatch, rise):
+    """The data's part falls by 5 nats and is flat from there, and the local model's quadratic rises by rise t^2 / 2 on top. Over the whole line the
+    integral is infinite, and its nodes gave 268 nats at a rise of .01. Up to the valley it is a number, and the error says what the cut leaves open."""
+    from types import SimpleNamespace
+
+    def height(steps):
+        return -5.0 * -np.expm1(-0.1 * (1.0 + rise) * np.square(steps)) + 0.5 * rise * np.square(steps)
+
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: height(step) for column, step in steps.items()})
+    monkeypatch.setattr(engine, "_rising", lambda *arguments: np.array([True]))
+    prior = SimpleNamespace(density_size=1, anchor=None)
+    logs, reached, rules = engine._line_log_integrals(prior, None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-6)
+    valley = np.sqrt(np.log((1.0 + rise) / rise) / (0.1 * (1.0 + rise)))
+    basin = 2.0 * quad(lambda step: np.exp(height(step)), 0.0, valley, epsabs=1e-12)[0]
+    assert abs(np.exp(logs[0]) * np.sqrt(2.0 * np.pi) - basin) <= reached[0] * basin
+    # What the slopes read from the nodes is the same integral.
+    (steps, rule, outside), = rules
+    again = np.log1p(((rule @ (np.exp(height(steps)) - np.exp(-0.5 * np.square(steps))))[0] - outside) / np.sqrt(2.0 * np.pi))
+    assert again == pytest.approx(logs[0], abs=1e-9)
+
+
+def test_a_rise_beyond_every_node_leaves_a_line_as_it_is(monkeypatch):
+    """The unit Gaussian with a rise too slight to be seen at any node: nothing is cut, and nothing is charged."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: -0.5 * np.square(step) for column, step in steps.items()})
+    monkeypatch.setattr(engine, "_rising", lambda *arguments: np.array([True]))
+    logs, reached, rules = engine._line_log_integrals(
+        SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-6
+    )
+    assert abs(logs[0]) <= 1e-12 and reached[0] <= 1e-6 and rules[0][2] == 0.0
+
+
+def test_the_local_model_rises_where_c_is_below_the_penalty():
+    prior, _cavity = _problem(variant_count=60, seed=17, node_count=12)
+    mapping, size = prior.coefficient_map, prior.coefficient_size
+    weights, directions = np.zeros(len(prior.smoothing_blocks)), np.eye(size)
+    centre = np.zeros(mapping.shape[0])
+    outward = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=-1e6 * mapping.T @ mapping), centre)
+    inward = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ mapping), centre)
+    assert np.all(engine._rising(outward, weights, directions))
+    assert not np.any(engine._rising(inward, weights, directions)) and not np.any(engine._rising(prior, weights, directions))
 
 
 def _rounds_of_lines(monkeypatch, height, share):
@@ -805,7 +850,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
