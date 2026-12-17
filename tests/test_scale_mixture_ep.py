@@ -1730,8 +1730,9 @@ def test_a_search_started_at_its_certified_optimum_certifies_again():
     (again,) = fit_hyperparameters(prior, [fit.hyperparameters], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert again.certified and again.remaining_gain <= _EVIDENCE_TOLERANCE
     assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
-    # Its first plan certifies: no joint trial had to measure the zero step's remainder (and be refused for its zero gain).
-    assert again.halvings == 0 and len(again.history) == 1, (again.halvings, again.history)
+    # Its first plan has nothing to move and its second asks the weight at infinity: no joint trial had to measure the zero step's
+    # remainder (and be refused for its zero gain).
+    assert np.any(fit.hyperparameters.log_smoothing == np.inf) and again.halvings == 0 and len(again.history) == 2, (again.halvings, again.history)
 
 
 def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credited():
@@ -3160,13 +3161,14 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
-@pytest.mark.parametrize("ending", ["higher", "slow", "lower", "nowhere", "left"])
+@pytest.mark.parametrize("ending", ["higher", "slow", "lower", "nowhere", "once", "left"])
 def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     """The first plan frees block 0. From its fixed point the penalized evidence rises along one direction of x, through places
     where V has no value. Ten units out, V is 2 nats above the state the release left, and the release stands; or a nat below it,
     though the penalized evidence rose all the way, and the release falls. Where the rise ends without a V the release is taken
     back, block 1 is still tried, and as V rises with it, block 0 is asked again there: it leads nowhere again, so the result names it and
-    is not certified. Where only the release's own fixed point had a V
+    is not certified. Or (``once``) it has nothing to offer there: that answer stands in ``Course.tried``, the fit is certified by it, and
+    ``Course.refused`` still says that it was released and put back. Where only the release's own fixed point had a V
     and the polish left it, that one is judged. It is followed as far where the fixed point stands during the first, short steps."""
     slow, ending = ending == "slow", "higher" if ending == "slow" else ending
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
@@ -3186,10 +3188,10 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
         out = along(hyperparameters.coefficients)
         if ending == "left":
             return 5.0 if out == 0.0 else None
-        return {"higher": 2.0, "lower": -1.0, "nowhere": None}[ending] if out >= 10.0 else None
+        return {"higher": 2.0, "lower": -1.0}.get(ending) if out >= 10.0 else None
 
     def evidence(view, weights, coefficients, point, working_bytes) -> float:
-        out = min(along(coefficients), 1.0 if ending == "left" else 10.0 if ending == "nowhere" else np.inf)
+        out = min(along(coefficients), 1.0 if ending == "left" else 10.0 if ending in ("nowhere", "once") else np.inf)
         return out + 0.5 * out * out
 
     def gradient(view, weights, coefficients, *arguments):
@@ -3206,7 +3208,8 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
     def step(view, hyperparameters, *arguments, held_edges=frozenset(), **keywords):
         weights = np.array(hyperparameters.log_smoothing, copy=True)
         for block, promised in ((0, 5.0 if ending == "left" else 2.0), (1, 1.0)):
-            if block not in held_edges and not free(weights, 0) and not free(weights, block):
+            asked = not free(weights, block) and not (ending == "once" and free(weights, 1))
+            if block not in held_edges and not free(weights, 0) and asked:
                 weights[block] = 2.0
                 return _stub_step(replace(hyperparameters, log_smoothing=weights), promised + (value(hyperparameters) or 0.0))
         found = value(hyperparameters)
@@ -3230,17 +3233,21 @@ def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
         mean = np.full(prior.variant_count, 0.0 if slow and out < 5.0 else out)
         return [_stub_point(prior, cavity, mean=mean, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
 
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    course = engine.Course()
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
     told = "\n".join(lines) + "\n" + fit.refusal
     weights, out = fit.hyperparameters.log_smoothing, along(fit.hyperparameters.coefficients)
     assert free(weights, 0) == (ending in ("higher", "left")), told
-    assert free(weights, 1) == (ending in ("lower", "nowhere")), told
+    assert free(weights, 1) == (ending in ("lower", "nowhere", "once")), told
     assert out == pytest.approx({"higher": 15.0}.get(ending, 0.0)), told
     assert (f"freeing {names[0]} led to a place where V has no certified value" in fit.refusal) == (ending == "nowhere"), told
     if ending in ("nowhere", "left"):
         assert not fit.certified, told
-    if ending == "higher":
+    if ending in ("higher", "once"):
         assert fit.certified, told
+    assert (names[0] in course.refused) == (ending in ("lower", "nowhere", "once")), told
+    if ending == "once":
+        assert course.tried[names[0]] == (1, -1.0), told
 
 
 @pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
