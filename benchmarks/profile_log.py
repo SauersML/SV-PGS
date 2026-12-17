@@ -40,12 +40,12 @@ CPU = re.compile(r"cpu (\d+)% iowait (\d+)%")
 MEMORY = re.compile(r"mem ([0-9.]+)/([0-9.]+) GiB")
 DISK = re.compile(r"disk r ([0-9.]+) w ([0-9.]+) MiB/s")
 NET = re.compile(r"net rx ([0-9.]+) tx ([0-9.]+) MiB/s")
-REPEATED = ("mean_field_solve", "residual_check", "eb_iteration", "score_batch", "uploaded_read", "response_solve", "response_products")
+REPEATED = ("mean_field_solve", "residual_check", "eb_iteration", "weight_trial", "score_batch", "uploaded_read", "response_solve", "response_products")
 """Phases a run has many of: summarized after the timeline (listed in it with --all)."""
 SHOWN_EXTRAS = (
     "sweeps", "per_sweep", "solve", "other", "load", "predict", "gb", "ld_gb", "genotype_pass", "blocks", "parts", "files", "columns",
     "models", "rounds", "state", "iterations", "restarts", "passes", "solves", "warm", "means", "fixed_point", "curvature", "directions", "correction", "evidence",
-    "weights", "inner", "gain", "unnamed",
+    "weights", "inner", "gain", "moves", "weight", "unnamed",
 )
 """The timing lines' extras the report shows: durations, sizes and counts of the run's
 own work, never of people, and a pipeline step's state (``all_of_us.pipeline._run_step``: reused, computed, part or failed)."""
