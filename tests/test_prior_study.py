@@ -409,14 +409,13 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The line integrals
-    # that ``svs_given`` replaces are taken only where the Laplace form fails, and two searches are compared only where the first one
-    # misses its criterion, which this small problem may not need: they have tests of their own. So does ``_average_priors``, which only a
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: they have a test of their own. So does ``_average_priors``, which only a
     # yes/no trait calls.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = not {"_lines", "take_better", "_average_priors"} & set(values)
+        needed = not {"_lines", "_average_priors"} & set(values)
         return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
@@ -883,29 +882,6 @@ def test_a_fits_stages_are_kept_without_the_fit(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_two_searches_of_one_stage_are_one_entry_with_the_ends_that_are_kept(monkeypatch):
-    """The engine searches again from another start where a first search failed. A model that the second one saved has converged."""
-    from types import SimpleNamespace
-
-    ends = iter([(False, -9.0), (True, -7.0)])
-
-    def learn(_prior, _starts, _oracle, _working_bytes, _tolerance):
-        certified, evidence = next(ends)
-        return [SimpleNamespace(certified=certified, refusal="", unresolved=0 if certified else 2, step=SimpleNamespace(evidence=evidence - model)) for model in range(2)]
-
-    monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
-    monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "take_better", lambda _oracle, _other, fits, others, _tolerance: ([others[0], fits[1]], np.array([True, False])))
-    prior, ended_at = SimpleNamespace(smoothing_blocks=[]), lambda _model, fit, _tolerance: fit.step.evidence
-    with arms.learning_watched() as seen:
-        first = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-9.5, -10.5]), ended_at=ended_at), 0, 0.01)
-        second = arms.full_data_fit._timed_hyperparameters(prior, [], SimpleNamespace(elbo=np.array([-7.5, -8.5]), ended_at=ended_at), 0, 0.01)
-        kept, _taken = arms.full_data_fit._FullDataMeanField.take_better(None, None, first, second, 0.01)
-    stages = seen.stages
-    assert kept == [second[0], first[1]] and len(stages) == 1
-    assert stages[0].outcomes == ["certified", "uncertified"] and stages[0].unresolved == [0, 2]
-    assert stages[0].bounds == [-7.5, -10.5] and stages[0].evidence == [-7.0, -10.0]
-
-
 def test_traits_fitted_side_by_side_begin_at_their_own_moments(monkeypatch):
     from types import SimpleNamespace
 
@@ -923,7 +899,7 @@ def test_traits_fitted_side_by_side_begin_at_their_own_moments(monkeypatch):
         assert list(pool.map(fit, (1.0, np.e))) == pytest.approx([0.0, 1.0])
 
 
-def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():
+def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_engine_s():
     from benchmarks.prior_study.arms import SPARSE_SHARE, arm_prior, near_start, sparse_start
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture import class_log_density, prior_second_moment, scale_mixture_prior
@@ -939,14 +915,11 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
     near = near_start(prior, 2e-4)
     assert np.isclose(prior_second_moment(prior, near).sum(), 2e-4, rtol=1e-6) and np.all(near.log_smoothing == np.inf)
     assert np.all(np.exp(class_log_density(prior, near.coefficients))[:, np.abs(nodes - np.log(1e-6)) > 3.0].sum(axis=1) < 1e-3)
-    first_stage = full_data_fit.fit_place
+    engine_s = full_data_fit.initial_hyperparameters
     with arm_prior("full_sparse_start", None, np.zeros(0)):
-        begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
-        own = full_data_fit.initial_hyperparameters(prior, 1e-6)
-    assert full_data_fit.fit_place is first_stage
-    np.testing.assert_array_equal(own.coefficients, begun[0].coefficients)
-    for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
-        np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)
+        begun = full_data_fit.initial_hyperparameters(prior, 1e-6)
+    assert full_data_fit.initial_hyperparameters is engine_s
+    np.testing.assert_array_equal(begun.coefficients, sparse_start(prior, 1e-6).coefficients)
 
 
 def test_the_true_start_is_the_average_of_the_true_densities():

@@ -242,17 +242,8 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
 
 @contextlib.contextmanager
 def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> Iterator[None]:
-    """The engine with its class densities learned from ``start(prior, mean variance)``. A yes/no trait starts at its densities. A
-    quantitative one would first learn one variance: this start replaces that whole stage. The one variance that a yes/no trait is averaged with
-    comes from the same function and stays the engine's."""
-    own = full_data_fit.fit_place
-
-    def densities(prior, mean_variances, timed, *engine) -> list[MixtureHyperparameters]:
-        if timed is not None and any(sites is not None for sites in timed._oracle.sites):
-            return own(prior, mean_variances, timed, *engine)
-        return [start(prior, float(mean_variance)) for mean_variance in mean_variances]
-
-    with replaced(full_data_fit, initial_hyperparameters=start), replaced(full_data_fit, required=False, fit_place=densities):
+    """The engine with its class densities learned from ``start(prior, mean variance)``."""
+    with replaced(full_data_fit, initial_hyperparameters=start):
         yield
 
 
@@ -567,7 +558,7 @@ def learning_watched() -> Iterator[Watched]:
     """Every stage, as it ends. Where a fit begins again from the prior, only the last one's stages are kept."""
     seen = Watched()
     learn, whole = full_data_fit._timed_hyperparameters, stage2_wiring.fit_empirical_bayes
-    restore_best, take_better = full_data_fit._FullDataMeanField.restore_best, full_data_fit._FullDataMeanField.take_better
+    restore_best = full_data_fit._FullDataMeanField.restore_best
 
     def watched(prior, starts, oracle, working_bytes, tolerance, *arguments) -> list[OuterFit]:
         started = time.time()
@@ -583,15 +574,6 @@ def learning_watched() -> Iterator[Watched]:
             seen.stages[-1].evidence[model] = float(oracle.ended_at(model, kept[model], tolerance))
         return kept
 
-    def one_of_two(oracle, other, fits, others, tolerance):
-        """Two searches of one stage, from two starts, are one entry: of each model the one that is kept."""
-        kept, taken = take_better(oracle, other, fits, others, tolerance)
-        if len(seen.stages) > 1:
-            second, first = seen.stages.pop(), seen.stages.pop()
-            chosen = {name: [getattr(second if one else first, name)[model] for model, one in enumerate(taken)] for name in ("outcomes", "unresolved", "bounds", "evidence")}
-            seen.stages.append(Stage(seconds=first.seconds + second.seconds, **chosen))
-        return kept, taken
-
     def begun(**arguments):
         if arguments.get("starts") is None:
             seen.stages.clear()
@@ -600,7 +582,6 @@ def learning_watched() -> Iterator[Watched]:
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched),
         replaced(stage2_wiring, required=False, fit_empirical_bayes=begun), replaced(full_data_fit._FullDataMeanField, required=False, restore_best=back_at_best),
-        replaced(full_data_fit._FullDataMeanField, required=False, take_better=one_of_two),
     ):
         yield seen
 
