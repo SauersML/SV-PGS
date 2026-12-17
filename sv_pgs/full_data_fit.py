@@ -2058,13 +2058,13 @@ class _FullDataMeanField:
         factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
         mean, variance, fitted = self._predictor_moments(model, means, variances)
-        rows = self.training[:, model] > 0.0
+        rows, genetic = self.training[:, model] > 0.0, np.asarray(to_host(fitted), dtype=np.float64)
         anchor = covariance @ (covariates.T @ model_sites.pull)
         return BinaryComponent(
-            alpha=anchor - covariance @ (covariates.T @ (weights * to_host(fitted))), anchor=anchor, weights=weights, covariance=covariance,
+            alpha=anchor - covariance @ (covariates.T @ (weights * genetic)), anchor=anchor, weights=weights, covariance=covariance,
             predictor_mean=mean[rows], predictor_variance=variance[rows] + spread[rows] / weights[rows],
             covariate_variance=np.square(covariates[rows] @ factor).sum(axis=1), labels=model_sites.labels[rows],
-            everyone=mean,
+            genetic=genetic,
         )
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
@@ -2715,7 +2715,8 @@ def _mode_mixture(
     return _mixed(averages, unresolved)
 
 
-class AveragedPriors(NamedTuple):
+@dataclass(frozen=True)
+class AveragedPriors:
     """The priors a model's posterior is averaged over: each one's coefficients and the log factor on its variances, their ``shares``, and the
     number of the prior each component has."""
 

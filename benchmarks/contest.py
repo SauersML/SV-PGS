@@ -35,7 +35,7 @@ from pathlib import Path
 from queue import SimpleQueue
 
 import numpy as np
-from scipy.stats import t as student
+from scipy.stats import norm, t as student
 
 from benchmarks import compare_commits, methods, profile_log
 from benchmarks.prior_study.traits import CONTEST, FEW_CASES, OPEN_SEEDS
@@ -48,12 +48,14 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "logistic_ridge": "this 
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
            "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size",
-           "open_gain", "best_other", *profile_log.ROW)
+           "in_interval", "open_gain", "best_other", *profile_log.ROW)
 """Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The
 variances are those of the genetic value in the test people: what a quantitative fit of SV-PGS expects, and the true one.
 ``cases`` are the training people's. The expected
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
-alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value. The columns
+alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value.
+``in_interval`` is the share of the test people whose true genetic value, for a yes/no trait their true log odds, lies in the 90%
+interval of their score, both beyond the covariates; empty where a fit gives no variances. The columns
 after it are SV-PGS's own alone (``profile_log``); a fit stopped at the time limit has those that its log gives."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 """What the table shows: four for accuracy, then the fit's own."""
@@ -122,6 +124,11 @@ def slope_of_the_log_odds(covariates: np.ndarray, score: np.ndarray, outcome: np
     return float(methods.logistic_mode(design, outcome, None, 0.0, np.zeros(design.shape[1]), np.zeros(outcome.size))[0][-1])
 
 
+def in_interval(true: np.ndarray, score: np.ndarray, variance: np.ndarray) -> float:
+    """The share of people whose true value lies in the interval around their score that should hold it for ``compare_commits.INTERVAL`` of them."""
+    return float((np.abs(true - score) <= norm.ppf(0.5 + compare_commits.INTERVAL / 2) * np.sqrt(variance)).mean())
+
+
 def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[str, np.ndarray], alone: np.ndarray) -> dict[str, float]:
     """What a yes/no trait's AUC, log loss and slope would be on average over the cases that people with these true risks
     could have become; with few cases the drawn ones say little. The slope is that of the genetic score on the log odds.
@@ -137,6 +144,8 @@ def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[s
         predicted, true = (np.log(mean) - np.log1p(-mean) for mean in (scores["predictive_mean"], risk))
         beyond = score_on_the_log_odds(covariates, scores)
         found |= {"expected_log_loss": loss(predicted), "log_loss_saved": loss(alone) - loss(predicted), "score_size": float(beyond.std() / compare_commits.beyond(covariates, true).std())}
+        if "genetic_variance" in scores:
+            found["in_interval"] = in_interval(compare_commits.beyond(covariates, true), score, scores["genetic_variance"])
         if beyond.any():
             found["expected_slope"] = slope_of_the_log_odds(covariates, beyond, risk)
     return found
@@ -158,9 +167,11 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
             alone = methods.covariates_alone(people["covariates"][training], traits[trait][training])
             found |= against_the_risk(traits[known][~training], covariates, scores, alone[0] + covariates @ alone[1:])
         if kind == "quantitative" and genetic is not None:
-            found["score_size"] = float(compare_commits.score_beyond(covariates, scores["genetic_mean"]).std() / compare_commits.beyond(covariates, genetic).std())
+            score, true = compare_commits.score_beyond(covariates, scores["genetic_mean"]), compare_commits.beyond(covariates, genetic)
+            found["score_size"] = float(score.std() / true.std())
             if "genetic_variance" in scores:  # expected over the posterior: the scores' own variance and what each person's score leaves open
-                found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var())}
+                found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var()),
+                          "in_interval": in_interval(true, score, scores["genetic_variance"])}
     if result.stem in methods.WITHOUT_SCALE:
         for name in ("calibration_slope", "score_size"):
             found.pop(name, None)
@@ -204,6 +215,8 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         for log in Path(scratch).glob("work.*/fit.log"):
             result |= profile_log.row(log.read_text())
             put(target.with_suffix(".log"), partial(shutil.copy, log))
+        for model in Path(scratch).glob("work.*/model/arrays.npz"):  # what the fit learned: without it nobody can tell afterwards whether its law or its means were off
+            put(target.with_suffix(".model.npz"), partial(shutil.copy, model))
     put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 

@@ -482,6 +482,8 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
 def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     def stopped(commit, trait, cohort, root, limit):
         (root / "work.0").mkdir()
+        (root / "work.0/model").mkdir()
+        np.savez(root / "work.0/model/arrays.npz", noise_variance=np.array([2.0]))
         (root / "work.0" / "fit.log").write_text("".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak 1 MB | 1 MB] {said}\n" for minute, said in enumerate(("fit: begins", "timing: stage0 40.0 s"))))
         raise RuntimeError(f"fit did not finish in {limit:.0f} s")
 
@@ -493,6 +495,8 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
     assert {ridge[name] for name in profile_log.ROW} == {""}
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
+    with np.load(tmp_path / "c/sparse_h0.05_s0/svpgs.model.npz") as kept:
+        assert kept["noise_variance"].tolist() == [2.0]
 
 
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
@@ -666,13 +670,25 @@ def test_a_chance_of_exactly_one_has_a_finite_log_loss(tmp_path):
     assert np.isfinite(found["expected_log_loss"]) and found["log_loss_saved"] < 0 and np.isfinite(found["log_density"])
 
 
+def test_the_interval_of_a_score_holds_the_true_value_as_often_as_its_variance_allows(tmp_path):
+    rng = np.random.default_rng(12)
+    score, covariates = rng.normal(size=20000), rng.normal(size=(20000, 2))
+    genetic = score + 0.5 * rng.normal(size=20000)
+    (tmp_path / "trait").mkdir()
+    np.savez(tmp_path / "traits.npz", trait=genetic + covariates[:, 0] + rng.normal(size=20000), genetic_trait=genetic)
+    np.savez(tmp_path / "people.npz", training=np.arange(20000) < 100, covariates=covariates)
+    for deviation, share in ((0.5, 0.9), (0.25, 0.589)):  # half the deviation: 0.82 instead of 1.64 of them
+        np.savez(tmp_path / "trait" / "svpgs.npz", genetic_mean=score[100:], genetic_variance=np.full(19900, deviation**2))
+        assert contest.measures(tmp_path, tmp_path / "trait" / "svpgs.json")["in_interval"] == pytest.approx(share, abs=0.015)
+
+
 def test_a_yes_no_score_is_measured_against_the_true_risk():
     rng = np.random.default_rng(5)
     covariates, genetic = rng.standard_normal((20000, 1)), 0.7 * rng.standard_normal(20000)
     risk = 1 / (1 + np.exp(4 - 0.3 * covariates[:, 0] - genetic))
     alone = np.full(20000, np.log(risk.mean() / (1 - risk.mean())))
-    found = contest.against_the_risk(risk, covariates, {"genetic_mean": genetic / 2, "predictive_mean": 1 / (1 + np.exp(3 - genetic / 2))}, alone)
-    assert found["score_size"] == pytest.approx(0.5)
+    found = contest.against_the_risk(risk, covariates, {"genetic_mean": genetic / 2, "genetic_variance": np.full(20000, 0.35**2), "predictive_mean": 1 / (1 + np.exp(3 - genetic / 2))}, alone)
+    assert found["score_size"] == pytest.approx(0.5) and found["in_interval"] == pytest.approx(0.9, abs=0.01)
     assert found["expected_slope"] == pytest.approx(2.0, rel=1e-3)
     drawn = [compare_commits.auc_components((rng.random(20000) < risk).astype(float), compare_commits.score_beyond(covariates, genetic)).auc for _ in range(20)]
     assert found["expected_auc"] == pytest.approx(np.mean(drawn), abs=4 * np.std(drawn) / np.sqrt(20))

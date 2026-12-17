@@ -16,7 +16,7 @@ import numpy as np
 from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of, explained_bytes
+from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, PieceSweeps
 from sv_pgs.progress import log
 
@@ -27,10 +27,9 @@ _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
 
-def sampling_bytes(members: int, samples: int, covariates: int, nodes: int) -> int:
+def sampling_bytes(members: int, samples: int, nodes: int) -> int:
     """The host's bytes that a model's sampling holds beside its fixed point: the chains, their halves' sums and one of their signs. The draws lie in a file."""
-    of_chains = CHAINS * chain_bytes(members, samples, nodes) + explained_bytes(members, samples, covariates)
-    return of_chains + np.dtype(np.float64).itemsize * (_HALVES * len(SUMS) + 1) * members
+    return CHAINS * chain_bytes(members, samples, nodes) + np.dtype(np.float64).itemsize * (_HALVES * len(SUMS) + 1) * members
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
@@ -68,7 +67,7 @@ class Posterior:
 def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int) -> Posterior:
     """The posterior of ``model`` at ``hyperparameters``, from its fixed point in ``main``. ``draws`` [members, K] takes its draws."""
     part, broker = main._part({model: hyperparameters}), current_broker()
-    nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.columns[0].shape[0], part.grid.shape[-1])
+    nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
         return _sampled(main, model, part, draws, seed)
 

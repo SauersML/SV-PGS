@@ -171,6 +171,21 @@ def test_only_a_structural_variant_has_a_length():
     np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
 
+def test_a_column_known_from_other_traits_keeps_their_middle_and_spread(tmp_path):
+    names, rng = ["frequency", "SV", "in_exon"], np.random.default_rng(8)
+    (tmp_path / "known.json").write_text('{"SV": {"odds": [2.0, 0.3], "variance": [0.1, 0.2]}, "frequency": {"odds": [0.0, 0.1], "variance": [0.0, 0.15]}, "in_exon": {"odds": [1.5, 0.5], "variance": [0.0, 0.1]}}')
+    known = learn_law.known_of(tmp_path / "known.json", names)
+    np.testing.assert_allclose(known, [[0.0, 2.0, 1.5, 0.0, 0.1, 0.0], [0.1, 0.3, 0.5, 0.15, 0.2, 0.1]])
+    # With every column known the posterior is one normal distribution.
+    root = rng.normal(size=(10, 10))
+    matrix, linear, centre = root @ root.T, rng.normal(0.0, 5.0, 10), np.concatenate([[-6.6, -8.0, 0.0, -12.0], known[0]])
+    precision = np.concatenate([learn_law.PRIOR_SPREAD, known[1]]) ** -2.0
+    found = learn_law.posterior(matrix, linear, centre, 4000, 1, known[1])
+    np.testing.assert_allclose(found.mean, np.linalg.solve(matrix + np.diag(precision), linear + precision * centre))
+    np.testing.assert_allclose(found.draws.std(axis=0), np.sqrt(np.diag(np.linalg.inv(matrix + np.diag(precision)))), rtol=0.06)
+    assert (found.matters == 1.0).all()
+
+
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
     rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])

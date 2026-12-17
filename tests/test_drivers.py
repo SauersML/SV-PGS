@@ -91,7 +91,7 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(hap
         class_index=np.zeros(count, dtype=np.int64), log_scale=np.zeros(count), log_density=np.zeros((1, 1)), log_variance_grid=np.array([np.log(0.01)]),
         shift=np.full((3, count), 4.0), omega=np.full((3, count), 100.0), weights=np.array([[0.1], [0.2], [0.7]]), place=np.zeros(count, dtype=np.int64), key=(1, 2), draw_count=64,
     )
-    scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64)
+    scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64, draw_spread=None)
     told = drivers.by_side(study, 0, scoring)
     drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,))
     with np.load(tmp_path / "kept.npz") as kept:

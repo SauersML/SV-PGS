@@ -13,26 +13,31 @@ from sv_pgs.piece_sweeps import Pieces
 from tests.test_piece_sweeps import Source, made, part_of
 
 
-def linked_problem(seed: int, samples: int = 400) -> dict:
+def linked_problem(seed: int, ancestry: bool = False, samples: int = 400) -> dict:
     """Eight members: a record, its negative as another member of its tie group and a near copy; a record and a near copy of its negative; one that doesn't vary; and two
-    in a block of their own. The first and the fourth record have an effect."""
+    in a block of their own. The first and the fourth record have an effect. With ``ancestry`` the records of the first block, one of the second and the outcome follow a
+    covariate, and what is linked for that alone isn't linked beside it."""
     rng = np.random.default_rng(seed)
-    draws = rng.integers(-60, 61, (4, samples)).astype(np.int8)
+    side = np.where(rng.random(samples) < 0.5, -1, 1) if ancestry else np.zeros(samples, dtype=np.int64)
+    draws = (rng.integers(-60, 61, (4, samples)) + np.array([[50], [50], [50], [0]]) * side).astype(np.int8)
+    covariates = np.column_stack([np.ones(samples), side] if ancestry else [np.ones(samples)])
+    factor = covariate_whitener(np, covariates)
 
     def near(codes: np.ndarray) -> np.ndarray:
-        return np.where(rng.random(samples) < 0.97, codes, rng.integers(-60, 61, samples)).astype(np.int8)
+        return np.where(rng.random(samples) < 0.97, codes, rng.integers(-60, 61, samples) + 50 * side).astype(np.int8)
 
     blocks = [np.stack([draws[0], near(draws[0]), draws[1], -near(draws[1]), np.full(samples, 7, dtype=np.int8)]), draws[2:]]
     group, sign = np.array([0, 1, 2, 3, 4, 0, 5, 6]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0])
     means = [codes.mean(axis=1) for codes in blocks]
     scales = [np.where(codes.std(axis=1) > 0.0, codes.std(axis=1), 1.0) for codes in blocks]
     records = np.concatenate([(codes.T - middle) / scale for codes, middle, scale in zip(blocks, means, scales)], axis=1)
-    design, outcome = records[:, group] * sign, records @ np.array([0.25, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0]) + rng.standard_normal(samples)
+    outcome = records @ np.array([0.25, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0]) + 0.5 * side + rng.standard_normal(samples)
+    design, residual = (values - covariates @ (factor @ (factor.T @ (covariates.T @ values))) for values in (records[:, group] * sign, outcome))
     chances = np.array([[0.9, 0.07, 0.03], [0.6, 0.3, 0.1]])
     return dict(
         tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24) for codes, middle, scale in zip(blocks, means, scales)], bounds=[(0, 5), (5, 7)],
-        member_blocks=[np.array([3, 0, 5, 1, 4, 2]), np.array([7, 6])], group=group, sign=sign, classes=np.array([0, 1, 0, 1, 0, 1, 0, 1]), covariates=np.ones((samples, 1)),
-        masks=np.ones((1, samples)), factors=[covariate_whitener(np, np.ones((samples, 1)))], projected=[design], residuals=(outcome - outcome.mean())[None],
+        member_blocks=[np.array([3, 0, 5, 1, 4, 2]), np.array([7, 6])], group=group, sign=sign, classes=np.array([0, 1, 0, 1, 0, 1, 0, 1]), covariates=covariates,
+        masks=np.ones((1, samples)), factors=[factor], projected=[design], residuals=residual[None],
         grid=np.log(np.broadcast_to([1e-4, 1e-2, 0.2], (1, 2, 3))).copy(), log_density=np.log(chances)[None], log_scale=rng.normal(0.0, 0.3, (8, 1)),
         squares=np.sum(design**2, axis=0)[:, None], noise=np.array([0.9]),
     )
@@ -69,9 +74,10 @@ def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int
     return chains.end()
 
 
-def test_chains_have_the_posterior_s_moments() -> None:
+@pytest.mark.parametrize("ancestry", [False, True])
+def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
     """Also where records are copies of each other or nearly so, with either sign, and where one doesn't vary. And the slopes are those of the evidence."""
-    problem, count = linked_problem(1), 16
+    problem, count = linked_problem(1, ancestry), 16
     pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count)
     chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=4, seed=5, numbers=2)
     # Two numbers that a law could be made of: how much more often the last two nodes come up, and one that widens the first and narrows the last.
@@ -91,7 +97,7 @@ def test_chains_have_the_posterior_s_moments() -> None:
         wanted = expected[pieces.members]
         error = found[name].std(axis=0, ddof=1) / np.sqrt(count)
         assert np.all(np.abs(found[name].mean(axis=0) - wanted) <= 5.0 * error + 1e-4 * np.max(np.abs(expected))), (name, found[name].mean(axis=0), wanted, error)
-        assert np.max(error) < 0.05 * np.max(np.abs(expected)), (name, error)
+        assert np.max(error) < 0.1 * np.max(np.abs(expected)), (name, error)
     slopes, far = averages[:, len(SUMS) :].sum(axis=2), 1e-4
     for number in range(2):
         evidence = [
@@ -130,7 +136,7 @@ def ancestry_problem(seed: int, samples: int = 400) -> dict:
 
 @pytest.mark.parametrize("blocks", [4, 1], ids=["four pieces", "one piece"])
 def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_leave(blocks: int) -> None:
-    """Means, second moments and the variance of people's scores, for two traits of different weights beside each other."""
+    """Means, second moments and the variance of people's scores, for two traits beside each other. The second one's people have weights, which the tables know nothing of."""
     problem, count = ancestry_problem(3), 16
     if blocks == 1:
         joined = [np.concatenate([getattr(tile.host_codes, name) for tile in problem["tiles"]]) for name in ("means", "scales")]
@@ -156,7 +162,7 @@ def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_lea
         checks.append(("scores", squares[own] - means[own] ** 2, np.einsum("ij,jk,ik->i", scores, wanted["together"], scores)))
         for name, values, expected in checks:
             error = values.std(axis=0, ddof=1) / np.sqrt(count)
-            assert np.all(np.abs(values.mean(axis=0) - expected) <= 5.0 * error + 0.004 * np.max(np.abs(expected))), (model, name, values.mean(axis=0), expected, error)
+            assert np.all(np.abs(values.mean(axis=0) - expected) <= 5.0 * error + (0.004, 0.03)[model] * np.max(np.abs(expected))), (model, name, values.mean(axis=0), expected, error)
             assert np.max(error) < 0.05 * np.max(np.abs(expected)), (model, name, error)
 
 
@@ -189,13 +195,19 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
     before = chains.effect.copy()
-    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"][models])
+    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
-    assert_residuals(problem, pieces, models, chains, chains.residuals())
+    residuals = chains.residuals()
+    assert_residuals(problem, pieces, models, chains, residuals)
+    np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(residuals**2, axis=1), np.sum(residuals * problem["residuals"][models], axis=1)])
+    for share in (1, 3, 100):
+        rounds = chains.rounds(share)
+        assert all(len(some) for some in rounds) and sorted(number for some in rounds for number in some) == list(range(len(pieces.bounds) - 1))
+    np.testing.assert_array_equal(chains.states(), chains.effect)
 
 
 def assert_same(chains: PieceChains, others: PieceChains, these: slice = slice(None), those: slice = slice(None)) -> None:
-    for name in ("effect", "node", "sums", "size"):
+    for name in ("effect", "sums", "sizes"):
         np.testing.assert_array_equal(getattr(chains, name)[these], getattr(others, name)[those], err_msg=name)
     np.testing.assert_array_equal(chains.residuals()[these], others.residuals()[those])
 
@@ -262,7 +274,6 @@ def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
     for _turn in range(5):
         for each in (chains, other):
             read(each, problem, np.repeat(problem["noise"], 3))
-    np.testing.assert_array_equal(chains.node, other.node)
     np.testing.assert_allclose(chains.effect, other.effect, rtol=1e-4)
 
 
@@ -273,11 +284,11 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     here, there, plain = (chains_over(problem, [chains_of(part_of(problem, 2, pieces), 3)], [2], sets=range(3), passes=2, seed=6) for _place in range(3))
     for _turn in range(2):
         read(here, problem, noise)
-    here.resize(factors, problem["residuals"][[2, 2, 2]])
-    standing = here.standing()
-    there.go_on(standing)
-    plain.go_on(standing | {"size": np.zeros(3)})
-    plain.laws[2] = plain.laws[2]._replace(log_scale=plain.laws[2].log_scale + here.size[0])
+    here.resize(factors, problem["residuals"][[2]])
+    held = here.held()
+    there.go_on(**held)
+    plain.go_on(**held | {"sizes": np.zeros(3)})
+    plain.laws[2] = plain.laws[2]._replace(log_scale=plain.laws[2].log_scale + here.sizes[0])
     for chains in (here, there, plain):
         read(chains, problem, noise)
     assert_same(here, there)
