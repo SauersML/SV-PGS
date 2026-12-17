@@ -15,7 +15,7 @@ much of what lies in SVs a score reaches only through their own genotypes.
 - **The fits** are those of [`sv_gain`](../sv_gain/README.md) trained in 10,000 simulated Europeans: 10,000 records of 5 Mb of chromosome 22 with all 176 SVs, 5% of the trait explained by
   them. 10% of the SVs and 1% of the other records have an effect, and a causal SV's has 10 times the variance. Each trait was fitted with and without the SVs, with
   one prior for each class of variant (`full`, the default), one for all records (`one_density`) and the prior the effects were drawn from (`oracle`).
-- **The predictions** are in `predicted.tsv`. `prediction` names the way it was made, `written` the time, `commit` the code that gives it, and `seen` what was known by then.
+- **The predictions** are in `predicted.tsv`. `prediction` names the way it was made, `written` the time on 16 December 2026, `commit` the code that gives it, and `seen` what was known by then.
 - **The score of each prediction** is in `summary.tsv`, made from the two by `benchmarks/theory_score.py`, which also has the rule.
 
 ## The first prediction: wrong
