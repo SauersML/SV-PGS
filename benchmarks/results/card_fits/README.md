@@ -42,8 +42,8 @@ people. By then one fit on processors alone had ended (one quantitative trait, 3
 win: 1.5 times with a V100 or an A100 at equal cost. Now it stays and is to become fast: many diseases for 100,000 people are mostly matrix products,
 which suit a card, and what a fit still computes beside the card can be moved. The numbers here show how far that has come and which machine to rent.*
 
-*At 19:45 the pair of fits with four traits was dropped, because the code for cards is being written anew for many diseases in one pass and one timed
-fit of today's code is enough to compare it with. At 20:00 the pair with 32 traits went instead: today's code learns the prior of one trait after
+*At 19:42 the pair of fits with four traits was dropped, because the code for cards is being written anew for many diseases in one pass and one timed
+fit of today's code is enough to compare it with. At 19:52 the pair with 32 traits went instead: today's code learns the prior of one trait after
 another on the processors. One took about 320 s on 16 cores, so 32 need nearly three hours there and more on 6 cores, and most likely wouldn't end in
 the four hours that a run on a card has. Of the 32 only the first 26 minutes on a card are measured, to see where they go. Both changes came before a
 fit on a card had ended.*
