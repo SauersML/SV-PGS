@@ -35,6 +35,7 @@ import time
 import traceback
 from collections.abc import Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 from queue import Queue
 from typing import TYPE_CHECKING
@@ -819,8 +820,20 @@ def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, obj
 INTERVAL_COLUMNS = ("strength", "traits_of", "prior", "type", "quantity", "traits", "regions", "held", "held_se", "truth_above", "truth_below", "mean_low", "mean_estimate", "mean_high", "mean_truth", "estimate_over_truth", "over_truth_se")
 
 
+ONE_WIDTH = 1.5
+"""A learned prior that expects less than this many times the squared effects found after the data gives all effects about one width, or none."""
+
+
+def priors_of(line: Mapping[str, object]) -> tuple[str, ...]:
+    """The groups by prior that a fit counts in: ``true``, or ``learned`` and which of the two kinds of it (``ONE_WIDTH``)."""
+    if str(line["method"]).startswith("given"):
+        return ("true",)
+    before, after = (sum(line["by_type"][part]) for part in ("prior", "square"))
+    return "learned", "learned, one width" if before < ONE_WIDTH * after else "learned, several widths"
+
+
 def interval_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
-    """For each strength, kind of trait (and ``all``), prior, type and quantity of ``reported``: how many of the 90% intervals hold the truth, how many
+    """For each strength, kind of trait (and ``all``), prior (``priors_of``), type and quantity of ``reported``: how many of the 90% intervals hold the truth, how many
     have it above or below them, and the mean estimate over the mean truth. A trait in which nothing of the type acts isn't counted, nor a fit that found nothing it can
     measure, for which the report has no number. Standard errors take a region's traits together."""
     groups: dict[tuple[str, ...], list[tuple[int, list[float]]]] = {}
@@ -828,8 +841,8 @@ def interval_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, o
         for name, values in (line.get("report") or {}).items():
             kind, quantity = name.split()
             if values[-1] and np.isfinite(values[-1]):
-                for traits in (str(line["trait"]), "all"):
-                    groups.setdefault((str(line["strength"]), traits, "true" if str(line["method"]).startswith("given") else "learned", kind, quantity), []).append((line["seed"], values))
+                for traits, prior in product((str(line["trait"]), "all"), priors_of(line)):
+                    groups.setdefault((str(line["strength"]), traits, prior, kind, quantity), []).append((line["seed"], values))
     for key, members in sorted(groups.items()):
         seeds, (low, middle, high, _mean, truth) = np.array([seed for seed, _values in members]), np.array([values for _seed, values in members]).T
         held, ratio = (low <= truth) & (truth <= high), middle.sum() / truth.sum()
@@ -848,7 +861,7 @@ def intervals(arguments: argparse.Namespace) -> None:
     for method in sorted({str(line["method"]) for line in asked}):
         mine = [line for line in asked if line["method"] == method]
         print(f"{method}: {len(mine)} fits, {sum(bool(line.get('failed')) for line in mine)} failed, {sum('report' in line and line['report'] is None for line in mine)} found nothing, "
-              f"{sum(line.get('settled') is False for line in mine)} not settled; commits {sorted({str(line['commit']) for line in mine})}")
+              f"{sum(line.get('settled') is False for line in mine)} not settled, {sum('by_type' in line and 'learned, one width' in priors_of(line) for line in mine)} with one width; commits {sorted({str(line['commit']) for line in mine})}")
     arguments.out.write_text(table_text(INTERVAL_COLUMNS, interval_rows(asked)))
 
 

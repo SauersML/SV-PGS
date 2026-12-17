@@ -166,7 +166,8 @@ for deletions, over 285 traits. Would the intervals say so?
 
 The kept fits can't tell, because they hold each effect's mean and mean square and no draws. So the 72 traits of the 24 `middle` regions are fitted again, with the learned prior
 and with the true one given, and `evolved_traits` works out the 5%, 50% and 95% points and the truth for three numbers of each type: its share of the genetic variance, that share times the
-genetic variance, and the sum of its variants' own variances. Copies of one region count together in the standard errors.
+genetic variance, and the sum of its variants' own variances. The traits of one region count together in the standard errors. In 77 of the 285 kept fits the learned prior had ended at one width for
+all effects, or at nothing; such fits are also counted apart, because their intervals may miss for that reason. A trait in which nothing of a type acts doesn't count for that type.
 
 A posterior that is right has no shortfall on average: where it is unsure, its draws reach above the truth as often as below. A shortfall of the mean therefore can't show as
 uncertainty. It shows as intervals that lie below the truth more often than above it.
