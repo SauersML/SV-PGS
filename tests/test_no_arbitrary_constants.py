@@ -209,6 +209,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('card_solves.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
     ('card_solves.py', '_TOGETHER'): ('derived', frozenset({8}), 'the columns of one block of threads, TOGETHER in cuda/solves.cu; no result depends on it'),
     ('card_solves.py', '_NUMBERS'): ('definitional', frozenset({11}), 'the places of a column\'s numbers in cuda/solves.cu'),
+    ('card_solves.py', '_OWN'): ('definitional', frozenset({3}), 'T, Y and T - R Y'),
     ('card_solves.py', '_VECTORS'): ('definitional', frozenset({7}), 'the vectors that CardSolves._solve makes: newer, older, last, oldest, z, directions, images'),
     ('card_solves.py', '_LEFT'): ('definitional', frozenset({5}), 'the places of a column\'s numbers in cuda/solves.cu'),
     ('card_solves.py', '_START'): ('definitional', frozenset({8}), 'the places of a column\'s numbers in cuda/solves.cu'),
