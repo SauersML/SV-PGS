@@ -60,27 +60,28 @@ class _Meeting:
         """Since when nobody in step has yet to ask."""
         self._read_seconds = 0.0
         self._turns = threading.Condition()
-        self._inside = 0
+        self._inside = {False: 0, True: 0}
+        """Those in a turn on the host, and on the card."""
 
     @contextlib.contextmanager
-    def turn(self, nbytes: int) -> Iterator[None]:
+    def turn(self, nbytes: int, on_card: bool) -> Iterator[None]:
         """``DualTileSource.turn`` among all who are seated."""
         with self._turns:
-            while (room := self._room(nbytes)) is None:
+            while (room := self._room(nbytes, on_card)) is None:
                 self._turns.wait()
-            self._inside += 1
+            self._inside[on_card] += 1
         try:
             with room:
                 yield
         finally:
             with self._turns:
-                self._inside -= 1
+                self._inside[on_card] -= 1
                 self._turns.notify_all()
 
-    def _room(self, nbytes: int) -> contextlib.AbstractContextManager[Any] | None:
+    def _room(self, nbytes: int, on_card: bool) -> contextlib.AbstractContextManager[Any] | None:
         """What a turn with ``nbytes`` holds, or None as long as it has to wait for one that others have. Only who would be alone has caches dropped
         for it, and is refused where that is not enough."""
-        if not self._inside:
+        if not self._inside[on_card]:
             return DualTileSource.turn(self.source, nbytes)
         broker = current_broker()
         if broker is None or not nbytes or not broker.admits(HOST, nbytes):
@@ -225,8 +226,8 @@ class _Seat(DualTileSource):
         return self.apart(False)
 
     @contextlib.contextmanager
-    def turn(self, nbytes: int = 0) -> Iterator[None]:
-        with self.apart(), self.meeting.turn(nbytes):
+    def turn(self, nbytes: int = 0, on_card: bool = False) -> Iterator[None]:
+        with self.apart(), self.meeting.turn(nbytes, on_card):
             yield
 
 

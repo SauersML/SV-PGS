@@ -152,7 +152,6 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
                 module.PLAN_PASSES = plans
     watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
     stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
-    stage2_wiring.fitted_directions = watch.within("directions", stage2_wiring.fitted_directions)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
     full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
     stage2_wiring.scoring_models = watch.within("law", stage2_wiring.scoring_models)

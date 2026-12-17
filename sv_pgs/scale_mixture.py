@@ -58,7 +58,7 @@ import functools
 import hashlib
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -276,53 +276,18 @@ def _legendre_functionals(nodes: F64Array, floor: float, top: float, degree_coun
     return functionals
 
 
-class PriorRecords(NamedTuple):
-    """The records' classes, the rows of each, and their annotation design less its class's mean: every prior over the same records shares them."""
-
-    class_index: I64Array
-    class_rows: tuple[I64Array, ...]
-    design: F64Array
-
-
-def prior_records(class_index: I64Array, annotation_design: F64Array) -> PriorRecords:
-    """Validated and centred; every class in 0..C-1 must have a member."""
-    classes = np.asarray(class_index, dtype=np.int64)
-    class_sizes = np.bincount(classes)
-    if np.any(class_sizes == 0):
-        raise ValueError("every class index below the largest must have a member")
-    design = np.array(annotation_design, dtype=np.float64, copy=True)
-    if design.shape[0] != classes.shape[0]:
-        raise ValueError("the annotation design needs one row per variant")
-    order = np.argsort(classes, kind="stable")
-    class_rows = tuple(np.split(order, np.cumsum(class_sizes)[:-1]))
-    for rows in class_rows:
-        design[rows] -= design[rows].mean(axis=0)
-    if design.shape[1]:
-        eigenvalues = np.linalg.eigvalsh(design.T @ design)
-        if eigenvalues[0] <= _EPSILON * design.shape[0] * max(float(eigenvalues[-1]), 1.0):
-            raise ValueError(
-                "the class-centred annotation design must have full column rank: a smooth basis must "
-                "drop its constant (the class densities carry it)"
-            )
-    return PriorRecords(classes, class_rows, design)
-
-
-def scale_mixture_prior(*, class_index: I64Array, annotation_design: F64Array, **given: Any) -> ScaleMixturePrior:
-    """``prior_over`` records that no other prior shares."""
-    return prior_over(prior_records(class_index, annotation_design), **given)
-
-
-def prior_over(
-    records: PriorRecords,
+def scale_mixture_prior(
     *,
+    class_index: I64Array,
     log_variance_offset: F64Array,
+    annotation_design: F64Array,
     annotation_groups: Sequence[AnnotationGroup],
     nodes: F64Array,
     floor: float,
     top: float,
     offset_groups: I64Array | None = None,
 ) -> ScaleMixturePrior:
-    """The prior over ``records``, with x laid out.
+    """Validate and centre the prior's inputs and lay out x; every class in 0..C-1 must have a member.
 
     ``offset_groups`` (one group index per variant, e.g. its gene) gives each group a learned level: a shift l_g of every
     one of its variants' log prior variance, the same whatever their class. The levels sum to zero over the groups,
@@ -337,11 +302,28 @@ def prior_over(
     sum-to-zero coordinates, each class's deviation delta_c in the same
     coordinates when there are several classes, theta).
     """
-    classes, class_rows, design = records
-    class_count, class_sizes = len(class_rows), np.array([rows.size for rows in class_rows])
+    classes = np.asarray(class_index, dtype=np.int64)
+    class_count = int(classes.max()) + 1
+    class_sizes = np.bincount(classes, minlength=class_count)
+    if np.any(class_sizes == 0):
+        raise ValueError("every class index below the largest must have a member")
+    design = np.array(annotation_design, dtype=np.float64, copy=True)
+    if design.shape[0] != classes.shape[0]:
+        raise ValueError("the annotation design needs one row per variant")
+    order = np.argsort(classes, kind="stable")
+    class_rows = tuple(np.split(order, np.cumsum(class_sizes)[:-1]))
+    for rows in class_rows:
+        design[rows] -= design[rows].mean(axis=0)
     covered = np.concatenate([group.columns for group in annotation_groups]) if annotation_groups else np.zeros(0, np.int64)
     if not np.array_equal(np.sort(covered), np.arange(design.shape[1])):
         raise ValueError("annotation groups must cover every design column exactly once")
+    if design.shape[1]:
+        eigenvalues = np.linalg.eigvalsh(design.T @ design)
+        if eigenvalues[0] <= _EPSILON * design.shape[0] * max(float(eigenvalues[-1]), 1.0):
+            raise ValueError(
+                "the class-centred annotation design must have full column rank: a smooth basis must "
+                "drop its constant (the class densities carry it)"
+            )
     annotation_size = design.shape[1]
     groups = None
     if offset_groups is not None:
@@ -583,9 +565,9 @@ def class_log_density(prior: ScaleMixturePrior, coefficients: F64Array) -> F64Ar
 def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
     """The same prior with no annotation group: its classes, offsets, lattice, kernel range and offset groups; the
     base of the nested empirical Bayes (``embed_hyperparameters``)."""
-    return prior_over(
-        PriorRecords(prior.class_index, prior.class_rows, np.zeros((prior.variant_count, 0))),
-        log_variance_offset=prior.log_variance_offset, annotation_groups=(), nodes=prior.log_variance_grid,
+    return scale_mixture_prior(
+        class_index=prior.class_index, log_variance_offset=prior.log_variance_offset,
+        annotation_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), nodes=prior.log_variance_grid,
         floor=prior.kernel_floor, top=prior.kernel_top, offset_groups=prior.offset_groups,
     )
 
@@ -647,9 +629,10 @@ def relattice(
     the edge view's projection.
     """
     new_nodes = np.asarray(nodes, dtype=np.float64)
-    moved = prior_over(
-        PriorRecords(prior.class_index, prior.class_rows, prior.scale_design[:, : prior.scale_size - prior.level_size]),
+    moved = scale_mixture_prior(
+        class_index=prior.class_index,
         log_variance_offset=prior.log_variance_offset,
+        annotation_design=prior.scale_design[:, : prior.scale_size - prior.level_size],
         annotation_groups=prior.annotation_groups,
         offset_groups=prior.offset_groups,
         nodes=new_nodes,

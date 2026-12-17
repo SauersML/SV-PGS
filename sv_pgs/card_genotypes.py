@@ -200,9 +200,13 @@ class CardGenotypes:
 
     def back(self, block: CardBlock | Group, state: People, products: Any, parts: int = 2) -> None:
         """products [column][record] = X'r of the open block or group, in float64, a strided view's columns too."""
-        columns, records = state.residuals.shape[0], block.last - block.first
         self._settle(state, parts)
-        self._product(self.pieces, parts * columns, records, True)
+        self._back(block, state, self.pieces, products, parts)
+
+    def _back(self, block: CardBlock | Group, state: People, pieces: Any, products: Any, parts: int) -> None:
+        """``back`` for residuals that are cut into ``pieces``."""
+        columns, records = state.residuals.shape[0], block.last - block.first
+        self._product(pieces, parts * columns, records, True)
         kernel("genotypes", "join_records", COVARIATES=state.covariates.shape[0])((-(-records * columns // _THREADS),), (_THREADS,), (
             self.sums, state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products,
             np.int64(products.strides[0] // 8 if products.ndim == 2 else records), np.int32(parts),
@@ -267,28 +271,31 @@ class CardGenotypes:
         ))
         self._product(self.pieces, columns if cutting == _BRIEFLY else 2 * columns, records, False)
 
-    def images(self, state: People, owner: np.ndarray, steps: Any, products: Any, parts: int = 2) -> None:
-        """products [column][variant] = -X'WX d for columns d of the diseases ``owner``, over all variants, in float64. Each group is opened twice. In one
-        part the products are off by some 10^-4 of their size, in two by some 10^-7, at half the speed."""
-        cupy = self.cupy
-        for start in range(0, len(owner), self.columns):
-            here = slice(start, start + self.columns)
-            columns, given, found = state.beside(cupy, owner[here]), steps[here], products[here]
-            self.begin(columns)
-            for group in self.groups:
-                self.open_group(group)
-                laid = cupy.zeros((given.shape[0], group.last - group.first))
-                laid[:, group.own] = given[:, group.variants] * group.signs
-                self._sums_there(group, laid, given.shape[0], _COARSELY if parts == 2 else _BRIEFLY)
-                self.move(columns, parts=parts)
-            # The covariates' part was never taken off on the way: one person can have more of it than any residual, so the peaks are taken anew.
-            self._settle(columns, parts)
-            self.begin(columns)
-            for group in self.groups:
-                self.open_group(group)
-                laid = cupy.empty((given.shape[0], group.last - group.first))
-                self.back(group, columns, laid, parts)
-                found[:, group.variants] = laid[:, group.own] * group.signs
+    def reading(self, state: People) -> Callable[[Group], Any]:
+        """X'r [column][record] of a group that is open, for residuals r that stay as they are now: they are cut once for all groups."""
+        self.begin(state)
+        self._settle(state, 2)
+        columns = state.residuals.shape[0]
+        pieces = self.pieces[: 2 * columns * self.people].copy()
+
+        def back(group: Group) -> Any:
+            products = self.cupy.empty((columns, group.last - group.first))
+            self._back(group, state, pieces, products, 2)
+            return products
+
+        return back
+
+    def move_all(self, states: Sequence[People], steps: Sequence[Callable[[Group], Any]]) -> None:
+        """r = r - W (X d) without the covariates' part, for the steps d [column][record] that a state's own ``steps`` make of every open group: each
+        group is opened once, however many read and move."""
+        for state in states:
+            self.begin(state)
+        for group in self.groups:
+            self.open_group(group)
+            for state, own in zip(states, steps, strict=True):
+                self.there(group, own(group), state)
+        for state in states:
+            self._settle(state, 0)
 
     def move(self, state: People, again: bool = False, parts: int = 2) -> None:
         """r = r - W X d for the products X d that ``sums`` holds, in the units of ``moved_peaks`` and ``centres``; ``again``, right after a move, only

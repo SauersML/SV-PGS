@@ -704,46 +704,6 @@ def law_cohort(arguments: argparse.Namespace) -> None:
     write_store(out, out / "work")
 
 
-NEAR = 200
-"""How many other records of about the same frequency say what an SV is expected to do (``with_svs``)."""
-
-
-def with_svs(share: np.ndarray, kind: np.ndarray, variance: np.ndarray, scale: np.ndarray, structural: np.ndarray, spread: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The shares, kinds and scales of a law that was learned without the structural variants, with these in it. Together they are one more kind, whose shares
-    are the mean of all other records, and each is scaled so that its expected squared effect is the mean of the ``NEAR`` others whose ``spread``, 2p(1 - p),
-    is nearest, and of all as near as the last of them. An SV that no one or everyone in training carries keeps a scale of 0."""
-    others, added = np.flatnonzero(~structural & (scale > 0.0)), share.shape[0]
-    mean = share[kind[others]].mean(axis=0)
-    expected, place = scale[others] * (share[kind[others]] @ variance) / (mean @ variance), np.log(spread[others])
-    kind, scale = np.where(structural, added, kind), np.where(structural, 0.0, scale)
-    for record in np.flatnonzero(structural & (spread > 0.0)):
-        away = np.abs(place - np.log(spread[record]))
-        scale[record] = expected[away <= np.partition(away, min(NEAR, away.size) - 1)[min(NEAR, away.size) - 1]].mean()
-    return np.vstack([share, mean]), kind, scale
-
-
-def law_without_svs(arguments: argparse.Namespace) -> None:
-    """The law that the installed package learns for one trait of a ``law_cohort`` when every SV has one value in everybody, as in the score ``without_svs``."""
-    from benchmarks import law_test
-
-    structural = np.load(arguments.cohort / "records.npz")["kind"] >= SVS
-    codes, training = np.load(arguments.cohort / "codes.npy"), np.load(arguments.cohort / "people.npz")["training"]
-    frequency = codes[:, training].mean(axis=1, dtype=np.float64) / (2 * CODES_PER_ALLELE)
-    codes[structural] = 0
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
-        folder = Path(scratch)
-        np.save(folder / "codes.npy", codes)
-        for name in ("records.npz", "people.npz", "traits.npz"):
-            (folder / name).symlink_to((arguments.cohort / name).resolve())
-        write_store(folder, folder)
-        law_test.learn(folder, folder / "store", arguments.trait, folder / "law.npz", "learned without SVs")
-        law = dict(np.load(folder / "law.npz"))
-    if law["scale"][structural].any():
-        raise ValueError("the fit without SVs has a law for them")
-    share, kind, scale = with_svs(law.pop("share"), law.pop("kind"), law["variance"], law.pop("scale"), structural, 2.0 * frequency * (1.0 - frequency))
-    law_test.write_law(arguments.out, share, kind, law.pop("variance"), scale, str(law.pop("unit")), **law)
-
-
 def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """A row of ``fits.tsv`` for each fit and group scored."""
     for line in lines:
@@ -889,11 +849,6 @@ def main() -> None:
     command.add_argument("--region", required=True)
     command.add_argument("--out", type=Path, required=True, help="the folder in which the region's own is made")
     command.set_defaults(run=law_cohort)
-    command = commands.add_parser("law_without_svs", help="the law that the package learns without the SVs, for one trait of such a cohort")
-    command.add_argument("--cohort", type=Path, required=True)
-    command.add_argument("--trait", required=True)
-    command.add_argument("--out", type=Path, required=True)
-    command.set_defaults(run=law_without_svs)
     arguments = parser.parse_args()
     arguments.run(arguments)
 

@@ -10,12 +10,11 @@ import contextlib
 import functools
 import weakref
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
 from sv_pgs.card_genotypes import CardGenotypes, Group, People, far_apart
-from sv_pgs.card_solves import CardSolves, Precision
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.column_space import column_space
 from sv_pgs.device_plan import ShardedDualSource
@@ -25,7 +24,6 @@ from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_sweeps import _KL, _LEFT, _MEAN, _QUANTITIES, _SHIFT, _VARIANCE, _WHILE_JOINING, PIECE, Pieces, _begin_laws, _look, _shorten, ways_on
-from sv_pgs.thin_factors import CohortDirections
 
 _BESIDE = 4
 _PEOPLE_A_BLOCK = 5_000
@@ -34,8 +32,8 @@ chance the more, the fewer people there are. Four blocks in 20,000 people needed
 
 SINGLE = float(np.finfo(np.float32).eps)
 
-_WHOLE = 2.0**-21
-"""The part of a step's peak, per code, of which r moves by whole numbers (``cuda/genotypes.cu``)."""
+WHOLE = 2.0**-21
+"""The part of a step's peak, per code, of which r moves by whole numbers, and the part of r's own that its products take it in (``cuda/genotypes.cu``)."""
 
 
 def _beside(people: int) -> int:
@@ -61,20 +59,12 @@ class CardCodes:
         self.variants, self.signs, self.stands = group[self.members], sign[self.members], np.zeros(self.members.size, dtype=bool)
         self.stands[np.unique(self.variants, return_index=True)[1]] = True  # one member for each variant
         self._sweeps: CardSweeps | None = None
-        self._solves: tuple[CohortDirections, CardSolves] | None = None
 
     def seated(self, source: Any, diseases: int) -> CardSweeps:
         """The sweeps over these codes, with room for ``diseases``."""
         sweeps = self._held(source)
         sweeps.seat(diseases)
         return sweeps
-
-    def solves(self, source: Any, directions: CohortDirections) -> CardSolves:
-        """The solves over these codes, prepared by ``directions``."""
-        sweeps = self._held(source)
-        if self._solves is None or self._solves[0] is not directions:
-            self._solves = directions, CardSolves(self.cupy, sweeps.genotypes, sweeps.covariates, directions.loadings, directions.middles)
-        return self._solves[1]
 
     def on_card(self, values: np.ndarray) -> Any:
         """Values [.][person] in single precision, 0 past the last person."""
@@ -129,10 +119,85 @@ def card_codes(
     return codes
 
 
-def card_forms(source: Any, wanted: Sequence[tuple[CardCodes, CohortDirections, Precision]]) -> BlockWork:
-    """Each request's T'R^-1 T, with products over its codes: all of them are the same genotypes, in one order or another, and share the first one's."""
-    codes, directions, _own = wanted[0]
-    return BlockWork(answers=lambda: codes.solves(source, directions).each([own for _codes, _directions, own in wanted]))
+class _Images:
+    """A d = (I - H) W^1/2 X d / sigma of several requests from one pass over ``codes``, for weights W [person] and H the projection on W^1/2 C."""
+
+    def __init__(self, source: Any, codes: CardCodes, columns: Sequence[int]) -> None:
+        self._source, self.codes = source, codes
+        self.genotypes = codes._held(source).genotypes
+        self.genotypes.widen(max(columns))
+        self._states: list[People] = []
+        self._steps: list[Callable[[Group], Any]] = []
+        self._over_roots: list[Any] = []
+
+    def add(self, weights: np.ndarray, columns: int, steps: Callable[[Callable[[], People], Any], Callable[[Group], Any]]) -> None:
+        """The next request, of so many ``columns``: its ``steps`` d [column][record] of an open group, made by what is given people with residuals of 0, where it
+        asks for them, and W^1/2 [person]."""
+        cupy, owner = self.codes.cupy, np.zeros(columns, dtype=np.int64)
+        _genotypes, metric = self.codes.weighted(self._source, weights[None])
+        root = cupy.sqrt(metric.weights[0, : self.codes.people].astype(np.float64))
+        self._over_roots.append(cupy.where(root > 0.0, 1.0 / root, 0.0))
+        self._steps.append(steps(lambda: metric.beside(cupy, owner), root))
+        self._states.append(metric.beside(cupy, owner))
+
+    def made(self) -> list[Any]:
+        """Every request's image [person][column], in double on the card."""
+        self.genotypes.move_all(self._states, self._steps)
+        cupy, people = self.codes.cupy, self.codes.people
+        return [cupy.ascontiguousarray((-over * state.residuals[:, :people]).T) for over, state in zip(self._over_roots, self._states)]
+
+
+def card_columns(source: Any, wanted: Sequence[tuple[CardCodes, np.ndarray, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> BlockWork:
+    """[A diag(d) T U, A_S diag(e)] for each (codes, W, sigma^2, T [variant][.], d, U, S, e) (``band_solve.inverse_form``), from the first one's codes, in single
+    precision's digits."""
+    codes = wanted[0][0]
+
+    def answers() -> list[Any]:
+        cupy, place = codes.cupy, np.empty(source.variant_count, dtype=np.int64)
+        place[codes.variants[codes.stands]] = np.flatnonzero(codes.stands)
+        widths = [turn.shape[1] + strong.size for *_right, turn, strong, _sizes in wanted]
+        images = _Images(source, codes, widths)
+
+        def steps_of(noise: float, right: np.ndarray, weights: np.ndarray, turn: np.ndarray, strong: np.ndarray, sizes: np.ndarray) -> Callable[[Group], Any]:
+            count, at, signs = turn.shape[1], place[strong], codes.signs / np.sqrt(noise)
+            of_records, turned, own_sizes = cupy.asarray(np.where(codes.stands, signs * weights[codes.variants], 0.0)), cupy.asarray(turn), sizes * signs[at]
+
+            def steps(group: Group) -> Any:
+                here, made = slice(group.first, group.last), cupy.zeros((count + at.size, group.last - group.first))
+                made[:count] = ((cupy.asarray(right[codes.variants[here]]) @ turned) * of_records[here, None]).T
+                own = np.flatnonzero((at >= group.first) & (at < group.last))
+                made[cupy.asarray(count + own), cupy.asarray(at[own] - group.first)] = cupy.asarray(own_sizes[own])
+                return made
+
+            return steps
+
+        for width, (_codes, metric, *request) in zip(widths, wanted, strict=True):
+            images.add(metric, width, lambda _people, _root: steps_of(*request))
+        return images.made()
+
+    return BlockWork(answers=answers)
+
+
+def card_back_and_there(source: Any, wanted: Sequence[tuple[CardCodes, np.ndarray, float, np.ndarray, Any]]) -> BlockWork:
+    """A diag(d) A'P for each (codes, W, sigma^2, d [variant], P [person][column] on the card, free of the covariates in W's metric), back and there again in each
+    group of the first one's codes that is opened, in single precision's digits."""
+    codes = wanted[0][0]
+
+    def answers() -> list[Any]:
+        cupy, images = codes.cupy, _Images(source, codes, [given.shape[1] for *_metric, given in wanted])
+
+        def steps_of(noise: float, weights: np.ndarray, given: Any, seated: Callable[[], People], root: Any) -> Callable[[Group], Any]:
+            people = seated()
+            people.residuals[:, : codes.people] = (root[:, None] * given).T
+            # A record's sign is in both of its products.
+            back, of_records = images.genotypes.reading(people), cupy.asarray(np.where(codes.stands, weights[codes.variants] / noise, 0.0))
+            return lambda group: back(group) * of_records[group.first : group.last]
+
+        for _codes, metric, *request in wanted:
+            images.add(metric, request[-1].shape[1], lambda seated, root: steps_of(*request, seated, root))
+        return images.made()
+
+    return BlockWork(answers=answers)
 
 
 def card_squares(source: Any, wanted: Sequence[tuple[CardCodes, np.ndarray, np.ndarray]]) -> BlockWork:
@@ -377,7 +442,7 @@ class WideSweeps:
         moved, scales = np.flatnonzero(steps), to_host(group.scales).astype(np.float64)
         # As the sweeps' own steps: whole parts of the largest, so that r and the means move by the same.
         shares = steps[moved] / scales[moved]
-        unit = float(np.float32(np.abs(shares).max())) * _WHOLE
+        unit = float(np.float32(np.abs(shares).max())) * WHOLE
         steps = np.zeros(steps.shape[0])
         steps[moved] = np.rint(shares / unit) * unit * scales[moved]
         products, first = self._products(alone, group), np.zeros(1, dtype=np.int64)
