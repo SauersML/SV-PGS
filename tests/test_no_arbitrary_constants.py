@@ -150,7 +150,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('prior_curvature.py', '_derivative_chunk'): ('derived', frozenset({7}), "allocation rounding of a derivative chunk: three outputs (fields, mean-density, second-density), three gathered inputs (scale, precision, shift), and the improper flag, each at most one CuPy allocation quantum beyond the row-byte account"),
     ('prior_curvature.py', '_start_at'): ('definitional', frozenset({3}), "what a record keeps of its fields (_KEPT_FIELDS): its mean, its variance and the mean's move per log scale"),
     ('engine_kernels.py', 'derivative_row_bytes'): ('derived', frozenset({8, 3}), "byte accounting of a derivative chunk's device row: its eight fields and three float64 inputs beside its two K outputs"),
-    ('engine_kernels.py', 'variant_derivatives'): ('derived', frozenset({8}), "the eight per-row fields of prior_curvature._variant_derivatives (_DERIVATIVE_FIELDS)"),
+    ('engine_kernels.py', 'variant_derivatives'): ('derived', frozenset({8}), "the eight per-row fields of prior_curvature._derivative_pieces (_DERIVATIVE_FIELDS)"),
     ('engine_kernels.py', '_objective_row_bytes'): ('derived', frozenset({6}), "byte accounting of a chunk's device arrays: three float64 inputs, two outputs and the |log Z| temporary per row"),
     ('fast_scoring.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127.0}), '8-bit store code offset'),
     ('fast_scoring.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
