@@ -3,8 +3,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_codes import GROUP, SharedCodes
-from sv_pgs.shared_rows import stretch
+from sv_pgs.shared_codes import GROUP, SharedCodes, stretch
 from tests.test_shared_rows import _cohort
 
 
@@ -19,16 +18,8 @@ def _put(codes, columns, *stops):
     return held
 
 
-def _codes(held):
-    out = np.empty((held.records, held.people), np.int8)
-    for record, row in enumerate(out):
-        stretch(held.form, held.seat, record, 0, held.people, row)
-    return out
-
-
 def _same(one, other):
-    assert len(one.form) == len(other.form)
-    for mine, theirs in zip((*one.form, one.seat, one.sums, one.squares), (*other.form, other.seat, other.sums, other.squares)):
+    for mine, theirs in zip((*one.arrays, one.sums, one.squares, one.fractions), (*other.arrays, other.sums, other.squares, other.fractions)):
         np.testing.assert_array_equal(mine, theirs)
 
 
@@ -39,9 +30,10 @@ def test_every_code_comes_back_whichever_groups_are_put_together(exceptions, imp
     everybody, some = np.arange(codes.shape[1]), np.flatnonzero(np.random.default_rng(4).random(codes.shape[1]) < 0.7)
     for columns in (everybody, some):
         whole = _put(codes, columns, len(codes))
-        np.testing.assert_array_equal(_codes(whole), codes[:, columns])
+        np.testing.assert_array_equal(whole.signed(np.arange(len(codes))), codes[:, columns])
         np.testing.assert_array_equal(whole.sums, codes[:, columns].sum(axis=1))
         np.testing.assert_array_equal(whole.squares, (codes[:, columns] ** 2).sum(axis=1))
+        np.testing.assert_array_equal(whole.fractions, (codes[:, columns] % 127 != 0).sum(axis=1))
         _same(_put(codes, columns, GROUP, 2 * GROUP, len(codes)), whole)
         _same(_put(codes, columns, 2 * GROUP, len(codes)), whole)
 
@@ -53,7 +45,7 @@ def test_records_of_any_kind_come_back(records, people):
     codes = np.where(rng.random((records, 1)) < 0.5, rng.integers(-127, 128, (records, people)), 127 * rng.integers(-1, 2, (records, people)))
     constant = rng.random(records) < 0.2
     codes[constant] = rng.integers(-127, 128, (constant.sum(), 1))
-    np.testing.assert_array_equal(_codes(_put(codes, np.arange(people), records)), codes)
+    np.testing.assert_array_equal(_put(codes, np.arange(people), records).signed(np.arange(records)), codes)
 
 
 def test_the_number_of_workers_changes_nothing():
@@ -78,6 +70,14 @@ def test_only_the_next_whole_groups_of_people_with_codes_are_put():
     tile[7, 3] = 0
     held.put(0, tile, everybody)
     with pytest.raises(ValueError, match="only 1024 of 1025"):
-        held.form
+        held.arrays
     held.put(2 * GROUP, tile[:1], everybody)
-    assert held.form[-1] == held.size
+    assert np.all(held.signed(np.array([3, 2 * GROUP]), np.empty((2, 9), np.int8))[:, :5] == -127)
+
+
+def test_any_stretch_of_people_is_read():
+    codes = _cohort(0.05, True)
+    held = SharedCodes.of(codes)
+    for record in (0, 5, GROUP - 1, GROUP, len(codes) - 1):
+        for start, stop in ((0, 1), (1000, 1100), (1023, 2049), (2048, 3000), (17, 17)):
+            np.testing.assert_array_equal(stretch(held.arrays, record, start, stop, np.empty(3000, np.int8)), codes[record, start:stop])

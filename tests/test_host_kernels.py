@@ -13,6 +13,7 @@ from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
 from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_sums
+from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
 
@@ -132,7 +133,7 @@ def _block(rng, variants, samples, form=HostCodes):
     held[place, :samples] = codes
     means, scales = codes.mean(axis=1), np.where(scales > 0, scales, 1.0)
     if form is SharedRows:
-        return SharedRows(held, samples, means, scales, place), codes
+        return SharedRows(SharedCodes.of(codes), np.arange(variants), means, scales), codes
     packed = PackedCodes(variants + 3, samples)
     packed.put(0, held.view(np.uint8) + np.uint8(127), np.arange(samples))
     return HostCodes(packed, place, means, scales), codes

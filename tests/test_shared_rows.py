@@ -3,6 +3,8 @@ import numpy as np
 import pytest
 
 from sv_pgs.host_kernels import HostCodes
+from sv_pgs.packed_codes import PackedCodes
+from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
 VARIANTS, PEOPLE = 1_300, 3_000  # three groups of variants, the last one short, and three blocks of people
@@ -22,9 +24,9 @@ def _cohort(exceptions, imputed):
 
 
 def _both(codes, place=None):
-    order = np.arange(len(codes)) if place is None else place
-    means, scales = codes[order].mean(axis=1), codes[order].std(axis=1)
-    return (form(codes, codes.shape[1], means, np.where(scales > 0, scales, 1.0), place) for form in (HostCodes, SharedRows))
+    codes = codes if place is None else codes[place]
+    means, scales = codes.mean(axis=1), codes.std(axis=1)
+    return (rows(form.of(codes), np.arange(len(codes)), means, np.where(scales > 0, scales, 1.0)) for rows, form in ((HostCodes, PackedCodes), (SharedRows, SharedCodes)))
 
 
 @pytest.mark.parametrize("imputed", [False, True])
@@ -91,5 +93,5 @@ def test_people_who_share_haplotypes_take_little_room():
     codes = _cohort(0.0, False)
     _, shared = _both(codes)
     _, imputed = _both(_cohort(0.01, True))
-    assert shared.bytes < codes.nbytes / 2
-    assert imputed.bytes < shared.bytes + 4 * 0.01 * codes.size
+    assert shared.packed.nbytes < codes.nbytes / 2
+    assert imputed.packed.nbytes < shared.packed.nbytes + 4 * 0.01 * codes.size
