@@ -1,14 +1,14 @@
 """What the learner's samples say about types of variants, beside the truth: ``sv_pgs.effects_by_type``'s quantities from effects drawn under the learned law.
 
-    python -m benchmarks.averages.type_findings COHORT OUT.tsv TRAIT... [--starts few wide] [--rounds 65/8 60] [--laws 40]
+    python -m benchmarks.averages.type_findings COHORT OUT.tsv TRAIT... [--starts [few wide]] [--rounds 65/8 60] [--laws 40]
 
 COHORT is one of ``law_test``, with its products. A trait's law is learned as ``learn_law`` does it, from each start and with each schedule. Two chains of all effects then run under laws drawn from the
 posterior of its numbers, so what they say has both in it, what the law leaves open and what the data do. Every quantity is worked out in each draw of all effects, as the package's report does it. Beside it
 stand the same draws under the trait's true law, which no learner can beat on average, and the true value: of a quantity about these people that of the effects that made the trait, of one about where effects
 come from that of the law which gave them. Variances are what the covariates leave.
 
-A row of OUT.tsv is one quantity of one group of records: its mean, standard deviation and points over the draws of both chains, and each chain's own mean. ``law`` in place of a group: what the drawn laws
-themselves expect, before the effects are looked at."""
+A row of OUT.tsv is one quantity of one group of records: its truth, how many of the group's records truly act, its mean, standard deviation and points over the draws of both chains, and each chain's own mean. ``law`` in place of a group: what the drawn laws
+themselves expect, before the effects are looked at. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows."""
 from __future__ import annotations
 
 import argparse
@@ -35,7 +35,7 @@ from sv_pgs.prior_search import RARE_VARIANCE
 SWEEPS, SETTLED, OF_A_LAW = 10, 10, 3
 """Sweeps of a round, the rounds before the first draw, and those under each law, the first of which settles."""
 POINTS = (0.025, 0.05, 0.5, 0.95, 0.975)
-COLUMNS = ("trait", "start", "rounds", "share", "commit", "seconds", "type", "quantity", "truth", "mean", "sd", *(f"at_{point:g}" for point in POINTS), "mean_1", "mean_2")
+COLUMNS = ("trait", "start", "rounds", "share", "commit", "seconds", "type", "quantity", "truth", "acting", "mean", "sd", *(f"at_{point:g}" for point in POINTS), "mean_1", "mean_2")
 
 
 def layout_of(records: dict[str, np.ndarray]) -> Layout:
@@ -81,7 +81,7 @@ def main() -> None:
     parser.add_argument("cohort", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("traits", nargs="+")
-    parser.add_argument("--starts", nargs="+", default=["few"])
+    parser.add_argument("--starts", nargs="*", default=["few"])
     parser.add_argument("--rounds", type=schedule, nargs="+", default=[(65, 8)], help="``learn_law``'s")
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--laws", type=int, default=40, help="drawn for each of the two chains")
@@ -126,6 +126,8 @@ def main() -> None:
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
             truths |= {("law", quantity): value * (size**2 if quantity == "genetic_variance" else 1.0) for quantity, value in expected(law, structural).items()}
 
+            true_counts = {group: int(np.isin(layout.index[acting], places).sum()) for group, places in layout.groups().items()}
+
             def write(start: str, rounds: int, share: int, seconds: float, chains: list[list[Law]]) -> None:
                 began = time.perf_counter()
                 effects = np.concatenate([effects_of(products, laws, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)])
@@ -138,7 +140,7 @@ def main() -> None:
                 for (group, quantity), values in found.items():
                     first, second = np.split(values, 2)
                     writer.writerow([name, start, rounds, share, revision, round(seconds, 1), group, quantity, *(f"{value:.6g}" for value in (
-                        truths[group, quantity], values.mean(), values.std(ddof=1), *np.quantile(values, POINTS, method="weibull"), first.mean(), second.mean()))])
+                        truths[group, quantity], true_counts.get(group, acting.size), values.mean(), values.std(ddof=1), *np.quantile(values, POINTS, method="weibull"), first.mean(), second.mean()))])
                 file.flush()
                 short = {" ".join(key): [float(f"{value:.4g}") for value in (truths[key], *np.quantile(found[key], (0.025, 0.5, 0.975)))]
                          for key in (("all", "genetic_variance"), ("all_structural", "share"), ("all_structural", "ratio_to_small"), ("all_structural", "variants_with_50%"), ("law", "acting"))}
