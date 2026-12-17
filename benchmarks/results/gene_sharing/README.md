@@ -66,7 +66,7 @@ while the first fits were running, before anybody had read a gain.
 
 `predicted_law.tsv` holds the r2 that own effects only, genes only and both reach under the true prior, for the design above. `gene_prediction.py`
 calculates them without a fit: rare variants of different genes are unlinked, so each posterior mean is an integral over one gene. The numbers were known
-before a trait was drawn; ten times as many simulated traits have since made them more precise. `predicted.tsv` will hold the same for the very genes that were drawn. Own / genes / both, in everybody:
+before a trait was drawn; ten times as many simulated traits have since made them more precise. `predicted.tsv` holds the same for the genes and traits that were drawn. Own / genes / both, in everybody:
 
 | Strength, people in training | rho 0 | rho 0.3 | rho 0.7 | rho 1 |
 |---|---|---|---|---|
@@ -79,6 +79,8 @@ before a trait was drawn; ten times as many simulated traits have since made the
 - **Whom no one in training resembles gains most.** Every variant belongs to one ancestry group, so a score from Europeans has nothing to say
   about the others' variants unless genes are in it.
 - **Own effects only don't notice sharing.** Their r2 is nearly the same at every rho.
+- **The first 32 traits at strength 1 are unlucky for sharing.** With 10,000 people of all groups and rho 0.7, `predicted.tsv` has .103 / .135 / .142 for them where new traits
+  would give .085 / .162 / .164 on average. So their gain over own effects only should come out near .04, not .08. It says so before the fits, and it is the traits' luck, not the method's.
 - **Learning two densities from 100 genes** costs about 0.01 of the genes' part at rho 0, which is why the limit was changed.
 
 **In closed form**, for unlinked variants with normal effects: let a gene have m equally frequent variants, l = people x variance one of them explains,
