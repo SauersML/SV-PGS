@@ -1566,6 +1566,25 @@ def test_the_first_trust_region_trial_is_bounded_by_the_cauchy_step():
     assert float(np.linalg.norm(engine._proposal(newton, radius))) <= radius * (1.0 + 1e-9)
 
 
+@pytest.mark.parametrize("known", [True, False], ids=["the evidence is known", "it isn't"])
+def test_a_walk_outside_every_basin_goes_on_while_the_evidence_rises(known, monkeypatch):
+    """From smoothing weights of 2 the first state with a value of V is further away than a no-progress budget of 2 reaches. Every step on the way
+    raises the evidence, and where the fixed points say so the walk goes on to it. Where they don't, nothing shows a rise, and the budget ends it."""
+    monkeypatch.setattr(engine, "EB_STALL_TRIALS", 2)
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), 2.0))
+
+    def fixed_points(models):
+        points = [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in models]
+        return [replace(point, evidence_offset=0.0) for point in points] if known else points
+
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    if known:
+        assert fit.certified and fit.iterations > engine.EB_STALL_TRIALS, fit.refusal
+    else:
+        assert not fit.certified and "no certified rise of V in 2 trials" in fit.refusal and fit.remaining_gain == np.inf
+
+
 def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weights_too(monkeypatch):
     """A refused joint step halved at rho-hat tends to (x_k, rho-hat) as the fraction falls, not to the certified state,
     so where V's formula has no certified value at rho-hat no halving need have one: on the whole-genome fits [real,
