@@ -65,7 +65,7 @@ JOB = {
     "STORE_SHARDS": (r"|[0-9]+( [0-9]+)*", "", "a store job's chromosomes by their places in the run config, one a task, such as those an earlier job did not finish"),
     "FIT_ARMS": (f"|({'|'.join(ARMS)})( ({'|'.join(ARMS)}))?", "", f"a fit job's arms, {' and/or '.join(ARMS)}; without it the job makes whatever the run still lacks"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
-    "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_ldpred2.sh"),
+    "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }
 """The settings that are a job's own."""
 SETTINGS = {**WORKSPACE, **JOB}

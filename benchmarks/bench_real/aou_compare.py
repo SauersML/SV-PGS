@@ -1,7 +1,7 @@
 """The two arms and LDpred2-auto on the same held-out people: partial r^2 and AUC with 95% intervals, and paired differences.
 
 Each person is scored by the model that left their fold out: by both arms (the score step's ``held_out_genetic``) and by
-LDpred2 (aou_ldpred2.py's ``--scores``). Every value is made as the report makes it: partial r^2 given the trait's
+LDpred2 (aou_rivals.py's ldpred2_held_out.npz). Every value is made as the report makes it: partial r^2 given the trait's
 covariates, the AUC of the score alone, family-clustered standard errors for given fitted models, folds weighted by their
 people, and nothing shown for few people (``values_shown``). The errors leave out that folds share training people, so across
 several folds they only describe. A difference is positive where the first-named score is the better.
@@ -100,7 +100,7 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", required=True, help="The run config the driver ran (its run directory holds the finished steps).")
-    parser.add_argument("--scores", required=True, help="aou_ldpred2.py's held-out scores (--scores) of the same run.")
+    parser.add_argument("--scores", required=True, help="aou_rivals.py's ldpred2_held_out.npz of the same run.")
     parser.add_argument("--out", required=True, help="The aggregate table to write (COLUMNS, tab-separated).")
     parser.add_argument("--mirror", help="The run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read.")
     args = parser.parse_args(argv)

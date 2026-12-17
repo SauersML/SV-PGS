@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 from functools import partial
@@ -61,7 +61,7 @@ RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": 
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
 
-def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray,
+def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int | np.ndarray, quality: np.ndarray,
                annotations: tuple[str, ...] = ANNOTATIONS) -> dict[str, np.ndarray]:
     """The study's fields of the records, by the names the methods read. A structural variant's class says that it is one."""
     names = np.where(variants["cls"] == 3, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
@@ -73,10 +73,10 @@ def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarra
 
 
 def write_cohort(folder: Path, codes_of: Callable[[np.ndarray], np.ndarray], rows: np.ndarray, records: dict[str, np.ndarray], classes: np.ndarray,
-                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray]) -> None:
-    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS``. The training people come first."""
+                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray], endings: Iterable[str] = RECORDS) -> None:
+    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS`` in ``endings``. The training people come first."""
     people = covariates.shape[0]
-    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in RECORDS.items()):
+    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in ((ending, RECORDS[ending]) for ending in endings)):
         target.mkdir(parents=True)
         codes = np.lib.format.open_memmap(target / "codes.npy", mode="w+", dtype=np.uint8, shape=(chosen.size, people))
         for start in range(0, chosen.size, methods.CHUNK):

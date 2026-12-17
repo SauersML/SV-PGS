@@ -19,6 +19,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import I64Array, U8Array
+from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
 from sv_pgs.host_kernels import launch, workers_for
@@ -26,7 +27,7 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _signed_columns(tile, columns, offset, out):
     """out[i, k] = tile[i, columns[k]] - offset narrowed to int8 (two's complement, as the device's gather and the host's
     subtraction narrow it): a Stage 0 tile's training columns as signed codes, without the GIL, so each device's reader
@@ -36,7 +37,7 @@ def _signed_columns(tile, columns, offset, out):
             out[row, position] = tile[row, columns[position]] - offset
 
 
-@numba.njit(parallel=True, cache=True, nogil=True)
+@compiled(parallel=True, nogil=True)
 def _take_rows(codes, positions, out):
     """The first of out[k] = codes[positions[k]], every worker copying."""
     for k in numba.prange(positions.shape[0]):
