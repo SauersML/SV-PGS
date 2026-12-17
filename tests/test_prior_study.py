@@ -593,7 +593,7 @@ def test_a_class_of_svs_is_drawn_learned_and_scored(small_cohort, tmp_path, monk
     monkeypatch.setattr(sys, "argv", ["own_class", "--cohort", str(small_cohort), *options])
     own_class.main()
     rows = [json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines()]
-    assert len(rows) == 2 * 2 * 3 * 5 and all(-0.05 <= row["r2"] <= 1.0 for row in rows)
+    assert len(rows) == 2 * 2 * 4 * 5 and all(-0.05 <= row["r2"] <= 1.0 for row in rows)
     mean = {method: np.mean([row["r2"] for row in rows if row["method"] == method]) for method in ("best", *own_class.RULES)}
     assert mean["best"] > 0.2 and all(mean[method] > 0.5 * mean["best"] for method in own_class.RULES)
     table = dict(np.load(small_cohort / "study_table.npz"))

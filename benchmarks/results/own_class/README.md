@@ -81,6 +81,12 @@ Because `leaning` was thought of with those results in view, it is judged on the
 | alike | 176 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
 | alike | 44 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
 | alike | 11 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
+| larger | 176 | 0.001 (-0.002 to 0.004) | -0.002 (-0.01 to 0.003) |
+| larger | 44 | 0 (-0.002 to 0.002) | -0.003 (-0.01 to 0.001) |
+| larger | 11 | 0 (-0.002 to 0.001) | -0.003 (-0.01 to 0.001) |
+
+A fourth kind runs on the fresh seeds too. In `larger` the class has an effect as seldom as the others, 1%, but with 3 times the variance. Real SVs may well lie there, and it is where a wrong lean would show.
+`own` - `together` is expected to be 0 at .05 and -.012 to -.018 at .005: too little to be told apart, so a prior of its own costs as much as for `alike`.
 
 ## How it will be read
 

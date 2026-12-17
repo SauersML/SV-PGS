@@ -45,7 +45,7 @@ from benchmarks.prior_study.medium_svs import START_STRENGTH
 from benchmarks.prior_study.tagging import SV, all_counts, products
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 
-KINDS = {"alike": (0.01, 1.0), "between": (0.03, 3.0), "apart": (0.1, 10.0)}
+KINDS = {"alike": (0.01, 1.0), "larger": (0.01, 3.0), "between": (0.03, 3.0), "apart": (0.1, 10.0)}
 """The share of the class with an effect, and the variance of one relative to another record's. Of the others 1% have one."""
 TOGETHER, OWN, EITHER, LEANING = 0, 1, 2, 3
 RULES = {"together": TOGETHER, "own": OWN, "either": EITHER, "leaning": LEANING}
