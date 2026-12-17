@@ -188,6 +188,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('single_precision.py', '(_PER_LN2, _LN2_HIGH, _LN2_LOW)'): ('math', frozenset({0.693359375}), '355/512, log 2 to 9 bits (Cephes, expf.c)'),
     ('single_precision.py', '_SERIES'): ('math', frozenset({6, 24, 120, 720, 5040}), 'the factorials 3! to 7! of the exponential series'),
     ('single_precision.py', '_exponentials'): ('definitional', frozenset({127, 23}), 'the exponent bias and mantissa bits of a single-precision number (IEEE 754)'),
+    ('shared_rows.py', '_put_vector.generated'): ('definitional', frozenset({3, 4, 8, 32}), "the places of the source and its row among the arguments, the bits of a byte and those of LLVM's shuffle mask"),
     ('single_precision.py', 'WIDEST'): ('derived', frozenset({80.0}), 'below log 2^127 = 88 with room for a factor. Beyond it log(1 + q (e^y - 1)) is y + log q to single precision for every q from 1e-6 on'),
     ('single_precision.py', '_ROOT_HALF'): ('definitional', frozenset({0x3F3504F3}), 'the bits of 1 / sqrt(2) in single precision (IEEE 754)'),
     ('single_precision.py', '_LOGARITHM'): ('math', frozenset({7.0376836292e-2, -1.1514610310e-1, 1.1676998740e-1, -1.2420140846e-1, 1.4249322787e-1, -1.6668057665e-1, 2.0000714765e-1, -2.4999993993e-1, 3.3333331174e-1}), 'the logarithm from 1 / sqrt(2) to sqrt(2) (Cephes, logf.c)'),
