@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import call, create_autospec
 
 import numpy as np
 import pytest
@@ -874,14 +875,13 @@ def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_
     class Cut(DirectoryRemote):
         left = 0
 
-        def copy(self, name: str, to: str) -> None:
+        def copy(self, name: str, generation: int, to: str) -> None:
             self._spend()
-            super().copy(name, to)
+            super().copy(name, generation, to)
 
-        def delete(self, names) -> None:
-            for name in names:
-                self._spend()
-                super().delete([name])
+        def remove(self, name: str, generation: int) -> None:
+            self._spend()
+            super().remove(name, generation)
 
         def _spend(self) -> None:
             if Cut.left == 0:
@@ -900,6 +900,143 @@ def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_
                 {f"cohort{name}": content for name, content in whole.items()}.items() <= held.items())
             assert key_at(DirectoryRemote(mirror), "cohort") == "old" or not DirectoryRemote(mirror).sizes("cohort/")
         assert key_at(DirectoryRemote(mirror), "cohort") is None
+
+
+def test_two_jobs_that_set_a_step_aside_at_once_leave_the_new_one_whole_and_the_old_one_kept(tmp_path: Path, monkeypatch) -> None:
+    """The slower job still copies or removes what it listed when the faster one has made the step again and sent it."""
+    monkeypatch.setattr("all_of_us.mirror.cpus", lambda: 1)  # one object after another, so that each order is met
+    old, new = tmp_path / "old", tmp_path / "new"
+    for run, key in ((old, "old"), (new, "new")):
+        _complete(run / "cohort", key)
+        _write(run / "cohort" / "rows.npy", f"rows of {key}")
+        (run / "cohort" / "empty").mkdir()
+    before = _tree(old / "cohort")
+
+    def faster(mirror: Path) -> None:
+        supersede(DirectoryRemote(mirror), "cohort", "old")
+        push(new, DirectoryRemote(mirror))
+
+    class Overtaken(DirectoryRemote):
+        waits = 0
+
+        def _meanwhile(self) -> None:
+            if Overtaken.waits == 0:
+                faster(self._root)
+            Overtaken.waits -= 1
+
+        def generations(self, prefix: str) -> dict[str, int]:
+            found = super().generations(prefix)
+            self._meanwhile()
+            return found
+
+        def copy(self, name: str, generation: int, to: str) -> None:
+            self._meanwhile()
+            super().copy(name, generation, to)
+
+        def remove(self, name: str, generation: int) -> None:
+            self._meanwhile()
+            super().remove(name, generation)
+
+    objects = len(before) + 1  # the step's list of directories is one more
+    for waits in range(2 + 2 * objects):
+        mirror = tmp_path / f"mirror{waits}"
+        push(old, DirectoryRemote(mirror))
+        Overtaken.waits = waits
+        supersede(Overtaken(mirror), "cohort", "old")
+        assert Overtaken.waits < 0
+        assert _tree(mirror / "cohort") == _tree(new / "cohort") and (mirror / "cohort.directories.json").read_bytes() == b'["empty"]'
+        assert _tree(mirror / superseded("cohort", "old")) == before
+
+
+def test_a_finished_step_kept_aside_is_not_mixed_with_a_later_making_of_it_under_the_same_key(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
+    _complete(run / "cohort", "old")
+    _write(run / "cohort" / "rows.npy", b"finished")
+    push(run, mirror)
+    supersede(mirror, "cohort", "old")
+    kept = _tree(tmp_path / "mirror")
+    for name, content in (("cohort/_KEY", b"old"), ("cohort/rows.npy", b"begun again")):
+        mirror.write(name, content)
+    supersede(mirror, "cohort", "old")
+    assert _tree(tmp_path / "mirror") == kept
+
+
+@pytest.mark.parametrize("step, made", [("cohort", "a finished step"), ("direct_sv", "a begun step's chromosome")])
+def test_a_push_that_another_job_s_step_overtakes_writes_no_record_over_it(tmp_path: Path, step: str, made: str) -> None:
+    run = tmp_path / "run"
+    if step == "cohort":
+        _complete(run / step, "old")
+        _write(run / step / "rows.npy", b"rows")
+    else:
+        _write(run / step / KEY_FILE, "old")
+        for name in ("rows/chr1.npz", "chromosomes/chr1.json"):
+            _write(run / step / name, b"{}")
+
+    class Overtaken(DirectoryRemote):
+        def upload(self, path: Path, name: str) -> None:
+            super().upload(path, name)
+            if path.name in ("rows.npy", "chr1.npz"):
+                self.delete(self.sizes(f"{step}/"))
+                self.write(f"{step}/{KEY_FILE}", b"new")
+
+    # Set aside, and not begun again yet: no record is written either.
+    class SetAside(DirectoryRemote):
+        def upload(self, path: Path, name: str) -> None:
+            super().upload(path, name)
+            if path.name in ("rows.npy", "chr1.npz"):
+                self.delete(self.sizes(f"{step}/"))
+
+    with pytest.raises(PushIncomplete, match="under no key"):
+        push(run, SetAside(tmp_path / "gone"))
+    assert not _tree(tmp_path / "gone" / step)
+    with pytest.raises(PushIncomplete, match="another job makes this run"):
+        push(run, Overtaken(tmp_path / "mirror"))
+    assert _tree(tmp_path / "mirror" / step) == {KEY_FILE: b"new"}, made
+
+
+def test_a_step_whose_record_was_given_another_key_is_sent_under_that_one(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", DirectoryRemote(tmp_path / "mirror")
+    _complete(run / "samples", "old")
+    _write(run / "samples" / "samples.json", "{}")
+    push(run, mirror)
+    for root in (run, tmp_path / "mirror"):
+        _write(root / "samples" / COMPLETE_FILE, json.dumps({"key": "new"}))
+    mirror.delete(["samples/samples.json"])
+    push(run, mirror)
+    assert (tmp_path / "mirror/samples/samples.json").read_text() == "{}" and key_at(mirror, "samples") == "new"
+    assert mirror.read(f"samples/{KEY_FILE}") == b"new"
+
+
+def test_a_step_set_aside_on_this_disk_while_it_is_pushed_is_not_recorded_on_the_mirror(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _complete(run / "cohort", "old")
+    _write(run / "cohort" / "rows.npy", b"rows")
+
+    class SetAside(DirectoryRemote):
+        def upload(self, path: Path, name: str) -> None:
+            super().upload(path, name)
+            if path.name == "rows.npy":
+                os.rename(run / "cohort", run / superseded("cohort", "old"))
+
+    push(run, SetAside(tmp_path / "mirror"))
+    assert COMPLETE_FILE not in _tree(tmp_path / "mirror" / "cohort")
+
+
+def test_an_object_in_a_bucket_is_copied_and_removed_only_at_its_generation() -> None:
+    storage = pytest.importorskip("google.cloud.storage")
+    from google.api_core.exceptions import NotFound, PreconditionFailed
+
+    remote = GcsRemote.__new__(GcsRemote)
+    remote._bucket, remote._root, remote._url = create_autospec(storage.Bucket, instance=True), "svpgs/run/", "gs://bucket/svpgs/run"
+    for gone in (None, NotFound("gone"), PreconditionFailed("written again")):
+        remote._bucket.delete_blob.side_effect = gone
+        remote.remove("cohort/a", 7)
+        assert remote._bucket.delete_blob.call_args == call("svpgs/run/cohort/a", if_generation_match=7)
+    for gone in (None, NotFound("gone")):
+        remote._bucket.copy_blob.side_effect = gone
+        remote.copy("cohort/a", 7, "kept/a")
+        (_blob, bucket_to, name), options = remote._bucket.copy_blob.call_args
+        assert (bucket_to, name, options["source_generation"]) == (remote._bucket, "svpgs/run/kept/a", 7)
 
 
 def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: Path) -> None:

@@ -53,6 +53,9 @@ class Remote(Protocol):
 
     def sizes(self, prefix: str) -> dict[str, int]: ...
 
+    def generations(self, prefix: str) -> dict[str, int]:
+        """The objects under ``prefix``, each with the generation it is at: another once it is written again."""
+
     def read(self, name: str) -> bytes | None: ...
 
     def version(self, name: str) -> Version: ...
@@ -73,8 +76,11 @@ class Remote(Protocol):
     def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
         """Bytes ``start`` to ``stop`` of the object, at the same offsets of the file at ``path``, which is there already."""
 
-    def copy(self, name: str, to: str) -> None:
-        """Copy the object inside the mirror, if it is still there."""
+    def copy(self, name: str, generation: int, to: str) -> None:
+        """Copy the object inside the mirror, if it is still at ``generation``."""
+
+    def remove(self, name: str, generation: int) -> None:
+        """Remove the object, if it is still at ``generation``."""
 
     def delete(self, names: Iterable[str]) -> None:
         """Remove the objects one after another, in the order given: a record named first is gone before the files it lists. One that
@@ -115,6 +121,12 @@ class GcsRemote:
     def sizes(self, prefix: str) -> dict[str, int]:
         return {
             blob.name.removeprefix(self._root): int(blob.size)
+            for blob in self._client.list_blobs(self._bucket, prefix=self._root + prefix)
+        }
+
+    def generations(self, prefix: str) -> dict[str, int]:
+        return {
+            blob.name.removeprefix(self._root): int(blob.generation)
             for blob in self._client.list_blobs(self._bucket, prefix=self._root + prefix)
         }
 
@@ -195,12 +207,18 @@ class GcsRemote:
             )
             written.close()
 
-    def copy(self, name: str, to: str) -> None:
+    def copy(self, name: str, generation: int, to: str) -> None:
         from google.api_core.exceptions import NotFound
         from google.cloud.storage.retry import DEFAULT_RETRY
 
         with contextlib.suppress(NotFound):
-            self._bucket.copy_blob(self._bucket.blob(self._root + name), self._bucket, self._root + to, retry=DEFAULT_RETRY)
+            self._bucket.copy_blob(self._bucket.blob(self._root + name), self._bucket, self._root + to, source_generation=generation, retry=DEFAULT_RETRY)
+
+    def remove(self, name: str, generation: int) -> None:
+        from google.api_core.exceptions import NotFound, PreconditionFailed
+
+        with contextlib.suppress(NotFound, PreconditionFailed):
+            self._bucket.delete_blob(self._root + name, if_generation_match=generation)
 
     def delete(self, names: Iterable[str]) -> None:
         blobs = [self._bucket.blob(self._root + name) for name in names]

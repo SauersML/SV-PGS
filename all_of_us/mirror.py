@@ -48,11 +48,13 @@ store/, a chromosome's files are those under a directory named for it."""
 
 def _send(
     remote: Remote, held: Mapping[str, int], name: str, directory: Path, files: Collection[str], record: str, content: bytes, parts: bool = False,
+    key: str | None = None,
 ) -> int:
     """Send the unit of ``files`` under ``directory`` to ``name``/ on the mirror, which lists ``held``, unless it is whole there;
     the number of files sent. A file there with this one's size and CRC32C stays, so a push that was cut off goes on where it
     stopped. The ``record`` there is removed first and written last, with the ``content`` it had here beside ``files``, unless
-    another took its place meanwhile. With ``parts``, files go one after another, each in parts."""
+    another took its place meanwhile, on this disk or, of a step made under ``key``, on the mirror. With ``parts``, files go one after
+    another, each in parts."""
     alike = {file for file in files if held.get(f"{name}/{file}") == (directory / file).stat().st_size}
     if f"{name}/{record}" in held:
         if len(alike) == len(files) and remote.read(f"{name}/{record}") == content:
@@ -69,8 +71,10 @@ def _send(
     if parts:
         for file in sent:
             remote.upload_parts(directory / file, f"{name}/{file}")
-    if (directory / record).is_file() and (directory / record).read_bytes() != content:
+    if (directory / record).read_bytes() != content:
         raise FileNotFoundError(f"{directory / record} was replaced while its files were sent.")
+    if key is not None:
+        _refuse_other(remote, name, key, begun=True)
     remote.write(f"{name}/{record}", content)
     return len(sent) + 1
 
@@ -131,24 +135,52 @@ def _chromosomes(step: str, names: Collection[str]) -> dict[str, list[str]]:
 
 
 def supersede(remote: Remote, step: str, key: str) -> None:
-    """Rename ``step``, which the mirror holds under ``key``, as ``run.set_aside`` does on the disk. All of it is copied before any of it
-    is removed, its record first and its key last: cut off anywhere, it is whole under one of the two names, and what is left under its
-    own is neither finished nor another key's, so the next driver removes the rest."""
-    aside = superseded(step, key)
-    names = sorted((*remote.sizes(f"{step}/"), f"{step}{DIRECTORIES}"), key=lambda name: (name != f"{step}/{COMPLETE_FILE}", name == f"{step}/{KEY_FILE}"))
+    """Rename ``step``, which the mirror holds under ``key``, as ``run.set_aside`` does on the disk: all of it is copied, its record last,
+    and then removed, its record first and its key last. Cut off anywhere, it is whole under one of the two names, and what is left under
+    its own is neither finished nor another key's, so the next driver removes the rest.
+
+    Each object is copied and removed only at the generation listed here, so what the run's other job, which may do the same at the same
+    time, has since made there stays. A whole copy that is there already is this very step, set aside before, and is kept."""
+    aside, record, own_key = superseded(step, key), f"{step}/{COMPLETE_FILE}", f"{step}/{KEY_FILE}"
+    listed = {**remote.generations(f"{step}/"), **remote.generations(f"{step}{DIRECTORIES}")}
+    if key_at(remote, step) != key:  # after the listing: the other job has already made way, and what is listed may be its own
+        return
+
+    def copy(name: str) -> None:
+        if name in listed:
+            remote.copy(name, listed[name], aside + name.removeprefix(step))
+
+    def remove(name: str) -> None:
+        if name in listed:
+            remote.remove(name, listed[name])
+
+    others = [name for name in listed if name not in (record, own_key)]
     with ThreadPoolExecutor(max_workers=cpus()) as pool:
-        list(pool.map(lambda name: remote.copy(name, aside + name.removeprefix(step)), names))
-    remote.delete(names)
+        if remote.read(f"{aside}/{COMPLETE_FILE}") is None:
+            list(pool.map(copy, (*others, own_key)))
+            copy(record)
+        remove(record)
+        list(pool.map(remove, others))
+        remove(own_key)
     LOGGER.info("run mirror: %s was made from other inputs; kept as %s", step, aside)
 
 
-def _refuse_other(remote: Remote, step: str, key: str) -> None:
-    """Raise where the mirror holds ``step`` under another key. This run's driver set aside what it replaces before it began the step
-    (``pipeline._give_up_others``), so another job makes this run from other code or another config, and one of the two has to stop:
-    writing over each other's work, neither would keep any."""
+def _refuse_other(remote: Remote, step: str, key: str, begun: bool = False) -> None:
+    """Raise where the mirror holds ``step`` under another key, or, once this push has ``begun`` to send it, no longer under this one.
+    This run's driver set aside what it replaces before it began the step (``pipeline._give_up_others``), so another job makes this run
+    from other code or another config, and one of the two has to stop: writing over each other's work, neither would keep any."""
     other = key_at(remote, step)
-    if other not in (None, key):
-        raise ValueError(f"the mirror holds {step} under the key {other[:16]}, not this job's {key[:16]}: another job makes this run from other code or config.")
+    if other != key and (begun or other is not None):
+        shown = "no key" if other is None else f"the key {other[:16]}"
+        raise ValueError(f"the mirror holds {step} under {shown}, not this job's {key[:16]}: another job makes this run from other code or config.")
+
+
+def _take(remote: Remote, step: str, key: str) -> None:
+    """Put ``step``'s key on the mirror. Of two jobs that do so at once the first has the step, and the other raises unless its key is the
+    same. A finished step's KEY_FILE there may be an older one: its record says whose it is."""
+    if remote.claim(f"{step}/{KEY_FILE}", key.encode()) != key.encode():
+        _refuse_other(remote, step, key, begun=True)
+        remote.write(f"{step}/{KEY_FILE}", key.encode())
 
 
 def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
@@ -161,30 +193,32 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
     if name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
         return
-    _refuse_other(remote, name, json.loads(content)["key"])
+    key = json.loads(content)["key"]
+    _refuse_other(remote, name, key)
 
     held = remote.sizes(f"{name}/")
     if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
         remote.delete([file for file in sorted(held) if file.startswith(f"{name}/{BATCHES}/")])
         return
+    _take(remote, name, key)
     remote.write(f"{name}{DIRECTORIES}", json.dumps(_relative((path for path in entries if path.is_dir()), place)).encode())
-    sent = _send(remote, held, name, place, sizes, COMPLETE_FILE, content)
-    remote.delete(sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, COMPLETE_FILE)}))
+    sent = _send(remote, held, name, place, [file for file in sizes if file != KEY_FILE], COMPLETE_FILE, content, key=key)
+    remote.delete(sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, KEY_FILE, COMPLETE_FILE)}))
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
 
 
 def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, int]], None]) -> None:
     """Send what a step that is not complete has finished, unless the mirror holds the step complete under the same key."""
-    key = (place / KEY_FILE).read_bytes()
-    _refuse_other(remote, place.name, key.decode())
+    key = (place / KEY_FILE).read_text()
+    _refuse_other(remote, place.name, key)
     held = remote.sizes(f"{place.name}/")
     if f"{place.name}/{COMPLETE_FILE}" in held:
         return
     if f"{place.name}/{KEY_FILE}" not in held:
-        remote.write(f"{place.name}/{KEY_FILE}", key)
+        _take(remote, place.name, key)
     names = _relative((path for path in place.rglob("*") if path.is_file()), place) if place.name in CARRIED else ()
     for record, files in _chromosomes(place.name, names).items():
-        _send(remote, held, place.name, place, files, record, (place / record).read_bytes())
+        _send(remote, held, place.name, place, files, record, (place / record).read_bytes(), key=key)
     push_units(place, place.name, held)
 
 

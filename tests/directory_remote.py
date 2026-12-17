@@ -43,6 +43,14 @@ class DirectoryRemote:
         found = {path.relative_to(self._root).as_posix(): path.stat().st_size for path in self._root.rglob("*") if path.is_file()}
         return {name: size for name, size in found.items() if name.startswith(prefix)}
 
+    def generations(self, prefix: str) -> dict[str, int]:
+        return {name: self._generation(name) for name in self.sizes(prefix)}
+
+    def _generation(self, name: str) -> int:
+        """Every write is a new file: another inode, or the same one at another time."""
+        shown = (self._root / name).stat()
+        return (shown.st_ino << 64) + shown.st_mtime_ns
+
     def read(self, name: str) -> bytes | None:
         path = self._root / name
         return path.read_bytes() if path.is_file() else None
@@ -94,10 +102,16 @@ class DirectoryRemote:
             written.write(source.read(stop - start))
             written.close()
 
-    def copy(self, name: str, to: str) -> None:
-        content = self.read(name)
-        if content is not None:
-            self.write(to, content)
+    def _is_at(self, name: str, generation: int) -> bool:
+        return (self._root / name).is_file() and self._generation(name) == generation
+
+    def copy(self, name: str, generation: int, to: str) -> None:
+        if self._is_at(name, generation):
+            self.upload(self._root / name, to)
+
+    def remove(self, name: str, generation: int) -> None:
+        if self._is_at(name, generation):
+            self.delete([name])
 
     def delete(self, names: Iterable[str]) -> None:
         for name in names:
