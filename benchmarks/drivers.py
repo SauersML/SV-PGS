@@ -42,7 +42,7 @@ from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
-from benchmarks.prior_study.arms import accuracy, provenance
+from benchmarks.prior_study.arms import accuracy, law_variance, provenance
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -307,7 +307,7 @@ def references(study: Study) -> dict[str, list[dict[str, float]]]:
 
 def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]:
     """``TOLD`` for the SVs and for the others."""
-    from all_of_us.effects import prior_moments, variant_effects
+    from all_of_us.effects import variant_effects
 
     count, rows = study.causal.size, scoring.store_rows
     found = variant_effects(scoring, np.full(count, float(CODES_PER_ALLELE)), MEMORY)
@@ -315,7 +315,7 @@ def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]
     draws[rows] = np.square(scoring.posterior_draws.tile(0, rows.size))
     observed = (study.codes[:, : study.training] / CODES_PER_ALLELE).var(axis=1)
     columns = {"true": np.square(study.effects[trait]) * study.spread, "seen": np.square(study.effects[trait]) * observed, "true_per_allele": np.square(study.effects[trait])}
-    for name, values in (("posterior", found.standardized_second_moment), ("prior", prior_moments(scoring, found.unit).variance), ("posterior_per_allele", found.second_moment)):
+    for name, values in (("posterior", found.standardized_second_moment), ("prior", law_variance(scoring.posterior_draws)), ("posterior_per_allele", found.second_moment)):
         columns[name] = np.zeros(count)
         columns[name][rows] = values
     told, structural = {}, study.records["kind"] >= SVS

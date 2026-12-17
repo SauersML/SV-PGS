@@ -1,11 +1,12 @@
 """What ``benchmarks/evolve.py`` and ``benchmarks/evolved_traits.py`` compute from the regions that evolved."""
+import json
 from itertools import product
 
 import numpy as np
 import pytest
 
-from benchmarks.evolve import GROUPS, power_of, shape
-from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, by_type, law_of
+from benchmarks.evolve import GROUPS, SAMPLE, power_of, shape
+from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, finished, law_of
 
 
 def test_power_of_finds_the_power_of_the_effects_it_was_given():
@@ -56,13 +57,44 @@ def test_squared_effects_are_added_up_by_type_and_frequency():
     assert (found["true"][bins], found["square"][2 * bins + 3], sum(found["records"])) == (9, 1, 4)
 
 
-def test_the_shape_is_flat_where_effects_do_not_depend_on_the_frequency():
+def test_the_shape_tells_a_flat_relation_from_a_bent_one():
+    # The small variants' effects don't depend on the frequency; the variance of the structural ones' falls as 1 / (1 + h / .05).
     rng = np.random.default_rng(3)
     regions = []
-    for _ in range(6):
-        copies = np.zeros((40_000, len(GROUPS)), dtype=int)
-        copies[:, GROUPS.index("European")] = np.exp(rng.uniform(np.log(60), np.log(35_000), 40_000)).astype(int)
-        regions.append({"copies": copies, "kind": np.zeros(40_000, dtype=int), "some": rng.standard_normal(40_000)})
-    (power, _), *classes = shape(regions, "some", structural=False)
-    assert abs(power) < 0.03
-    assert all(abs(value - 1) < max(5 * error, 0.05) for value, error in classes)
+    for _ in range(8):
+        copies, kind = np.zeros((60_000, len(GROUPS)), dtype=int), np.repeat([0, 4], 30_000)
+        copies[:, GROUPS.index("European")] = np.exp(rng.uniform(np.log(60), np.log(35_000), kind.size)).astype(int)
+        frequency = copies[:, GROUPS.index("European")] / (2 * SAMPLE["European"])
+        bent = 1 / np.sqrt(1 + 2 * frequency * (1 - frequency) / 0.05)
+        regions.append({"copies": copies, "kind": kind, "some": rng.standard_normal(kind.size) * np.where(kind == 4, bent, 1.0)})
+    found = {(kind, measure): (value, error) for kind, measure, value, error in shape(regions, ("some",))}
+    assert abs(found["small", "power"][0]) < 0.03 and abs(found["small", "square"][0]) < 0.02
+    assert all(abs(value - 1) < 0.08 for (kind, measure), (value, _) in found.items() if kind == "small" and measure.startswith("variance"))
+    assert found["SVs", "square"][0] < -5 * found["SVs", "square"][1]
+    assert found["SVs", "bend"][0] == pytest.approx(0.05, rel=0.2)
+    assert found["SVs", "gain"][0] > 50
+    assert found["SVs less small", "power"][0] == pytest.approx(found["SVs", "power"][0] - found["small", "power"][0])
+    assert sum(value for (kind, measure), (value, _) in found.items() if kind == "SVs" and measure.startswith("causal")) == 240_000
+
+
+def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero():
+    def line(seed, method, r2, failed=None):
+        return {"plan": "main", "strength": "weak", "seed": seed, "trait": "some_evolved", "method": method} | ({"failed": failed} if failed else {"scored": {"European": {"r2": r2}}})
+
+    scores = {0: (0.50, 0.52, 0.10), 1: (0.40, 0.10, 0.44), 2: (0.30, 0.20, 0.10)}
+    lines = [line(seed, method, r2) for seed, values in scores.items() for method, r2 in zip(("svpgs", "megaprs", "megaprs_rare"), values)]
+    lines += [line(3, "svpgs", None, failed="ValueError"), line(3, "megaprs", 0.2), line(3, "megaprs_rare", 0.1), line(3, "ridge", 0.1)]
+    rows = {row["against"]: row for row in bar_rows(lines)}
+    better = rows["megaprs_better"]
+    assert (better["traits"], better["regions"], better["losses"]) == (4, 4, 2)  # .02 behind isn't a loss, .04 is, and so is the fit that failed
+    assert abs(better["difference"] - (-0.02 - 0.04 + 0.10 - 0.20) / 4) < 1e-12
+    assert better["worst"] == "some 3: -0.200"
+    assert rows["ridge"]["traits"] == 1 and rows["ridge"]["se"] is None
+
+
+def test_fits_of_earlier_runs_are_found_by_plan_and_region(tmp_path):
+    lines = [("main", "weak_1", "some_evolved", "svpgs"), ("main", "weak_2", "some_evolved", "ridge"), ("small", "weak_1", "some_evolved", "given")]
+    path = tmp_path / "fits.jsonl"
+    path.write_text("".join(json.dumps(dict(zip(("plan", "region", "trait", "method"), line))) + "\n" for line in lines))
+    assert finished([path], "main", "weak_1") == {("some_evolved", "svpgs")}
+    assert finished([], "main", "weak_1") == set()

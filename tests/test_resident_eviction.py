@@ -34,7 +34,7 @@ def test_resident_eviction_frees_unread_blocks_while_the_iterator_is_paused(monk
         for block in range(first, len(references)):
             yield block, np.ones(8, dtype=np.int8)
 
-    monkeypatch.setattr(source, "_iter_streamed", stream)
+    monkeypatch.setattr(source, "_iter_uploaded", stream)
     iterator = source.iter_tiles()
     block, tile = next(iterator)
     assert block == 0 and tile is references[0]()
