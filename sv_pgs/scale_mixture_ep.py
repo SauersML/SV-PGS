@@ -121,6 +121,7 @@ from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, row_kernel
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
@@ -175,6 +176,11 @@ take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials
 and its test raises the budget. While a freed weight's polish has no V, a certified rise of the penalized evidence counts
 instead, and the budget used up there ends that release only. It is also the number of polished places in a row that a search may plan from while V
 stays within their errors of the place it last rose to."""
+PLAN_PASSES = 50_000
+"""The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
+plan ends in exact arithmetic, most of them because each round has to gain more than the tolerance or the rounding, but nothing
+says after how many rounds: plans have run until their job ended. A plan that spends this ends the model's empirical Bayes where
+it stands, uncertified (``PlanTooLong``)."""
 
 
 @dataclass(frozen=True)
@@ -379,13 +385,16 @@ def spacing_bound(majorant_ratio_sum: float, tolerance: float) -> float:
     return float(np.pi**2 / np.log1p(2.0 * majorant_ratio_sum / tolerance))
 
 
-def derived_lattice(single_precision: F64Array, single_shift: F64Array, log_scale_values: F64Array, tolerance: float) -> tuple[F64Array, float, float]:
+def derived_lattice(
+    single_precision: F64Array, single_shift: F64Array, log_scale_values: F64Array, tolerance: float, highest: float = np.inf,
+) -> tuple[F64Array, float, float]:
     """The start lattice (nodes, floor, top) from each effect's own likelihood exp(-P beta^2 / 2 + h beta).
 
     The floor and top are ``kernel_floor`` and ``kernel_top`` at ``tolerance``; the spacing is
     ``spacing_bound`` with every M_j / Z_j at its minimum of one (a fit refines it against the fitted
     density by ``halved_lattice``); the lattice reaches past the kernel range by the range's own width on
-    each side, which the start density's tails (``initial_hyperparameters``) leave empty to double precision.
+    each side, which the start density's tails (``initial_hyperparameters``) leave empty to double precision. It ends at ``highest``
+    where that and the top lie below its upper end.
     """
     floor = kernel_floor(single_precision, single_shift, log_scale_values, tolerance)
     top = kernel_top(single_precision, single_shift, log_scale_values, floor)
@@ -393,7 +402,7 @@ def derived_lattice(single_precision: F64Array, single_shift: F64Array, log_scal
     # Where no effect clears the noise the kernel range is empty (floor = top), and the lattice still needs more
     # nodes than the roughness order to carry a density: half the order in spacings on each side gives order + 1.
     width = max(top - floor, 0.5 * ROUGHNESS_ORDER * spacing)
-    return np.arange(floor - width, top + width + spacing, spacing), floor, top
+    return np.arange(floor - width, min(top + width, max(top, highest)) + spacing, spacing), floor, top
 
 
 def _legendre_functionals(nodes: F64Array, floor: float, top: float, degree_count: int) -> F64Array:
@@ -911,17 +920,18 @@ class LatticeCheck:
 
 
 def lattice_check(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int, draw_count: int,
+    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int, draw_count: int, highest: float = np.inf,
 ) -> LatticeCheck:
     """``LatticeCheck`` of the fitted ``hyperparameters`` at the fitted state's ``cavity``, at the lattice tolerance
-    1 / (2K) of ``derived_lattice``'s callers."""
+    1 / (2K) of ``derived_lattice``'s callers. Nothing is missing past a lattice that reaches ``highest``, where it was meant to end."""
     base = tilted_moments(prior, hyperparameters, cavity, working_bytes, np)
     refined = tilted_moments(*halved_lattice(prior, hyperparameters), cavity, working_bytes, np)
     moved = np.square(refined.mean - base.mean) + np.abs(refined.variance - base.variance)
     return LatticeCheck(
         refined_log_normalizer=abs(float(np.sum(refined.log_normalizer) - np.sum(base.log_normalizer))),
         refined_moments=0.5 * float(np.sum(np.abs(np.asarray(cavity.precision, dtype=np.float64)) * moved)),
-        gain_past_top=_gain_past_top(prior, hyperparameters, cavity, base.log_normalizer, working_bytes), tolerance=0.5 / draw_count,
+        gain_past_top=0.0 if prior.log_variance_grid[-1] >= highest else _gain_past_top(prior, hyperparameters, cavity, base.log_normalizer, working_bytes),
+        tolerance=0.5 / draw_count,
     )
 
 
@@ -1127,6 +1137,9 @@ _STEP_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("scale
 # 7 ms on the device for the same values (to 5e-13), so the route that chose the device sets it once here rather
 # than threading it through every caller.
 _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixture_ep_device", default=np)
+
+# The passes a plan has left (``PLAN_PASSES``), as a list of one number; None outside a plan of the outer loop.
+_PASSES_LEFT: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("scale_mixture_ep_passes_left", default=None)
 
 # The directions a curvature correction is solving for (a digest of their bytes), set around each lazy solve
 # (``curvature_correction``): a posterior that keeps its solves' answers per directions warm-starts the next fixed
@@ -1365,7 +1378,7 @@ class _Objective:
     rounding: float
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _variance_terms(variance, precision, shift_square, tiny):
     """One effect's terms at a node of variance v, as ``engine_kernels``' node_terms computes them: (retained r,
     q r, v r, a = h^2 v r)."""
@@ -1380,7 +1393,7 @@ def _variance_terms(variance, precision, shift_square, tiny):
     return retained, ratio_retained, conditional, shift_square * conditional
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _node_terms(log_scale_value, node, precision, shift_square, tiny):
     """One effect's terms at one node, as ``engine_kernels``' node_terms computes them: (retained r, q r, v r,
     a = h^2 v r, log sqrt(r), improper)."""
@@ -1394,7 +1407,7 @@ def _node_terms(log_scale_value, node, precision, shift_square, tiny):
     return retained, ratio_retained, conditional, signal, log_root, ratio <= -1.0
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _objective_row_exact(row, log_density, density, grid, scale_value, cavity_precision, shift_square, tiny, deviations, centred, log_normalizer, curvature):
     """One row of ``_objective_rows`` in log terms, with the device's running log-sum-exp and weighted Welford updates;
     returns whether some 1 + v P <= 0."""
@@ -1441,7 +1454,7 @@ def _objective_row_exact(row, log_density, density, grid, scale_value, cavity_pr
     return bad
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _objective_rows(log_density, density, grid, log_scale_rows, precision, shift, deviations, centred, log_normalizer, curvature):
     """The host twin of ``engine_kernels``' objective_rows, one row per iteration, no row's terms held past its two
     passes: per row log Z and Var_r(d1) + E_r[d2] (``curvature``), and per node its deviation D = r - pi and centred
@@ -1564,6 +1577,19 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
     )
 
 
+class PlanTooLong(Exception):
+    """A model's plans took ``PLAN_PASSES`` passes with no new fixed point. No numerical error, so nothing in a plan that goes on
+    after one of those, with another start or a shorter step, goes on after this."""
+
+
+def _spend_pass() -> None:
+    left = _PASSES_LEFT.get()
+    if left is not None:
+        left[0] -= 1
+        if left[0] < 0:
+            raise PlanTooLong(f"its plan took {PLAN_PASSES} passes over the records (``scale_mixture_ep.PLAN_PASSES``)")
+
+
 def _data_objective(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None, hessian_too: bool = True
 ) -> _Objective:
@@ -1574,6 +1600,7 @@ def _data_objective(
     With ``hessian_too`` false the Hessian is left zero (a gradient's pass: the p x K^2 responsibility products are the
     pass's bulk), on the host path. ``array_module`` None takes the fit's device (``device_scope``), and the host for a prior
     without a scale design, whose records are few there (``_condensed``)."""
+    _spend_pass()
     if array_module is None:
         array_module = _DEVICE.get() if prior.scale_size else np
     if array_module is not np:
@@ -1648,6 +1675,7 @@ def _data_value(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None
 ) -> float:
     """sum_j log Z_j alone: a trial point's evaluation; ``array_module`` as in ``_data_objective``."""
+    _spend_pass()
     log_density = class_log_density(prior, coefficients)
     scales = log_scale(prior, coefficients)
     if array_module is None:
@@ -2254,7 +2282,7 @@ def _contiguous_rows(rows: I64Array) -> slice | I64Array:
     return rows
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _derivative_rows(log_density, grid, log_scale_rows, precision, shift, with_scale, fields, by_mean, by_second):
     """The host twin of ``engine_kernels``' derivative_rows: per row, the node weights, then two passes over its nodes
     (the weighted means, the centred moments and the per-node outputs), no row's terms held past them. Returns whether
@@ -2633,13 +2661,11 @@ class _Evidence:
     # lambda_i tr((B + S)^-1 S_i) and the penalty's size lambda_i ||R_i x||^2.
     effective_degrees: F64Array
     penalty_sizes: F64Array
-    # x's own part of ``error``: what its remaining move can still change. It goes with the root of the decrement.
-    inner_error: float
     # newton_decrement is 1/2 g'(B + S)^-1 g: what the fit's certificate records (math-epeb: the fixed-cavity form
     # understates the remaining gain by up to 100x).
 
 
-@numba.njit(cache=True, error_model="numpy", inline="always")
+@compiled(error_model="numpy", inline="always")
 def _moving_exact(log_density, step, eta, grid, P, h2, terms):
     """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); and
     whether some 1 + v P <= 0."""
@@ -2679,7 +2705,7 @@ _EXPONENT_BIAS = 1023.0
 _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
 
 
-@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+@compiled(error_model="numpy", fastmath={"contract"})
 def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
     """Each node's pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) (``_moving_line_rows``) as terms[k] 2^n, with n added to
     ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0; r is larger there, and where its polynomial
@@ -2699,7 +2725,7 @@ def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
         powers[k] = n + _TO_LOWEST_BITS
 
 
-@numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
 def _moving_node_sum(terms, powers, power_bits):
     """sum_k terms[k] 2^n of ``_moving_node_terms``; ``power_bits`` is ``powers``' memory as integers, where the shift leaves 2^n."""
     for k in range(power_bits.shape[0]):
@@ -2710,7 +2736,7 @@ def _moving_node_sum(terms, powers, power_bits):
     return total
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
     L(log u_j + slope_j t_s, k)), fused over (row, step, node) so no rows x steps x K array is formed. Returns whether
@@ -2807,7 +2833,7 @@ _RUNNING_LOWER = float(np.sqrt(np.finfo(np.float64).tiny))
 _RUNNING_UPPER = float(np.sqrt(np.finfo(np.float64).max))
 
 
-@numba.njit(cache=True, error_model="numpy")
+@compiled(error_model="numpy")
 def _column_log_sums(products, lost_below, out):
     """out[s] += sum_j log products[j, s], by one running product per column that is logged and restarted where it
     leaves [sqrt(tiny), sqrt(max)] (a factor below sqrt(tiny) is logged alone): a log per flush in place of a log per
@@ -2842,7 +2868,7 @@ _LOWEST_BITS = int(np.array(2.0**_FRACTION_BITS).view(np.int64)[()])
 _ARTANH_SERIES = np.array([2.0 / (2 * order + 1) for order in range(1, 11)])
 
 
-@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+@compiled(error_model="numpy", fastmath={"contract"})
 def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, exponent_bits, out):
     """out += weight log(values), for normal positive values; the ``_bits`` are the arrays' memory as integers."""
     for s in range(values.shape[0]):
@@ -2859,7 +2885,7 @@ def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, e
         out[s] += weight * (n * _LOG_2_HIGH + (n * _LOG_2_LOW + (2.0 * f + f * square * series)))
 
 
-@numba.njit(parallel=True, cache=True, error_model="numpy")
+@compiled(parallel=True, error_model="numpy")
 def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions, column, steps, lost_below, side, out):
     """out[s] = sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
     log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k), with exponentials = exp(kernel - peak). A sum below
@@ -3796,7 +3822,6 @@ def _evidence_once(
         responses=responses,
         effective_degrees=effective_degrees,
         penalty_sizes=penalty_sizes,
-        inner_error=inner_error,
         penalized_value=value,
         newton_decrement=0.5 * float(gradient @ total_covariance @ gradient) + beyond,
         magnitude=objective.magnitude + abs(evidence_value),
@@ -4079,6 +4104,7 @@ def _maximize_evidence(
         # the search then starts from the canonical start's weights, every edge released except the held ones (the
         # outer loop's refused releases; releasing them here tripped its invariant on the mean-field test problem,
         # seed 23 [sim-only]).
+        log(f"eb plan: no certified maximum at the weights it came with, searched again from the middle of {len(bounds) - len(held_edges)} ranges")
         infinite = frozenset(held_edges)
         weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, 0.5 * (lower + upper))
         first = _edge_evidence(prior, weights, infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
@@ -4494,10 +4520,9 @@ def hyper_step(
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
-                # The full Newton step is then taken unless V falls for certain, and kept only when the next check's decrement
-                # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count. Asked for a
-                # certified rise, two values known to 0.0048 each refused a step that gained 0.0059.
-                if step_length == 1.0 and trial is not None and trial.value + trial.error > max(evidence.value - evidence.error, reached):
+                # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
+                # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
+                if step_length == 1.0 and least > before:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
@@ -4957,8 +4982,6 @@ class _State:
     offset: float = np.nan
     # Whether an inner step below x's resolution ended the polish here: no further polish lowers the decrement.
     at_resolution: bool = False
-    # What V still moves by while x goes to its maximum: x's own part of ``error`` (``_Evidence.inner_error``).
-    unsettled: float = 0.0
 
 
 def _outer_state(
@@ -4998,7 +5021,6 @@ def _outer_state(
     return _State(
         value=corrected.value, rest=corrected.value - data.value, gradient=mapping.T @ data.gradient, fixed_curvature=0.5 * (fixed + fixed.T),
         correction=correction, error=corrected.error, decrement=evidence.inner_decrement, offset=float(point.evidence_offset),
-        unsettled=evidence.inner_error,
     )
 
 
@@ -5243,8 +5265,7 @@ def fit_hyperparameters(
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
       a new plan.
-    A model is certified when its state is inside a basin and was polished, or has no weight at infinity left to release
-    (a plan from any other state holds those weights), the predicted gain plus the weights' remaining stationarity
+    A model is certified when its state is inside a basin, the predicted gain plus the weights' remaining stationarity
     gain and the prediction's measured error (the model's realized remainder at its last whole joint trial and both
     values' own errors) is at most ``tolerance``, and the joint trial then moves q's mean by at most 1 / K in q's
     posterior metric, KL(q || q') <= 1 / (2K) nats (the certificate includes the prediction change; in
@@ -5517,10 +5538,9 @@ def fit_hyperparameters(
 
         remaining = predicted + fixed + S, with fixed the model's measured remainder at its last whole joint trial
         and the gain nothing judged (``unjudged``), and S the resolvable pieces: the polish's remaining tail, the state's
-        certified V error, the step's, and the weights' remaining gain. The tail can fall through more inner steps, so it is never
-        treated as fixed. Nor is x's own part of the prediction (``own``: the step's x is at its maximum, the state's short of it by
-        its decrement), which goes with a polish. Where the rest of predicted + fixed < tolerance < remaining, every piece is
-        scaled by theta = M / S, M = tolerance - that rest (no fixed shares): each V is re-certified to theta times its
+        certified V error, the step's, and the weights' remaining gain. The tail can fall through more inner steps, so it is never treated as fixed. Where
+        predicted + fixed < tolerance < remaining, every piece is scaled by theta = M / S, M = tolerance - predicted -
+        fixed (no fixed shares): each V is re-certified to theta times its
         error (``_outer_state`` and ``HyperStep.resolve``: more directions integrated exactly) and the weights' bound
         is tightened to theta times their gain (``HyperStep.tighten``), and the certificate is read again. A piece
         that cannot reach its share stays as measured, so a decision fails only on what no resolution removes.
@@ -5532,43 +5552,31 @@ def fit_hyperparameters(
         except where x's own decrement is over its share: x polishes first there, and a finer C changes nothing."""
         fixed = remainders[model] + unjudged[model]
         predicted = step.evidence - state.value
-        margin = predicted - tolerance
-        if state.polished and 0.0 < margin < state.error + step.evidence_error and step.resolve is not None:
-            # The step gains more than the tolerance, but its trial could not show it past the errors of V at both ends
-            # (0.0085 gained, errors of 0.0044 and 0.0075): both are certified to half of what it clears by.
-            corrections[model] = corrections[model].tightened(0.5 * margin / prior.coefficient_size)
-            finer = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, 0.5 * margin)
-            finer_step = step.resolve(0.5 * margin, corrections[model])
-            if finer is not None and finer_step is not None:
-                state, step = replace(finer, polished=True, tail=state.tail, at_resolution=state.at_resolution), finer_step
-                predicted = step.evidence - state.value
-        own = min(max(predicted, 0.0), state.decrement)
-        rest = predicted - own + fixed
-        resolvable = own + state.tail + state.error + step.evidence_error + step.stationarity_gain
+        pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
+        resolvable = float(sum(pieces))
         remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
-        if not (rest < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
+        if not (predicted + fixed < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
             return state, step, predicted, remaining
-        theta = (tolerance - rest) / resolvable
+        theta = (tolerance - predicted - fixed) / resolvable
         if state.tail > 0.0:
             polish_tolerances[model] = min(polish_tolerances[model], theta * state.tail)
         if state.decrement <= theta * state.error:
             corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
         if state.error > 0.0:
-            share = theta * (own + state.error)
-            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, theta * state.error)
+            share = theta * state.error
+            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
             if resolved_state is not None:
                 # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
                 # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
                 # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
                 # derived refstate arm, 177 cycles a minute for over an hour).
                 state = replace(resolved_state, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-            left = own + state.unsettled
-            if own + state.error > share and left > 0.5 * share:
-                # Re-certification at this x leaves x's own part as it is: its gain, and what its move still changes in V's
-                # determinants, which falls only with the root of the decrement (a decrement of 1.1e-5 left an error of
-                # 0.009, over the tolerance 0.0078). x polishes on until that part takes half the share; where it takes no
-                # more already, the rest is the line integrals' and no polish lowers it.
-                polish_tolerances[model] = min(polish_tolerances[model], state.decrement * (0.5 * share / left) ** 2)
+            if state.error > share and state.decrement > share:
+                # The state's error cannot reach its share by re-certification alone: its floor is x's own decrement
+                # there (on ENSG00000254709.8 [real] a polished state's error 0.0029 was its decrement, and the
+                # certificate, needing it twice with the step's, stood at 0.0096 against the tolerance 0.0078).
+                # x polishes further, to the share (the refused-trial chain below re-opens the polish).
+                polish_tolerances[model] = min(polish_tolerances[model], share)
         if step.evidence_error > 0.0 and step.resolve is not None:
             resolved_step = step.resolve(theta * step.evidence_error, corrections[model])
             if resolved_step is not None:
@@ -5584,13 +5592,6 @@ def fit_hyperparameters(
                 weight_tolerances[model] = min(weight_tolerances[model], share)
         predicted = step.evidence - state.value
         return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
-
-    def asked(model: int) -> bool:
-        """Whether this state's plan was free to release every weight at infinity, but for those whose release was taken
-        back: only a polished state's plan is (``plan``)."""
-        state = states[model]
-        infinite = {int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf)}
-        return (state is not None and state.polished) or infinite <= frozenset().union(*refused_releases[model])
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
@@ -5613,8 +5614,9 @@ def fit_hyperparameters(
         except np.linalg.LinAlgError as error:
             end_walk(model, None, np.inf, f"no quadratic model of the evidence at the weights: {error}")
             return None
-        except FloatingPointError:
+        except FloatingPointError as error:
             # V's model has no certified maximum here (an indefinite iterate): the weights wait, and x leaves the saddle.
+            log(f"eb outer: model {model} plan without new weights: {error}")
             step = None
         if step is None:
             histories[model].append(np.inf)
@@ -5717,11 +5719,6 @@ def fit_hyperparameters(
             # at 1/128) 51 of 60 such trials were refused, against 6 of 64 from unpolished states whose prediction
             # cleared the state's error. A state whose polish already ended below x's resolution is not asked again.
             log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
-            return inner(model, step, remaining, True)
-        if remaining <= tolerance and not asked(model):
-            # Nothing is left to gain with the weights at infinity held there, and no plan from here was free to move
-            # them: x is polished, and the polished state's plan asks them. An annotated search begins where the
-            # search before it ended, so without this its first plan certified the fit with every annotation unseen.
             return inner(model, step, remaining, True)
         entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= tolerance, predicted=predicted, weights_tolerance=planned)
         if not released or entry.certifying:
@@ -5830,8 +5827,14 @@ def fit_hyperparameters(
         for model in range(count):
             # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
             # point solved again there moves the cavity, and the state's V and curvature would be another cavity's.
-            while fits[model] is None and pending[model] is None:
-                pending[model] = plan(model)
+            allowance = _PASSES_LEFT.set([PLAN_PASSES])
+            try:
+                while fits[model] is None and pending[model] is None:
+                    pending[model] = plan(model)
+            except PlanTooLong as error:
+                end_walk(model, None, np.inf, str(error))
+            finally:
+                _PASSES_LEFT.reset(allowance)
             if fits[model] is not None:
                 pending[model] = None
         if all(fit is not None for fit in fits):
@@ -5918,9 +5921,6 @@ def fit_hyperparameters(
                         )
                         pending[model] = None
                         continue
-                    # V has no more to gain, but q's mean moves past its budget. That move and x's decrement are both
-                    # quadratic in x's step, so x polishes on until its share of the move fits twice over.
-                    polish_tolerances[model] = min(polish_tolerances[model], 0.5 * state.decrement / float(shares[worst]))
                 gain, no_value = -np.inf, False
                 previous_remainder = remainders[model]
 
@@ -5960,9 +5960,6 @@ def fit_hyperparameters(
                             progressed(model)
                             continue
                         measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
-                        if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance and not asked(model):
-                            pending[model] = inner(model, entry.step, float(measured), True)
-                            continue
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the

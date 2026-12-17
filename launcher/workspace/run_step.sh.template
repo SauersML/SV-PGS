@@ -311,7 +311,7 @@ kill "$sampler" 2>/dev/null
 stop "$progressor"
 copy_progress
 # AFTER_SCRIPT ("${AFTER_SCRIPT}"), a script of the source tree, runs once the driver has finished, with RUN and OPS set,
-# its output beside the progress log: benchmarks/bench_real/aou_ldpred2.sh reads the steps the driver left. It runs only
+# its output beside the progress log: benchmarks/bench_real/aou_rivals.sh reads the steps the driver left. It runs only
 # in the job that holds the completed run.
 check=0
 if [ "$status" -eq 0 ] && [ -n "${AFTER_SCRIPT}" ]; then completed || check=$?; fi
