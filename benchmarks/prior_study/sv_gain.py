@@ -36,7 +36,8 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   training group carries, and ``recovered_uncarried`` what the fit with SVs holds of them.
 
 ``tagging.npz`` is ``tagging``'s: the SVs' rows in the cohort (``row``) and their dosages predicted from the other records
-in the held-out people, learned in others (``predicted``, or in Europeans only ``predicted_european``; [SVs, people]).
+in the held-out people, learned in others (``predicted``, or in Europeans only ``predicted_european``; [SVs, people]). Without
+it the columns that need it stay empty, and ``recovered.tsv`` and ``learned.tsv`` aren't made.
 """
 
 from __future__ import annotations
@@ -139,7 +140,7 @@ class Trait:
 
     ``svs`` has a row per scored group and causal SV, ``SV_COLUMNS`` from ``scored`` to ``r2_all``."""
 
-    def __init__(self, cohort: Cohort, rows: np.ndarray, predicted: np.ndarray, predicted_all: np.ndarray, group: str, name: str):
+    def __init__(self, cohort: Cohort, rows: np.ndarray, predicted: np.ndarray | None, predicted_all: np.ndarray | None, group: str, name: str):
         case, seed = name.rsplit("_s", 1)
         self.key = [*case.rsplit("_h", 1), int(seed), group, cohort.training.size]
         truth, self.covariates = dict(np.load(cohort.root / "study" / name / "truth.npz")), cohort.covariates[cohort.test]
@@ -148,7 +149,8 @@ class Trait:
         dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size * (information(PREVALENCE[self.key[0]]) if self.key[0] in PREVALENCE else 1)
         self.svs, self.groups, self.carried = [], {}, {}
         for scored, held in held_out_groups(cohort).items():
-            values = [self.beyond(part[held], held) * effects for part in (dosages, dosages - predicted[place].T, dosages - predicted_all[place].T)]
+            values = [self.beyond(dosages[held], held) * effects]
+            values += [np.full_like(values[0], np.nan) if known is None else self.beyond((dosages - known[place].T)[held], held) * effects for known in (predicted, predicted_all)]
             whole, unseen, unseen_all = (np.square(part).mean(axis=0) for part in values)
             genetic = self.beyond(self.genetic_value[held], held).var()
             self.carried[scored] = values[0]
@@ -187,6 +189,7 @@ class Trait:
 
 
 def write_fits(root: Path, results: Path, tagging: dict[str, np.ndarray], out: Path) -> None:
+    rows = tagging["row"] if tagging else np.flatnonzero(np.load(root / "variants.npz")["cls"] == 3)
     found: dict[tuple[str, int], list[tuple[dict, Path]]] = {}
     for path in sorted(results.glob("*/*/result.json")):
         record = json.loads(path.read_text())
@@ -194,8 +197,8 @@ def write_fits(root: Path, results: Path, tagging: dict[str, np.ndarray], out: P
     fits, svs = [], []
     for (group, people), members in sorted(found.items()):
         cohort = Cohort.open(root, "truth", people, group)
-        traits = {name: Trait(cohort, tagging["row"], tagging[PREDICTED[group]], tagging[PREDICTED[ALL]], group, name) for name in sorted({record["scenario"] for record, _folder in members})}
-        close = dict(zip(tagging["row"].tolist(), close_records(cohort, tagging["row"], held_out_groups(cohort)[group]).tolist()))
+        traits = {name: Trait(cohort, rows, tagging.get(PREDICTED[group]), tagging.get(PREDICTED[ALL]), group, name) for name in sorted({record["scenario"] for record, _folder in members})}
+        close = dict(zip(rows.tolist(), close_records(cohort, rows, held_out_groups(cohort)[group]).tolist()))
         recovered = {name: {fit: np.full(len(trait.svs), np.nan) for fit in FITS} for name, trait in traits.items()}
         for record, folder in members:
             fits += traits[record["scenario"]].fit_rows(record, folder)
@@ -271,6 +274,8 @@ def learned_rows(svs: Rows, fits: Rows) -> Iterator[list]:
                 "share", "r2_trained", "frequency", f"recovered {arm}, without SVs", f"recovered {arm}, all"))
             r2_home, frequency_home = (np.array([float(row[name] or "nan") for row in home]) for name in ("r2_trained", "frequency"))
             weight, carried = share * (1.0 - r2), (frequency_home > 0.0) & (frequency_home < 1.0)
+            if not np.isfinite(weight).any():
+                continue
             measured = np.isfinite(weight + without + with_svs)
             common = measured & (np.minimum(frequency, 1.0 - frequency) >= COMMON) & (np.minimum(frequency_home, 1.0 - frequency_home) >= COMMON)
             missed_without, missed_with = weight * (1.0 - without), weight * (1.0 - with_svs)
@@ -299,12 +304,13 @@ def learned_rows(svs: Rows, fits: Rows) -> Iterator[list]:
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """What this experiment has beside the paired summary, from the two files in its folder."""
-    return {
+    """What this experiment has beside the paired summary, from the two files in its folder; a table without a row isn't made."""
+    made = {
         "learned.tsv": table(LEARNED_COLUMNS, learned_rows(read(folder / "svs.tsv"), read(folder / "fits.tsv"))),
         "recovered.tsv": table(RECOVERED_COLUMNS, recovered_rows(read(folder / "svs.tsv"))),
         "groups.tsv": table(GROUPS_COLUMNS, group_rows(read(folder / "fits.tsv"))),
     }
+    return {name: text for name, text in made.items() if text.count("\n") > 1}
 
 
 def strength_table(folder: Path) -> str:
@@ -318,9 +324,9 @@ def strength_table(folder: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("cohort", "results", "tagging", "out"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
+        parser.add_argument(f"--{name}", type=Path, required=name != "tagging")
     args = parser.parse_args()
-    write_fits(args.cohort, args.results, dict(np.load(args.tagging)), args.out)
+    write_fits(args.cohort, args.results, dict(np.load(args.tagging)) if args.tagging else {}, args.out)
     for name, text in tables(args.out).items():
         (args.out / name).write_text(text)
 

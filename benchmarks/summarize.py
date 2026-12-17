@@ -30,7 +30,8 @@ SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted",
 REPEATED = ", repeated"
 OWN_TABLES = {
     "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest", "expression": "benchmarks.expression_gain", "speed_100k": "benchmarks.speed",
-    "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain", "theory": "benchmarks.theory_score",
+    "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
+    "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "theory": "benchmarks.theory_score",
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
