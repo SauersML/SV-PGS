@@ -445,11 +445,12 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     some, legend = {name: annotations[name] for name in ("tissue", "distance")}, {"tissue": ("brain", "liver", "skin")}
     names, _columns, _scale = law_columns(variance, np.zeros(count), structural, lengths, some, legend, slice(None))
     assert len(names) == most_law_columns(some, legend)
-    # Most of these records are of the brain, but the store's are of the liver, and so the brain keeps its column.
+    # Most of these records are of the brain and none is missing, but the store has the same columns for all.
     rows = np.array([0, 7, 10, 1, 4, 12])
     names, columns, _scale = law_columns(variance[rows], np.zeros(rows.size), structural[rows], lengths[rows], {"tissue": annotations["tissue"]}, legends, rows)
-    assert names == ["frequency", "SV", "SV length", "tissue brain", "tissue skin"]
+    assert names == ["frequency", "SV", "SV length", "tissue brain", "tissue skin", "tissue missing"]
     np.testing.assert_allclose(columns[:, 3], [0.5, 0.5, 0.5, -0.5, -0.5, -0.5])
+    assert not columns[:, 5].any()
     # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
     names, columns, _scale = law_columns(variance, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {}, slice(None))
     assert names == ["frequency", "SV", "SV length"] and not columns[:, 1:].any()

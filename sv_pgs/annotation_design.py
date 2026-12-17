@@ -16,7 +16,7 @@ A column is left out where it adds nothing resolvable to those before it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -25,6 +25,7 @@ from scipy.interpolate import BSpline
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import VariantClass
 from sv_pgs.effect_law import FREQUENCY_SLOPE
+from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -210,22 +211,53 @@ def annotation_design(
 
 _ALWAYS = ("frequency", "SV", "SV length")
 """The columns that every learned law has, in this order."""
+_Column = Callable[[I64Array | slice], np.ndarray]
+"""A column of the whole store: its values at some of its records."""
 
 
-def _law_annotation(name: str, values: np.ndarray, rows: I64Array | slice, legend: Sequence[str] | None) -> list[tuple[str, np.ndarray]]:
-    """An annotation's columns at ``rows`` for a learned law, by name: of a factor one for each level but the most common of all ``values``, a missing value
+def _law_annotation(name: str, values: np.ndarray, legend: Sequence[str] | None) -> list[tuple[str, _Column]]:
+    """An annotation's columns for a learned law, by name, but those that are constant: of a factor one for each level but the most common, a missing value
     being a level; of a quantity its values, the mean of the known ones where it is missing, and then a second column that says where."""
     if legend is not None:
         codes = np.asarray(values).astype(np.int64)
-        level = np.where((codes < 0) | (codes >= len(legend)), len(legend), codes)
-        common = int(np.argmax(np.bincount(level, minlength=len(legend) + 1)))
-        own = level[rows]
-        return [(f"{name} {label}", own == code) for code, label in enumerate([*legend, "missing"]) if code != common]
-    values = values[rows]
+        level = np.where((codes < 0) | (codes >= len(legend)), len(legend), codes).astype(np.min_scalar_type(len(legend)))
+        counts = np.bincount(level, minlength=len(legend) + 1)
+        return [
+            (f"{name} {label}", lambda rows, code=code: level[rows] == code)
+            for code, label in enumerate([*legend, "missing"]) if counts[code] and code != np.argmax(counts)
+        ]
     known = np.isfinite(values)
-    if known.all():
-        return [(name, values)]
-    return [(name, np.where(known, values, values[known].mean() if known.any() else 0.0)), (f"{name} missing", ~known)]
+    if not known.any():
+        return []
+    of_known = values if known.all() else values[known]
+    middle, found = of_known.mean(), []
+    if of_known.min() < of_known.max():
+        found.append((name, (lambda rows: values[rows]) if known.all() else (lambda rows: np.where(known[rows], values[rows], middle))))
+    if not known.all():
+        found.append((f"{name} missing", lambda rows: ~known[rows]))
+    return found
+
+
+def _law_annotations(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> list[tuple[str, _Column]]:
+    """The columns that a store's ``annotations``, the length's aside, give every learned law, in order. One that those before it already say in the
+    store is left out."""
+    found = [column for name, values in annotations.items() if name not in LOG_SCALE_ANNOTATIONS for column in _law_annotation(name, values, legends.get(name))]
+    if not found:
+        return []
+    count = max(len(values) for values in annotations.values())
+    step = max(HOST_PIECE_BYTES // (np.dtype(np.float64).itemsize * len(found)), 1)
+
+    def pieces() -> Iterator[F64Array]:
+        for first in range(0, count, step):
+            yield np.stack([column(slice(first, first + step)).astype(np.float64) for _name, column in found], axis=1)
+
+    middle, gram = sum(piece.sum(axis=0) for piece in pieces()) / count, np.zeros((len(found), len(found)))
+    for piece in pieces():
+        piece -= middle
+        gram += piece.T @ piece
+    # Each column at length 1, so that a level of a few records isn't rounding beside a quantity in large units.
+    size = np.sqrt(np.where(np.diagonal(gram) > 0.0, np.diagonal(gram), 1.0))
+    return [found[column] for column in _screened(gram / np.outer(size, size), count)]
 
 
 def law_columns(
@@ -241,25 +273,18 @@ def law_columns(
     Var(D): with r^2 in it as well an imputed record would be shrunk twice.
 
     "SV" is the step to a structural variant. "SV length" is the log of its length less the mean of theirs, so that the step keeps its own number,
-    and 0 for every other record and where the length isn't known. After these three come the ``annotations`` but the length, as ``_law_annotation`` makes
-    them, a factor by its legend in ``legends``; one that is constant or that the columns before it already say is left out.
+    and 0 for every other record and where the length isn't known. After these three come the columns of the ``annotations``, a factor's by its legend in
+    ``legends``.
 
-    ``annotations`` are the whole store's and ``rows`` the places of a trait's records there, whose values everything else holds: so a factor's column is told
-    from the same level in every trait, and columns of one name can be compared."""
+    ``annotations`` are the whole store's and ``rows`` the places of a trait's records there, whose values everything else holds. The store decides which columns
+    there are, so every trait has the same ones in the same order. One that is constant among a trait's records is 0 there: its numbers keep their prior."""
     frequency = np.log(variance / np.exp(log_reliability) + bend)
     scale = np.log(variance) + FREQUENCY_SLOPE[0] * frequency
     length, known = np.log(np.maximum(np.asarray(lengths, dtype=np.float64), 1.0)), structural & np.isfinite(lengths)
     length = np.where(known, length - length[known].sum() / max(np.count_nonzero(known), 1), 0.0)
-    found = list(zip(_ALWAYS, (frequency, structural, length)))
-    for name, values in annotations.items():
-        if name not in LOG_SCALE_ANNOTATIONS:
-            found.extend((label, column) for label, column in _law_annotation(name, values, rows, legends.get(name)) if column.min() < column.max())
+    found = [*zip(_ALWAYS, (frequency, structural, length)), *((name, column(rows)) for name, column in _law_annotations(annotations, legends))]
     columns = np.stack([column.astype(np.float64) - column.mean() for _name, column in found], axis=1)
-    gram = columns.T @ columns
-    # Each column at length 1, so that a level of a few records isn't rounding beside a quantity in large units.
-    size = np.sqrt(np.where(np.diagonal(gram) > 0.0, np.diagonal(gram), 1.0))
-    kept = np.union1d(np.arange(len(_ALWAYS)), _screened(gram / np.outer(size, size), columns.shape[0]))
-    return [found[column][0] for column in kept], np.take(columns, kept, axis=1), scale - np.log(np.exp(scale).mean())
+    return [name for name, _column in found], columns, scale - np.log(np.exp(scale).mean())
 
 
 def most_law_columns(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> int:
