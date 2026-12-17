@@ -52,6 +52,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | What must not change a score, and does it? | Not known yet. | [`harmless`](results/harmless) |
 | How many of the prior's directions have a response of their own? | About a fifth: of 810 directions, 152 (a weak quantitative trait) and 154 (a yes/no trait with 10% cases) give the whole curvature matrix as exactly as all 810 do. That takes .39 and .38 of the time, not the third or less it was meant to take, so the fit doesn't do it. These are two fits of one simulated cohort. | [`independent_directions`](results/independent_directions) |
 | Are the 90% intervals too narrow because the fit takes its learned prior as known? | Not known yet. | [`interval_coverage`](results/interval_coverage) |
+| Are many yes/no traits of the same people as good when fitted at once, and how much cheaper? | Not known yet. | [`many_traits`](results/many_traits) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
 | How long does a fit have to search for other solutions? | Four random orders are not enough. For one trait at 30,000 people they give scores that differ from those after 64 orders by .16 of their standard deviation (at most .125 was allowed), and an r2 with the genetic value of .242 instead of .259. How many are enough is not known yet. | [`mode_search`](results/mode_search) |
 | How many structural variants does it take before a prior of their own pays? | Not known yet. | [`own_class`](results/own_class) |

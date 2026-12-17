@@ -76,11 +76,13 @@ a trait are several models.
 | `store_columns` | people | each person's column in the store |
 | `covariates`, `covariate_names` | people × covariates | without an intercept, which every model gets |
 | `covariate_columns` | models × covariates | true where the model adjusts for the covariate |
-| `targets` | people × models | the trait; 0 and 1 for a binary one |
+| `targets` | people × models | the trait; 0 and 1 for a binary one; NaN where it isn't known |
 | `training` | people × models | true where the model trains on the person |
 | `model_names`, `trait_types` | models | `quantitative` or `binary` |
 
-A model reads a person's target only where `training` is true. Leave relatives of test people out of training too: the fit
+A model reads a person's target only where `training` is true. Someone with a target who isn't trained on is held out: nothing of
+them is read for that model, not even their genotypes. Someone without a target just doesn't count for the model. Binary traits
+that differ only in who doesn't count are fitted side by side, which is much faster than one after the other. Leave relatives of test people out of training too: the fit
 does not look for them.
 
 ## The fitted model

@@ -157,16 +157,17 @@ def _likelihood(config: WorkspaceConfig, trait_type: TraitType) -> TraitType:
 
 def _fit_problem(config: WorkspaceConfig, cohort: Cohort) -> dict[str, Any]:
     """The training problem that both arms fit, as ``FitRequest``'s fields: every trait's models, in the cohort's order, on the rows
-    any of them trains on. A model adjusts for its own trait's covariates and the structure columns, and reads a row's target only
-    where it trains on it."""
+    any of them trains on. A model adjusts for its own trait's covariates and the structure columns, and is given a row's target only
+    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``)."""
     rows, traits = cohort.fit_rows, cohort.model_traits
+    targets = cohort.targets[rows][:, traits]
     return {
         "research_ids": tuple(np.asarray(cohort.research_ids)[rows].tolist()),
         "store_columns": cohort.store_columns[rows],
         "covariates": cohort.covariates[rows][:, 1:],
         "covariate_names": cohort.covariate_names[1:],
         "covariate_columns": cohort.covariate_columns[traits][:, 1:],
-        "targets": np.where(cohort.training, cohort.targets[:, traits], np.nan)[rows],
+        "targets": np.where(cohort.training[rows], targets, np.where(np.isfinite(targets), 0.0, np.nan)),
         "training": cohort.training[rows],
         "model_names": tuple(cohort.model_names),
         "trait_types": tuple(_likelihood(config, cohort.trait_types[trait]) for trait in traits.tolist()),
