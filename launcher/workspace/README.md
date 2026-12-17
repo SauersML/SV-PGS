@@ -38,8 +38,8 @@ Some settings have to be right before these steps start. None of them makes a fi
     MACHINE_TYPE=n2d-highmem-64 GPU_TYPE= python3 launcher/workspace/submit.py fit
 
 with the other settings of a fit job. It installs no GPU packages and asks for no GPU. `submit.py` refuses a `GPU_TYPE` on a machine that has
-no GPUs, and a machine with GPUs without one: the fit would run on its CPUs at the GPUs' price. `fit_memory_gb` then needs a `card` as
-always, which nothing reads. Both of a run's arms belong on the same type of machine.
+no GPUs, and a machine with GPUs without one: the fit would run on its CPUs at the GPUs' price. `fit_memory_gb` still needs a
+`card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's arms belong on the same type of machine.
 
 ## A round
 
