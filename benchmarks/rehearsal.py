@@ -42,7 +42,7 @@ MEGABASES = {"chr17": 83, "chr18": 80, "chr19": 59, "chr20": 64, "chr21": 47, "c
 GENOME = 3_088
 STANDS_FOR = 100_000
 """People of the run this one stands for. A fit learns about a variant from the number of people times the variant's share of the trait,
-so the records get the genome's heritability times STANDS_FOR / people times their chromosomes' share of the genome."""
+so the records get the genome's heritability times STANDS_FOR / people times their chromosomes' share of the genome, at most all of it."""
 SHARES = (0.001, 0.30)
 """The rarest and the most common disease's share of cases; the others lie evenly between them on the log scale."""
 HERITABILITY = (0.1, 0.6)
@@ -224,7 +224,7 @@ def write_study(given: argparse.Namespace) -> None:
     if given.diseases > len(definitions):
         raise SystemExit(f"the package defines {len(definitions)} diseases, not {given.diseases}")
     diseases = definitions if given.diseases == len(definitions) else sorted(rng.choice(definitions, given.diseases, replace=False).tolist(), key=definitions.index)
-    traits = disease_table(diseases, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME, rng)
+    traits = disease_table(diseases, min(1.0, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME), rng)
     rows, genetic, causal, counts = chosen_records(parts, given.records, given.seed), np.zeros((people, len(traits))), [0] * len(traits), {}
     cut = np.concatenate([[0], np.cumsum([round(share * people) for share in HALVES.values()])])
     batches = [

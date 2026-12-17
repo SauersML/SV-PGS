@@ -116,7 +116,11 @@ def write_records(
     sparse = seen & (rng.random(count) < SPARSE)
     start = FIRST_DAY + rng.integers(0, 5 * 365, count)
     length = (LAST_DAY - start).astype(np.int64)
-    events: dict[str, list[tuple[np.ndarray, ...]]] = {name: [] for name in ("condition", "drug", "procedure", "visit", "observation", "measurement")}
+    none = np.zeros(0, dtype=np.int64)
+    events: dict[str, list[tuple[np.ndarray, ...]]] = {  # a kind that nobody has is an empty table
+        kind: [(none, none, none.astype("datetime64[D]"), *more)]
+        for kind, more in (("condition", ()), ("drug", ()), ("procedure", ()), ("visit", (none.astype("datetime64[D]"),)), ("observation", ()), ("measurement", (none, none, none)))
+    }
 
     def add(kind: str, people: np.ndarray, concepts: Any, after: np.ndarray, *more: np.ndarray) -> None:
         """Records of ``people`` (rows) ``after`` so many days, but for those without records and days after the last."""
@@ -190,7 +194,7 @@ def write_records(
 
     stays = np.flatnonzero(rng.random(count) < IN_HOSPITAL)
     arrived = np.floor(rng.random(stays.size) * length[stays]).astype(np.int64)
-    add("visit", stays, words.carried("Visit", phenotypes.ACUTE_CARE_VISIT_CODES, rng, stays.size), arrived, (start[stays] + arrived + rng.integers(0, 10, stays.size)))
+    add("visit", stays, words.carried("Visit", phenotypes.ACUTE_CARE_VISIT_CODES, rng, stays.size), arrived, start[stays] + arrived + rng.integers(0, 10, stays.size))
     mothers = np.flatnonzero((female == 1) & (age < 45) & (rng.random(count) < PREGNANT / 0.2))
     for kind, code in (("condition", 0), ("observation", 1)):
         add(kind, mothers, words.carried("SNOMED", phenotypes.PREGNANCY_SNOMED_CODES[code : code + 1], rng, mothers.size), rng.integers(0, 12 * 365, mothers.size))
