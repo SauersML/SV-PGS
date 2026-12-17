@@ -161,7 +161,7 @@ def test_frequency_moves_the_variance_per_allele_by_a_power_that_bends_among_rar
     records = {"annotation_names": names, "kind": np.zeros(spread.size, dtype=np.int64), "sv_length": np.array([1, 5, 40, 1, 1])}
     numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0])
     for bend in (0.0, 0.012):
-        _names, columns, base = learn_law.columns_of(records, spread, bend)
+        _design, columns, base = learn_law.columns_of(records, spread, bend)
         np.testing.assert_allclose(np.exp(base).mean(), 1.0)
         per_allele = learn_law.each(numbers, columns, base)[1] - np.log(spread)
         np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread + bend)))
@@ -169,8 +169,8 @@ def test_frequency_moves_the_variance_per_allele_by_a_power_that_bends_among_rar
 
 def test_only_a_structural_variant_has_a_length():
     records = {"annotation_names": np.array([], dtype=str), "kind": np.array([0, 3, 4, 5, 6]), "sv_length": np.array([1, 5000, 100, 1000, 10000])}
-    names, columns, _base = learn_law.columns_of(records, np.full(5, 0.3), 0.012)
-    assert names == ["frequency", "SV", "SV length"]
+    design, columns, _base = learn_law.columns_of(records, np.full(5, 0.3), 0.012)
+    assert design.names == ("frequency", "SV", "SV length")
     np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
 
