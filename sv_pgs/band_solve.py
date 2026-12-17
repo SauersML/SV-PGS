@@ -71,9 +71,9 @@ def inverse_form(
     ``rounded``: the part of their size that these products round, where that is more than float64's.
 
     It stops where the error is estimated at ``tolerance`` relative to the form in every direction, r'|C|^-1 r in the place of r'C^-1 r where C is
-    indefinite, or where a step changes less than float64 resolves: its rounding times G's largest eigenvalue over the form's least, which can
-    be all there is to have. The error it returns is that estimate, and that rounding where it is larger: mostly far below what was asked, since
-    a step gains one or two digits.
+    indefinite, or where there is no more to have: what is left is less than what the products round of Phi, or a step changes less than float64
+    resolves, its rounding times G's largest eigenvalue over the form's least. The error it returns is the largest of the three: mostly
+    far below what was asked, since a step gains one or two digits. LinAlgError where R is singular, to the digits of its products.
 
     Block Lanczos: orthonormal blocks Q_i with B = Q_1 F, on which G is the block tridiagonal K, so Phi is F'(K^-1)_11 F. A column that has converged
     leaves a small row in the next link and not a nearly dependent block, which would turn rounding into errors of order one. What is left is
@@ -90,6 +90,8 @@ def inverse_form(
     weights, level, own = 1.0 / weak, precision[strong] * sizes**2, sizes[:, None] * right[strong]
     held = _weighed_square(right, weights)
     square = held + cross(own, own)
+    if not np.all(np.isfinite(square)):
+        raise np.linalg.LinAlgError("the linear response's columns are not finite")
     turn, back = _independent(square, np.sqrt(np.diagonal(square)))
     rank = turn.shape[1]
     if not rank:
@@ -127,6 +129,7 @@ def inverse_form(
     ritz, link, values, vectors = np.zeros((0, 0)), np.zeros((first, 0)), np.ones(0), np.zeros((0, 0))
     ends, left = np.zeros((0, scale.shape[1])), np.zeros((0, scale.shape[1]))
     earlier: F64Array | None = None
+    digits = 2.0 * max(rounded, _EPSILON)  # what the products round of Phi, of both its factors
     while True:
         if block.shape[1]:
             image = product(weights, block)
@@ -140,20 +143,26 @@ def inverse_form(
             values, vectors = np.linalg.eigh(ritz)
             ends = vectors[:first].T @ scale
             left = link @ (vectors[-part.shape[0] :] / values) @ ends
-        found = _eliminated(held, own, level, (ends.T / values) @ ends, left)
+        found = _eliminated(held, own, level, (ends.T / values) @ ends)
         if found is not None:
-            form, whitener, least, reached, negative = found
+            form, seen, least, negative = found
+            whitener, reached = seen[: form.shape[0]], _of_the_form(left, seen)
             rounding = float(_EPSILON * scale.shape[1] * np.max(values, initial=1.0) / least)
             settled = earlier is not None and np.linalg.norm(whitener.T @ (form - earlier) @ whitener, 2) <= rounding
-            if reached <= max(tolerance, rounded) or settled:
+            unseen = digits * _of_the_form(ends / np.sqrt(values)[:, None], seen)
+            if reached <= max(tolerance, rounded, unseen) or settled:
                 if rounded and blocks:
-                    found, products = _eliminated(held, own, level, *held_against_a_product(vectors @ (ends / values[:, None]))), products + 1
-                    if found is None:
-                        raise np.linalg.LinAlgError("the mean-field posterior's precision is singular to its products' digits")
-                    form, _whitener, _least, reached, negative = found
-                return InverseForm(back.T @ form @ back, max(reached, rounding), rank, products, negative)
+                    spread, lost = held_against_a_product(vectors @ (ends / values[:, None]))
+                    found, products = _eliminated(held, own, level, spread), products + 1
+                    if found is not None:
+                        form, seen, _least, negative = found
+                        reached = _of_the_form(lost, seen)
+                error = max(reached, rounding, unseen)
+                if found is None or not error < 1.0:
+                    raise np.linalg.LinAlgError("the mean-field posterior's precision is singular to its products' digits")
+                return InverseForm(back.T @ form @ back, error, rank, products, negative)
             earlier = form
-        if not block.shape[1]:
+        if not block.shape[1] or found is None and np.sum(np.square(left)) <= digits * np.sum(np.square(ends) / values[:, None]):
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 
 
@@ -175,9 +184,9 @@ def _independent(square: F64Array, lengths: F64Array) -> tuple[F64Array, F64Arra
     return units[:, None] * axes / roots, roots[:, None] * axes.T * lengths
 
 
-def _eliminated(held: F64Array, own: F64Array, level: F64Array, spread: F64Array, left: F64Array) -> tuple[F64Array, F64Array, float, float, int] | None:
-    """The form with ``spread`` for Phi, a whitener of its size and that size's least eigenvalue, its relative error where Phi's is at most L'L for L = ``left``,
-    and C's negative eigenvalues; None where C or the form is singular so far."""
+def _eliminated(held: F64Array, own: F64Array, level: F64Array, spread: F64Array) -> tuple[F64Array, F64Array, float, int] | None:
+    """The form with ``spread`` for Phi, V in units of the form's size (``_of_the_form``; its first rows are a whitener of that size), the size's least eigenvalue
+    and C's negative ones; None where C or the form is singular so far."""
     rank = held.shape[0]
     values, axes = np.linalg.eigh(np.diag(level) + spread[rank:, rank:])
     sizes = np.abs(values)
@@ -187,9 +196,14 @@ def _eliminated(held: F64Array, own: F64Array, level: F64Array, spread: F64Array
     lengths, across = np.linalg.eigh(plain + (turned.T / sizes) @ turned)
     if not lengths[0] > _EPSILON * rank * lengths[-1]:
         return None
-    whitener, through = across / np.sqrt(lengths), left[:, :rank] + left[:, rank:] @ (axes @ (turned / values[:, None]))
-    reached = float(np.linalg.norm(through @ whitener, 2) ** 2) if through.shape[0] else 0.0
-    return plain + (turned.T / values) @ turned, whitener, float(lengths[0]), reached, int(np.count_nonzero(values < 0.0))
+    whitener = across / np.sqrt(lengths)
+    return plain + (turned.T / values) @ turned, np.vstack([whitener, axes @ (turned / values[:, None]) @ whitener]), float(lengths[0]), int(np.count_nonzero(values < 0.0))
+
+
+def _of_the_form(left: F64Array, seen: F64Array) -> float:
+    """The form's relative error where Phi's is L'L, for L = ``left``."""
+    through = left @ seen
+    return float(np.linalg.norm(through, 2) ** 2) if through.shape[0] else 0.0
 
 
 RANK = 150
