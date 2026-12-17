@@ -41,9 +41,9 @@ LOOP_PHASES = ("mean_field_solve", "eb")
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): its form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "uploaded_read", "together", "mean_field_solve", "residual_check", "windows", "round", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the uploaded reads are the device
-route's, so a CPU run has none."""
+route's, so a CPU run has none, and the windows and their rounds a CPU run's alone."""
 FIT_PHASES = ("fit_open", "fit_request")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
 KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "bytes_digest", "genotype_file_fingerprint")
