@@ -162,7 +162,7 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
         np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding, np.concatenate(crossed),
     )
     timing(
-        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.max()),
+        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.mean()), crowded=int(np.count_nonzero(crowding > 1.0)), most=float(crowding.max()),
         gb=(loadings.nbytes + windows.beside.nbytes) / 1e9,
     )
     return windows
@@ -279,6 +279,25 @@ def _visit(
             held = mean[member]
             h = (sign[member] * (products[own] - taken) + square * held) / noise
             normalizer[member], new, variance[member], third[member], fourth[member] = law_moments(h, base[at], conditional[at], weights)
+            more = (held_back - 1.0) * (1.0 - left[own]) * square / noise
+            if more * variance[member] > _SETTLED:
+                # The member's own step counts held_back times too, so its best shift solves h + more m(h) = the one above + more held; the left side rises at least as h does.
+                goal, miss = h + more * held, more * (new - held)
+                low, high, wanted = h - max(miss, 0.0), h - min(miss, 0.0), _SETTLED * abs(miss)
+                before = last = high - low
+                for _step in range(_STEPS):
+                    if abs(miss) <= wanted:
+                        break
+                    if miss > 0.0:
+                        high = h
+                    else:
+                        low = h
+                    move = miss / (1.0 + more * variance[member])
+                    if not low < h - move < high or 2.0 * abs(move) > before:
+                        move = h - 0.5 * (low + high)
+                    before, last, h = last, abs(move), h - move
+                    normalizer[member], new, variance[member], third[member], fourth[member] = law_moments(h, base[at], conditional[at], weights)
+                    miss = h + more * new - goal
             shift[member], mean[member], step = h, new, sign[member] * (new - held)
             if step != 0.0:
                 moved[own] += step
@@ -437,15 +456,15 @@ def _own_gains(products, shift, mean, normalizer, record, sign, squares, noise, 
         found[member] = max(law_moments(h, base, conditional, weights)[0] - normalizer[member] - (h - shift[member]) * mean[member], 0.0)
 
 
-def open_gain(problem: Problem, members: Members, laws: Laws, products: F64Array) -> float:
-    """The sum over the members of what each one's own step would still gain at ``laws``, whose records' exact products are ``products``: a solve that stands
-    still short of its fixed point shows here."""
+def open_gains(problem: Problem, members: Members, laws: Laws, products: F64Array) -> F64Array:
+    """What each member's own step would still gain at ``laws``, whose records' exact products are ``products``: a solve that stands still short of its fixed
+    point shows here."""
     found = np.empty(laws.mean.shape[0])
     launch(
         _own_gains, products, laws.shift, laws.mean, laws.normalizer, members.record, members.sign, problem.squares, problem.noise, problem.log_density, problem.grid,
         problem.log_scale, problem.classes, found,
     )
-    return float(found.sum())
+    return found
 
 
 def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array) -> Laws:
@@ -468,8 +487,9 @@ def shortened(
     rounding and what the solve may miss), or else to the first place found where its slope turns, which is never below the start. ``before`` and ``after`` are the records' products at both ends, and in between a
     straight line; the move takes ``image`` from ``residual``.
 
-    The bound isn't concave along the line: a law can have two modes. At the start it rises, since every record's own step goes towards the best mean it can have there; where it
-    doesn't, by more than ``tolerance``, the windows' form of the LD is wrong for these laws, and that is an error."""
+    The bound isn't concave along the line: a law can have two modes, and a move from one to the other goes through a valley to a higher end. A move whose end is no
+    higher rises at the start, since every record's own step goes towards the best mean it can have there; where it doesn't, by more than ``tolerance``, the windows'
+    form of the LD is wrong for these laws, and that is an error."""
     record, sign = members.record, members.sign
     step, square = end.mean - begin.mean, problem.squares[members.record]
     straight, bend = float(residual @ image), float(image @ image)
@@ -484,25 +504,31 @@ def shortened(
         return (share * straight - 0.5 * share * share * bend - 0.5 * weighted) / problem.noise - apart
 
     first = _laws_at(problem, members, begin.mean, begin.shift)
-    least, last = value(0.0, first), slope(1.0, end)
-    raised = value(1.0, end) >= least - _ROUNDING * divergence(problem, first, record)[2]
-    if raised and last >= -_SETTLED * tolerance:
+    least, last, begun = value(0.0, first), slope(1.0, end), slope(0.0, first)
+    top = value(1.0, end)
+    higher = top >= least - _ROUNDING * divergence(problem, first, record)[2]
+    if higher and last >= -_SETTLED * tolerance:
         return 1.0, end
-    begun = slope(0.0, first)
-    if begun < -tolerance:
+    if not higher and begun < -tolerance:
         raise FloatingPointError(f"a round's move leads down from where it began: {begun:.3g} nats at the start's slope")
-    low, high, rising, falling, best = 0.0, 1.0, begun, last if raised else np.nan, first
+    best = (top, 1.0, end) if higher else (least, 0.0, first)
+    low, high, near = 0.0, 1.0, first
+    rising, falling = begun if begun > 0.0 else np.nan, last if higher else np.nan
     for _step in range(_SWEEPS):
-        part = rising / (rising - falling) if rising > 0.0 > falling else 0.5  # where a straight slope between the two ends would be 0
+        part = rising / (rising - falling) if rising > 0.0 > falling else 0.5  # where a straight slope between the two would be 0
         share = low + (high - low) * min(max(part, _SETTLED), 1.0 - _SETTLED)
-        laws = _laws_at(problem, members, begin.mean + share * step, best.shift)
-        turn, raised = slope(share, laws), value(share, laws) >= least
-        if raised and abs(turn) <= _SETTLED * begun:
-            return share, laws
-        if raised and turn > 0.0:
-            low, rising, best = share, turn, laws
+        near = _laws_at(problem, members, begin.mean + share * step, near.shift)
+        turn, reached = slope(share, near), value(share, near)
+        if reached >= best[0]:
+            best = reached, share, near
+        if reached >= least and abs(turn) <= _SETTLED * abs(begun):
+            break
+        if reached < least:  # a valley before a higher end, or past the top where the end is lower
+            low, high, rising, falling = (share, high, np.nan, falling) if higher else (low, share, rising, np.nan)
+        elif turn > 0.0:
+            low, rising = share, turn
         else:
-            high, falling = share, turn if raised else np.nan
+            high, falling = share, turn
         if high - low <= _SETTLED * low:  # the bound is flat at its top: this costs less than its square of the gain
             break
-    return low, best
+    return best[1], best[2]

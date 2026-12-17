@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import window_rounds
 from sv_pgs.full_data_fit import _sweep_each
 from sv_pgs.host_sweep import CpuPanelKernels
-from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, _messages, cohort_windows, divergence, open_gain, shortened, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, _messages, cohort_windows, divergence, open_gains, shortened, swept, wide_records, wide_rows
 from tests.test_full_data_fit import _two_trait_oracle
 from tests.test_linked_effects import _tile
 
@@ -177,7 +177,7 @@ def test_rounds_reach_the_one_top_where_ld_goes_past_the_neighbours(monkeypatch:
         apart, weighted, _sizes = divergence(problem, laws, members.record)
         bounds.append(-0.5 * (residual @ residual + weighted) / noise - apart)
         gain = bounds[-1] - bounds[-2] if len(bounds) > 1 else np.inf
-        if gain <= tolerance and open_gain(problem, members, laws, records.T @ residual) <= tolerance:
+        if gain <= tolerance and open_gains(problem, members, laws, records.T @ residual).sum() <= tolerance:
             break
     top = np.linalg.solve(records.T @ records / noise + np.eye(count) / prior, records.T @ outcome / noise)
     rest = outcome - records @ top
@@ -185,3 +185,25 @@ def test_rounds_reach_the_one_top_where_ld_goes_past_the_neighbours(monkeypatch:
     print(f"ROUNDS reach {reach} prior {prior}: {len(bounds)} rounds, {best - bounds[-1]:.3g} nats below the top")
     assert np.all(np.diff(bounds) > -1e-8)
     assert best - bounds[-1] < 0.05
+
+
+def test_a_move_through_a_valley_to_a_higher_end_is_taken() -> None:
+    """One record whose data say .3: from the narrow mode of a sparse prior to the wide one the bound falls before it rises."""
+    count, people, noise = 1, 1200, 1.0
+    grid = np.array([[-16.0, -2.0]])
+    density = np.log(np.array([[0.9999, 0.0001]]))
+    record = np.random.default_rng(3).standard_normal((people, count))
+    record -= record.mean(axis=0)
+    problem = Problem(density, grid, np.zeros(count), np.zeros(count, dtype=np.int64), np.sum(record**2, axis=0), noise)
+    members = Members(np.zeros(1, dtype=np.int64), np.array([0, 1]), np.zeros(1, dtype=np.int64), np.ones(1))
+    outcome = 0.3 * record[:, 0]
+
+    def laws(mean):
+        found = np.empty((6, count))
+        _laws_of_means(np.array([mean]), np.zeros(count), members.record, problem.squares, noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found)
+        return Laws(*found)
+
+    begin, end = laws(1e-6), laws(0.31)
+    before, after = record.T @ (outcome - record @ begin.mean), record.T @ (outcome - record @ end.mean)
+    share, law = shortened(problem, members, begin, end, before, after, outcome - record @ begin.mean, record @ (end.mean - begin.mean), 1e-6)
+    assert 0.9 < share <= 1.0 and abs(law.mean[0] - 0.3) < 0.01

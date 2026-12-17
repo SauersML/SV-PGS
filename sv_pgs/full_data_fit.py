@@ -48,7 +48,7 @@ from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.window_rounds import CohortWindows, Laws, Members, Problem, cohort_windows, divergence, members_of, open_gain, shortened, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import CohortWindows, Laws, Members, Problem, cohort_windows, divergence, members_of, open_gains, shortened, swept, wide_records, wide_rows
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -698,7 +698,7 @@ class _FullDataMeanField:
         # which starts there, then each cold solve's own (its passes where it converged, one more than it used where it
         # was abandoned); and the calls at which its budgeted cold solve was due, run or not.
         self._cold_need = np.zeros(model_count, dtype=np.int64)
-        # What the members' own steps would still gain where a round left the model (``window_rounds.open_gain``); 0 after a card's sweep, whose last gain says it.
+        # What the members' own steps would still gain where a round left the model (``window_rounds.open_gains``); 0 after a card's sweep, whose last gain says it.
         self._open = np.zeros(model_count)
         self._cold_calls = np.zeros(model_count, dtype=np.int64)
         # Each model's highest-ELBO refreshed state with its hyperparameters: the outer loop's objective is not the ELBO and
@@ -1111,24 +1111,27 @@ class _FullDataMeanField:
         ahead = np.column_stack([self.residual[model] for model in models]) - image
         back = _transposed_times(source, self.root[:, models] * ahead)
         read = time.perf_counter()
-        found, shares = {}, []
+        found, shares, bounds = {}, [], []
         for column, model in enumerate(models):
             before, after = self._products[model][1], np.ascontiguousarray(back[:, column])
             share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after, self.residual[model], image[:, column], 0.5 / self.draw_count)
             residual = self.residual[model] - share * image[:, column]
             self.residual[model], shares = residual, [*shares, share]
             self._products[model] = residual, (1.0 - share) * before + share * after
-            self._open[model] = open_gain(problems[model], self._members, laws, self._products[model][1])
+            gains = open_gains(problems[model], self._members, laws, self._products[model][1])
+            self._open[model] = float(gains.sum())
             for name, values in zip(Laws._fields[:-1], laws):
                 getattr(self, name)[:, model] = values
             apart, weighted, sizes = divergence(problems[model], laws, self.ties.group)
             found[model] = apart, weighted, float(residual @ residual), sizes
+            bounds.append(self._elbo(model, *found[model])[0])
         self.gaussian.count.note(len(models), "sweep")
         self.passes += 1
         self.model_passes[models] += 1
         timing(
             "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside, steps_s=time.perf_counter() - read,
-            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares), open=float(max(self._open[models])),
+            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares), bound=f"{sum(bounds):.3f}", open=float(max(self._open[models])), passes=self.passes,
+            moving=int(np.argmax(np.add.reduceat(np.bincount(self.ties.group, weights=gains, minlength=windows.squares.shape[0]), windows.edges[:-1]))),
         )
         return found
 
