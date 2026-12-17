@@ -132,6 +132,9 @@ extern "C" __global__ void pull(
     if (threadIdx.x == 0) { peaks[column] = peak; centres[column] = centre; }
 }
 
+// A thread's i-th person among a block's 512 where the warps' sums meet: the lanes side by side, since 128 bytes apart they would all wait for one bank.
+#define PLACE(lane, i) (32 * (i) + (lane))
+
 // The warps' sums meet as whole numbers of 2^-40, in which the order of the additions doesn't count. |x times pull| is at most 2, so 2^11 records leave them below 2^52.
 __device__ __forceinline__ void meet(long long* const place, const float value)
 {
@@ -189,14 +192,14 @@ extern "C" __global__ void there(
                 const int i = (__ffs((int)left) - 1) / 2;
                 const float x = next_listed(of);
                 #pragma unroll
-                for (int k = 0; k < COLUMNS; ++k) meet(&line_of[k][16 * lane + i], x * pull[k]);
+                for (int k = 0; k < COLUMNS; ++k) meet(&line_of[k][PLACE(lane, i)], x * pull[k]);
             }
         }
     }
     #pragma unroll
     for (int k = 0; k < COLUMNS; ++k)
         #pragma unroll
-        for (int i = 0; i < 16; ++i) meet(&line_of[k][16 * lane + i], line[k][i]);
+        for (int i = 0; i < 16; ++i) meet(&line_of[k][PLACE(lane, i)], line[k][i]);
     __syncthreads();
     if (!ends) {
         for (int at = threadIdx.x; at < COLUMNS * GROUP; at += 32 * WARPS)
@@ -210,7 +213,7 @@ extern "C" __global__ void there(
         const long long* const own = line_of[k];
         double part[PARTS];
         take_off(
-            [=](const int person) { return (float)(unit * (double)own[person % GROUP] - centre); }, group * GROUP + threadIdx.x, (group + 1) * GROUP, 32 * WARPS,
+            [=](const int person) { return (float)(unit * (double)own[PLACE(person % GROUP / 16, person % 16)] - centre); }, group * GROUP + threadIdx.x, (group + 1) * GROUP, 32 * WARPS,
             weights + (long long)owner[column] * people, covariates, people, residuals + (long long)column * people, part);
         keep(part, part_of, kept + ((long long)column * groups + group) * PARTS);
     }

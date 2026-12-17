@@ -683,6 +683,41 @@ def test_v_is_charged_the_error_its_integrals_reached_not_the_one_asked_for():
         assert charged < 0.25 * tolerance
 
 
+@pytest.mark.parametrize("open_weights", ((4, 5), (1, 5), (2, 3), (0, 3)))
+def test_v_is_never_above_what_the_data_can_gain(open_weights):
+    """V is the log of a mean of exp(E) over priors, so it is at most the largest E, and no prior gains more than the best effects do in likelihood, l' Lambda^-1 l / 2. Here
+    all the density's mass lies on variances the data can't see: E is 0, no effect moves, and the cavities held at that place promise five times what correlated
+    columns can give together. Two weights are so small that V's lines run far out from there."""
+    generator = np.random.default_rng(1)
+    variant_count, people, nodes = 60, 300, np.linspace(np.log(1e-12), np.log(0.5), 12)
+    position = generator.uniform(-1.0, 1.0, variant_count)
+    prior = scale_mixture_prior(
+        class_index=(generator.random(variant_count) < 0.35).astype(np.int64), log_variance_offset=np.log(generator.uniform(0.3, 1.0, variant_count)),
+        annotation_design=np.column_stack([(generator.random(variant_count) < 0.4).astype(float), position, position**2, position**3]),
+        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)), AnnotationGroup(columns=np.array([1, 2, 3]), penalty=np.eye(3))),
+        nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    columns = generator.standard_normal((people, variant_count)) + 1.5 * np.repeat(generator.standard_normal((people, variant_count // 10)), 10, axis=1)
+    columns = (columns - columns.mean(axis=0)) / columns.std(axis=0)
+    effects = np.where(generator.random(variant_count) < 0.1, generator.normal(0.0, 0.2, variant_count), 0.0)
+    outcome = columns @ effects + generator.standard_normal(people)
+    likelihood, linear = columns.T @ columns, columns.T @ (outcome - outcome.mean())
+    spacing = nodes[1] - nodes[0]
+    place = engine.log_normal_hyperparameters(prior, nodes[0] - 3.0 * spacing, 0.3 * spacing)
+    weights = np.full(len(prior.smoothing_blocks), np.inf)
+    weights[list(open_weights)] = -3.15, -10.03
+    cavity, moments = dense_mean_field(prior, place.coefficients, likelihood, linear, np.zeros(variant_count), _WORKING_BYTES)
+    correction = engine.curvature_correction(
+        prior, place.coefficients, cavity, dense_mean_field_curvature(likelihood, moments), _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+        dense_mean_field_coupling(likelihood, moments),
+    )
+    evidence = _data_value(prior, place.coefficients, cavity, _WORKING_BYTES)
+    assert abs(evidence) < 1e-6, "no effect at all"
+    state = engine._outer_state(prior, replace(place, log_smoothing=weights), _stub_point(prior, cavity, evidence_offset=0.0), correction, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    # No value at all would be an answer as well.
+    assert state is None or state.value <= 0.5 * float(linear @ np.linalg.solve(likelihood, linear)) + state.error + _EVIDENCE_TOLERANCE
+
+
 def test_the_kronrod_rule_is_quadpacks():
     # The embedded Gauss rule is the 7-point Gauss-Legendre rule, and the 15-point Kronrod rule integrates every
     # polynomial of degree 22 exactly (3 n + 1 for n = 7).
@@ -2442,8 +2477,8 @@ def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monke
 
 
 @pytest.mark.parametrize("classes", [np.repeat([0, 1], 6), np.tile([0, 1], 6)], ids=["consecutive", "interleaved"])
-@pytest.mark.parametrize("piece", [1, 1 << 25])
-def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(monkeypatch: pytest.MonkeyPatch, classes: np.ndarray, piece: int) -> None:
+@pytest.mark.parametrize("span", [5, 512])
+def test_the_moves_of_the_moments_are_the_same_in_blocks_of_any_size(monkeypatch: pytest.MonkeyPatch, classes: np.ndarray, span: int) -> None:
     """Every variant once, with its own class's density derivatives and its row of the scale design, along each combination of the directions."""
     from types import SimpleNamespace
 
@@ -2455,20 +2490,22 @@ def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(monkeypatch:
         class_rows=tuple(np.flatnonzero(classes == label) for label in (0, 1)), class_count=2, grid_size=5, density_size=10, scale_size=3, scale_design=design,
     )
     directions, combinations = generator.standard_normal((13, 4)), generator.standard_normal((4, 2))
-    along = directions @ combinations
-    of_class = along[:10].reshape(2, 5, 2)[classes]
+    of_class = directions[:10].reshape(2, 5, 4)[classes]
     means, seconds = (
-        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ along[10:])
+        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ directions[10:])
         for values, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
     )
-    found, seen = np.zeros((2, 12, 2)), np.zeros(12, dtype=int)
-    monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
-    for rows, tile_means, tile_variances in derivatives.moves(prior, directions, _WORKING_BYTES, combinations):
-        found[0][rows], found[1][rows] = tile_means, tile_variances
-        seen[rows] += 1
-    np.testing.assert_array_equal(seen, 1)
-    np.testing.assert_allclose(found[0], means, atol=1e-13)
-    np.testing.assert_allclose(found[1], seconds - 2.0 * fields["mean"][:, None] * means, atol=1e-13)
+    variances = seconds - 2.0 * fields["mean"][:, None] * means
+    weight, by_mean, by_variance = generator.standard_normal((3, 12))
+    monkeypatch.setattr(engine, "_block_side", lambda: span)
+    moves = engine._DensityMoves(lambda: derivatives, prior, directions)
+    square, pull = moves.sums(weight, by_mean, by_variance)
+    np.testing.assert_allclose(square, means.T @ (weight[:, None] * means), atol=1e-12)
+    np.testing.assert_allclose(pull, by_mean @ means + by_variance @ variances, atol=1e-12)
+    columns = np.full((12, 3), 7.0)
+    moves.columns(combinations, weight, columns)
+    np.testing.assert_allclose(columns[:, :2], weight[:, None] * (means @ combinations), atol=1e-13)
+    np.testing.assert_array_equal(columns[:, 2], 7.0)
 
 
 def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic_gc(monkeypatch):

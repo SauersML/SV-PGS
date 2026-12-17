@@ -32,7 +32,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_memory import FitSize, peak_bytes
-from sv_pgs.full_data_fit import FitCertificate
+from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.phase_timer import GB
 from sv_pgs.progress import log
@@ -193,7 +193,7 @@ class FitRequest:
         if self.mode_orders is not None and (
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
-            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for the whole-budget search.")
+            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for a fit's own number of them.")
         if self.mode_seeds is not None:
             mode_seeds = tuple(tuple(entry) for entry in self.mode_seeds)
             if self.mode_orders is None or len(mode_seeds) != model_count or any(not isinstance(seed, Seed) for entry in mode_seeds for seed in entry):
@@ -248,7 +248,7 @@ def _memory(request: FitRequest) -> tuple[FitSize | None, int]:
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     size = request_size(request.store, request.store_columns, adjusted, request.training, groups, reliability, request.budget)
-    return size, DRAW_COUNT if request.mode_orders is None else int(request.mode_orders)
+    return size, MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)
 
 
 def require_memory(request: FitRequest) -> None:

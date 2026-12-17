@@ -1,17 +1,19 @@
-"""A law of the effects learned from samples of them, with no bound: steps along the exact log evidence's slope, on regions of a large cohort.
+"""A law of the effects learned from samples of them, with no bound: steps along the exact log evidence's slope.
 
-    python -m benchmarks.averages.learn_law COHORT OUT [--data all alone clean] [--take 1] [--rounds 60] [--sweeps 40] [--starts few many main]
+    python -m benchmarks.averages.learn_law COHORT OUT TRAIT... [--starts few many main] [--take 1] [--rounds 60] [--sweeps 40]
 
-The regions are those that ``law_slopes regions`` wrote. A record acts with chance p and its effect then has a variance per standard deviation that is log-normal; otherwise its variance is one
-small number. Four numbers say this for the trait: p, the middle and the width of the log-normal, and the small variance. Every column of the records (frequency, classes, annotations)
-has two more: what it adds to the log odds of acting and to the log variance.
+COHORT is one of ``law_test``, with its products; OUT/TRAIT.START.npz is a law for ``law_test test``.
 
-A round continues a Gibbs chain of the effects in every region with the law held and gives the slope of the exact log evidence in all numbers: each record's own part is its conditional mean, given the
-effects of the others. The slopes of pieces of the regions scatter, and the sum of their products is the information about the numbers. Products of one half of a chain with the other half leave the sampling
+A record acts with chance p and its effect then has a variance per standard deviation that is log-normal; otherwise its variance is one small number. Four numbers say this for the trait: p,
+the middle and the width of the log-normal, and the small variance. Every column of the records (frequency, structural variants, annotations) has two more: what it adds to the log odds of
+acting and to the log variance.
+
+A round goes on with a Gibbs chain of all effects with the law held, a stretch of ``REGION`` neighbouring records at a time and a quarter of the stretches side by side, each with what the others explain
+taken off. It gives the slope of the exact log evidence in all numbers: each record's own part is its conditional mean, given the effects of the others. The slopes of pieces of the stretches
+scatter, and the sum of their products is the information about the numbers. For the errors and intervals one half of a chain's sweeps is multiplied with the other, which leaves the sampling
 error out of it. A step is Newton's with this information. Each column's two numbers have a normal prior around 0 whose width is fitted anew in every round from the local quadratic, so a
-column is never switched off for good, and none that explains nothing keeps an effect. In the second half of the rounds the steps shrink and the numbers are averaged.
-
-With the learned law held, longer chains in all regions give the effects' means and the score of the people outside the fit."""
+column is never switched off for good, and none that explains nothing keeps an effect. In the second half of the rounds the steps shrink and the numbers are averaged. The noise is what the
+effects leave of the trait. With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise."""
 from __future__ import annotations
 
 import argparse
@@ -19,13 +21,19 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from benchmarks.averages.law_slopes import Region, beyond, columns_of, read_regions, true_law
+from benchmarks.law_test import NAMES, STRUCTURAL, Trait, commit, write_law
+from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
 
+REGION = 1500
+SIDE_BY_SIDE = 4
+"""One in so many stretches moves at a time."""
+LINK = 0.3
 SPREAD = np.arange(-3.0, 3.01, 0.5)
 """The nodes of the log-normal, in its widths."""
 SHARES = np.exp(-0.5 * SPREAD**2) / np.exp(-0.5 * SPREAD**2).sum()
@@ -38,9 +46,9 @@ WIDTHS = np.exp(np.linspace(np.log(0.01), np.log(4.0), 25))
 
 
 @compiled(nogil=True, error_model="numpy")
-def sampled(gram, products, omega, chance, middle, width, small, pairs, effect, sweeps, burn, seed):
-    """``law_slopes.sampled`` for this form of law: the mean effects, and for every record in each half of the sweeps the mean of: acting or not, less the chance; the slopes in the log
-    variance, in the width and in the small variance."""
+def sampled(gram, products, omega, noise, chance, middle, width, small, pairs, effect, sweeps, burn, seed):
+    """Gibbs sweeps over a stretch's effects, with exchanges between linked records after each; ``products`` and ``omega`` are over the noise. Moves ``effect`` and gives
+    for every record in each half of the sweeps the mean of: acting or not, less the chance; the slopes in the log variance, in the width and in the small variance. And the products left over."""
     np.random.seed(seed)
     count, size = omega.shape[0], SPREAD.shape[0] + 1
     variance, within, height, log_weight = np.empty((count, size)), np.empty((count, size)), np.empty((count, size)), np.empty((count, size))
@@ -50,13 +58,13 @@ def sampled(gram, products, omega, chance, middle, width, small, pairs, effect, 
             log = np.log(1.0 - chance[j]) if m == 0 else np.log(chance[j] * SHARES[m - 1])
             within[j, m] = variance[j, m] / (1.0 + variance[j, m] * omega[j])
             height[j, m], log_weight[j, m] = log - 0.5 * np.log1p(variance[j, m] * omega[j]), log - 0.5 * np.log(variance[j, m])
-    field, score, mean, slopes, kept = np.empty(count, np.float32), np.empty(size), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
+    field, score, slopes, kept = np.empty(count, np.float32), np.empty(size), np.zeros((2, 4, count)), sweeps - burn
     for turn in range(sweeps):
         if turn % 100 == 0:
             exact = products.copy()
             for j in range(count):
                 for i in range(count):
-                    exact[i] -= gram[j, i] * effect[j]
+                    exact[i] -= gram[j, i] * (effect[j] / noise)
             for i in range(count):
                 field[i] = exact[i]
         half = 2 * max(turn - burn, 0) // kept
@@ -70,10 +78,8 @@ def sampled(gram, products, omega, chance, middle, width, small, pairs, effect, 
                 score[m] = np.exp(score[m] - top)
                 total += score[m]
             if turn >= burn:
-                centre = 0.0
                 for m in range(size):
                     part = score[m] / total
-                    centre += part * within[j, m]
                     slope = 0.5 * part * ((within[j, m] + (within[j, m] * shift) ** 2) / variance[j, m] - 1.0)
                     if m == 0:
                         slopes[half, 0, j] += 1.0 - part - chance[j]
@@ -81,13 +87,12 @@ def sampled(gram, products, omega, chance, middle, width, small, pairs, effect, 
                     else:
                         slopes[half, 1, j] += slope
                         slopes[half, 2, j] += slope * SPREAD[m - 1] * width
-                mean[j] += centre * shift
             reach, m = np.random.random() * total, 0
             while m < size - 1 and reach > score[m]:
                 reach -= score[m]
                 m += 1
             new = within[j, m] * shift + np.sqrt(within[j, m]) * np.random.standard_normal()
-            step, row = np.float32(new - effect[j]), gram[j]
+            step, row = np.float32((new - effect[j]) / noise), gram[j]
             effect[j] = new
             for i in range(count):
                 field[i] -= row[i] * step
@@ -97,7 +102,7 @@ def sampled(gram, products, omega, chance, middle, width, small, pairs, effect, 
             scale, sign = np.sqrt(omega[k] / omega[j]), 1.0 if gram[j, k] > 0 else -1.0
             new_j, new_k = sign * effect[k] * scale, sign * effect[j] / scale
             step_j, step_k = new_j - effect[j], new_k - effect[k]
-            change = field[j] * step_j + field[k] * step_k - 0.5 * (omega[j] * step_j**2 + 2.0 * gram[j, k] * step_j * step_k + omega[k] * step_k**2)
+            change = field[j] * step_j + field[k] * step_k - 0.5 * (omega[j] * step_j**2 + 2.0 * gram[j, k] / noise * step_j * step_k + omega[k] * step_k**2)
             for r, value, way in ((j, new_j, 1.0), (k, new_k, 1.0), (j, effect[j], -1.0), (k, effect[k], -1.0)):
                 top, total = -1e300, 0.0
                 for m in range(size):
@@ -109,8 +114,8 @@ def sampled(gram, products, omega, chance, middle, width, small, pairs, effect, 
             if np.log(np.random.random()) < change:
                 effect[j], effect[k] = new_j, new_k
                 for i in range(count):
-                    field[i] -= gram[j, i] * np.float32(step_j) + gram[k, i] * np.float32(step_k)
-    return mean / kept, 2.0 * slopes / kept
+                    field[i] -= gram[j, i] * np.float32(step_j / noise) + gram[k, i] * np.float32(step_k / noise)
+    return 2.0 * slopes / kept, field
 
 
 def each(numbers: np.ndarray, columns: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
@@ -156,36 +161,76 @@ def widths(matrix: np.ndarray, linear: np.ndarray, base: np.ndarray, columns: in
     return found
 
 
-def level(regions: list[Region]) -> float:
-    """The mean variance of an effect per standard deviation from the products' squares alone."""
-    above, links = 0.0, 0.0
-    for region in regions:
-        above += float((region.products**2 / region.omega - 1.0).sum())
-        links += float((np.square(region.gram, dtype=np.float64).sum(axis=1) / region.omega).sum())
-    return max(above / links, 1e-3 / sum(region.omega.sum() for region in regions))
-
-
 def start(name: str, mean: float, columns: int) -> np.ndarray:
+    """``mean``: an effect's expected variance per standard deviation."""
     chance, width = {"few": (0.003, 1.0), "many": (0.2, 1.0), "main": (0.95, 4.2)}[name]
     first = np.array([np.log(chance / (1.0 - chance)), np.log(mean / chance) - 0.5 * width**2, np.log(width), np.log(0.05 * mean)])
     return np.concatenate([first, np.zeros(2 * columns)])
 
 
-def learn(regions: list[Region], columns: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> dict:
-    """The numbers, their covariance and the way there."""
-    began, own, count = time.perf_counter(), [columns[region.rows] for region in regions], columns.shape[1]
-    numbers = start(name, level(regions), count)
+@dataclass(frozen=True)
+class Products:
+    """A trait's products with the records and theirs with each other, beyond the covariates, in the store's codes."""
+
+    gram: np.ndarray
+    scores: np.ndarray
+    square: float
+    """The trait's own."""
+    people: int
+    stretches: list[np.ndarray]
+    pairs: list[np.ndarray]
+
+    @classmethod
+    def of(cls, gram: np.ndarray, scores: np.ndarray, square: float, people: int, take: int) -> Products:
+        diagonal, starts = np.diag(gram).astype(np.float64), range(0, len(gram), REGION)
+        stretches = [np.arange(first, min(first + REGION, len(gram))) for first in starts][take // 2 :: take]
+        pairs = []
+        for rows in stretches:
+            own = np.abs(gram[rows[0] : rows[-1] + 1, rows[0] : rows[-1] + 1])
+            pairs.append(np.argwhere(np.triu(own > LINK * np.sqrt(np.maximum(diagonal[rows, None] * diagonal[rows], 1.0)), 1)))
+        return cls(gram, scores.astype(np.float64), square, people, stretches, pairs)
+
+    def level(self) -> float:
+        """An effect's mean variance per standard deviation, from the products' squares alone."""
+        diagonal, above, links, noise = np.diag(self.gram).astype(np.float64), 0.0, 0.0, self.square / self.people
+        for rows in self.stretches:
+            there = diagonal[rows] > 0.0
+            own = np.square(self.gram[rows[0] : rows[-1] + 1, rows[0] : rows[-1] + 1], dtype=np.float64)
+            above += float((np.square(self.scores[rows][there]) / (diagonal[rows][there] * noise) - 1.0).sum())
+            links += float((own[np.ix_(there, there)] / diagonal[rows][there]).sum(axis=1) @ (1.0 / diagonal[rows][there])) * self.people / noise
+        return max(above, 1.0) / links
+
+
+def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> dict:
+    """The numbers, their covariance, the noise and the way there."""
+    began, count, gram = time.perf_counter(), columns.shape[1], products.gram
+    diagonal = np.diag(gram).astype(np.float64)
+    per_deviation = np.where(diagonal > 0.0, -np.log(np.maximum(diagonal, 1.0) / products.people), 0.0)
+    diagonal = np.maximum(diagonal, 1e-9)  # a record that is the same in everybody keeps its law and says nothing
+    numbers, noise = start(name, products.level(), count), products.square / products.people
     centre = np.concatenate([[np.log(0.01 / 0.99), numbers[1], 0.0, numbers[3]], np.zeros(2 * count)])
-    base, spread, effects = PRIOR_SPREAD**-2.0, np.full(count, 1.0), [np.zeros(region.rows.size) for region in regions]
+    base, spread, effect = PRIOR_SPREAD**-2.0, np.full(count, 1.0), np.zeros(len(gram))
     matrix, late, exact, way = None, [], [], []
     for turn in range(rounds):
-        def one(at: int) -> np.ndarray:
-            region = regions[at]
-            chance, middle, width, small = each(numbers, own[at])
-            burn = sweeps if turn == 0 else sweeps // 8
-            return slopes_of(sampled(region.gram, region.products, region.omega, chance, middle, width, small, region.pairs, effects[at], burn + sweeps, burn, seed + 1000 * turn + at)[1], own[at])
+        burn, left = sweeps if turn == 0 else sweeps // 8, np.zeros(len(products.stretches))
 
-        slopes = list(pool.map(one, range(len(regions))))
+        def one(at: int, held: np.ndarray) -> np.ndarray:
+            rows = products.stretches[at]
+            here = slice(rows[0], rows[-1] + 1)
+            own, mine = np.ascontiguousarray(gram[here, here]), effect[here].copy()
+            chance, middle, width, small = each(numbers, columns[here])
+            pull = (products.scores[here] - gram[here] @ held.astype(np.float32) + own @ mine.astype(np.float32)) / noise
+            parts, field = sampled(own, pull, diagonal[here] / noise, noise, chance, middle + per_deviation[here], width, small + per_deviation[here], products.pairs[at], mine, burn + sweeps, burn, seed + 1000 * turn + at)
+            effect[here] = mine
+            left[at] = mine @ (products.scores[here] + noise * field)
+            return slopes_of(parts, columns[here])
+
+        slopes: list[np.ndarray] = [np.zeros(0)] * len(products.stretches)
+        for first in range(SIDE_BY_SIDE):
+            group = list(range(first, len(products.stretches), SIDE_BY_SIDE))
+            for at, found in zip(group, pool.map(one, group, [effect.copy()] * len(group))):
+                slopes[at] = found
+        noise = float(np.clip((products.square - left.sum()) / products.people, 0.05 * products.square / products.people, products.square / products.people))
         fresh, slope = information(slopes, False), sum(part.sum(axis=1).mean(axis=0) for part in slopes)
         matrix = fresh if matrix is None else 0.7 * matrix + 0.3 * fresh
         spread = widths(matrix, slope + matrix @ (numbers - centre), base, count, spread)
@@ -198,69 +243,69 @@ def learn(regions: list[Region], columns: np.ndarray, name: str, rounds: int, sw
             late.append(numbers)
             exact.append(information(slopes, True))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
-            way.append({"round": turn, "promised": round(gain, 2), "numbers": np.round(numbers[:4], 2).tolist()})
+            way.append({"round": turn, "promised": round(gain, 2), "noise": round(noise, 5), "numbers": np.round(numbers[:4], 2).tolist()})
     return {"numbers": np.mean(late, axis=0), "covariance": np.linalg.inv(np.mean(exact, axis=0) + np.diag(prior)), "widths": spread, "way": way, "seconds": round(time.perf_counter() - began, 1)}
+
+
+def factors(found: dict, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """What each column does to the log of the expected variance per unit, and its standard error."""
+    acts = 1.0 - 1.0 / (1.0 + np.exp(-found["numbers"][0]))
+    ways = np.hstack([np.zeros((count, 4)), acts * np.eye(count), np.eye(count)])
+    return ways @ found["numbers"], np.sqrt(np.einsum("ij,jk,ik->i", ways, found["covariance"], ways))
 
 
 def told(found: dict, names: list[str]) -> dict:
     """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, with its 95 % interval."""
     numbers, errors, count = found["numbers"], np.sqrt(np.diag(found["covariance"])), len(names)
-    acts = 1.0 - 1.0 / (1.0 + np.exp(-numbers[0]))
     row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)}
-    for at, name in enumerate(names):
-        way = np.zeros(numbers.size)
-        way[4 + at], way[4 + count + at] = acts, 1.0
-        middle, error = float(way @ numbers), float(np.sqrt(way @ found["covariance"] @ way))
-        row[name] = {"factor": [round(float(np.exp(value)), 2) for value in (middle, middle - 1.96 * error, middle + 1.96 * error)], "odds": round(float(numbers[4 + at]), 2), "variance": round(float(numbers[4 + count + at]), 2), "width": round(float(found["widths"][at]), 2)}
+    for name, middle, error, odds, variance, width in zip(names, *factors(found, count), numbers[4:], numbers[4 + count :], found["widths"]):
+        interval = np.exp([middle, middle - 1.96 * error, middle + 1.96 * error])
+        row[name] = {"factor": [float(f"{value:.3g}") for value in interval], "odds": round(float(odds), 2), "variance": round(float(variance), 2), "width": round(float(width), 2)}
     return row
 
 
-def judged(regions: list[Region], people, law: tuple[np.ndarray, np.ndarray, float, np.ndarray], sweeps: int, pool: ThreadPoolExecutor) -> tuple[float, ...]:
-    """The r2 that the effects' means under ``law`` have outside the fit: of two chains together, and of each."""
-    chance, middle, width, small = law
+def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> np.ndarray:
+    """The columns ``NAMES``, centred; the frequency's is the log of the genotype's variance."""
+    found = [np.log(np.maximum(spread, 1e-12)), records["kind"] >= STRUCTURAL, *(records[name] for name in NAMES[2:])]
+    return np.stack([values.astype(np.float64) - values.mean() for values in found], axis=1)
 
-    def one(work: tuple[int, int]) -> np.ndarray:
-        region, rows = regions[work[1]], regions[work[1]].rows
-        seed = 7_000_000 + 1000 * work[0] + work[1]
-        return sampled(region.gram, region.products, region.omega, chance[rows], middle[rows], width, small[rows], region.pairs, np.zeros(rows.size), sweeps, sweeps // 5, seed)[0] @ region.held_out
 
-    parts = list(pool.map(one, [(copy, at) for copy in (0, 1) for at in range(len(regions))]))
-    scores = [beyond(people["basis"], sum(parts[copy * len(regions) :][: len(regions)])) for copy in (0, 1)]
-    return tuple(round(float(np.corrcoef(score, people["genetic"])[0, 1] ** 2), 4) for score in (scores[0] + scores[1], *scores))
+def write(path: Path, found: dict, columns: np.ndarray, people: int, diagonal: np.ndarray, label: str) -> None:
+    """The law as ``law_test`` reads it, in the trait's own unit per allele."""
+    chance, middle, width, small = each(found["numbers"], columns)
+    at, error = factors(found, columns.shape[1])
+    at[0] -= 1.0  # from an effect per standard deviation to one per allele
+    ends = [np.where(np.arange(at.size) == 0, value, np.exp(value)) for value in (at - 1.96 * error, at + 1.96 * error)]
+    variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
+    scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
+    write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True,
+              names=np.array(NAMES), low=ends[0], high=ends[1])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--data", nargs="+", choices=("all", "alone", "clean"), default=["all"], help="as in law_slopes")
-    parser.add_argument("--take", type=int, nargs="+", default=[1])
+    parser.add_argument("traits", nargs="+")
+    parser.add_argument("--take", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=60)
     parser.add_argument("--sweeps", type=int, default=40)
-    parser.add_argument("--last", type=int, default=1500)
     parser.add_argument("--starts", nargs="+", default=["few", "many", "main"])
     given = parser.parse_args()
     began = time.perf_counter()
-    records, people = dict(np.load(given.cohort / "records.npz")), np.load(given.out / "people.npz")
-    named = columns_of(records)
-    names, columns = list(named), np.stack(list(named.values()), axis=1)
-    chance, variance = true_law(records, np.load(given.out / "records.npz")["deviation"], float(people["scale"]))
-    size = np.log(np.maximum(variance, 1e-30))
-    truth = np.clip(chance, 1e-12, 1.0 - 1e-12), size, 1e-3, size - 16.0
+    records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
+    gram, columns = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
+    diagonal = np.diag(gram).astype(np.float64)
+    print("READ", gram.shape[0], "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-        for data in given.data:
-            regions = read_regions(records, given.out, data, 1, pool)
-            print("TRUE", data, json.dumps({"r2": judged(regions, people, truth, given.last, pool)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
-            for take in given.take:
-                for name in given.starts:
-                    found = learn(regions[take // 2 :: take], columns, name, given.rounds, given.sweeps, pool, 11)
-                    law = each(found["numbers"], columns)
-                    expected = law[0] * np.exp(law[1]) * float(SHARES @ np.exp(law[2] * SPREAD)) + (1.0 - law[0]) * np.exp(law[3])
-                    print("LEARNED", data, json.dumps({
-                        "from one in": take, "start": name, "r2": judged(regions, people, law, given.last, pool), "seconds": found["seconds"], "variance": round(float(expected.sum()), 4),
-                        "acting": round(float(law[0].sum())), **told(found, names), "way": found["way"],
-                    }), f"[{time.perf_counter() - began:.0f} s]", flush=True)
-    print("DONE", f"{time.perf_counter() - began:.0f} s", flush=True)
+        for name in given.traits:
+            trait = Trait(given.cohort, name)
+            people = int(trait.training.sum())
+            products = Products.of(gram, scores[name], trait.variance * people, people, given.take)
+            for begin in given.starts:
+                found = learn(products, columns, begin, given.rounds, given.sweeps, pool, 11)
+                write(given.out / f"{name}.{begin}.npz", found, columns, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""))
+                print("LEARNED", name, begin, json.dumps({"seconds": found["seconds"], **told(found, list(NAMES)), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 
 if __name__ == "__main__":
