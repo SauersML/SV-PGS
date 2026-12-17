@@ -9,7 +9,7 @@ A fit is in step but where it works for long by itself, as on its prior. Of thos
 them no longer than a read takes: the machine is then theirs for up to half of the time, and one that never ends holds nobody up.
 
 A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done. What takes much
-memory a fit does in its ``turn``: the others go on, and who needs one too waits.
+memory a fit does in its ``turn``: the others go on, and who needs one too waits until there is room for it.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from typing import Any
 from sv_pgs.compiled import LAUNCH
 from sv_pgs.dual_solve import BlockWork, DualTileSource, Work, one_read
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.memory_broker import begin
+from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.phase_timer import timing
 
 
@@ -59,7 +59,36 @@ class _Meeting:
         self._ready: float | None = None
         """Since when nobody in step has yet to ask."""
         self._read_seconds = 0.0
-        self.turn = threading.Lock()
+        self._turns = threading.Condition()
+        self._inside = 0
+
+    @contextlib.contextmanager
+    def turn(self, nbytes: int) -> Iterator[None]:
+        """``DualTileSource.turn`` among all who are seated."""
+        with self._turns:
+            while (room := self._room(nbytes)) is None:
+                self._turns.wait()
+            self._inside += 1
+        try:
+            with room:
+                yield
+        finally:
+            with self._turns:
+                self._inside -= 1
+                self._turns.notify_all()
+
+    def _room(self, nbytes: int) -> contextlib.AbstractContextManager[Any] | None:
+        """What a turn with ``nbytes`` holds, or None as long as it has to wait for one that others have. Only who would be alone has caches dropped
+        for it, and is refused where that is not enough."""
+        if not self._inside:
+            return DualTileSource.turn(self.source, nbytes)
+        broker = current_broker()
+        if broker is None or not nbytes or not broker.admits(HOST, nbytes):
+            return None
+        try:
+            return DualTileSource.turn(self.source, nbytes)
+        except MemoryError:  # somebody was faster
+            return None
 
     def ask(self, seat: _Place, work: Work, request: Any) -> Any:
         with self._change:
@@ -196,8 +225,8 @@ class _Seat(DualTileSource):
         return self.apart(False)
 
     @contextlib.contextmanager
-    def turn(self) -> Iterator[None]:
-        with self.apart(), self.meeting.turn:
+    def turn(self, nbytes: int = 0) -> Iterator[None]:
+        with self.apart(), self.meeting.turn(nbytes):
             yield
 
 
