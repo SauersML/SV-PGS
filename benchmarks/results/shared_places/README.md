@@ -1,10 +1,15 @@
 # Can diseases learn from each other where in the genome effects lie?
 
-*Nothing has been fitted yet. The question, the design, the guesses and the rule were written down first.*
+*The question, the design, the guesses and the rule were written down before the first fit (277c9015). A second way to learn the places is still being measured.*
 
 **Question.** A score for a disease with few cases hardly knows where to look. If a hundred diseases are measured on the same people,
 the others may say which places of the genome matter at all. How much would a disease with 50, 200, 500 or 2,000 cases gain if it knew
 that, how much of it can really be learned from the others, and does it hurt where nothing is shared?
+
+**Answer.** Not enough to build it. The rule below asked for 1.5 times the r2 at 200, 500 and 2,000 cases when the true popularity of every
+place is known. At 2,000 cases it is 1.2 times, so nothing goes into the package. For few cases the factor is large, about 2 at 200 and 1.7 at 500, but
+it is a factor on very little: .005 becomes .010. The first way to learn the places from the other diseases failed: it brought next to
+none of this and did harm where nothing is shared.
 
 Only the *place* is shared here, never the size or the sign of an effect. That is the difference to methods that use the correlation of
 effects between traits.
@@ -34,6 +39,26 @@ covariate, and it keeps 1 / (1 - r^2) of the information.
   places: nothing, the true popularity of each place (**the ceiling**), or the popularity learned from the other diseases, with and without
   the cure above. What it costs to learn the rest of the prior is not in here.
 - **Measure:** r2 with the true genetic value within the ancestry groups, in the held-out people; the slope of that value on the score.
+
+## Results
+
+Ten genomes, heritability .008, `some` (a tenth of the places holds half of the effects). Mean r2 over the diseases with so many cases; the gain with its standard error over genomes.
+
+| Cases | nothing known | true popularity (ceiling) | gain | factor | places learned from the scores |
+|---|---|---|---|---|---|
+| 50 | .0018 | .0031 | .0013 (.0002) | 1.7 | .0019 |
+| 200 | .0051 | .0100 | .0049 (.0017) | 2.0 | .0054 |
+| 500 | .0095 | .0160 | .0065 (.0008) | 1.7 | .0110 |
+| 2,000 | .0594 | .0712 | .0117 (.0028) | **1.2** | .0558 |
+
+- **The first way to learn the places failed.** It took the evidence of a place straight from the scores of its records. A place in strong LD with its
+  neighbours shows their effects too, and it does so in every disease. The diseases then agree on the places with strong LD, whether they share anything or not. Where
+  nothing is shared, r2 fell by .007 at 2,000 cases and by .017 above 5,000, and the slopes were .3 to .8 instead of 1. The code is that of f3bba224.
+- **The trap of the shared people is the smaller one.** Two diseases correlate by .002 (median) and .18 at most, by up to .57 where related ones
+  occur together very often. There the cure saved .004 at 2,000 cases and .018 above 5,000; elsewhere less than .001.
+- **Not measured at .008:** `strong`, `groups` and `same_records`. The runs ended at their time limit before them.
+- **Wrong guesses.** A copy has about 1,600 independent records and not 600. The formula takes effects as Gaussian; they are sparse, and the few strong ones carry what can be found. So
+  2,000 cases reach .059 without any help, not .016, and that is why knowing the places adds so little there.
 
 ## Guesses
 
