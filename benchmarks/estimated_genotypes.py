@@ -21,6 +21,7 @@ The people, records and traits are those of ``prior_study`` (the cohort ``small`
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import resource
@@ -42,9 +43,11 @@ LOWEST = 0.3
 ARRAY_PER_MB = 250
 """About what an array of 700,000 SNVs has."""
 COMMON = 0.05
-METHODS = {"told": "full", "untold": "full", "annotated": "full", "true_prior": "oracle", "ridge": "exact_gaussian"}
-"""``told``: the package, given every record's quality; ``untold``: the same, every quality given as 1; ``annotated``: the quality is also an
+METHODS = {"told": "full", "one_prior": "one_density", "untold": "full", "annotated": "full", "true_prior": "oracle", "ridge": "exact_gaussian"}
+"""``told``: the package, given every record's quality; ``one_prior``: the same with one learned density for all records; ``untold``: the same, every quality given as 1; ``annotated``: the quality is also an
 annotation, whose effect on the prior's variance is learned. ``known_effects``, the last one, fits nothing."""
+TOGETHER = 4
+"""So many traits are fitted side by side; then their file is written."""
 SIZES, THIRDS = ("SVs", "small"), ("lowest third", "middle third", "highest third", "measured")
 
 
@@ -212,36 +215,36 @@ def fitted(given: arms.Cohort, folders: list[Path], method: str) -> Iterator[tup
             yield folder, known_effects(given, arms.truth_of(folder)), {}
         return
     arm = METHODS[method]
-    alone = arm == "full" and any(arms.cases_of(folder.name.rsplit("_h", 1)[0]) for folder in folders)
+    alone = not arm.startswith("exact") and any(arms.cases_of(folder.name.rsplit("_h", 1)[0]) for folder in folders)
     for group in [[folder] for folder in folders] if alone else [folders]:
         for result in arms.fit_exact(given, group, arm) if arm.startswith("exact") else arms.fit_arm(given, group, arm):
             yield result["folder"], None if result["scores"] is None else result["scores"][0], result["meta"]
 
 
-def fit(folder: Path, name: str, method: str, trait: str, out: Path) -> None:
-    """One file with a row for each seed of ``trait``. ``products``: the products, beyond the covariates and summed over the held-out people,
-    of the true genetic value and its parts, the score of the estimated genotypes and its parts, and the same of the true genotypes."""
+def fit(folder: Path, name: str, method: str, trait: str, seeds: list[int], out: Path) -> None:
+    """A file for every TOGETHER seeds of ``trait`` with a row for each. ``products``: the products, beyond the covariates and summed over
+    the held-out people, of the true genetic value and its parts, the score of the estimated genotypes and its parts, and the same of the true ones."""
     true, given, quality = study(folder, name, method)
-    folders = sorted((folder / "small" / "study").glob(f"{trait}_s*"))
-    covariates, rows = true.covariates[true.test], []
-    for place, scores, meta in fitted(given, folders, method):
-        parts = arms.class_genetic_values(true, arms.truth_of(place))
-        both = np.zeros((parts.shape[0], 2 * parts.shape[1])) if scores is None else np.hstack(np.split(scores, 2))
-        values = np.hstack([parts, both])
-        values = values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
-        rows.append({
-            "genotypes": name, "method": method, "trait": trait, "seed": int(place.name.rsplit("_s", 1)[1]), "failed": scores is None,
-            **{key: meta.get(key) for key in ("converged", "fit_seconds", "fitted_together", "learning_seconds", "remaining_gain", "passes")},
-            "products": (values.T @ values).tolist(),
-        })
-        print(json.dumps({key: value for key, value in rows[-1].items() if key != "products"}), flush=True)
-    is_sv = given.table["is_sv"].astype(bool)
+    is_sv, covariates = given.table["is_sv"].astype(bool), true.covariates[true.test]
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{name}-{method}-{trait}.json").write_text(json.dumps({
-        "people": int(true.training.size), "labels": given.table["class_labels"].tolist(), "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
-        "cores": len(os.sched_getaffinity(0)), "left_out": [int(np.sum(quality[members] == 0.0)) for members in (is_sv, ~is_sv)],
-        "mean_quality": [float(quality[members & (quality > 0.0)].mean()) for members in (is_sv, ~is_sv)], **arms.provenance(), "rows": rows,
-    }))
+    for start in range(0, len(seeds), TOGETHER):
+        rows = []
+        for place, scores, meta in fitted(given, [folder / "small" / "study" / f"{trait}_s{seed}" for seed in seeds[start:start + TOGETHER]], method):
+            parts = arms.class_genetic_values(true, arms.truth_of(place))
+            both = np.zeros((parts.shape[0], 2 * parts.shape[1])) if scores is None else np.hstack(np.split(scores, 2))
+            values = np.hstack([parts, both])
+            values = values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
+            rows.append({
+                "genotypes": name, "method": method, "trait": trait, "seed": int(place.name.rsplit("_s", 1)[1]), "failed": scores is None,
+                **{key: meta.get(key) for key in ("converged", "fit_seconds", "fitted_together", "learning_seconds", "remaining_gain", "passes")},
+                "products": (values.T @ values).tolist(),
+            })
+            print(json.dumps({key: value for key, value in rows[-1].items() if key != "products"}), flush=True)
+        (out / f"{name}-{method}-{trait}-{seeds[start]}.json").write_text(json.dumps({
+            "people": int(true.training.size), "labels": given.table["class_labels"].tolist(), "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
+            "cores": len(os.sched_getaffinity(0)), "left_out": [int(np.sum(quality[members] == 0.0)) for members in (is_sv, ~is_sv)],
+            "mean_quality": [float(quality[members & (quality > 0.0)].mean()) for members in (is_sv, ~is_sv)], **arms.provenance(), "rows": rows,
+        }))
 
 
 def pooled(products: np.ndarray, parts: int, scored: int) -> np.ndarray:
@@ -258,13 +261,15 @@ def pooled(products: np.ndarray, parts: int, scored: int) -> np.ndarray:
 
 def read(fits: Path) -> None:
     """``fits.tsv`` and ``parts.tsv`` from the files of ``fit``. The errors in ``parts.tsv`` are a jackknife's over the traits."""
-    rows, parted = [], []
+    rows, parted, products = [], [], {}
     for path in sorted(fits.glob("*.json")):
         record = json.loads(path.read_text())
-        labels, products = record["labels"], np.array([row["products"] for row in record["rows"]])
-        scenario, heritability = record["rows"][0]["trait"].rsplit("_h", 1)
-        for scored, words in enumerate(("estimated", "measured")):
-            for row, product in zip(record["rows"], products):
+        labels = record["labels"]
+        for row in record["rows"]:
+            scenario, heritability = row["trait"].rsplit("_h", 1)
+            product = np.array(row["products"])
+            products.setdefault((scenario, heritability, row["genotypes"], row["method"]), []).append(product)
+            for scored, words in enumerate(("estimated", "measured")):
                 score = (1 + scored) * (1 + len(labels))
                 size, shared = product[score, score], product[score, 0]
                 rows.append({
@@ -274,16 +279,47 @@ def read(fits: Path) -> None:
                     "seconds": "" if row["fit_seconds"] is None else f"{row['fit_seconds']:.1f}", "peak_gb": f"{record['peak_gb']:.2f}",
                     **{name: record[name] for name in ("cores", "commit", "python", "processor")}, "tool": "", "note": "", "fitted_together": row["fitted_together"] or "",
                 })
-            whole = pooled(products.sum(axis=0), len(labels), scored)
-            without = np.array([pooled(np.delete(products, one, axis=0).sum(axis=0), len(labels), scored) for one in range(len(products))])
-            error = np.sqrt((len(products) - 1) * np.var(without, axis=0))
+    for (scenario, heritability, name, method), each in products.items():
+        for scored, words in enumerate(("estimated", "measured")):
+            whole = pooled(np.sum(each, axis=0), len(labels), scored)
+            without = np.array([pooled(np.sum(np.delete(each, one, axis=0), axis=0), len(labels), scored) for one in range(len(each))])
+            error = np.sqrt((len(each) - 1) * np.var(without, axis=0))
             parted += [
-                {"scenario": scenario, "heritability": heritability, "variants": record["rows"][0]["genotypes"], "method": record["rows"][0]["method"], "scored": words,
-                 "records": label, "slope": f"{whole[0, part]:.4f}", "slope_error": f"{error[0, part]:.4f}", "kept": f"{whole[1, part]:.4f}", "kept_error": f"{error[1, part]:.4f}"}
+                {"scenario": scenario, "heritability": heritability, "variants": name, "method": method, "scored": words, "records": label, "seeds": len(each),
+                 "slope": f"{whole[0, part]:.4f}", "slope_error": f"{error[0, part]:.4f}", "kept": f"{whole[1, part]:.4f}", "kept_error": f"{error[1, part]:.4f}"}
                 for part, label in enumerate(labels) if np.isfinite(whole[0, part])
             ]
     for name, table in (("fits.tsv", rows), ("parts.tsv", parted)):
-        (RESULTS / name).write_text("\n".join("\t".join(map(str, line)) for line in (table[0], *(row.values() for row in table))) + "\n")
+        (RESULTS / name).write_text(text_of(table))
+
+
+def text_of(table: list[dict]) -> str:
+    return "\n".join("\t".join(map(str, line)) for line in (table[0], *(row.values() for row in table))) + "\n"
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``loss.tsv``: the r2 of each method on each set of genotypes, scored in people with genotypes like those it was fitted on, and the
+    share of its r2 with exact genotypes that is lost, trait by trait: the ratio of the two means and its jackknife error."""
+    if not (folder / "fits.tsv").exists():
+        return {}
+    cells: dict[tuple[str, str, str, str], dict[str, float]] = {}
+    with open(folder / "fits.tsv", newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            if row["scored"] == "estimated":
+                cells.setdefault((row["scenario"], row["heritability"], row["method"], row["variants"]), {})[row["seed"]] = float(row["r2"])
+    found = []
+    for (*trait, method, variants), values in cells.items():
+        exact = cells.get((*trait, method, "exact"), {})
+        seeds = sorted(values.keys() & exact.keys())
+        r2 = np.array(list(values.values()))
+        row = dict(zip(("scenario", "heritability"), trait)) | {"method": method, "variants": variants, "seeds": r2.size, "r2": f"{r2.mean():.4f}", "error": f"{r2.std(ddof=1) / np.sqrt(r2.size):.4f}"}
+        if len(seeds) > 1:
+            mine, whole = np.array([[values[seed], exact[seed]] for seed in seeds]).T
+            left = np.array([1.0 - np.delete(mine, one).sum() / np.delete(whole, one).sum() for one in range(len(seeds))])
+            row |= {"lost": f"{1.0 - mine.sum() / whole.sum():.4f}", "lost_error": f"{np.sqrt((left.size - 1) * left.var()):.4f}"}
+        found.append({"lost": "", "lost_error": ""} | row)
+    order = ("scenario", "heritability", "method", "variants", "seeds", "r2", "error", "lost", "lost_error")
+    return {"loss.tsv": text_of([{name: row[name] for name in order} for row in found])}
 
 
 def main() -> None:
@@ -294,6 +330,7 @@ def main() -> None:
     one.add_argument("folder", type=Path)
     for option in ("genotypes", "method", "trait"):
         one.add_argument(f"--{option}", required=True)
+    one.add_argument("--seeds", nargs="+", type=int, default=list(range(40, 56)))
     one.add_argument("--out", type=Path, required=True)
     commands.add_parser("read").add_argument("fits", type=Path)
     args = parser.parse_args()
@@ -302,7 +339,7 @@ def main() -> None:
     elif args.command == "read":
         read(args.fits)
     else:
-        fit(args.folder, args.genotypes, args.method, args.trait, args.out)
+        fit(args.folder, args.genotypes, args.method, args.trait, args.seeds, args.out)
 
 
 if __name__ == "__main__":

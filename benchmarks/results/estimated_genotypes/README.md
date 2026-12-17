@@ -29,6 +29,9 @@ People, effects and noise stay the same; only the genotypes change.
 Each is fitted by the package (`told`), by ridge regression, and scored with the true effects (`known_effects`). For `mixed` and `imputed` the package is also given every quality as 1 (`untold`), or the
 quality as an annotation too (`annotated`). `true_prior` has the prior that the effects were drawn from, for `exact`, `mixed` and both imputed ones. Everyone held out is scored twice, with estimated and with measured genotypes.
 
+*Added after the ridge fits were read and before any score of the package was: `one_prior`, the package with one learned prior for all records, on every set. It takes a tenth of the time, so all sets get all their seeds. It reads no
+quality at all, so it says nothing about question 3. The rules hold for it as for the whole package.*
+
 **How size is read.** The score is split by the records' quality, in thirds, SVs and others apart. The true genetic value is regressed on all parts together. A right posterior gives every part a slope of 1,
 whatever the errors. **Above 1 the effects of that part are too small, below 1 too large.** `kept` is another thing: the share of a part's own true effects that the score leaves with it. It has to fall with the quality,
 as weaker data shrink more and neighbours take over.
