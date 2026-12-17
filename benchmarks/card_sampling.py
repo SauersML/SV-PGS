@@ -36,6 +36,7 @@ def main() -> None:
     parser.add_argument("--chains", type=int, default=1, help="of each trait")
     parser.add_argument("--beside", type=int, nargs="+", default=[1, 4], help="pieces from far apart that are drawn at once")
     parser.add_argument("--passes", type=int, nargs="+", default=[1, 10], help="inside a piece, for each read of the genotypes")
+    parser.add_argument("--learning", action="store_true", help="with a chance to act for each record and trait, and the slopes in four numbers of the law")
     parser.add_argument("--reads", type=int, default=4)
     parser.add_argument("--fractions", type=float, default=0.02)
     given = parser.parse_args()
@@ -74,8 +75,10 @@ def main() -> None:
                 prior = Prior(
                     squares(cupy, layouts[0], state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
                     cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32),
+                    *((cupy.full((records, traits), 0.02, dtype=np.float32), cupy.asarray(np.tile(grid > -11.0, (traits, 1)), dtype=np.float32), *(2 * [cupy.ones((traits, 4, NODES), dtype=np.float32)]))
+                      if given.learning else ()),
                 )
-                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns), dtype=np.float32), sizes=np.zeros(columns), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1)
+                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1, numbers=4 * given.learning)
 
                 def read(sampler: CardSampler) -> float:
                     started = time.perf_counter()
