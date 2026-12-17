@@ -35,8 +35,9 @@ _NODES = 37
 
 @pytest.fixture(autouse=True)
 def blocks_of_64_samples(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A core's cache holds more samples than these problems have."""
+    """A core's cache holds more samples than these problems have. A fit goes over the panels as on a card, with the processors' kernels in its place."""
     monkeypatch.setattr(host_sweep, "_block_side", lambda: 64)
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "_kernels", CpuPanelKernels())
     assert CpuPanelKernels().threads(_SAMPLES) == 64
 
 
@@ -388,7 +389,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the sweeps' residual is not that of their means")
 
     kernels, checked, errors_of = _Faulty(fault, size), [], PanelSweeps._shift_errors
-    monkeypatch.setattr(full_data_fit, "CpuPanelKernels", lambda: kernels)
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "_kernels", kernels)
     monkeypatch.setattr(PanelSweeps, "_shift_errors", lambda self, *state: checked.append(state[-1].shape[0]) or errors_of(self, *state))
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():
