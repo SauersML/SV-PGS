@@ -325,6 +325,10 @@ class Products:
     def per_code(self, effect: np.ndarray) -> np.ndarray:
         return effect
 
+    def about(self, means: np.ndarray, effect: np.ndarray) -> tuple[Products, np.ndarray]:
+        """The products for a likelihood written about the effects ``means``, given per code, and ``effect`` in their unit. A measured trait's is the same parabola about every place."""
+        return self, effect
+
     def noise(self, explained: np.ndarray) -> float:
         """What the effects leave of the trait's variance, from what each stretch's explain of its square."""
         variance = self.square / self.people
@@ -354,15 +358,19 @@ def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray,
 
 
 def means_of(products: Products, laws: Sequence[Law], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
-    """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given."""
+    """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given.
+    A tenth as many rounds come before with the first law. They count for nothing but the effects that the likelihood is then written about."""
     effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
-    own = rounds // len(laws)
+    own, before, early, prior = rounds // len(laws), rounds // 10, np.zeros(len(products.gram)), cache(products.priors(laws[0]))
+    for turn in range(before):
+        early += swept(products, prior, effect, explained, 0, 10, seed + 1000 * (rounds + turn), pool)[1] / before
+    products, effect = products.about(products.per_code(early), effect) if before else (products, effect)
     for place, law in enumerate(laws):
         prior = cache(products.priors(law))
         for turn in range(own):
             _slopes, means = swept(products, prior, effect, explained, 0, 10, seed + 1000 * (place * own + turn), pool)
             if turn >= own // 5:
-                total += means
+                total += products.per_code(means)
     return total / (len(laws) * (own - own // 5))
 
 
@@ -427,15 +435,25 @@ class Update:
 
 def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1,
           acting: float = ACTING, known: np.ndarray | None = None, first_numbers: np.ndarray | None = None) -> dict:
-    """What ``Update`` has found with the slopes from the table of products, and the way there. After the first round one stretch in ``share`` moves a round. ``first_numbers`` stand in for the start's."""
+    """What ``Update`` has found with the slopes from the table of products, and the way there. After the first round one stretch in ``share`` moves a round. ``first_numbers`` stand in for the start's.
+    After a twentieth and after half of the rounds the likelihood is written about the effects' means since it was last: the first read finds the strong ones, whose likelihood is only then as wide
+    as their standard error says."""
     began, stretches = time.perf_counter(), len(products.stretches)
     update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
+    middle, total, times = np.zeros((3, len(products.gram)))
     for turn in range(rounds):
+        if turn in (rounds // 20, rounds // 2) and times.any():
+            middle = np.where(times > 0.0, products.per_code(total / np.maximum(times, 1.0)), middle)
+            products, effect = products.about(middle, effect)
+            total, times = np.zeros((2, len(products.gram)))
         by, first = (1, 0) if turn == 0 else (share, turn % share)
-        parts, _means = swept(products, products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
+        parts, means = swept(products, products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
+        for at in moved:
+            total[products.stretches[at]] += means[products.stretches[at]]
+            times[products.stretches[at]] += 1.0
         gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)])
         promised.append(round(gain, 1))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
@@ -634,7 +652,7 @@ def main() -> None:
 
             def judged(*chains: Sequence[Law]) -> tuple[list[float], np.ndarray]:
                 """r2 and ``lost`` of two chains together, and the r2 of each, from the laws of each; and the genetic score of both together for everybody held out, in the trait's own unit."""
-                means = [products.per_code(means_of(products, laws, given.last, 7_000_000 * copy, pool)) for copy, laws in enumerate(chains, 1)]
+                means = [means_of(products, laws, given.last, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)]
                 scores = [mean.astype(np.float32) @ held for mean in (0.5 * (means[0] + means[1]), *means)]
                 together, *alone = map(trait.judged, scores)
                 return [round(value, 5) for value in (*together, *(one[0] for one in alone))], scores[0]

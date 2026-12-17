@@ -14,8 +14,10 @@ The chances are those of the covariates alone, or of given effects with them: a 
 likelihood is then written about those effects, b and B less theirs. The effects are drawn from a grid of ``points``, in standard errors of the record's own effect."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -269,6 +271,8 @@ class YesNo(Products):
     bend: np.ndarray
     strongest: np.ndarray
     """How many standard errors from zero a record's own best effect may be."""
+    again: Callable[[np.ndarray], YesNo]
+    """``read`` about other effects."""
 
     @classmethod
     def read(cls, folder: Path, trait: Trait, gram: np.ndarray, take: int, pool: ThreadPoolExecutor, odds: np.ndarray | None = None) -> YesNo:
@@ -300,7 +304,7 @@ class YesNo(Products):
         explained = 0.0 if odds is None else gram @ (odds * noise * weight).astype(np.float32)
         diagonal = np.diag(gram).astype(np.float64)
         strongest = (np.abs(own) + np.abs(0.0 if odds is None else odds * noise * weight * diagonal)) / np.sqrt(noise * np.maximum(diagonal, 1e-9))
-        return cls(**vars(Products.of(gram, own + explained, noise * training.size, training.size, take)), own=own, weight=weight, bend=bend, strongest=strongest)
+        return cls(**vars(Products.of(gram, own + explained, noise * training.size, training.size, take)), own=own, weight=weight, bend=bend, strongest=strongest, again=partial(cls.read, folder, trait, gram, take, pool))
 
     def noise(self, explained: np.ndarray) -> float:
         return self.square / self.people
@@ -319,3 +323,7 @@ class YesNo(Products):
 
     def per_code(self, effect: np.ndarray) -> np.ndarray:
         return effect / self.weight
+
+    def about(self, means: np.ndarray, effect: np.ndarray) -> tuple[YesNo, np.ndarray]:
+        found = self.again(means / self.noise(means))
+        return found, effect / self.weight * found.weight
