@@ -351,9 +351,20 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
             work.mkdir(parents=True, exist_ok=True)
             started = time.perf_counter()
             request = _arm_request(run, cohort, store, reliability, arm, work, budget)
+            if run.first_traits:
+                own = [model for name in run.first_traits for model in cohort.trait_models(names.index(name)).tolist()]
+                request = dataclasses.replace(request, first_models=tuple(cohort.model_names[model] for model in own))
             timing("fit_request", time.perf_counter() - started)
-            LOGGER.info("workspace pipeline: fitting %s: %d models of %d traits", arm, len(request.model_names), len(names))
+            LOGGER.info(
+                "workspace pipeline: fitting %s: %d models of %d traits%s", arm, len(request.model_names), len(names),
+                f", now those of {', '.join(run.first_traits)}" if run.first_traits else "",
+            )
             fitted = run.bindings.fit(request)
+            hours = (time.perf_counter() - started) / 3600.0
+            if fitted is None:
+                LOGGER.info("workspace pipeline: the %s fit of %s took %.2f h in this run; the others are left", arm, ", ".join(run.first_traits), hours)
+                remove_own(work, directory)
+                continue
             if tuple(fitted.model_names) != request.model_names:
                 raise ValueError(f"the {arm} fit returned other models than the cohort's training sets.")
             for trait, name in enumerate(names):
@@ -365,12 +376,13 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
                     run.bindings.save_model(folder, own)
                 saved[arm][name] = values
             del fitted, own  # the whole arm's models, which the next arm's fit needs the memory of
-            LOGGER.info("workspace pipeline: the %s fit took %.2f h in this run", arm, (time.perf_counter() - started) / 3600.0)
+            LOGGER.info("workspace pipeline: the %s fit took %.2f h in this run", arm, hours)
             remove_own(work, directory)
 
 
 def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
-    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs."""
+    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs. A run of some traits
+    (``Run.first_traits``) ends with their models in restart/<arm>, where the run that makes the others finds them."""
     clean(directory / "models")
     cohort = read_cohort(run)
     saved = _saved_values(run, cohort)
@@ -386,6 +398,8 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
             )
     if missing:
         _fit_models(run, directory, cohort, saved, missing)
+    if any(len(saved[arm]) < len(cohort.trait_names) for arm in run.arms):
+        return None
     for arm in run.arms:
         # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
         (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)

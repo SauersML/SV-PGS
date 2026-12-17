@@ -6,7 +6,6 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
-| `pilot.py` | makes a study's config into that of its pilot: one disease, one model for each arm |
 | `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs or on CPUs alone), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
 | `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
@@ -55,13 +54,16 @@ with the other settings of a fit job. It installs no GPU packages and asks for n
 GPUs' price. `fit_memory_gb` still needs a `card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's
 arms belong on the same type of machine.
 
-## A pilot
+## One disease first
 
-    python3 launcher/workspace/pilot.py run_config.json type2_diabetes aou-pilot > pilot.json
+    RUN_ID=<run> BUDGET_SLOT=first FIT_FIRST=type2_diabetes THROUGH=export python3 launcher/workspace/submit.py fit
 
-makes the study's config into that of a run with one disease and one model for each arm. Stage it as `aou-pilot` and submit it like any
-other run, with the study's machine and `BASE_RUN` for the store. The fit's log then says `the with_sv fit took 5.20 h in this run`, and the
-same for `snv_indel`. An attempt after a preemption counts only its own hours; `spend.py` counts all of them.
+with the other settings of a fit job. It fits that disease's models in both arms, saves them in the run and ends, before any score. The log
+then says `the with_sv fit of type2_diabetes took 5.20 h in this run; the others are left`, and the same for `snv_indel`. An attempt after a
+preemption counts only its own hours; `spend.py` counts all of them. The same command without `FIT_FIRST`, and with another
+`BUDGET_SLOT`, keeps these models and fits the other diseases. Before it starts it says what they would take if each cost as much as
+the first, a rough guess until more diseases have been measured. Don't stage another commit in between: a finished model is kept only by
+the code that made it, and other code fits it again.
 
 ## A round
 

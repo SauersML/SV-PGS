@@ -10,6 +10,7 @@ submits the job (budget_guard.submit) with a task script of its own, run_step.sh
 cannot change it underneath a running job."""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,8 @@ JOB = {
     "TASK_COUNT": (_COUNT, "1", "a store job's number of tasks, each converting the chromosome at its place in the run config on a VM of its own"),
     "STORE_SHARDS": (r"|[0-9]+( [0-9]+)*", "", "a store job's chromosomes by their places in the run config, one a task, such as those an earlier job did not finish"),
     "FIT_ARMS": (f"|({'|'.join(ARMS)})( ({'|'.join(ARMS)}))?", "", f"a fit job's arms, {' and/or '.join(ARMS)}; without it the job makes whatever the run still lacks"),
+    "FIT_FIRST": (r"|[a-z0-9_]+( [a-z0-9_]+)*", "", "the diseases or traits, by their names in the run config, that a fit job fits before it ends; a later job without it, "
+                  "of the same STAGED_SOURCE, keeps them and fits the others"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
     "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }
@@ -71,7 +74,7 @@ JOB = {
 SETTINGS = {**WORKSPACE, **JOB}
 GPU_EXTRAS = "--extra gpu"
 """The extras of a job on GPUs, which key its shared runtime; one on CPUs has none."""
-TASK = ("RUN_ID", "THROUGH", "WORKSPACE_CDR", "GOOGLE_PROJECT", "OPS_BUCKET", "TASK_COUNT", "STORE_SHARDS", "FIT_ARMS", "AFTER_SCRIPT", "SHARED_RUNTIME",
+TASK = ("RUN_ID", "THROUGH", "WORKSPACE_CDR", "GOOGLE_PROJECT", "OPS_BUCKET", "TASK_COUNT", "STORE_SHARDS", "FIT_ARMS", "FIT_FIRST", "AFTER_SCRIPT", "SHARED_RUNTIME",
         "BASE_RUN", "STAGED_SOURCE", "REFIT", "GPU_COUNT")
 """The settings run_step.sh reads."""
 RETRIED = [50001, 50003, 50006, 75]
@@ -115,7 +118,7 @@ def settings_of(job: str, environment) -> dict:
         (job == "fit" and prepares, "a fit job's THROUGH is the fit or a step after it"),
         (job == "fit" and parted, "TASK_COUNT and STORE_SHARDS are a store job's: a fit job has one task"),
         (parted and settings["THROUGH"] != "store", "the THROUGH of a job that converts single chromosomes (TASK_COUNT, STORE_SHARDS) is store"),
-        (job == "store" and settings["FIT_ARMS"], "FIT_ARMS is a fit job's"),
+        (job == "store" and settings["FIT_ARMS"] + settings["FIT_FIRST"], "FIT_ARMS and FIT_FIRST are a fit job's"),
         (job == "fit" and has_gpus(settings["MACHINE_TYPE"]) != uses_gpus(job, settings), f"GPU_TYPE is {SETTINGS['GPU_TYPE'][2]}, and GPU_COUNT is {SETTINGS['GPU_COUNT'][2]}; "
          f"{settings['MACHINE_TYPE']} comes with{'' if has_gpus(settings['MACHINE_TYPE']) else 'out'} GPUs"),
         (settings["BASE_RUN"] == settings["RUN_ID"], "BASE_RUN is another run than RUN_ID"),
@@ -195,6 +198,12 @@ def part_of(settings: dict) -> set:
     return set(settings["FIT_ARMS"].split()) or set(map(int, settings["STORE_SHARDS"].split()))
 
 
+def settings_in(bucket: str, run: str, slot: str) -> dict:
+    """The settings at the head of a job's task script; empty where there is none."""
+    script = Gcloud(bucket, False).read(f"{run}/launcher/{slot}/run_step.sh") or ""
+    return {name: "".join(shlex.split(value)) for name, value in re.findall(r"^([A-Z_]+)=(.*)$", script.split("\n#", 1)[0], re.M)}
+
+
 def refuse_a_second_job(settings: dict, jobs: list) -> None:
     """Raise where one of ``jobs`` still works on the run, unless both are of one source and each makes another part of the same step: two
     jobs that make the same part pay twice, and two of different code or config set each other's steps aside."""
@@ -202,8 +211,7 @@ def refuse_a_second_job(settings: dict, jobs: list) -> None:
         run, slot = spend.run_of(job)
         if run != settings["RUN_ID"] or slot in ("-", settings["BUDGET_SLOT"]) or job.get("status", {}).get("state") in budget_guard.ENDED:
             continue
-        script = Gcloud(settings["OPS_BUCKET"], False).read(f"{run}/launcher/{slot}/run_step.sh") or ""
-        theirs = {name: "".join(shlex.split(value)) for name, value in re.findall(r"^([A-Z_]+)=(.*)$", script.split("\n#", 1)[0], re.M)}
+        theirs = settings_in(settings["OPS_BUCKET"], run, slot)
         if set(TASK) <= set(theirs) and theirs["STAGED_SOURCE"] == settings["STAGED_SOURCE"]:
             own, other = part_of(settings), part_of(theirs)
             if own and other and not own & other and set(map(type, own)) == set(map(type, other)):
@@ -212,13 +220,43 @@ def refuse_a_second_job(settings: dict, jobs: list) -> None:
                          "its store (STORE_SHARDS), can be made beside it, from the same STAGED_SOURCE")
 
 
+def named_in(config: dict) -> list:
+    """The names of a run config's diseases and traits."""
+    return [entry if isinstance(entry, str) else entry["name"] for key in ("diseases", "traits") for entry in config.get(key, ())]
+
+
+def expected(settings: dict, jobs: list) -> str:
+    """What the run's jobs of its first diseases (FIT_FIRST) have cost, and the hours and dollars of this fit job if each of the others
+    takes as much in each arm; empty where there was no such job."""
+    fitted, hours, usd, now = set(), 0.0, 0.0, datetime.datetime.now(datetime.timezone.utc)
+    for job in jobs:
+        run, slot = spend.run_of(job)
+        theirs = settings_in(settings["OPS_BUCKET"], run, slot) if run == settings["RUN_ID"] and slot != "-" else {}
+        if theirs.get("FIT_FIRST"):
+            fitted |= {(name, arm) for name in theirs["FIT_FIRST"].split() for arm in theirs["FIT_ARMS"].split() or ARMS}
+            hours, usd = hours + spend.job_hours(job, now)[0], usd + budget_guard.so_far(job)
+    config = json.loads(Gcloud(settings["OPS_BUCKET"], False).read(f"{settings['RUN_ID']}/run_config.json") or "{}")
+    names = settings["FIT_FIRST"].split() or named_in(config)
+    left = {(name, arm) for name in names for arm in settings["FIT_ARMS"].split() or ARMS} - fitted
+    if not fitted or not left:
+        return ""
+    share = len(left) / len(fitted)
+    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run. At the same cost for each disease and arm, this job's "
+            f"{len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. Diseases differ, and many fitted together "
+            f"can take longer than one after another. An attempt ends after {settings['MAX_RUN_HOURS']} h, and a job submitted again goes on from the finished models.")
+
+
 def agreed(settings: dict, most_usd: float) -> bool:
     """Say what the job will keep and what it will run, and whether a person says yes to a fit being run again, where a finished or a
     begun one would be. A changed config or input also makes a step again, which only the job can see: it stops before a finished
     store or a fit, and submitted again with REFIT=1 the question is asked whatever this list says."""
     run, base, steps = settings["RUN_ID"], settings["BASE_RUN"], STEPS[: STEPS.index(settings["THROUGH"]) + 1]
     cloud = Gcloud(settings["OPS_BUCKET"], False)
-    held, why, lost = steps_of(cloud, run, base, settings["STAGED_SOURCE"] or run)
+    if settings["FIT_FIRST"]:
+        config = json.loads(cloud.read(f"{run}/run_config.json") or "{}")
+        if unknown := sorted(set(settings["FIT_FIRST"].split()) - set(named_in(config))):
+            raise RoundError(f"FIT_FIRST names {', '.join(unknown)}, none of the diseases and traits of {run}'s run config")
+    held, why, lost =steps_of(cloud, run, base, settings["STAGED_SOURCE"] or run)
     shown = [name for name in why if name.rpartition("/")[2] in steps]
     for name in shown:
         print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else f"kept, finished in {held[name]}"))
@@ -252,9 +290,11 @@ def main() -> None:
         settings = settings_of(job, os.environ)
         spec = job_spec(job, settings)
         budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
-        refuse_a_second_job(settings, budget_guard.jobs())
+        refuse_a_second_job(settings, jobs := budget_guard.jobs())
         print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
+        if job == "fit" and (bill := expected(settings, jobs)):
+            print(bill)
         settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec)) else ""
         with tempfile.TemporaryDirectory() as folder:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"

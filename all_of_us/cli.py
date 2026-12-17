@@ -49,6 +49,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     workspace_parser.add_argument(
+        "--fit-first", action="append", default=None,
+        help=(
+            "Fit only this disease's or trait's models (repeatable) and end there, before the scores. A later run of the same code without it keeps them "
+            f"and fits the others. Exit status {PART}."
+        ),
+    )
+    workspace_parser.add_argument(
         "--refit", action="store_true",
         help="Set aside a finished fit that these inputs, this config or this code would not give, and fit again. Without it the run stops there.",
     )
@@ -77,7 +84,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
         summaries = run_pipeline(
             WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-            fit_arms=args.fit_arm, refit=args.refit, mirror=remote, bases=bases,
+            fit_arms=args.fit_arm, fit_first=args.fit_first or (), refit=args.refit, mirror=remote, bases=bases,
         )
         for step in summaries:
             print(f"{step}\tcomplete")

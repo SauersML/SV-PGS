@@ -112,6 +112,9 @@ class FitRequest:
     mode_seeds: tuple[tuple[Seed, ...], ...] | None = None
     # The random orders tried after them, 0 to DRAW_COUNT. None: the search of the whole budget, without ``mode_seeds``.
     mode_orders: int | None = None
+    # The models to fit now; the others are left to a later fit of the same request, which keeps these. None: every model. It
+    # changes no model, so no identity names it.
+    first_models: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
@@ -193,6 +196,11 @@ class FitRequest:
             if self.mode_orders is None or len(mode_seeds) != model_count or any(not isinstance(seed, Seed) for entry in mode_seeds for seed in entry):
                 raise InputError("mode_seeds needs mode_orders and a sequence of warm_seeds.Seed per model.")
             set_field(self, "mode_seeds", mode_seeds)
+        if self.first_models is not None:
+            first_models = tuple(str(name) for name in self.first_models)
+            if not first_models or not set(first_models) <= set(self.model_names):
+                raise InputError("first_models names some of model_names, or is None for all of them.")
+            set_field(self, "first_models", first_models)
         set_field(self, "store_columns", columns)
         set_field(self, "covariates", covariate_matrix)
         set_field(self, "targets", target_matrix)
@@ -231,8 +239,8 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     return identity
 
 
-def fit(request: FitRequest) -> FittedModel:
-    """Fit every model of ``request`` on its training rows and return the artifact."""
+def fit(request: FitRequest) -> FittedModel | None:
+    """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
@@ -254,8 +262,11 @@ def fit(request: FitRequest) -> FittedModel:
         identity=identity,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
+        first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
     )
-    parts = certificate_parts(fitted.certificate, model_count)
+    if fitted is None:
+        return None
+    parts =certificate_parts(fitted.certificate, model_count)
     trained = request.training.any(axis=1)
     result = FittedModel(
         model_names=request.model_names,

@@ -209,6 +209,8 @@ class Run:
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     arms: tuple[str, ...] = ARMS
     """The arms this driver makes. With only some of them it makes their parts of the steps of ARM_PARTS and finishes none."""
+    first_traits: tuple[str, ...] = ()
+    """The diseases and traits whose models the fit step makes before it ends, the others' left to a later run; empty: every one's."""
     repeats: frozenset[str] = frozenset()
     """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
     store: DosageStore | None = None

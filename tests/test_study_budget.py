@@ -13,7 +13,6 @@ import time
 
 import pytest
 
-from all_of_us.config import WorkspaceConfig
 from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
@@ -331,6 +330,20 @@ def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
     _refused(environment, "FIT_ARMS", job="store", FIT_ARMS="with_sv", THROUGH="store")
 
 
+def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"]}))
+    first = _submit(environment, BUDGET_SLOT="first", FIT_FIRST="gout")
+    assert first.returncode == 0 and "so far in this run" not in first.stdout, first.stderr
+    record = tmp_path / "jobs/svpgs-study-first"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "status": {"state": "SUCCEEDED", "runDuration": "7200s"}}))
+    for arms, others in (("with_sv", 1), ("", 2)):
+        said = _submit(environment, BUDGET_SLOT=f"rest-{others}", FIT_ARMS=arms).stdout
+        assert f"gout: 2.0 h and ${2 * HOURLY:.2f} so far in this run" in said
+        assert f"2 others take {2.0 * others:.1f} h and ${2 * others * HOURLY:.2f} on such a machine" in said
+        _end(tmp_path, f"svpgs-study-rest-{others}", "SUCCEEDED")
+
+
 def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
     """Each arm's job is reserved in full while the other runs, so the second is refused where the two together are too much."""
     most = 9 * HOURLY
@@ -630,8 +643,16 @@ def test_an_arm_s_job_sends_its_part_and_then_looks_once_whether_the_run_is_its_
         # The run's two jobs mark apart.
         assert [path.name for path in (ops / "markers").iterdir()] == ["with_sv"]
     assert "SVPGS_GPU_GUARD=sync" in (tmp_path / "edited/run-launcher/run_step.sh").read_text()
+    # A job of the first disease ends with it, and leaves the look at the other arm to the job of the rest.
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", {"name": "gallstones"}], "traits": []}))
+    _refused(environment, "FIT_FIRST names asthma, none of the diseases", FIT_ARMS="with_sv", BUDGET_SLOT="first", FIT_FIRST="gout asthma")
+    _refused(environment, "FIT_FIRST are a fit job's", job="store", BUDGET_SLOT="first", THROUGH="store", FIT_FIRST="gout")
+    script = _submitted(environment, FIT_ARMS="with_sv", BUDGET_SLOT="first", FIT_FIRST="gout gallstones")[1]
+    calls, markers, code = _ran_task(tmp_path, script, "first", "4")
+    assert [call.split()[0] for call in calls] == ["workspace-run", "push"] and calls[0].endswith("--through report --fit-first gout --fit-first gallstones")
+    assert code == 0 and {"after-deferred", "exit-0"} <= markers
     # A store shard's job ends with its part.
-    script = _submitted(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store", STORE_SHARDS="3", AFTER_SCRIPT="", TASK_COUNT="1")[1]
+    script =_submitted(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store", STORE_SHARDS="3", AFTER_SCRIPT="", TASK_COUNT="1")[1]
     calls, markers, code = _ran_task(tmp_path, script, "shard", "4")
     assert [call.split()[0] for call in calls] == ["workspace-run", "push"] and calls[0].endswith("--store-shard 3") and code == 0 and "3-exit-0" in markers
 
@@ -706,19 +727,6 @@ def test_both_jobs_mount_the_workspace_cdr_read_only(tmp_path, job, slot, throug
     environment.update(PROVISIONING_MODEL="STANDARD", BUDGET_SLOT="train-1")
     spec, _script = _submitted(environment, job=job)
     assert spec["allocationPolicy"]["instances"][0]["policy"]["provisioningModel"] == "STANDARD"
-
-
-def test_a_pilot_is_the_study_with_one_disease_and_one_model_an_arm(tmp_path: Path) -> None:
-    study = json.loads(re.sub(r"\$\{[A-Z_0-9]+\}", "1", (LAUNCHER / "run_config.template.json").read_text()))
-    (tmp_path / "study.json").write_text(json.dumps(study))
-    made = [sys.executable, str(LAUNCHER / "pilot.py"), str(tmp_path / "study.json")]
-    pilot = json.loads(subprocess.run([*made, "type2_diabetes", "aou-pilot"], capture_output=True, text=True, check=True).stdout)
-    assert {key for key in pilot if pilot[key] != study.get(key)} == {"diseases", "panel", "marker_directory", "cross_fit"}
-    config, whole = WorkspaceConfig.from_mapping(pilot), WorkspaceConfig.from_mapping(study)
-    assert (config.diseases, config.model_folds(), config.marker_directory) == (("type2_diabetes",), (0,), Path("/mnt/disks/ops/svpgs/aou-pilot/markers"))
-    assert (len(whole.diseases), len(whole.model_folds())) == (15, 6)
-    refused = subprocess.run([*made, "gallstones", "aou-pilot"], capture_output=True, text=True)
-    assert refused.returncode != 0 and "gallstones is none of the config's diseases" in refused.stderr
 
 
 def test_staging_refuses_a_run_config_with_a_placeholder_or_a_missing_key(tmp_path: Path) -> None:

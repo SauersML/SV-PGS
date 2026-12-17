@@ -329,6 +329,8 @@ def run_pipeline(
     store_shard: int | None = None,
     # Make only these of ARMS, and finish the run if the others' parts are then there (``_arms_now``).
     fit_arms: Sequence[str] | None = None,
+    # Make only these diseases' and traits' models, and end with the fit step.
+    fit_first: Sequence[str] = (),
     # Set a finished fit aside and fit again, where the run would stop (``_stop_before_repeating``).
     refit: bool = False,
     # This run's copy in the workspace bucket, and those of the runs it is based on, each looked through for finished steps.
@@ -348,14 +350,19 @@ def run_pipeline(
     config.run_directory.mkdir(parents=True, exist_ok=True)
     if fit_arms is not None and (not fit_arms or not set(fit_arms) <= set(ARMS)):
         raise ValueError(f"fit_arms names some of {ARMS}; got {fit_arms}.")
+    if unknown := sorted(set(fit_first) - {*config.diseases, *config.traits}):
+        raise ValueError(f"fit_first names some of the config's diseases and traits; {unknown} are none of them.")
     if fit_arms is not None and config.marker_directory is not None:
         # The run's two jobs mark apart, so what each did, and which one failed, is read from its own directory.
         config = replace(config, marker_directory=config.marker_directory / "+".join(arm for arm in ARMS if arm in fit_arms))
     run = Run(
         config, bindings, budget, {}, None if store_shard is None else (config.chromosomes[store_shard],),
-        arms=tuple(arm for arm in ARMS if fit_arms is None or arm in fit_arms), repeats=frozenset({"fit"} if refit else ()), mirror=mirror, bases=tuple(bases),
+        arms=tuple(arm for arm in ARMS if fit_arms is None or arm in fit_arms), first_traits=tuple(fit_first), repeats=frozenset({"fit"} if refit else ()),
+        mirror=mirror, bases=tuple(bases),
     )
     before, later = ([step for step in _STEPS if (step.name in CARRIED) == shared] for shared in (True, False))
+    if fit_first:
+        later = [step for step in later if step.name == "fit"]
     summaries = _steps(run, before, through)
     if through in CARRIED or len(summaries) < len(before):
         return summaries
@@ -384,6 +391,6 @@ def region_run(shared: Run, config: WorkspaceConfig) -> Run:
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.config.run_directory / name, config.run_directory), target_is_directory=True)
     return Run(
-        config, shared.bindings, shared.budget, dict(shared.keys), arms=shared.arms, repeats=shared.repeats,
+        config, shared.bindings, shared.budget, dict(shared.keys), arms=shared.arms, first_traits=shared.first_traits, repeats=shared.repeats,
         mirror=None if shared.mirror is None else shared.mirror.within(f"{REGIONS_DIRECTORY}/{config.run_directory.name}/"), shared=shared,
     )
