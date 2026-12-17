@@ -1893,6 +1893,7 @@ class _FullDataMeanField:
         return BinaryComponent(
             alpha=anchor - covariance @ (covariates.T @ (weights * to_host(fitted))), anchor=anchor, weights=weights, covariance=covariance,
             predictor_mean=mean[rows], predictor_variance=variance[rows] + spread[rows] / weights[rows], labels=model_sites.labels[rows],
+            everyone=mean,
         )
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:

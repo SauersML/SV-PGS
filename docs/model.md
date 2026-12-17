@@ -97,6 +97,13 @@ to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 time
 summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
 enrichment are read from the posterior.
 
+## Related traits
+
+Yes/no traits of the same people learn from each other once each has its fit (`related_traits`). With $b_e$ the finished effects of trait $e$ on the liability scale and $G=X'X$, trait $d$'s become
+$a_{dd}b_d+\sum_ea_{de}b_e$. Its likelihood's score $s_d$ measures $b_e'G\beta_d$ for every $e$: $b_e's_d$ less the chance error that $b_e$ took from people who count for both traits, which
+$b_e's_e$ and the correlation of the residuals give. The weights of $m=\sum_ea_{de}b_e$ are 0 or $N(\mu,\tau^2)$; how many are 0, $\mu$ and $\tau^2$ are learned over all pairs. $b_d$ and $m$ are added by their
+normal equations, with $E\,b_d'G\beta_d=b_d'Gb_d$ and the same for $m$. The covariates follow at the fit's weights $W$, and the draws' variance falls by what the scores' variance gained.
+
 ## Score and its uncertainty
 
 For a new person with covariates $c$ and standardized genotypes $x$: score $x'E\beta$, linear predictor

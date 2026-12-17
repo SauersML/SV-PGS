@@ -79,15 +79,18 @@ class VariantEffects:
 
 def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
     """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draw law a tile of rows
-    at a time within ``working_bytes``."""
-    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.asarray(scoring.coefficients, dtype=np.float64)
+    at a time within ``working_bytes``. They are what the trait's own data say, without what related traits add to its score (``sv_pgs.related_traits``)."""
+    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.array(scoring.coefficients, dtype=np.float64)
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
     law, count = scoring.posterior_draws, rows.shape[0]
     variance, positive, negative = np.empty(count), np.empty(count), np.empty(count)
     step = tile_rows(law, working_bytes)
     for start in range(0, count, step):
         stop = min(start + step, count)
-        tile, mean = slice(start, stop), coefficients[start:stop]
+        tile = slice(start, stop)
+        if scoring.draw_spread is not None:
+            coefficients[tile] = law.means(start, stop)
+        mean = coefficients[tile]
         variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean)
     return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
 
