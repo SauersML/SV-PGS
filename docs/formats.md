@@ -48,6 +48,12 @@ a trait are several models.
 A model reads a person's target only where `training` is true. Leave relatives of test people out of training too: the fit
 does not look for them.
 
+## The fitted model
+
+`fit` writes a folder with two files: `model.json` holds the names, the trait types, the format and what the model was made
+from, `arrays.npz` everything else. The folder scores people without the fit that made it. A model in another format than the
+installed version writes is refused: fit it again.
+
 ## The people to score: `sv-pgs score`
 
 An NPZ file with `sample_indices`, the people's columns in the store, each once and in any order; `covariates`, people ×
