@@ -3,8 +3,8 @@
 beta_j | node k ~ N(0, v_jk), node k with probability pi_c(j)k, and the likelihood is exp(s'beta / noise - beta'G beta /
 (2 noise)). One sweep draws each (node, effect) pair given the other effects, then proposes to swap the pairs of
 correlated records: between near-copies one effect otherwise stays where it started for a very long time. Every few
-sweeps all effects are drawn together given the nodes. Every reported expectation is a mean of each record's exact
-conditional expectation, whose Monte Carlo error is the spread of the independent chains' means.
+sweeps all effects the data speak of are drawn together given the nodes. Every reported expectation is a mean of each
+record's exact conditional expectation, whose Monte Carlo error is the spread of the independent chains' means.
 """
 from __future__ import annotations
 
@@ -167,11 +167,15 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
             field = score - gram @ beta
             _sweeps(gram, field, noise, *tables, class_index, partners, bounds, beta, beta.copy(), node, between, int(rng.integers(2**31)), totals, by_class)
             deviation = np.sqrt(node_variance[np.arange(records), node])
-            core = gram * deviation[:, None] * deviation[None, :] / noise
-            core[np.diag_indices(records)] += 1.0
-            lower = linalg.cholesky(core, lower=True, overwrite_a=True, check_finite=False)
-            half = linalg.solve_triangular(lower, deviation * score / noise, lower=True, check_finite=False) + rng.standard_normal(records)
-            beta = deviation * linalg.solve_triangular(lower, half, lower=True, trans="T", check_finite=False)
+            # Together are drawn, given the others, the effects that the data say anything about at their nodes: a sweep draws the rest as well as this.
+            told = np.flatnonzero(np.square(deviation) * np.diag(gram) > UNSEEN * noise)
+            if told.size:
+                others, deviation = np.where(np.isin(np.arange(records), told), 0.0, beta), deviation[told]
+                core = gram[np.ix_(told, told)] * deviation[:, None] * deviation[None, :] / noise
+                core[np.diag_indices(told.size)] += 1.0
+                lower = linalg.cholesky(core, lower=True, overwrite_a=True, check_finite=False)
+                half = linalg.solve_triangular(lower, deviation * (score - gram @ others)[told] / noise, lower=True, check_finite=False) + rng.standard_normal(told.size)
+                beta[told] = deviation * linalg.solve_triangular(lower, half, lower=True, trans="T", check_finite=False)
             if step >= burn and (step - burn) % max(1, rounds // draws) == 0:
                 kept.append(beta.copy())
         total = rounds * between
