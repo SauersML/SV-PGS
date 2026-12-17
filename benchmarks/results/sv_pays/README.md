@@ -1,0 +1,86 @@
+# When does a structural variant pay, beyond the people times the variance it explains?
+
+*No fit has been made. The questions, what is expected and how it will be judged were written down first.*
+
+**Question.** [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) says when a structural variant (SV, 50 bp or more) can be found at all: people in training times the share of the trait's variance that it explains should be
+about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours or about who takes part. Three things are asked here:
+
+1. **Errors.** How much of the gain is left if the SVs' genotypes are misread, as short reads misread them? From where on isn't an SV worth having?
+2. **Credit.** When does a fit give an SV's effect to a neighbour? At home that hardly costs anything. In another ancestry, where the neighbour says nothing about the SV, the effect is lost.
+3. **Who takes part.** SVs that nobody in training carries bring nothing. How many people of an ancestry have to be among the training people before SVs pay there?
+
+## What is changed
+
+One thing at a time, on the same people, causal variants, effects and noise. The people and traits are those of [`sv_gain`](../sv_gain/README.md): 10,000 people in training, 10,000 records of 5 Mb with all 176 SVs,
+a heritability of 0.05, 10% of the SVs causal with 10 times the variance. One density for all records (`one_density`), as nearly all its fits converge.
+
+| | Changed | Values | Trained in | Traits |
+|---|---|---|---|---|
+| 1 | r2 between an SV's calls and its true genotype | 1, 0.95, 0.8, 0.5, 0.2 with alleles lost and false ones added; 0.8 and 0.5 also with alleles only lost | all groups | seeds 0 to 17 |
+| 2 | r2 between each SV and its nearest neighbour in Europeans; in every other group it is 0 | 0, 0.5, 0.8, 0.9, 0.95, 0.99, 1 | Europeans | seeds 0 to 13 |
+| 3 | admixed Africans among the 10,000 people, the others Europeans | 0, 100, 300, 1,000, 3,000 | Europeans and them | seeds 0 to 13 |
+
+The fits of 1 and 3 are made with the SVs and without them. `benchmarks/prior_study/altered.py` makes the changes.
+
+## What is expected
+
+**1. Errors.** Let the other records predict an SV with a squared correlation T, and let its calls have q. If the errors have nothing to do with the neighbours, then of what the SV adds with true genotypes there is left, with
+very many people,
+
+    q (1 - T) / (1 - q T)
+
+| r2 of the calls | nothing predicts it (T = 0) | T = 0.5 | T = 0.8 | T = 0.95 |
+|---|---|---|---|---|
+| 0.95 | 0.95 | 0.90 | 0.79 | 0.49 |
+| 0.9 | 0.90 | 0.82 | 0.64 | 0.31 |
+| 0.8 | 0.80 | 0.67 | 0.44 | 0.17 |
+| 0.5 | 0.50 | 0.33 | 0.17 | 0.05 |
+
+In words: an SV's own genotypes are worth having as long as they miss less of it than its neighbours do. If both miss the same, about half of the gain is left. It never falls below zero, so by itself an SV with errors is no
+reason to leave it out. With 10,000 people the effect also has to be learned from calls with q times the signal, which costs more at medium strength. Both together, for the SVs of these traits:
+
+@READS@
+
+Only the r2 of the calls should count, not whether alleles are lost or added.
+
+**2. Credit.** Two records with correlation r can only be told apart by the part of the signal that they don't share, people times variance times (1 - r2). If it is below about 5, a fit that treats all records alike
+divides the effect between them. So for an SV with people times variance of 30, that starts at an r2 of about 0.85, and for one with 100 at 0.95. Change in r2 against a neighbour that says nothing, from a calculation that has seen
+no fit:
+
+@TAGS@
+
+**3. Who takes part.** An SV that only Africans carry is learned from them alone, so it needs its 30 from the Africans in training. Gain per share of the genetic variance in SVs, from the same calculation:
+
+@MIXES@
+
+`predicted.tsv` has all of these as `summary.tsv` will compare them.
+
+## How it will be judged
+
+- Everything is paired by trait. Errors leave out one trait at a time.
+- **1:** the gain with errors over the gain with true genotypes. A value is right within 0.1 or two standard errors, not decided if two standard errors are above 0.2, and otherwise wrong. The kind of error doesn't
+  matter if the two gains per share differ by less than 0.05 or two standard errors.
+- **2:** right if the change in r2 in admixed Africans lies within 0.01 or two standard errors of the expected one at every value, and the change in Europeans too. If the loss abroad stays below two standard errors at every
+  value, the worry about credit is unfounded for scores of this kind.
+- **3:** the gain per share in admixed Africans, right within 0.05 or two standard errors, not decided if two standard errors are above 0.15.
+
+## What this can't show
+
+- **Errors that follow the neighbours.** Callers and imputation use nearby reads and haplotypes, so real errors aren't independent of them. The genotypes can then add less than expected here.
+- **How good real calls are.** That has to come from people sequenced with long reads as well.
+- **Real neighbours.** A tag that says nothing abroad is the worst case. Most real ones still say something there.
+
+## Run it again
+
+`COHORT` is the cohort `wide` and `tagging.npz` its table, both as in [`sv_gain`](../sv_gain/README.md). The expectations:
+
+    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --measurement tagged_0.9 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out tagged_0.9
+    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --trained EUR+AFR_admixed:300 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out mix_300
+    uv run python -m benchmarks.sv_pays predict --tags tagged_* --mixes mix_* --commit COMMIT
+
+and the same with the other values. A fit, one for each value:
+
+    uv run python -m benchmarks.prior_study.arms fit --cohort COHORT --arm one_density --measurement misread_0.8 --train 10000 \
+        --train-group all --scenarios sv_10_often --heritabilities 0.05 --seeds 3 --out FITS
+    uv run python -m benchmarks.sv_pays rows --cohort COHORT --results FITS --tagging tagging.npz
+    uv run python -m benchmarks.summarize

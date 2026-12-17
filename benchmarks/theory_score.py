@@ -64,7 +64,7 @@ def written_down(seed: int, version: str) -> Row:
     if seed > SETS[-1][1]:
         when, commit = "17:38", "8330be9f"
     elif version == BACKGROUND or seed > SETS[1][1]:
-        when, commit = "@PAIRED@", "@COMMIT@"
+        when, commit = "18:02", "52db1e10"
     elif known and version in AT_FIRST:
         when, commit = "15:21", "f5e6ccee"
     else:
