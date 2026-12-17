@@ -22,8 +22,10 @@ import numpy as np
 from scipy import sparse
 from scipy.interpolate import BSpline
 
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.config import VariantClass
 from sv_pgs.scale_mixture_ep import AnnotationGroup, _sum_to_zero_rows
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
@@ -38,8 +40,17 @@ FREQUENCY = "log_genotype_variance"
 """The annotation of the frequency function: log Var(G_j), G_j the record's true genotype."""
 
 
+def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F64Array | None) -> BoolArray:
+    """The records that are structural variants: of ``COMMUNITY_SV_MINIMUM_LENGTH`` bases or more, or of a length that isn't known, which only a
+    symbolic record's is, and neither single bases nor tandem repeats. Without ``lengths`` deletions and insertions count as short."""
+    never = np.isin(labels, (VariantClass.SNV.value, VariantClass.STR_VNTR_REPEAT.value))
+    if lengths is None:
+        return ~(never | np.isin(labels, (VariantClass.DELETION.value, VariantClass.INSERTION.value)))[class_index]
+    return ~never[class_index] & ~(np.asarray(lengths, dtype=np.float64) < COMMUNITY_SV_MINIMUM_LENGTH)
+
+
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """The frequency function as an annotation. With s the slope a fit starts from (``scale_mixture_ep.fit_slope``), its linear coefficient c
+    """The frequency function as an annotation. With s the slope a fit starts from (``scale_mixture_ep.FREQUENCY_SLOPE``), its linear coefficient c
     spans the alpha models, Var(b_j) proportional to Var(G_j)^(s + c): s + c = 0 is one prior variance per allele, -1 one per standardized
     true genotype."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}

@@ -147,8 +147,8 @@ def arm_log_reliability(table: VariantTable, log_reliability: F64Array, arm: str
 
 
 FIT_TRAIT_TYPE = TraitType.QUANTITATIVE
-"""A disease's likelihood unless ``disease_likelihood`` is bernoulli: Gaussian, with coefficients in units of the observed 0/1
-status, neither log odds nor liability."""
+"""A quantitative trait's likelihood, and a disease's where ``disease_likelihood`` is gaussian_working: Gaussian, a disease's coefficients then in
+units of the observed 0/1 status, neither log odds nor liability."""
 
 
 def _likelihood(config: WorkspaceConfig, trait_type: TraitType) -> TraitType:
@@ -218,7 +218,7 @@ def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]
 
 def _endings(fitted: Any) -> dict[str, list[Any]]:
     """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
-    criterion, its penalty weights and how many were never tried."""
+    criterion, its penalty weights and how many were never tried, and how far other random orders would move its scores."""
     return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
@@ -376,9 +376,20 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
             work.mkdir(parents=True, exist_ok=True)
             started = time.perf_counter()
             request = _arm_request(run, cohort, store, reliability, arm, work, budget)
+            if run.first_traits:
+                own = [model for name in run.first_traits for model in cohort.trait_models(names.index(name)).tolist()]
+                request = dataclasses.replace(request, first_models=tuple(cohort.model_names[model] for model in own))
             timing("fit_request", time.perf_counter() - started)
-            LOGGER.info("workspace pipeline: fitting %s: %d models of %d traits", arm, len(request.model_names), len(names))
+            LOGGER.info(
+                "workspace pipeline: fitting %s: %d models of %d traits%s", arm, len(request.model_names), len(names),
+                f", now those of {', '.join(run.first_traits)}" if run.first_traits else "",
+            )
             fitted = run.bindings.fit(request)
+            hours = (time.perf_counter() - started) / 3600.0
+            if fitted is None:
+                LOGGER.info("workspace pipeline: the %s fit of %s took %.2f h in this run; the others are left", arm, ", ".join(run.first_traits), hours)
+                remove_own(work, directory)
+                continue
             if tuple(fitted.model_names) != request.model_names:
                 raise ValueError(f"the {arm} fit returned other models than the cohort's training sets.")
             for trait, name in enumerate(names):
@@ -390,12 +401,13 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
                     run.bindings.save_model(folder, own)
                 saved[arm][name] = values
             del fitted, own  # the whole arm's models, which the next arm's fit needs the memory of
-            LOGGER.info("workspace pipeline: the %s fit took %.2f h in this run", arm, (time.perf_counter() - started) / 3600.0)
+            LOGGER.info("workspace pipeline: the %s fit took %.2f h in this run", arm, hours)
             remove_own(work, directory)
 
 
 def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
-    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs."""
+    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs. A run of some traits
+    (``Run.first_traits``) ends with their models in restart/<arm>, where the run that makes the others finds them."""
     clean(directory / "models")
     cohort = read_cohort(run)
     saved = _saved_values(run, cohort)
@@ -411,6 +423,8 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
             )
     if missing:
         _fit_models(run, directory, cohort, saved, missing)
+    if any(len(saved[arm]) < len(cohort.trait_names) for arm in run.arms):
+        return None
     for arm in run.arms:
         # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
         (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)

@@ -21,21 +21,18 @@ def test_a_card_finds_the_processors_records_scores_and_sizes(tmp_path: Path, mo
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", width)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    host = compute_product_statistics(store, codes, covariates, targets, tmp_path / "host", 1, cpu_budget(), WORKSPACE)
+    host = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     budget = cuda_budget(1 << 33, host_bytes=1 << 31)
     with memory_scope(budget) as broker:
-        card = compute_product_statistics(store, codes, covariates, targets, tmp_path / "card", 1, budget, WORKSPACE)
+        card = compute_product_statistics(store, codes, covariates, targets, 1, budget, WORKSPACE)
         assert not [lease for lease in broker.leases if lease.cache]
-    for name in ("active_rows", "means", "scales", "block_of_reduced"):
+    for name in ("active_rows", "means", "scales", "block_boundaries", "chromosome_starts"):
         np.testing.assert_array_equal(getattr(card, name), getattr(host, name))
     for name in ("kept_indices", "original_to_reduced", "signs"):
         np.testing.assert_array_equal(getattr(card.tie_map, name), getattr(host.tie_map, name))
     assert card.tie_map.kept_indices.shape[0] < card.active_rows.shape[0] < store.n_variants
-    assert card.ld.block_count == host.ld.block_count
-    for index in range(host.ld.block_count):
-        mine, theirs = card.ld.block(index), host.ld.block(index)
-        np.testing.assert_allclose(mine.projected_score, theirs.projected_score, rtol=0.0, atol=1e-10)
-        np.testing.assert_allclose(mine.covariate_cross, theirs.covariate_cross, rtol=0.0, atol=1e-10)
-        np.testing.assert_allclose(card.ld.square_columns(index), host.ld.square_columns(index), rtol=1e-5)
-    np.testing.assert_allclose(card.ld.ld_diagonal(), host.ld.ld_diagonal(), rtol=1e-12)
+    np.testing.assert_allclose(card.score, host.score, rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(card.covariate_cross, host.covariate_cross, rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(card.square_columns, host.square_columns, rtol=1e-5)
+    np.testing.assert_allclose(card.diagonal, host.diagonal, rtol=1e-12)
     store.close()

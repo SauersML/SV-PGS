@@ -1,6 +1,7 @@
 """The address-space budget helper: untouched reservations past the plan fail, the plan itself passes."""
 from __future__ import annotations
 
+import gc
 import sys
 
 import numpy as np
@@ -72,12 +73,17 @@ def test_a_product_with_people_who_share_haplotypes_takes_what_it_asks_for(monke
     means, scales, shared = codes.mean(axis=1), np.array([row.std() for row in codes]), _Sent.of(codes)
 
     def asked_for(left: np.ndarray) -> tuple[int, np.ndarray]:
-        broker = MemoryBroker({HOST: 2**40})
+        broker, own = MemoryBroker({HOST: 2**40}), _Sent.of(codes)
         with monkeypatch.context() as patched:
             patched.setattr(shared_rows, "current_broker", lambda: broker)
-            product = tile_rmatmat(shared, means, scales, left)
-        assert broker.held(HOST) == 0
-        return broker.peak(HOST), product
+            product = tile_rmatmat(own, means, scales, left)
+            assert broker.held(HOST) in (0, broker.peak(HOST))  # nothing, or the room that the next product finds again
+            np.testing.assert_array_equal(tile_rmatmat(own, means, scales, left), product)
+        peak = broker.peak(HOST)
+        del own
+        gc.collect()
+        assert broker.held(HOST) == 0  # the room goes with the genotypes
+        return peak, product
 
     left = rng.standard_normal((samples, columns))
     asked, expected = asked_for(left)
