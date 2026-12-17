@@ -61,7 +61,7 @@ class LogOdds:
         """Everything here is written at ``score`` + C ``coefficients``. Returns each trait's log likelihood there, C'pull and C'WC."""
         cupy, traits, entries = self._cupy, len(coefficients), 1 + self._wide + self._wide * (self._wide + 1) // 2
         given = score, cupy.asarray(coefficients), self._signs, self._places, *self._prior
-        self._launch("write")((-(-self._people // _THREADS), traits), (_THREADS,), (*given, np.int32(self._people), self.predictor, self.chance, self.weights, self.pull))
+        self._launch("about")((-(-self._people // _THREADS), traits), (_THREADS,), (*given, np.int32(self._people), self.predictor, self.chance, self.weights, self.pull))
         sums = cupy.empty((self._chunks, traits, entries))
         self._launch("sums")((-(-entries // _THREADS), traits, self._chunks), (_THREADS,), (*given, self.weights, self.pull, np.int32(self._people), np.int32(traits), sums))
         found, (one, other) = to_host(self._share.sum_of_chunks(cupy, sums)), np.triu_indices(self._wide)

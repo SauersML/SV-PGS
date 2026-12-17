@@ -1,7 +1,7 @@
 // The log odds that yes/no traits' likelihoods are written about, for many traits at once: ``yes_no_terms.about`` on a card, and what the chains keep of them.
 //
 // A trait's likelihood is written about log odds eta0, where it has the weights w and the slope ``pull`` for each person. A chain with the log odds eta keeps r = w (eta0 - eta) + pull, less what the
-// covariates explain of it. So eta = eta0 + (pull - r) / w. To write the likelihood anew ``odds`` turns every r into eta and gives each trait's mean of them. ``write`` and ``sums`` find the
+// covariates explain of it. So eta = eta0 + (pull - r) / w. To write the likelihood anew ``odds`` turns every r into eta and gives each trait's mean of them. ``about`` and ``sums`` find the
 // covariates' best coefficients beside that mean, by Newton's steps for all traits together; the caller solves for a step, of as many numbers as covariates. ``slopes``, ``covered`` and
 // ``take_out`` then make the r about the new log odds.
 //
@@ -9,7 +9,7 @@
 // [COVARIATES][person]; coefficients [trait][COVARIATES]; steps [trait x chain][COVARIATES]. signs: 1 for a case, -1 for a control, 0 for who doesn't count and past the last person, who gets 0 everywhere.
 // Sums over people are made for each CHUNK of them, one after the other, so they have the same bits however the chunks are shared among cards.
 //
-// Operations for T traits of N people, with C covariates: ``write`` 2 C + 60 a person and trait, ``sums`` 2 C^2 + 4 C, in double precision: 200 traits, 100,000 people and 20 covariates are 2e10.
+// Operations for T traits of N people, with C covariates: ``about`` 2 C + 60 a person and trait, ``sums`` 2 C^2 + 4 C, in double precision: 200 traits, 100,000 people and 20 covariates are 2e10.
 // Bytes read by ``sums``: 6 C^2 a person and trait, most from the cache, since a block's threads go through the same people.
 //
 // COVARIATES is a constant of the caller.
@@ -26,7 +26,7 @@ __device__ __forceinline__ double line_of(const double* const coefficients, cons
 
 // The log odds score + C coefficients, the chance there, the weights and the slope. ``weak`` is the precision of a weak prior of everybody's log odds around ``level``: it keeps them finite where
 // the covariates separate the cases. One block of threads for so many people of a trait.
-extern "C" __global__ void write(
+extern "C" __global__ void about(
     const float* const score, const double* const coefficients, const float* const signs, const float* const* const covariates, const double* const levels, const double* const weaks, const int people,
     float* const predictor, float* const chance, float* const weights, float* const pull)
 {
