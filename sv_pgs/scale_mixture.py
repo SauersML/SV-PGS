@@ -58,7 +58,7 @@ import functools
 import hashlib
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -69,8 +69,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.shared_arrays import in_shared, shared
 
 if TYPE_CHECKING:
-    from sv_pgs.looked_up_moves import LookedUpMoves
-    from sv_pgs.prior_curvature import CurvatureCorrection, _Start
+    from sv_pgs.prior_curvature import CurvatureCorrection
 
 _EPSILON = float(np.finfo(np.float64).eps)
 # Half of double precision: the resolution of a quantity whose square is compared at eps.
@@ -812,23 +811,23 @@ def _penalty_value(prior: ScaleMixturePrior, log_smoothing: F64Array, coefficien
 
 
 class _Anchor:
-    """The evidence's local model about the fixed point x_k where ``correction`` (C = B - A) was solved (``_response``). ``center`` is
-    z_k = M x_k, the same in every view, and ``start`` gives what the variants do there; ``matrix``, ``linear`` and ``constant`` are this
-    prior's K'CK, K'C x_k and x_k'C x_k (x = K x_view).
+    """The evidence's local model about the fixed point x_k where ``correction`` (C = B - A) was solved: the
+    fixed point's stationarity makes E and the fixed-cavity F_k share their gradient at x_k, with Hessians -B and -A, so
+    E(x) = F_k(x) - 1/2 (x - x_k)'C(x - x_k) + const + O(|x - x_k|^3). The objective V integrates is
+    that model minus the penalty, whose curvature A + C + S is the one V's determinant takes: its maximizer, its
+    responses and its line integrals then belong to the same integrand. ``center`` is z_k = M x_k, the same in every
+    view; ``matrix``, ``linear`` and ``constant`` are this prior's K'CK, K'C x_k and x_k'C x_k (x = K x_view), so the
+    term is -(1/2 x'(K'CK)x - (K'C x_k)'x + 1/2 x_k'C x_k).
 
     They are formed on first use, from the correction's own lazy solve on this prior's directions: the hyper step
     anchors the full prior, whose local model only its views evaluate (each on its own directions, the free
     coefficients of its edges), so the full lattice's directions are solved only where a view asks for them all."""
 
-    __slots__ = ("correction", "center", "start", "_coefficient_map", "_blocks")
+    __slots__ = ("correction", "center", "_coefficient_map", "_blocks")
 
-    def __init__(self, correction: CurvatureCorrection, center: F64Array, start: Callable[[], _Start | LookedUpMoves], coefficient_map: F64Array) -> None:
-        self.correction, self.center, self.start, self._coefficient_map = correction, center, start, coefficient_map
+    def __init__(self, correction: CurvatureCorrection, center: F64Array, coefficient_map: F64Array) -> None:
+        self.correction, self.center, self._coefficient_map = correction, center, coefficient_map
         self._blocks: F64Array | None = None
-
-    def viewed(self, coefficient_map: F64Array) -> _Anchor:
-        """The same local model in another view's coordinates (x_k itself may lie outside the view)."""
-        return _Anchor(self.correction, self.center, self.start, coefficient_map)
 
     def _solved(self) -> F64Array:
         if self._blocks is None:
@@ -849,20 +848,6 @@ class _Anchor:
     def constant(self) -> float:
         size = self._coefficient_map.shape[1]
         return float(self._solved()[size, size])
-
-    def before(self, origin: F64Array, steps_z: F64Array) -> F64Array:
-        """What lines from x read of a record's fixed point: m_k, v_k, and its first-order moves to x and along each direction in z."""
-        start, away = self.start(), self._coefficient_map @ origin - self.center
-        return np.column_stack([start.mean, np.maximum(start.variance, _TINY), start.first_moves(np.column_stack([away, steps_z]))])
-
-    def quadratics(self, coefficients: F64Array) -> tuple[float, F64Array, float, F64Array, float]:
-        """c = (x - x_k)'C(x - x_k) and its gradient, a_1 = (x - x_k)'Q(x - x_k) and its gradient, and the rounding a sum of moves is known to."""
-        moved, away = self.matrix @ coefficients, self._coefficient_map @ coefficients - self.center
-        size, pulled = float(coefficients @ moved), self.start().metric @ away
-        return (
-            size - 2.0 * float(self.linear @ coefficients) + self.constant, 2.0 * (moved - self.linear),
-            float(away @ pulled), 2.0 * (self._coefficient_map.T @ pulled), _EPSILON * (self.start().size + abs(size) + abs(self.constant)),
-        )
 
 
 # A kernel product below tiny / eps is where its subnormal terms could matter at double precision (``_lines``).

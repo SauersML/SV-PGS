@@ -15,13 +15,12 @@ from sv_pgs._typing import F64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.fit_journal import recorded
 from sv_pgs.host_kernels import _block_side, row_kernel
-from sv_pgs.looked_up_moves import LookedUpMoves
 from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, grantable, piece_rows, to_host
 from sv_pgs.phase_timer import part
-from sv_pgs.prior_curvature import _Moves, _loss
+from sv_pgs.prior_curvature import _anchor_value
 from sv_pgs.scale_mixture import (
-    _EPSILON, _HALF_PRECISION, _LOST_BELOW, _TINY, ScaleMixturePrior, _density_and_scale, _log_normalized,
+    _EPSILON, _HALF_PRECISION, _LOST_BELOW, ScaleMixturePrior, _density_and_scale, _log_normalized,
     _penalty_matrix, _penalty_value, class_log_density, log_scale,
 )
 from sv_pgs.tilted_laws import (
@@ -86,7 +85,7 @@ def _data_value(
         zero = np.zeros(1)
         return float(sum(
             _moving_line_sum(log_density[class_position][None, :], scales[rows], np.zeros(rows.shape[0]), zero, prior.log_variance_grid,
-                             cavity.precision[rows], cavity.shift[rows], working_bytes, array_module=np)[0, 0]
+                             cavity.precision[rows], cavity.shift[rows], working_bytes, np)[0]
             for class_position, rows in enumerate(prior.class_rows) if rows.shape[0]
         ))
     records, few_cavity, weights = _condensed(prior, coefficients, cavity)
@@ -97,10 +96,10 @@ def _data_value(
 
 
 @compiled(parallel=True, error_model="numpy")
-def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out, means, variances):
+def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
-    L(log u_j + slope_j t_s, k)), fused over (row, step, node) so no rows x steps x K array is formed; and in means[j, s] and
-    variances[j, s] the tilted ones there, unless ``means`` is empty. Returns whether some 1 + v P <= 0.
+    L(log u_j + slope_j t_s, k)), fused over (row, step, node) so no rows x steps x K array is formed. Returns whether
+    some 1 + v P <= 0.
 
     Each (row, step) is summed in linear terms, pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) with pi_k the step's
     density over its largest node (shared by every row), v_k = u e^(g_k) from one exponential per (row, step), and m
@@ -121,7 +120,7 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
         for k in range(nodes):
             weights[step, k] = np.exp(log_density[step, k] - density_peak[step])
     exp_grid = np.exp(grid)
-    bad, with_moments = np.zeros(rows, dtype=np.bool_), means.size > 0
+    bad = np.zeros(rows, dtype=np.bool_)
     for row in numba.prange(rows):
         terms, powers = np.empty(nodes), np.empty(nodes)
         power_bits = powers.view(np.int64)
@@ -131,28 +130,17 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
             base = np.exp(eta)
             top = base * exp_grid[nodes - 1]
             fast = base > 0.0 and np.isfinite(top) and np.isfinite(top * P) and base * exp_grid[0] > 0.0 and 1.0 + top * P > 0.0 and 1.0 + base * exp_grid[0] * P > 0.0
-            total, first, second = 0.0, 0.0, 0.0
             if fast:
                 m = 0.5 * h2 * (top / (1.0 + top * P))
                 _moving_node_terms(weights[step], exp_grid, base, P, h2, m, terms, powers)
                 total = _moving_node_sum(terms, powers, power_bits)
-                fast = total >= lost_below and np.isfinite(total)
-            if fast:
-                out[row, step] = np.log(total) + m + density_peak[step]
-                if with_moments:
-                    for k in range(nodes):
-                        variance = base * exp_grid[k]
-                        conditional = variance / (1.0 + variance * P)
-                        first += terms[k] * powers[k] * conditional
-                        second += terms[k] * powers[k] * conditional * conditional
-                    first, second = first / total, second / total
-            else:
-                out[row, step], first, second, improper = _moving_exact(log_density, step, eta, grid, P, h2, terms)
-                if improper:
-                    bad[row] = True
-            if with_moments:
-                means[row, step] = shift[row] * first
-                variances[row, step] = first + h2 * max(second - first * first, 0.0)
+                if total >= lost_below and np.isfinite(total):
+                    out[row, step] = np.log(total) + m + density_peak[step]
+                    continue
+            value, improper = _moving_exact(log_density, step, eta, grid, P, h2, terms)
+            out[row, step] = value
+            if improper:
+                bad[row] = True
     improper = False
     for row in range(rows):
         if bad[row]:
@@ -162,42 +150,37 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
 
 def _moving_line_sum(
     class_density: F64Array, log_scale_rows: F64Array, slopes: F64Array, steps: F64Array, grid: F64Array, precision: F64Array, shift: F64Array,
-    working_bytes: int, start: F64Array | None = None, array_module: ModuleType | None = None,
+    working_bytes: int, array_module: ModuleType | None = None,
 ) -> F64Array:
-    """``_DataLines``' rows over records whose log scale moves along the line, per step (``_lines``): on the fit's device
+    """sum_j log Z_j(t_s) over rows whose log scale moves along the line, per step (``_lines``): on the fit's device
     the fused tilted kernel (``engine_kernels.tilted_moments``) over (row, step) pairs, each step its own class
-    density row; on the host ``_moving_line_rows``. ``start`` has their m_k, v_k and first-order moves to x and along the line. Records go
-    in chunks whose rows x steps outputs are one piece (``memory_broker.piece_rows``)."""
+    density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs are one piece
+    (``memory_broker.piece_rows``)."""
     count = steps.shape[0]
     rows = log_scale_rows.shape[0]
     xp = _DEVICE.get() if array_module is None else array_module
     budget = grantable(xp, working_bytes)
-    # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs.
+    # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs
+    # (the host's one output is less).
     chunk = piece_rows(xp, max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize), rows, budget)
-    total = np.zeros((_LINE_ROWS, count))
-    for first in range(0, rows, chunk):
-        piece = slice(first, min(first + chunk, rows))
-        size = piece.stop - piece.start
+    total = np.zeros(count)
+    for start in range(0, rows, chunk):
+        stop = min(start + chunk, rows)
         if xp is not np:
+            size = stop - start
             device_steps = xp.asarray(steps)
-            scales = (xp.asarray(log_scale_rows[piece])[:, None] + xp.asarray(slopes[piece])[:, None] * device_steps[None, :]).ravel()
-            out, means, variances, _improper = engine_kernels.tilted_moments(
+            scales = (xp.asarray(log_scale_rows[start:stop])[:, None] + xp.asarray(slopes[start:stop])[:, None] * device_steps[None, :]).ravel()
+            log_normalizer, _mean, _variance, _improper = engine_kernels.tilted_moments(
                 xp, xp.tile(xp.arange(count, dtype=xp.int64), size), class_density, scales, grid,
-                xp.repeat(xp.asarray(precision[piece]), count), xp.repeat(xp.asarray(shift[piece]), count), budget,
+                xp.repeat(xp.asarray(precision[start:stop]), count), xp.repeat(xp.asarray(shift[start:stop]), count), budget,
             )
-            out, means, variances = (values.reshape(size, count) for values in (out, means, variances))
-        else:
-            out, (means, variances) = np.empty((size, count)), np.empty((2, 0 if start is None else size, count))
-            if row_kernel(_moving_line_rows, size * count * grid.size, np.ascontiguousarray(class_density), log_scale_rows[piece], slopes[piece], steps, grid,
-                          precision[piece], shift[piece], _LOST_BELOW, out, means, variances):
-                raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
-        total[0] += to_host(out.sum(axis=0))
-        if start is not None:
-            means_k, variances_k, to_x, along = (xp.asarray(values[piece])[:, None] for values in start)
-            moves = means - means_k
-            pulls = moves / variances_k
-            for row, terms in enumerate((pulls * moves, xp.square(moves) / xp.maximum(variances, _TINY), pulls * to_x, pulls * along, xp.asarray(precision[piece])[:, None] * xp.square(moves)), start=1):
-                total[row] += to_host(terms.sum(axis=0))
+            total += to_host(log_normalizer.reshape(size, count).sum(axis=0))
+            continue
+        out = np.empty((stop - start, count))
+        if row_kernel(_moving_line_rows, (stop - start) * count * grid.size, np.ascontiguousarray(class_density), log_scale_rows[start:stop], slopes[start:stop], steps, grid, precision[start:stop],
+                             shift[start:stop], _LOST_BELOW, out):
+            raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
+        total += out.sum(axis=0)
     return total
 
 
@@ -226,113 +209,73 @@ def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, e
         out[s] += weight * (n * _LOG_2_HIGH + (n * _LOG_2_LOW + (2.0 * f + f * square * series)))
 
 
-_LINE_FIELDS = ("log_normalizer", "against_start", "against_own", "to_x", "along", "alone")
-_LINE_ROWS = len(_LINE_FIELDS)
 _DataLines = Callable[[dict[int, F64Array]], dict[int, F64Array]]
-"""Each line's steps t -> ``_LINE_FIELDS`` over them, a row each: the data's part sum_j log Z_j; and of the tilted means' moves D from the anchor's fixed
-point (``_Moves``) D^2 over v_k and over v_x, D's products with the first-order moves to x and with those along the line, whose sum
-with the second times t is a_1k, and D^2 times P. All but the first are 0 without an anchor."""
+"""Each line's steps t -> the data's part sum_j log Z_j at them."""
 
 
 @compiled(parallel=True, error_model="numpy")
-def _fixed_line_sums(kernel, peak, exponentials, conditional, precision, shift, weight, start, log_weights, directions, column, steps, lost_below, side, out):
-    """``_DataLines``' rows in out[:, s], where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
-    out[0, s] = sum_g weight_g log Z_g with log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k) and
-    exponentials = exp(kernel - peak); the others, unless ``start`` is empty, from the nodes' mean ``conditional`` variance
-    and mean squared one. ``start`` has a record's m_k, v_k and its first-order moves to x and along each direction. A sum below
+def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions, column, steps, lost_below, side, out):
+    """out[s] = sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
+    log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k), with exponentials = exp(kernel - peak). A sum below
     ``lost_below`` is taken again from its logarithms. ``side`` steps and rows go at a time, whatever the number of threads."""
     rows, nodes = kernel.shape
-    with_moments = start.size > 0
     peaks = 0.0
     counts = 0.0
     for g in range(rows):
         peaks += weight[g] * peak[g]
         counts += weight[g]
     for task in numba.prange(-(-steps.shape[0] // side)):
-        first_step = np.int64(task) * side
-        width = min(side, steps.shape[0] - first_step)
+        first = np.int64(task) * side
+        width = min(side, steps.shape[0] - first)
         eta, scaled = np.empty((nodes, width)), np.empty((nodes, width))
         top, mass = np.full(width, -np.inf), np.zeros(width)
         for k in range(nodes):
             for s in range(width):
-                eta[k, s] = log_weights[k] + steps[first_step + s] * directions[column[first_step + s], k]
+                eta[k, s] = log_weights[k] + steps[first + s] * directions[column[first + s], k]
                 top[s] = max(top[s], eta[k, s])
         for k in range(nodes):
             for s in range(width):
                 scaled[k, s] = np.exp(eta[k, s] - top[s])
                 mass[s] += scaled[k, s]
-        totals, fractions, exponents = np.zeros((_LINE_ROWS, width)), np.empty(width), np.empty(width)
-        products, firsts, seconds, weighted = np.empty((side, width)), np.empty((side, width)), np.empty((side, width)), np.empty((side, nodes))
-        for low in range(0, rows, side):
-            size = min(side, rows - low)
-            part, first, second = products[:size], firsts[:size], seconds[:size]
-            np.dot(exponentials[low : low + size], scaled, part)
-            if with_moments:
-                for g in range(size):
-                    for k in range(nodes):
-                        weighted[g, k] = exponentials[low + g, k] * conditional[low + g, k]
-                np.dot(weighted[:size], scaled, first)
-                for g in range(size):
-                    for k in range(nodes):
-                        weighted[g, k] *= conditional[low + g, k]
-                np.dot(weighted[:size], scaled, second)
-            for g in range(size):
-                row = low + g
+        total, fractions, exponents = np.zeros(width), np.empty(width), np.empty(width)
+        products = np.empty((side, width))
+        for start in range(0, rows, side):
+            stop = min(start + side, rows)
+            part = products[: stop - start]
+            np.dot(exponentials[start:stop], scaled, part)
+            for g in range(stop - start):
                 for s in range(width):
                     if not part[g, s] >= lost_below:
                         largest = -np.inf
                         for k in range(nodes):
-                            largest = max(largest, kernel[row, k] + eta[k, s])
-                        again, once, twice = 0.0, 0.0, 0.0
+                            largest = max(largest, kernel[start + g, k] + eta[k, s])
+                        again = 0.0
                         for k in range(nodes):
-                            term = np.exp(kernel[row, k] + eta[k, s] - largest)
-                            again += term
-                            once += term * conditional[row, k]
-                            twice += term * conditional[row, k] * conditional[row, k]
-                        totals[0, s] += weight[row] * (np.log(again) + largest - peak[row] - top[s])
-                        part[g, s], first[g, s], second[g, s] = 1.0, once / again, twice / again
-                    if with_moments:
-                        mean = first[g, s] / part[g, s]
-                        variance = mean + shift[row] * shift[row] * max(second[g, s] / part[g, s] - mean * mean, 0.0)
-                        move = shift[row] * mean - start[row, 0]
-                        pull = weight[row] * move / start[row, 1]
-                        totals[1, s] += pull * move
-                        totals[2, s] += weight[row] * move * move / max(variance, _TINY)
-                        totals[3, s] += pull * start[row, 2]
-                        totals[4, s] += pull * start[row, 3 + column[first_step + s]]
-                        totals[5, s] += weight[row] * precision[row] * move * move
-                _add_logs(part[g], part[g].view(np.int64), weight[row], fractions, fractions.view(np.int64), exponents, exponents.view(np.int64), totals[0])
+                            again += np.exp(kernel[start + g, k] + eta[k, s] - largest)
+                        total[s] += weight[start + g] * (np.log(again) + largest - peak[start + g] - top[s])
+                        part[g, s] = 1.0
+                _add_logs(part[g], part[g].view(np.int64), weight[start + g], fractions, fractions.view(np.int64), exponents, exponents.view(np.int64), total)
         for s in range(width):
-            totals[0, s] += peaks - counts * np.log(mass[s])
-            for part_row in range(_LINE_ROWS):
-                out[part_row, first_step + s] = totals[part_row, s]
+            out[first + s] = total[s] + peaks - counts * np.log(mass[s])
 
 
 def _fixed_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> _DataLines:
-    """``_DataLines`` for a prior without a scale design, over the condensed records.
-
-    A record's kernel row L_gk does not move along a line, so its log Z(t) = LSE_k(L_gk + log pi_ck(t)) is one product of
-    exp(L - max) with exp(log pi(t) - max) over the nodes for all steps of all lines (a GEMM of positive terms: exact to K eps in
-    relative terms), with the rows whose product falls to where subnormal terms could matter taken exactly. The moments
-    are two more, of the same terms times the nodes' conditional variances and their squares."""
+    """The data's part of ``_lines`` for a prior without a scale design, over the condensed records."""
     log_weights, _scale = _density_and_scale(prior, origin)
-    steps_z = prior.coefficient_map @ directions
-    steps_by_class = steps_z.T.reshape(directions.shape[1], prior.class_count, prior.grid_size)
+    steps_z = (prior.coefficient_map @ directions).T.reshape(directions.shape[1], prior.class_count, prior.grid_size)
     records, few_cavity, weights = _condensed(prior, origin, cavity)
-    start = np.zeros((weights.shape[0], 0)) if prior.anchor is None else prior.anchor.before(origin, steps_z)
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
         ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
         column, steps = np.repeat(np.array(list(requests), dtype=np.int64), np.diff(ends)), np.concatenate(list(requests.values()), dtype=np.float64)
-        out, part = np.zeros((_LINE_ROWS, steps.shape[0])), np.empty((_LINE_ROWS, steps.shape[0]))
+        out, part = np.zeros(steps.shape[0]), np.empty(steps.shape[0])
         for class_position, rows, terms in _kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes):
             row_kernel(
-                _fixed_line_sums, terms.kernel.size * steps.shape[0], terms.kernel, terms.peak, terms.exponentials, terms.conditional, few_cavity.precision[rows], few_cavity.shift[rows],
-                weights[rows], start[rows], log_weights[class_position], np.ascontiguousarray(steps_by_class[:, class_position]), column, steps, _LOST_BELOW,
-                _block_side() // 2, part, blas=True,
+                _fixed_line_sums, terms.kernel.size * steps.shape[0], terms.kernel, terms.peak, terms.exponentials, weights[rows], log_weights[class_position],
+                np.ascontiguousarray(steps_z[:, class_position]), column, steps, _LOST_BELOW, _block_side() // 2, part, blas=True,
             )
             out += part
-        return {position: out[:, ends[at] : ends[at + 1]] for at, position in enumerate(requests)}
+        return {position: out[ends[at] : ends[at + 1]] for at, position in enumerate(requests)}
 
     return values
 
@@ -343,7 +286,6 @@ def _moving_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arr
     density, _scale = _density_and_scale(prior, origin)
     scales = log_scale(prior, origin)
     moves = [(density_step, prior.scale_design @ scale_step) for density_step, scale_step in (_density_and_scale(prior, direction) for direction in directions.T)]
-    start = None if prior.anchor is None else prior.anchor.before(origin, prior.coefficient_map @ directions)
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
         found = {}
@@ -352,8 +294,7 @@ def _moving_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arr
             log_density = _log_normalized(density[None] + steps[:, None, None] * density_step[None], axis=2)
             found[column] = np.sum([
                 _moving_line_sum(
-                    log_density[:, class_position], scales[rows], slopes[rows], steps, prior.log_variance_grid, cavity.precision[rows], cavity.shift[rows],
-                    working_bytes, None if start is None else start[np.ix_(rows, [0, 1, 2, 3 + column])].T,
+                    log_density[:, class_position], scales[rows], slopes[rows], steps, prior.log_variance_grid, cavity.precision[rows], cavity.shift[rows], working_bytes,
                 )
                 for class_position, rows in enumerate(prior.class_rows)
             ], axis=0)
@@ -362,38 +303,27 @@ def _moving_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arr
     return values
 
 
-def _looked_up_lines(
-    prior: ScaleMixturePrior, table: LookedUpRecords, start: LookedUpMoves | None, origin: F64Array, directions: F64Array
-) -> _DataLines:
-    """``_DataLines`` with every step of every line a place in the records' table. Without an anchor's ``start`` the sums over the moves are zero."""
+def _looked_up_lines(prior: ScaleMixturePrior, table: LookedUpRecords, origin: F64Array, directions: F64Array) -> _DataLines:
+    """``_DataLines`` from the records' table: every step of every line is a place in it."""
     density, scale_origin = _density_and_scale(prior, origin)
     along = [_density_and_scale(prior, direction) for direction in directions.T]
-    if start is not None:
-        assert prior.anchor is not None
-        steps_z = prior.coefficient_map @ directions
-        first = start.first_moves(np.column_stack([prior.coefficient_map @ origin - prior.anchor.center, steps_z]))
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
         ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
-        out = np.zeros((_LINE_ROWS, ends[-1]))
-        log_densities = [_log_normalized(density[None] + steps[:, None, None] * along[column][0][None], axis=2) for column, steps in requests.items()]
-        thetas = [scale_origin[None] + steps[:, None] * along[column][1][None] for column, steps in requests.items()]
-        if start is not None:
-            for at, column in enumerate(requests):
-                out[:, ends[at] : ends[at + 1]] = start.along(log_densities[at], thetas[at], np.ascontiguousarray(first[:, [0, 1 + column]]))
-        elif ends[-1]:
-            out[0] = table.values(np.concatenate(log_densities), np.concatenate(thetas))[0]
-        return {column: out[:, ends[at] : ends[at + 1]] for at, column in enumerate(requests)}
+        out = np.zeros(ends[-1])
+        if ends[-1]:
+            log_densities = [_log_normalized(density[None] + steps[:, None, None] * along[column][0][None], axis=2) for column, steps in requests.items()]
+            thetas = [scale_origin[None] + steps[:, None] * along[column][1][None] for column, steps in requests.items()]
+            out = table.values(np.concatenate(log_densities), np.concatenate(thetas))[0]
+        return {column: out[ends[at] : ends[at + 1]] for at, column in enumerate(requests)}
 
     return values
 
 
 def _data_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> _DataLines:
-    start = None if prior.anchor is None else prior.anchor.start()
-    looked_up = start if isinstance(start, LookedUpMoves) else None
-    table = looked_up.table if looked_up is not None else _looked_up(prior, origin, cavity) if start is None else None
+    table = _looked_up(prior, origin, cavity)
     if table is not None:
-        return _looked_up_lines(prior, table, looked_up, origin, directions)
+        return _looked_up_lines(prior, table, origin, directions)
     return (_moving_lines if prior.scale_size else _fixed_lines)(prior, origin, directions, cavity, working_bytes)
 
 
@@ -402,30 +332,20 @@ def _lines(
 ) -> Callable[[dict[int, F64Array]], dict[int, F64Array]]:
     """The penalized objective along each direction b (a column), as a function of each one's steps t: every call one pass over
     the variants for all the directions' steps it is given. z = M x is affine in t, so every step's class log densities and
-    log scales follow from those of x and b, and P, c and a_1 (``_response``) are exactly quadratic in t."""
-    penalty, penalty_gradient = _penalty_value(prior, log_smoothing, origin)
-    penalty_line = penalty, penalty_gradient @ directions, 0.5 * np.sum(directions * (_penalty_matrix(prior, log_smoothing) @ directions), axis=0)
+    log scales follow from those of x and b, and P and the local model's term (``_Anchor``) are exactly quadratic in t."""
+    value, gradient = _penalty_value(prior, log_smoothing, origin)
+    matrix = _penalty_matrix(prior, log_smoothing)
+    if prior.anchor is not None:
+        anchor_value, anchor_gradient = _anchor_value(prior, origin)
+        value, gradient, matrix = value + anchor_value, gradient + anchor_gradient, matrix + prior.anchor.matrix
+    slopes, curvatures = gradient @ directions, np.sum(directions * (matrix @ directions), axis=0)
     data = _data_lines(prior, origin, directions, cavity, working_bytes)
-    anchor = prior.anchor
-    if anchor is not None:
-        response, by_response, first_moves, by_first_moves, rounding = anchor.quadratics(origin)
-        response_line = response, by_response @ directions, np.sum(directions * (anchor.matrix @ directions), axis=0)
-        steps_z = prior.coefficient_map @ directions
-        first_line = first_moves, by_first_moves @ directions, np.sum(steps_z * (anchor.start().metric @ steps_z), axis=0)
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
-        found = {}
-        for column, (log_normalizers, against_start, against_own, to_x, on, alone) in data(requests).items():
-            steps = requests[column]
-
-            def along(line: tuple[float, F64Array, F64Array]) -> F64Array:
-                return line[0] + steps * line[1][column] + np.square(steps) * line[2][column]
-
-            found[column] = log_normalizers - along(penalty_line)
-            if anchor is not None:
-                moves = _Moves(along(response_line), along(first_line), against_start, against_own, to_x + steps * on, alone)
-                found[column] -= _loss(moves, anchor.correction.ratio, rounding).value
-        return found
+        return {
+            column: total - (value + requests[column] * slopes[column] + 0.5 * np.square(requests[column]) * curvatures[column])
+            for column, total in data(requests).items()
+        }
 
     return values
 

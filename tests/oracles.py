@@ -18,7 +18,7 @@ from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
 from sv_pgs.line_integrals import _line_log_integrals, _lines
-from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CavityMoves, CurvatureCorrection, curvature_correction
+from sv_pgs.prior_curvature import CavityCurvature, CavityMoves, CurvatureCorrection, curvature_correction
 from sv_pgs.prior_search import FixedPoint
 from sv_pgs.scale_mixture import AnnotationGroup, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, class_log_density, log_scale, scale_mixture_prior
 from sv_pgs.tilted_laws import Cavity, TiltedMoments, _data_objective, _row_chunks, tilted_moments
@@ -202,15 +202,6 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
         return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature
-
-
-def dense_mean_field_coupling(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> CavityCoupling:
-    """How the moves of the means from ``moments`` act together: D'OD over D'diag(Lambda) D, O = Lambda off its diagonal."""
-    def ratio(moves: NDArray[np.float64]) -> float:
-        alone = float(np.diag(likelihood_precision) @ np.square(moves))
-        return float(moves @ likelihood_precision @ moves) / alone - 1.0 if alone > 0.0 else 0.0
-
-    return lambda means: ratio(moments.mean if means is None else means - moments.mean)
 
 
 def _total_curvature(

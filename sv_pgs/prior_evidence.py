@@ -34,24 +34,24 @@ from sv_pgs._typing import F64Array
 from sv_pgs.fit_journal import recorded
 from sv_pgs.line_integrals import _GAUSSIAN_INTEGRAL, _QUADPACK_RELATIVE_FLOOR, _data_value, _line_log_integrals, _lines
 from sv_pgs.phase_timer import timing
-from sv_pgs.prior_curvature import CurvatureCorrection, _Response, _response, _trace_gradient
+from sv_pgs.prior_curvature import CurvatureCorrection, _anchor_value, _anchored, _curvature_trace_gradient
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import _EPSILON, _HALF_PRECISION, ScaleMixturePrior, SmoothingBlock, _digest, _penalty_matrix, _penalty_value, class_log_density
-from sv_pgs.tilted_laws import _PASSES_LEFT, _STEP_CACHE, Cavity, _Objective, _data_objective, _spend_pass
+from sv_pgs.tilted_laws import _PASSES_LEFT, _STEP_CACHE, Cavity, _Objective, _data_objective
 
 
 def _penalized(
-    prior: ScaleMixturePrior, objective: _Objective, log_smoothing: F64Array, penalty: F64Array, cavity: Cavity, working_bytes: int, coefficients: F64Array
-) -> tuple[float, F64Array, F64Array, _Response]:
-    """The penalized objective, its gradient and Hessian in x, less the local model's term where the prior has an
-    anchor (``_response``; ``penalty`` stays S alone), and that term."""
+    prior: ScaleMixturePrior, objective: _Objective, log_smoothing: F64Array, penalty: F64Array, coefficients: F64Array
+) -> tuple[float, F64Array, F64Array]:
+    """The penalized objective, its gradient and Hessian in x, less the local model's C term where the prior has an
+    anchor (``_Anchor``; ``penalty`` stays S alone)."""
     mapping = prior.coefficient_map
     penalty_value, penalty_gradient = _penalty_value(prior, log_smoothing, coefficients)
-    response = _response(prior, coefficients, cavity, working_bytes)
+    anchor_value, anchor_gradient = _anchor_value(prior, coefficients)
     hessian = mapping.T @ objective.hessian @ mapping - penalty
     if prior.anchor is not None:
-        hessian = hessian - response.curvature
-    return objective.value - penalty_value - response.value, mapping.T @ objective.gradient - penalty_gradient - response.gradient, hessian, response
+        hessian = hessian - prior.anchor.matrix
+    return objective.value - penalty_value - anchor_value, mapping.T @ objective.gradient - penalty_gradient - anchor_gradient, hessian
 
 
 def _resolved_spectrum(spectrum: tuple[F64Array, F64Array]) -> tuple[F64Array, F64Array]:
@@ -155,8 +155,7 @@ def _objective_ceiling(prior: ScaleMixturePrior, penalty: F64Array, cavity: Cavi
     exp(h_j^2 / (2 P_j)) for every prior (P_j > 0; no bound where a cavity precision is not positive), and the
     quadratic P + A = 1/2 x'(S + C)x - b'x + c has a minimum c - 1/2 b'(S + C)^+ b where S + C is positive
     semidefinite with b in its range (none otherwise: the local model is then unbounded, and the maximizer's other
-    stops end it). The local model's own term (``_response``) is a part of that quadratic where it is a gain, and no gain otherwise.
-    Infinite where either part has no bound."""
+    stops end it). Infinite where either part has no bound."""
     data_bound = _data_ceiling(cavity)
     if not np.isfinite(data_bound):
         return np.inf
@@ -176,17 +175,7 @@ def _objective_ceiling(prior: ScaleMixturePrior, penalty: F64Array, cavity: Cavi
     if np.any(np.abs(components[~positive]) > floor * max(float(np.max(np.abs(components), initial=0.0)), 1.0)):
         return np.inf
     minimum = constant - 0.5 * float(np.sum(np.square(components[positive]) / eigenvalues[positive]))
-    return data_bound - min(minimum, 0.0)
-
-
-def _left_out(left_out: F64Array, step: F64Array, before: _Response, after: _Response) -> F64Array:
-    """What ``_Response.curvature`` leaves out of the term's second derivative, from its gradients at both ends of a step: the symmetric
-    rank-one update (Nocedal and Wright, 6.24, skipped by 6.26)."""
-    missed = after.gradient - before.gradient - (after.curvature + left_out) @ step
-    along = float(missed @ step)
-    if not abs(along) > _HALF_PRECISION * float(np.linalg.norm(missed)) * float(np.linalg.norm(step)):
-        return left_out
-    return left_out + np.outer(missed, missed) / along
+    return data_bound - minimum
 
 
 def _maximize_coefficients(
@@ -206,9 +195,6 @@ def _maximize_coefficients(
     gradient instead, taken where its decrement in the current metric falls, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
     engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
 
-    Away from its fixed point the local model's term has more curvature than ``_penalized`` gives; Newton's steps without it close only a fixed
-    share of the way each. The climb learns it from the term's gradients on the way (``_left_out``).
-
     It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
     never comes back below it.
     """
@@ -216,8 +202,7 @@ def _maximize_coefficients(
     ceiling = _objective_ceiling(prior, penalty, cavity)
     coefficients = np.array(start, dtype=np.float64, copy=True)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, gradient, hessian, term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
-    left_out = np.zeros_like(hessian)
+    value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
     # -H changes only when a step is accepted: its one eigendecomposition serves the test, the ascent direction and
     # every trust-region trial at that point; a direction flat to rounding counts as flat (``_resolved_spectrum``).
     spectrum = _resolved_spectrum(_spectrum(-hessian))
@@ -257,7 +242,7 @@ def _maximize_coefficients(
                 return coefficients, objective
             candidate = coefficients + step
             candidate_objective = _data_objective(prior, candidate, cavity, working_bytes)
-            candidate_value, candidate_gradient, candidate_hessian, candidate_term = _penalized(prior, candidate_objective, log_smoothing, penalty, cavity, working_bytes, candidate)
+            candidate_value, candidate_gradient, candidate_hessian = _penalized(prior, candidate_objective, log_smoothing, penalty, candidate)
             decrement = 0.5 * float(gradient @ ascent)
             if definite:
                 candidate_decrement = 0.5 * float(candidate_gradient @ _ascent_direction(-hessian, candidate_gradient, spectrum))
@@ -277,9 +262,7 @@ def _maximize_coefficients(
             if float(np.linalg.norm(step)) >= radius * (1.0 - _HALF_PRECISION) and trapezoid > 0.75 * predicted:
                 radius = 2.0 * radius
             coefficients, objective = candidate, candidate_objective
-            if prior.anchor is not None:
-                left_out = _left_out(left_out, step, term, candidate_term)
-            value, gradient, hessian, term = candidate_value, candidate_gradient, candidate_hessian - left_out, candidate_term
+            value, gradient, hessian = candidate_value, candidate_gradient, candidate_hessian
             spectrum = _resolved_spectrum(_spectrum(-hessian))
             ascent = _ascent_direction(-hessian, gradient, spectrum)
             if definite and decrement > 0.0:
@@ -289,7 +272,9 @@ def _maximize_coefficients(
                 last_contraction = contraction
             continue
         candidate = coefficients + step
-        candidate_value = _penalized_at(prior, log_smoothing, candidate, cavity, working_bytes)
+        candidate_value = (
+            _data_value(prior, candidate, cavity, working_bytes) - _penalty_value(prior, log_smoothing, candidate)[0] - _anchor_value(prior, candidate)[0]
+        )
         actual = candidate_value - value
         ratio = actual / predicted if predicted > 0.0 else -np.inf
         step_norm = float(np.linalg.norm(step))
@@ -305,13 +290,12 @@ def _maximize_coefficients(
             objective = _data_objective(prior, coefficients, cavity, working_bytes)
             if not np.any(np.abs(objective.gradient) > _EPSILON * objective.magnitude):
                 # The data no longer see x: every tilted moment has saturated (the density is a point mass on the
-                # lattice to rounding), and what is left moves only by rounding. The point certifies nothing (``_evidence_once``).
+                # lattice to rounding). What the model still gains beyond here is the anchor's quadratic alone, a
+                # local model of the fixed point's response taken out of its range (at a released weight of e^-22
+                # on gene 1 its indefinite C sent x to 1e153 over 6,600 accepted steps), so the maximization ends
+                # here; the point certifies nothing (``_evidence_once``).
                 return coefficients, objective
-            before = term
-            value, gradient, hessian, term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
-            if prior.anchor is not None:
-                left_out = _left_out(left_out, step, before, term)
-            hessian = hessian - left_out
+            value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
             spectrum = _resolved_spectrum(_spectrum(-hessian))
             ascent = _ascent_direction(-hessian, gradient, spectrum)
 
@@ -428,11 +412,8 @@ def _split_null(prior: ScaleMixturePrior, coefficients: F64Array, negative: F64A
 
 
 def _penalized_at(prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> float:
-    """The penalized objective's value at x alone, the local model's term with it where the prior has an anchor: one pass, as a line's step 0."""
-    if prior.anchor is None:
-        return _data_value(prior, coefficients, cavity, working_bytes) - _penalty_value(prior, log_smoothing, coefficients)[0]
-    _spend_pass()
-    return float(_lines(prior, log_smoothing, coefficients, np.zeros((coefficients.shape[0], 1)), cavity, working_bytes)({0: np.zeros(1)})[0][0])
+    """The penalized objective's value at x, the local model's term with it where the prior has an anchor."""
+    return _data_value(prior, coefficients, cavity, working_bytes) - _penalty_value(prior, log_smoothing, coefficients)[0] - _anchor_value(prior, coefficients)[0]
 
 
 def _narrowed(
@@ -494,7 +475,7 @@ def _standardized(
     None where the Schur complement is not positive definite (x is not inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, _gradient, hessian, _term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
+    value, _gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
     negative = -hessian
     null_basis = prior.null_basis
     complement = np.linalg.svd(np.eye(negative.shape[0]) - null_basis @ null_basis.T)[0][:, : negative.shape[0] - null_basis.shape[1]]
@@ -750,11 +731,11 @@ def _evidence_once(
     ENSG00000274602.5 [real] the tightened iterate's V lay 0.45 nats above a first iterate's V plus its bound (the
     determinant's change along a near-flat direction is not first order), which would have discarded the basin.
 
-    V = F + 1/2 log|S|_+ - 1/2 log|B + S| + 1/2 log|N'(B + S)N|: B = -d2 E / dx2 with the fixed point re-solved, taken as A + s C (``CurvatureCorrection``, ``_response``);
+    V = F + 1/2 log|S|_+ - 1/2 log|B + S| + 1/2 log|N'(B + S)N|: B = -d2 E / dx2 with the fixed point re-solved, taken as A + ``correction`` (``CurvatureCorrection``);
     the null space N is profiled. The gradient is V's own (C held, as V holds it): its determinant terms move with
     rho through S and through x_rho, dx/drho_i = -(-H)^-1 lambda_i S_i x, by the third derivatives of log Z
-    contracted with W_B (``_curvature_trace_gradient``) and s's; x_rho itself maximizes F - P (less the response's term
-    where the prior has an anchor, ``_response``, which makes -H = B + S), so F moves only through the penalty (the
+    contracted with W_B (``_curvature_trace_gradient``); x_rho itself maximizes F - P (less the local model's C term
+    where the prior has an anchor, ``_Anchor``, which makes -H = B + S), so F moves only through the penalty (the
     envelope). Every step is still accepted on V itself.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
@@ -777,9 +758,8 @@ def _evidence_once(
             coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance, refused)
         else:
             objective = _data_objective(prior, coefficients, cavity, working_bytes)
-        value, gradient, hessian, response = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
-        # The log Z_j have a ceiling and E is below it too: above it the model has left its range.
-        if max(value, objective.value - response.value) > refused:
+        value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
+        if value > refused:
             return None
         rounding = objective.rounding + _EPSILON * abs(value)
         # Towards the limit a direction leaves V's determinants: its row of B + S falls as its own curvature does, so its part of the
@@ -799,7 +779,7 @@ def _evidence_once(
             continue
         covariance, weight = fixed.inverse, fixed.weight
         newton_decrement = 0.5 * float(gradient @ covariance @ gradient)
-        curvature_gradient = _trace_gradient(prior, coefficients, cavity, weight, response, working_bytes)
+        curvature_gradient = _curvature_trace_gradient(prior, coefficients, cavity, weight, working_bytes)
         sensitivity = max(float(curvature_gradient @ covariance @ curvature_gradient), np.finfo(np.float64).tiny)
         # x-hat's error moves the determinant terms by this much at first order, and F itself by the decrement (the
         # quadratic model's own gain); together, the inner maximizer's share of V's error. Both are the local
@@ -823,7 +803,7 @@ def _evidence_once(
     # more than D e / 2 for the same residual (a whitened bound, d (-log(1 - eta)) for eta the whitened
     # perturbation's norm, is not formed here).
     if prior.anchor is not None:
-        # With the local model's anchor, -H is already A + s C + S (``_response``): C enters once, and x_rho's own factor
+        # With the local model's anchor, -H is already A + C + S (``_Anchor``): C enters once, and x_rho's own factor
         # is the determinant's.
         profiled_total = fixed
     else:
@@ -835,6 +815,15 @@ def _evidence_once(
     # bound exceeds the tolerance (B + S near-singular off the profiled space), the point is not a certified maximum.
     if tolerance > 0.0 and 0.5 * profiled_total.rounding > tolerance:
         return None
+    if prior.anchor is not None:
+        # The local model's C term is a second-order model of E about x_k, and E itself is bounded above by the data
+        # objective's ceiling (``_objective_ceiling``: Z_j <= sup l_j for every prior): a point whose anchor term has
+        # grown past what the data objective can move is the quadratic's own, not a maximum of E, and certifies
+        # nothing. On ENSG00000100385.14 [real, snv], a gene the data do not see, a release trial's maximizer walked
+        # an indefinite C to |x| = 3.7e5 and reported V = 27,112 nats from the quadratic alone; the outer loop took
+        # it and every state after it had a decrement of 5e7.
+        if abs(_anchor_value(prior, coefficients)[0]) > refused - objective.value:
+            return None
     total_covariance = profiled_total.inverse
     evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
     if screen is not None and evidence_value <= screen:
@@ -845,7 +834,7 @@ def _evidence_once(
     # The gradient's trace term is one pass over the sites' third derivatives; a view with no finite weight (every
     # block at its edge) has no rho-gradient to take.
     total_curvature_gradient = (
-        _trace_gradient(prior, coefficients, cavity, total_weight, response, working_bytes) if prior.smoothing_blocks else np.zeros(coefficients.shape[0])
+        _curvature_trace_gradient(prior, coefficients, cavity, total_weight, working_bytes) if prior.smoothing_blocks else np.zeros(coefficients.shape[0])
     )
     evidence_gradient = np.empty(len(prior.smoothing_blocks))
     effective_degrees = np.empty(len(prior.smoothing_blocks))
@@ -948,7 +937,8 @@ def _restricted_prior(prior: ScaleMixturePrior, infinite: frozenset[int]) -> tup
     null_basis = null_vectors[:, null_eigenvalues <= _EPSILON * allowed.shape[1] * scale]
     view = replace(prior, coefficient_map=prior.coefficient_map @ allowed, smoothing_blocks=tuple(blocks), null_basis=null_basis, anchor=None)
     if prior.anchor is not None:
-        view = replace(view, anchor=prior.anchor.viewed(view.coefficient_map))
+        # The same local model, in the view's coordinates (x_k itself, which may lie outside the view).
+        view = _anchored(view, prior.anchor.correction, prior.anchor.center)
     return view, allowed
 
 
