@@ -3,8 +3,8 @@
 ``fit_empirical_bayes`` learns each model's prior (``prior_search.fit_hyperparameters``: its evidence, gradient and
 curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
 q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
-noise variance at its stationary value. The priors are nested: one variance for every effect first (``fit_place``; not for yes/no traits), then the class
-densities from there, then the annotation groups. The first starts from each trait's residual variance split into a genetic and a noise part by
+noise variance at its stationary value. The priors are nested: the class densities first, then the annotation
+groups from there. The first start from each trait's residual variance split into a genetic and a noise part by
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
@@ -1881,40 +1881,6 @@ class _FullDataMeanField:
         ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
-    def leaves_open(self, model: int, fit: OuterFit, tolerance: float) -> bool:
-        """Whether another start can still find a better prior than ``fit``, which this oracle stands at: the search missed its criterion with sweeps
-        left, or met it where the data determine less than ``tolerance`` of one effect. Without effects the evidence is flat, whatever a
-        prior with effects would reach, so every search that comes there meets its criterion."""
-        return not self.allowance_spent[model] and (not fit.certified or float(self.effective[model]) <= tolerance)
-
-    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
-        """Each model whose own search left something open (``leaves_open``) where ``other``'s ended, if that met the criterion and has as much evidence
-        (``ended_at``), more where its own met it too, or missed it and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995).
-        Returns the fits and which models came from ``other``."""
-        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
-
-        def own(state: _ModelState) -> _ModelState:
-            # Under a number of this oracle's: the other counts its states by itself.
-            self.version += 1
-            return replace(state, version=self.version)
-
-        for model, (fit, another) in enumerate(zip(fits, others)):
-            if not self.leaves_open(model, fit, tolerance):
-                continue
-            there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
-            taken[model] = there - here > ((tolerance if fit.certified else -tolerance) if another.certified else 1.0)
-            log(
-                f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
-                f"{another.certified} against {fit.certified}: {'taken' if taken[model] else 'left'}"
-            )
-            if not taken[model]:
-                continue
-            self._restore_state(own(other._state(model)), model)
-            self.restored[model] = other.restored[model]
-            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
-            kept[model] = another
-        return kept, taken
-
     def restore_best(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model at the best place its search knows: one whose search ended more than ``tolerance`` nats below it is put
         back there, uncertified, and its refusal says so.
@@ -2278,8 +2244,8 @@ def fit_empirical_bayes(
         allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
     def one_variance(model_prior: ScaleMixturePrior) -> tuple[Any, list[MixtureHyperparameters]]:
-        """The oracle at each model's one log-normal, and that (``fit_place``): the first stage of a quantitative trait, and what a yes/no trait's
-        fitted prior is averaged with. It asks for no response, so nothing is factored."""
+        """The oracle at each model's one log-normal, and that (``fit_place``): what a yes/no trait's fitted prior is averaged
+        with. It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
         try:
             with device_scope(device), gaussian.source.apart():
@@ -2341,8 +2307,8 @@ def fit_empirical_bayes(
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
                                    model_sites)
     else:
-        # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
-        # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
+        # Nested empirical Bayes: the class densities first, from a start of their own. From the best one variance for every effect they can
+        # be refused their first step, or stop at once where that one is none.
         base = without_annotations(prior) if prior.annotation_groups else prior
         own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
         fixed_points, fits = solve(base, own, noise, None, model_sites)
