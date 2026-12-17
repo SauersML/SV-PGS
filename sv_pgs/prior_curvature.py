@@ -14,6 +14,7 @@ import numpy as np
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
+from sv_pgs.fit_journal import named, tell
 from sv_pgs.host_kernels import _block_side, _launch_blas, product as dense_product, row_kernel, workers_for
 from sv_pgs.looked_up_moves import LookedUpMoves, Moved
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, to_host
@@ -95,6 +96,7 @@ class CurvatureCorrection:
         self._relative_tolerance = relative_tolerance
         # The directions Q it was formed on (x coordinates, orthonormal), Q'M'B_z M Q and the relative error that reached.
         self._solved: tuple[F64Array, F64Array, float] | None = None
+        named(self)
 
     @property
     def resolution(self) -> float:
@@ -126,7 +128,10 @@ class CurvatureCorrection:
 
     def _solve(self, directions: F64Array) -> None:
         assert self._mapping is not None and self._form is not None
-        self._solved = directions, *self._form(self._mapping @ directions, self._relative_tolerance)
+        tell(self, "_hold", directions, *self._form(self._mapping @ directions, self._relative_tolerance))
+
+    def _hold(self, directions: F64Array, solved: F64Array, reached: float) -> None:
+        self._solved = directions, solved, reached
 
     def on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])

@@ -1,13 +1,17 @@
 """Many traits of the same people as one job: what one trait costs beside others.
 
-    uv run --with msprime==1.4.5 python -m benchmarks.many_traits cohort WORK [--people 30000] [--records 100000]
-    uv run python -m benchmarks.many_traits fits WORK FIRST COUNT [--missing 0] [--minutes 600]
+    uv run --with msprime==1.4.5 python -m benchmarks.many_traits cohort WORK [--people 30000] [--records 100000] [--traits 32]
+    uv run python -m benchmarks.many_traits fits WORK FIRST COUNT [--missing 0] [--own] [--quantitative] [--minutes 600] [--parts 3 [--part 1]]
     uv run python -m benchmarks.many_traits sweeps [--people 30000] [--records 32768] [--traits 1 2 4 8 16 32]
 
-``cohort`` simulates the people and TRAITS yes/no traits, whose shares of cases are ``CASES`` in turn. ``fits`` fits COUNT of them
+``cohort`` simulates the people and yes/no traits, whose shares of cases are ``CASES`` in turn. ``fits`` fits COUNT of them
 from number FIRST on as one job and prints a row for each, for ``results/many_traits/fits.tsv``: the trait is its seed, the
-job's size its method, and its seconds and memory are the whole job's. ``--missing`` leaves out people, others for each trait: the
-traits take the shares given in turn. ``apart`` is how far the trait's scores in new people are from those of its fit alone
+job's size its method, and its seconds and memory are the whole job's. A job that was ended goes on from its finished models with the same
+command; its seconds are then the last start's. ``--missing`` leaves out people, others for each trait: the
+traits take the shares given in turn. ``--own``: each trait has the covariates in columns of its own, 0 where it leaves a person out, and one more that no
+other has, as a study's cohort does (``all_of_us.cohort``). ``--quantitative``: zeros and ones are fitted as a quantitative trait. ``--parts N``: the traits are
+fitted by N jobs, each started with its ``--part`` from 1 on, which can run at the same time, on one machine each; the job without ``--part`` comes after them, brings their models together, fits
+what is missing and scores (``all_of_us.mirror.fetch_models``, as a study's jobs do). ``apart`` is how far the trait's scores in new people are from those of its fit alone
 (FIRST, 1), if that was run before, as a share of their spread. ``sweeps`` times one mean-field sweep of
 so many models over made-up codes on the host, all cores: a row for each number of models, with the median seconds of five
 sweeps after the first, which makes the correlations within pieces of records if none has made them.
@@ -37,7 +41,6 @@ from benchmarks.contest import processor, slope_of_the_log_odds
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, table_text
 
-TRAITS = 32
 CASES = (0.05, 0.1, 0.2, 0.5)
 HERITABILITY = 0.1
 """Of the liability, whose highest values are the cases."""
@@ -52,7 +55,7 @@ BLOCK = 8_192
 COVARIATES, CLASSES, NODES = 8, 7, 138
 
 
-def cohort(work: Path, people: int, records: int) -> None:
+def cohort(work: Path, people: int, records: int, traits: int) -> None:
     """The people with their store, and every trait's genetic value and labels."""
     from benchmarks.run_commit import store
 
@@ -60,14 +63,14 @@ def cohort(work: Path, people: int, records: int) -> None:
     simulate(size, 1, work)
     codes, frequency = np.load(work / "codes.npy", mmap_mode="r"), np.load(work / "records.npz")["frequency"]
     rng = np.random.default_rng(20261216)
-    effects = np.where(rng.random((records, TRAITS)) < CAUSAL, rng.standard_normal((records, TRAITS)), 0.0)
+    effects = np.where(rng.random((records, traits)) < CAUSAL, rng.standard_normal((records, traits)), 0.0)
     effects *= (2.0 * frequency * (1.0 - frequency))[:, None] ** (FREQUENCY_POWER / 2)
-    genetic = np.zeros((people + TEST, TRAITS))
+    genetic = np.zeros((people + TEST, traits))
     for start in range(0, records, 1_000):
         genetic += (codes[start : start + 1_000].astype(np.float32) / CODES_PER_ALLELE).T @ effects[start : start + 1_000].astype(np.float32)
     genetic *= np.sqrt(HERITABILITY) / genetic.std(axis=0)
     liability = genetic + np.sqrt(1.0 - HERITABILITY) * rng.standard_normal(genetic.shape)
-    cases = np.resize(CASES, TRAITS)
+    cases = np.resize(CASES, traits)
     labels = np.column_stack([values > np.quantile(values, 1.0 - share) for values, share in zip(liability.T, cases)])
     np.savez(work / "many.npz", genetic=genetic, labels=labels.astype(np.float64), cases=cases)
     store(work, work)
@@ -78,8 +81,18 @@ def missing_share(trait: int, shares: Sequence[float]) -> float:
     return shares[(trait + trait // len(CASES)) % len(shares)]
 
 
-def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float]) -> None:
-    """Fit and score; ``folder/found.json`` has the job's counts, and ``folder/scores.npy`` each trait's scores in the new people."""
+def own_columns(covariates: np.ndarray, counted: np.ndarray, first: int) -> tuple[np.ndarray, np.ndarray]:
+    """(the columns, which of them each trait has): the covariates and one made up for the trait, for each trait anew and 0 for whoever does not count for it."""
+    blocks = []
+    for number, own in enumerate(counted.T):
+        extra = np.random.default_rng([20261218, first + number]).standard_normal((covariates.shape[0], 1))
+        blocks.append(np.where(own[:, None], np.column_stack([covariates, extra]), 0.0))
+    return np.column_stack(blocks), np.kron(np.eye(counted.shape[1], dtype=bool), np.ones(covariates.shape[1] + 1, dtype=bool))
+
+
+def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float], own: bool, quantitative: bool, parts: int, part: int | None) -> None:
+    """Fit and, but for a ``part``, score; ``folder/found.json`` has the job's counts, and ``folder/scores.npy`` each trait's scores in the new people."""
+    from all_of_us.mirror import fetch_models
     from sv_pgs.artifact import model_subset, predict_models
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -90,14 +103,23 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
     training, covariates, store = people["training"], people["covariates"], DosageStore.open(work / "store")
     counted = np.column_stack([training & (np.random.default_rng([20261217, trait]).random(training.size) >= missing_share(trait, shares)) for trait in range(first, first + count)])
+    names, chosen = tuple(map(str, people["covariate_names"])), np.ones((count, covariates.shape[1]), dtype=bool)
+    if own:
+        covariates, chosen = own_columns(covariates, counted, first)
+        names = tuple(f"trait{first + number}:{name}" for number in range(count) for name in (*names, "own"))
     # Each trait's own fit, without what related traits say about it once all are done (``sv_pgs.related_traits``): alone it has none.
     fit_model.with_relatives = lambda fitted, *_cohort: fitted.scoring
+    model_names, restart = tuple(f"trait{first + number}" for number in range(count)), "all" if part is None else f"all.{part}of{parts}"
+    if part is None:
+        fetch_models(None, folder, "all", restart, range(count))
     model = fit(FitRequest(
-        store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=tuple(map(str, people["covariate_names"])),
-        covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=np.where(counted, labels, np.nan), training=counted,
-        model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.BINARY,) * count,
-        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder / "work", seed=1, mode_orders=ORDERS,
+        store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)), training=counted,
+        model_names=model_names, trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count,
+        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder / f"work_{restart}",
+        restart_dir=folder / "restart" / restart, seed=1, mode_orders=ORDERS, first_models=None if part is None else model_names[part - 1 :: parts],
     ))
+    if model is None:
+        return
     scores, fitted = np.full((int((~training).sum()), count), np.nan), [name not in model.failed for name in model.model_names]
     if any(fitted):
         scorable = model_subset(model, [name for name in model.model_names if name not in model.failed])
@@ -127,35 +149,40 @@ def accuracy(work: Path, trait: int, scores: np.ndarray, alone: np.ndarray | Non
     return found
 
 
-def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: float) -> None:
+def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: float, own: bool, quantitative: bool, parts: int, part: int | None) -> None:
     """A row for each trait of one job, also where it failed or its time was over."""
-    commit, folder = git("rev-parse", "HEAD"), work / f"fits_{first}_{count}"
-    folder.mkdir()
+    kind = ("_own" if own else "") + ("_quantitative" if quantitative else "")
+    commit, folder = git("rev-parse", "HEAD"), work / f"{'fits' if parts == 1 else f'parts{parts}'}_{first}_{count}{kind}"
+    log = folder / f"fit{'' if part is None else part}.log"
+    folder.mkdir(exist_ok=True)
     cases, training, cores = np.load(work / "many.npz")["cases"], np.load(work / "people.npz")["training"], len(os.sched_getaffinity(0))
     job: dict[str, object] = {
         "heritability": HERITABILITY, "trained": "all", "people": int(training.sum()), "records": np.load(work / "codes.npy", mmap_mode="r").shape[0],
-        "variants": "all", "method": "alone" if count == 1 else f"{count} at once", "scored": "all", "cores": cores, "commit": commit, "python": platform.python_version(),
+        "variants": "all", "method": "alone" if count == 1 else f"{count} at once" + ("" if parts == 1 else f", in {parts} jobs, " + ("the last" if part is None else f"number {part}")), "scored": "all", "cores": cores, "commit": commit, "python": platform.python_version(),
         "processor": processor(),
     }
     try:
-        spent, text = measured([sys.executable, "-m", "benchmarks.many_traits", "one", str(work), str(folder), str(first), str(count), "--missing", *map(str, shares)], folder / "fit.log", REPOSITORY, dict(os.environ), 60.0 * minutes)
+        spent, text = measured([sys.executable, "-m", "benchmarks.many_traits", "one", str(work), str(folder), str(first), str(count), "--missing", *map(str, shares), *(["--own"] if own else []), *(["--quantitative"] if quantitative else []),
+                                "--parts", str(parts), *([] if part is None else ["--part", str(part)])], log, REPOSITORY, dict(os.environ), 60.0 * minutes)
         job |= spent | {"core_hours_a_trait": spent["seconds"] * cores / 3600.0 / count}
     except Unfinished:
-        text, job["note"] = (folder / "fit.log").read_text(), f"stopped after {minutes:.0f} minutes"
+        text, job["note"] = log.read_text(), f"stopped after {minutes:.0f} minutes"
     except RuntimeError as error:
-        text, job["note"] = (folder / "fit.log").read_text(), "failed: " + re.sub(r"\s+", " ", str(error).splitlines()[-1])[:120]
+        text, job["note"] = log.read_text(), "failed: " + re.sub(r"\s+", " ", str(error).splitlines()[-1])[:120]
     if count == 1:
         job |= profile_log.row(text)
-    shutil.rmtree(folder / "work", ignore_errors=True)
-    done, rows = (folder / "found.json").exists(), []
+    for scratch in folder.glob(f"work_all{'' if part is None else f'.{part}of'}*"):
+        shutil.rmtree(scratch, ignore_errors=True)
+    done, rows = part is None and (folder / "found.json").exists(), []
     found, scores = (json.loads((folder / "found.json").read_text()), np.load(folder / "scores.npy")) if done else ({}, None)
-    for number in range(count):
+    for number in range(count) if part is None else range(part - 1, count, parts):
         trait = first + number
-        row = job | {"scenario": f"yes/no, {cases[trait]:.0%} cases" + (f", {missing_share(trait, shares):.0%} missing" if any(shares) else ""), "seed": trait}
+        named = ("0 and 1 as quantitative" if quantitative else "yes/no") + f", {cases[trait]:.0%} cases" + (", own covariates" if own else "")
+        row = job | {"scenario": named + (f", {missing_share(trait, shares):.0%} missing" if any(shares) else ""), "seed": trait}
         if done:
             row |= {"converged": found["converged"][number], "issues": found["issues"][number]}
         if done and found["converged"][number] != "failed":
-            alone = work / f"fits_{trait}_1" / "scores.npy"
+            alone = work / f"fits_{trait}_1{kind}" / "scores.npy"
             row |= accuracy(work, trait, scores[:, number], np.load(alone)[:, 0] if count > 1 and alone.exists() else None)
         rows.append(row)
     print(table_text((*FITS, *OWN), rows), end="", flush=True)
@@ -176,7 +203,7 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
     covariates = np.column_stack([np.ones(people), rng.normal(size=(people, COVARIATES - 1))])
     kept: dict = {}
     source, pieces = SimpleNamespace(kept=lambda: kept), Pieces([np.arange(*bound) for bound in bounds])
-    members = np.arange(records), np.ones(records), rng.integers(0, CLASSES, records), covariates
+    classes = rng.integers(0, CLASSES, records)
     print("people\trecords\ttraits\tcores\tseconds\tseconds_a_trait\tseconds_first")
     with one_processor_free():
         for models in traits:
@@ -188,8 +215,9 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
                 residual -= basis @ (basis.T @ residual)
             density = rng.normal(size=(models, CLASSES, NODES))
             nothing = np.zeros((records, models))
-            swept = PieceSweeps(source, *members, [entering(
-                pieces, masks=roots, residuals=residuals, factors=factors, log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)),
+            swept = PieceSweeps(source, np.arange(records), np.ones(records), covariates, [entering(
+                pieces, masks=roots, residuals=residuals, columns=np.arange(COVARIATES), factors=factors, classes=classes,
+                log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)),
                 grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=nothing,
                 squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=nothing, shift=nothing,
             )])
@@ -213,11 +241,16 @@ def main() -> None:
         command.add_argument("work", type=Path)
     making.add_argument("--people", type=int, default=30_000)
     making.add_argument("--records", type=int, default=100_000)
+    making.add_argument("--traits", type=int, default=32)
     single.add_argument("folder", type=Path)
     for command in (fitting, single):
         command.add_argument("first", type=int)
         command.add_argument("count", type=int)
         command.add_argument("--missing", type=float, nargs="+", default=[0.0], help="the shares of people who do not count for a trait")
+        command.add_argument("--own", action="store_true", help="every trait's covariates in columns of its own")
+        command.add_argument("--quantitative", action="store_true", help="fit zeros and ones as a quantitative trait")
+        command.add_argument("--parts", type=int, default=1, help="how many jobs share the traits")
+        command.add_argument("--part", type=int, default=None, help="which of them this one is, from 1 on; without it the last one, which brings all together")
     fitting.add_argument("--minutes", type=float, default=600, help="the job's time limit")
     sweeping = commands.add_parser("sweeps")
     sweeping.add_argument("--people", type=int, default=30_000)
@@ -225,11 +258,11 @@ def main() -> None:
     sweeping.add_argument("--traits", type=int, nargs="+", default=[1, 2, 4, 8, 16, 32])
     given = parser.parse_args()
     if given.command == "cohort":
-        cohort(given.work, given.people, given.records)
+        cohort(given.work, given.people, given.records, given.traits)
     elif given.command == "fits":
-        fits(given.work, given.first, given.count, given.missing, given.minutes)
+        fits(given.work, given.first, given.count, given.missing, given.minutes, given.own, given.quantitative, given.parts, given.part)
     elif given.command == "one":
-        one(given.work, given.folder, given.first, given.count, given.missing)
+        one(given.work, given.folder, given.first, given.count, given.missing, given.own, given.quantitative, given.parts, given.part)
     else:
         sweeps(given.people, given.records, given.traits)
 

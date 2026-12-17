@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -147,6 +148,48 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
     assert max(most) == 3 and sorted(refused) == list(range(6))
 
 
+def test_who_is_refused_the_turn_it_stood_in_line_for_stands_there_no_longer() -> None:
+    """The second fit waits while the first has its turn, and once it is alone there is still no such room. Its next request is one that the others wait for."""
+    began, stood, left = threading.Event(), [], []
+
+    def fit(job: int, seat) -> None:
+        line = seat.meeting._in_line
+        if job == 0:
+            with seat.turn(300):
+                began.set()
+                until = time.monotonic() + 60.0
+                while not line and time.monotonic() < until:
+                    time.sleep(0.001)
+                stood.append(len(line))
+            return
+        assert began.wait(60.0)
+        with pytest.raises(MemoryError), seat.turn(1_001):
+            raise AssertionError("there is no such room")
+        left.append(len(line))
+
+    with memory_scope(cpu_budget(1_000)):
+        side_by_side(_Counted(), range(2), 2, fit)
+    assert stood == [1] and left == [0]
+
+
+def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_reads() -> None:
+    """Four fits and two turns. Who stands in line for one asks for nothing, so no read waits for it."""
+    source, inside, most, began = _Counted(), set(), [], time.monotonic()
+
+    def fit(job: int, seat) -> None:
+        with seat.turn(on_card=True), seat.in_step():
+            inside.add(job)
+            most.append(len(inside))
+            seat.meeting._read_seconds = 60.0
+            for _step in range(3):
+                _times(seat, np.ones((30, 1)))
+            inside.discard(job)
+
+    side_by_side(source, range(4), 4, fit, 2)
+    assert max(most) == 2 and source.reads[:3] == [2, 2, 2] and sum(source.reads) == 12
+    assert time.monotonic() - began < 30.0
+
+
 def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     ended = []
 
@@ -278,7 +321,8 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     ties, laws = TieGroups(np.arange(records), np.arange(records), generator.choice([-1.0, 1.0], records)), [
         ProductMixtureDraws(
             class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
-            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([0.4, 0.6]), key=(1, seed), draw_count=draws,
+            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([[0.4], [0.6]]),
+            place=np.zeros(records, dtype=np.int64), key=(1, seed), draw_count=draws,
         ) for seed, draws in enumerate((4, 7))
     ]
     wanted = {

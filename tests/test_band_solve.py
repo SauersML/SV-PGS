@@ -21,12 +21,26 @@ from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
 
 
-def _form(design: np.ndarray, right: np.ndarray, precision: np.ndarray, tolerance: float) -> InverseForm:
-    """``inverse_form`` on a dense A."""
-    return inverse_form(
-        lambda weights, turn, strong, sizes: np.hstack([design @ (weights[:, None] * right @ turn), design[:, strong] * sizes]),
-        lambda weights, people: design @ (weights[:, None] * (design.T @ people)), right, precision, np.sum(np.square(design), axis=0), tolerance,
+def _products(design: np.ndarray, right: np.ndarray, digits: float) -> tuple:
+    """Those that ``inverse_form`` asks of a dense A. With ``digits`` both factors are whole parts of that share of their column's largest value and the
+    product is in single precision, as on a card (``card_genotypes``)."""
+    def cut(columns: np.ndarray) -> np.ndarray:
+        unit = digits * np.max(np.abs(columns), axis=0, initial=np.finfo(np.float64).tiny)
+        return np.rint(columns / unit) * unit if digits else columns
+
+    def there(steps: np.ndarray) -> np.ndarray:
+        image = design @ cut(steps)
+        return image.astype(np.float32).astype(np.float64) if digits else image
+
+    return (
+        lambda weights, turn, strong, sizes: np.hstack([there(weights[:, None] * right @ turn), there(np.eye(right.shape[0])[:, strong] * sizes)]),
+        lambda weights, people: there(weights[:, None] * (design.T @ cut(people))),
     )
+
+
+def _form(design: np.ndarray, right: np.ndarray, precision: np.ndarray, tolerance: float, digits: float = 0.0) -> InverseForm:
+    """``inverse_form`` on a dense A."""
+    return inverse_form(*_products(design, right, digits), right, precision, np.sum(np.square(design), axis=0), tolerance, rounded=digits)
 
 
 def _dense_form(design: np.ndarray, right: np.ndarray, precision: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
@@ -80,8 +94,7 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(samples: int, co
 @pytest.mark.parametrize("kind", ["weak", "strong", "wider", "decades"])
 @pytest.mark.parametrize("tolerance", [1e-3, 1e-5, 1e-9])
 def test_products_in_a_card_s_digits_leave_an_error_that_the_solve_knows(kind: str, tolerance: float) -> None:
-    """Both factors of a product are whole parts of 2^-21 of the largest value of their column, as on a card (``card_genotypes``)."""
-    generator, digits = np.random.default_rng(6), 2.0**-21
+    generator = np.random.default_rng(6)
     design = generator.standard_normal((900, 2_000))
     for column in range(1, design.shape[1]):
         design[:, column] = 0.9 * design[:, column - 1] + np.sqrt(1.0 - 0.9**2) * design[:, column]
@@ -93,17 +106,7 @@ def test_products_in_a_card_s_digits_leave_an_error_that_the_solve_knows(kind: s
         precision = omega * np.logspace(-3, 6, omega.size)[generator.permutation(omega.size)]
     right = np.sqrt(omega + np.abs(precision))[:, None] * generator.standard_normal((omega.size, 12)) * np.logspace(0, -4, 12)
 
-    def cut(columns: np.ndarray) -> np.ndarray:
-        unit = digits * np.max(np.abs(columns), axis=0, initial=np.finfo(np.float64).tiny)
-        return np.rint(columns / unit) * unit
-
-    def there(steps: np.ndarray) -> np.ndarray:
-        return (design @ cut(steps)).astype(np.float32).astype(np.float64)
-
-    found = inverse_form(
-        lambda weights, turn, strong, sizes: np.hstack([there(weights[:, None] * right @ turn), there(np.eye(omega.size)[:, strong] * sizes)]),
-        lambda weights, people: there(weights[:, None] * (design.T @ cut(people))), right, precision, omega, tolerance, rounded=digits,
-    )
+    found = _form(design, right, precision, tolerance, 2.0**-21)
     dense, size, negative = _dense_form(design, right, precision)
     whitened = np.linalg.inv(np.linalg.cholesky(size))
     error = np.linalg.norm(whitened @ (found.form - dense) @ whitened.T, 2)
@@ -139,6 +142,32 @@ def test_a_singular_precision_has_no_form() -> None:
     design[:, 10:12] = 0.0
     with pytest.raises(np.linalg.LinAlgError, match="neither a prior nor data"):
         _form(design, right, precision, 1e-6)
+
+
+@pytest.mark.parametrize(("digits", "kind"), [(0.0, "copies"), (2.0**-21, "copies"), (2.0**-21, "undone")])
+def test_a_solve_without_an_answer_ends_long_before_the_people_do(digits: float, kind: str) -> None:
+    """It keeps a block for each of its products, so one that went on would fill the memory. Two copies of a record have no prior, or one's negative precision
+    undoes what the data say of it."""
+    generator, products = np.random.default_rng(7), []
+    design, right, precision = generator.standard_normal((2_000, 500)), generator.standard_normal((500, 3)), np.full(500, 4_000.0)
+    if kind == "copies":
+        design[:, 11], precision[10:12] = design[:, 10], 0.0
+    else:
+        others = np.delete(design, 10, axis=1)
+        precision[10] = -design[:, 10] @ np.linalg.solve(np.eye(2_000) + others @ others.T / 4_000.0, design[:, 10])
+    onto, product = _products(design, right, digits)
+    with pytest.raises(np.linalg.LinAlgError, match="singular"):
+        inverse_form(onto, lambda *asked: products.append(1) or product(*asked), right, precision, np.sum(np.square(design), axis=0), 1e-6, rounded=digits)
+    assert len(products) < 30
+
+
+@pytest.mark.parametrize("wrong", [np.nan, np.inf])
+def test_columns_that_are_not_finite_have_no_form(wrong: float) -> None:
+    generator = np.random.default_rng(9)
+    design, right = generator.standard_normal((60, 90)), generator.standard_normal((90, 3))
+    right[4, 1] = wrong
+    with pytest.raises(np.linalg.LinAlgError, match="not finite"):
+        _form(design, right, np.full(90, 200.0), 1e-6)
 
 
 def _curvature(prior: ScaleMixturePrior, place: MixtureHyperparameters, point: FixedPoint, curvature: CavityCurvature) -> np.ndarray:
@@ -283,7 +312,7 @@ def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:
     """In the metric its sites moved to."""
     _store, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
     oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
     (point,) = oracle([start])
     found = _curvature(prior, start, point, point.curvature)
     root = np.sqrt(oracle.sites[0].weights)[:, None]

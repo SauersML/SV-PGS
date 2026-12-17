@@ -21,10 +21,28 @@ from sv_pgs.full_data_fit import (
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.prior_search import fit_place
-from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, log_normal_hyperparameters, log_scale, scale_mixture_prior
+from sv_pgs.scale_mixture import (
+    AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, log_normal_hyperparameters, log_scale, over_more_records, prior_over, prior_records,
+    scale_mixture_prior,
+)
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
+
+
+def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> None:
+    """To the last bit, and whatever its records' places and scales in the group: its result can't depend on which traits it is fitted beside."""
+    generator, nodes = np.random.default_rng(8), np.linspace(-16.0, 12.0, 57)
+    kinds, places = generator.integers(0, 3, 2_000), np.sort(generator.choice(2_000, 1_201, replace=False))
+    offsets, design = generator.uniform(-1.0, 1.0, places.shape[0]), generator.normal(size=(places.shape[0], 7))
+    alone = prior_records(kinds[places], design)
+    given = {"annotation_groups": (AnnotationGroup(columns=np.arange(7), penalty=np.zeros((7, 7))),), "nodes": nodes, "floor": nodes[0], "top": nodes[-1]}
+    own = prior_over(alone, log_variance_offset=offsets, **given)
+    group = prior_over(over_more_records(alone, places, kinds), log_variance_offset=generator.normal(size=2_000), **given)
+    coefficients = log_normal_hyperparameters(own, -7.0, 2.0).coefficients.copy()
+    coefficients[-7:] = generator.normal(scale=0.3, size=7)
+    expected, found = expected_heritability(own, coefficients), expected_heritability(group, coefficients, OwnPlaces(places, offsets))
+    assert [found(at) for at in (-1.0, 0.0, 2.5)] == [expected(at) for at in (-1.0, 0.0, 2.5)]
 
 
 def test_a_prior_expects_the_heritability_its_draws_have_not_that_of_its_mean_variance() -> None:
@@ -239,7 +257,7 @@ def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> No
     monkeypatch.setattr(full_data_fit, "_average", _one_place)
     for other, noted in ((-0.9, True), (0.5, False)):
         held = [_solutions((size * np.ones(3), 0.0)) for size in (1.0, other)]
-        parts = [_Prior(given.coefficients, at, mass, own) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
+        parts = [(at, mass, own.components) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
         monkeypatch.setattr(full_data_fit, "_over_variances", lambda *_arguments, parts=parts: (parts, []))
         averaged = _average_priors(_Stub(), None, 13, _plain(held[0]), [0], [_Peak("fitted", [given], [held[0]], [None])])
         assert averaged.counts[0] == 2
@@ -255,7 +273,7 @@ def _yes_no_traits(tmp_path: Path):
     labels = (generator.random((SAMPLES, 2)) < risks).astype(np.float64)
     mask = np.arange(SAMPLES) < TRAINING
     sites = [BernoulliSites.start(labels[:, trait], mask) for trait in range(2)]
-    statistics = training_statistics(store, covariate, np.column_stack([one.response for one in sites]), tmp_path / "ld")
+    statistics = training_statistics(store, covariate, np.column_stack([one.response for one in sites]))
     members = statistics.active_rows.shape[0]
     nodes, floor, top = stage0_lattice(statistics, 0, 1.0 / sites[0].weights[0], np.zeros(members), 0.5 / DRAWS)
     prior = scale_mixture_prior(
@@ -292,7 +310,7 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
     and a scoring model's law gives every component its own."""
     oracle_of, statistics, prior = _yes_no_traits(tmp_path)
     lattice = prior.log_variance_grid
-    variances = [moment.mean_variance for moment in moment_starts(statistics, prior)]
+    variances = [moment.mean_variance for moment in moment_starts(statistics, prior.log_variance_offset)]
     fitted = [initial_hyperparameters(prior, variances[0]), log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))]
 
     def average(columns: list[int]):

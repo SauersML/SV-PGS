@@ -9,7 +9,7 @@ A fit is in step but where it works for long by itself, as on its prior. Of thos
 them no longer than a read takes: the machine is then theirs for up to half of the time, and one that never ends holds nobody up.
 
 A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done. What takes much
-memory a fit does in its ``turn``: the others go on, and who needs one too waits until there is room for it.
+memory a fit does in its ``turn``: the others go on, and who needs one too waits until there is room for it. Nobody waits for who waits for a turn.
 """
 from __future__ import annotations
 
@@ -50,12 +50,14 @@ _Place = tuple[int, ...]
 class _Meeting:
     """Where all who are seated wait for each other."""
 
-    def __init__(self, source: Any) -> None:
-        self.source = source
+    def __init__(self, source: Any, card_turns: int) -> None:
+        self.source, self._card_turns = source, card_turns
         self._seated: set[_Place] = {()}
         self._asked: dict[_Place, _Asked] = {}
         self._change = threading.Condition()
         self._apart: set[_Place] = set()
+        self._in_line: set[_Place] = set()
+        """Those apart that ask for nothing before they have their turn."""
         self._ready: float | None = None
         """Since when nobody in step has yet to ask."""
         self._read_seconds = 0.0
@@ -64,12 +66,15 @@ class _Meeting:
         """Those in a turn on the host, and on the card."""
 
     @contextlib.contextmanager
-    def turn(self, nbytes: int, on_card: bool) -> Iterator[None]:
+    def turn(self, seat: _Place, nbytes: int, on_card: bool) -> Iterator[None]:
         """``DualTileSource.turn`` among all who are seated."""
-        with self._turns:
-            while (room := self._room(nbytes, on_card)) is None:
-                self._turns.wait()
-            self._inside[on_card] += 1
+        room = self._begun(nbytes, on_card, waits=False)
+        if room is None:
+            self._stands(seat, True)
+            try:
+                room = self._begun(nbytes, on_card, waits=True)
+            finally:
+                self._stands(seat, False)
         try:
             with room:
                 yield
@@ -78,9 +83,25 @@ class _Meeting:
                 self._inside[on_card] -= 1
                 self._turns.notify_all()
 
+    def _begun(self, nbytes: int, on_card: bool, waits: bool) -> contextlib.AbstractContextManager[Any] | None:
+        """What the turn holds that begins with this, None where it would have to wait and ``waits`` is not."""
+        with self._turns:
+            while (room := self._room(nbytes, on_card)) is None and waits:
+                self._turns.wait()
+            self._inside[on_card] += room is not None
+            return room
+
+    def _stands(self, seat: _Place, in_line: bool) -> None:
+        with self._change:
+            if seat in self._seated:
+                (self._in_line.add if in_line else self._in_line.discard)(seat)
+                self._changed()
+
     def _room(self, nbytes: int, on_card: bool) -> contextlib.AbstractContextManager[Any] | None:
         """What a turn with ``nbytes`` holds, or None as long as it has to wait for one that others have. Only who would be alone has caches dropped
-        for it, and is refused where that is not enough."""
+        for it, and is refused where that is not enough. The card's turns are counted before the fits start."""
+        if on_card:
+            return contextlib.nullcontext() if self._inside[on_card] < self._card_turns else None
         if not self._inside[on_card]:
             return DualTileSource.turn(self.source, nbytes)
         broker = current_broker()
@@ -124,15 +145,18 @@ class _Meeting:
         if not self._asked or len(self._asked) < len(self._seated) - len(self._apart) or self._seated - self._apart - self._asked.keys():
             self._ready = None
             return
-        if self._ready is None or len(self._asked) == len(self._seated):
+        if self._ready is None or self._all_asked():
             self._ready = self._ready or time.monotonic()
             self._change.notify_all()
+
+    def _all_asked(self) -> bool:
+        return len(self._asked) == len(self._seated) - len(self._in_line)
 
     def _patience(self) -> float | None:
         """The seconds until those who asked are answered; None while somebody in step has yet to ask."""
         if self._ready is None:
             return None
-        return 0.0 if len(self._asked) == len(self._seated) else self._ready + self._read_seconds - time.monotonic()
+        return 0.0 if self._all_asked() else self._ready + self._read_seconds - time.monotonic()
 
     def _within(self, place: _Place) -> set[_Place]:
         return {seat for seat in self._seated if seat[: len(place)] == place}
@@ -152,6 +176,7 @@ class _Meeting:
                 return
             self._seated.remove(seat)
             self._apart.discard(seat)
+            self._in_line.discard(seat)
             if not self._within(seat[:-1]):
                 self._seated.add(seat[:-1])
             self._changed()
@@ -162,6 +187,7 @@ class _Meeting:
             if within := self._within(place):
                 self._seated = self._seated - within | {place}
                 self._apart -= within
+                self._in_line -= within
                 self._asked = {seat: asked for seat, asked in self._asked.items() if seat not in within}
                 self._changed()
                 self._change.notify_all()
@@ -227,20 +253,20 @@ class _Seat(DualTileSource):
 
     @contextlib.contextmanager
     def turn(self, nbytes: int = 0, on_card: bool = False) -> Iterator[None]:
-        with self.apart(), self.meeting.turn(nbytes, on_card):
+        with self.apart(), self.meeting.turn(self.seat, nbytes, on_card):
             yield
 
 
-def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:
-    """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all. Where ``source`` is a
-    seat among other fits, the jobs sit there in its stead."""
+def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None], card_turns: int = 1) -> None:
+    """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time, ``card_turns`` of which can have their turn on the card at once. What a job
+    raises stops them all. Where ``source`` is a seat among other fits, the jobs sit there in its stead."""
     left = deque(jobs)
     seats = min(seats, len(left))
     if seats <= 1:
         for job in left:
             run(job, source)
         return
-    meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source), ())
+    meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source, card_turns), ())
 
     def next_job(_source: Any, requests: list[None]) -> BlockWork:
         return BlockWork(answers=lambda: [left.popleft() if left else None for _request in requests])

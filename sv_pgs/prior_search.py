@@ -20,6 +20,7 @@ import numpy as np
 from scipy.linalg import solve_triangular
 
 from sv_pgs._typing import F64Array
+from sv_pgs.fit_journal import once, pause, recorded
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CurvatureCorrection, NoResponse, _anchored, _response, curvature_correction
@@ -478,6 +479,7 @@ def _searched_step(
     )
 
 
+@recorded
 def hyper_step(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
     held_edges: frozenset[int] = frozenset(),
@@ -550,6 +552,7 @@ def _checked_hyper_step(
     a local recursive ``checked`` captured itself, its anchored view and correction, keeping the derivatives and
     posterior's device arrays alive until cyclic GC even after the outer loop replaced the step."""
 
+    @recorded
     def tighten(budget: float) -> HyperStep | None:
         """This step with its stationarity bound tightened to ``budget`` at its final weights; None where the
         check then finds a better side or no finite bound (the search, not the bound, is what is left there)."""
@@ -576,6 +579,7 @@ def _checked_hyper_step(
             final_allowed, log_smoothing, tried,
         )
 
+    @recorded
     def resolve(budget: float, tightened: CurvatureCorrection) -> HyperStep | None:
         """This step with V at its returned weights certified to ``budget`` with C from ``tightened``: x
         re-maximized to the inner tolerance that budget asks (the determinant's first-order move under x's remaining
@@ -648,6 +652,12 @@ class FixedPoint:
     rise: Callable[[MixtureHyperparameters], float] | None = None
     # How the effects' moves act together (``CavityCoupling``). None where they don't: independent effects.
     coupling: CavityCoupling | None = None
+
+
+@recorded
+def _moves(start: FixedPoint, end: FixedPoint) -> F64Array:
+    """How far q's mean goes from one fixed point to the other, in the first one's posterior metric: one move per model scored by itself."""
+    return np.atleast_1d(np.asarray(start.precision_norm(end.mean - start.mean), dtype=np.float64))
 
 
 FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint | None"]]
@@ -738,6 +748,7 @@ class _NewtonB:
     rounding: float = 0.0
 
 
+@recorded
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
     """The fixed-cavity gradient of the penalized objective in x: at a fixed point, the evidence's."""
     objective = _data_objective(prior, coefficients, cavity, working_bytes, hessian_too=False)
@@ -980,6 +991,7 @@ class _State:
     at_resolution: bool = False
 
 
+@recorded
 @part("evidence")
 def _outer_state(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
@@ -1370,6 +1382,7 @@ def fit_hyperparameters(
         state = _outer_state(prior, trial, point, correction, working_bytes, tolerance)
         if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
             state = None
+        pause()
         return correction, state
 
     try:
@@ -1437,6 +1450,8 @@ def fit_hyperparameters(
     # (whose floor is x's decrement there) is what stops the certificate and no re-certification lowers it to the
     # share the rest leaves (``decide``): x then polishes further, to that share.
     polish_tolerances = [tolerance] * count
+    # The weights at which a polish was last asked for the state's error, and that error (``sharper``).
+    blurred: list[tuple[bytes, float]] = [(b"", np.inf)] * count
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
@@ -1612,6 +1627,29 @@ def fit_hyperparameters(
             return None
         return _OuterTrial(trial, step, remaining, False, newton=newton, proposal=proposal, radius=radius, polishes=polishes)
 
+    def sharper(model: int, state: _State, share: float) -> _State:
+        """``state`` with its error at ``share`` where certifying it again brings it there; otherwise a tighter polish is asked of x.
+
+        What certifying leaves is x's distance from its maximum: its decrement, and the determinant's and the corrections' first-order move
+        over that distance, which falls only with the decrement's square root. A state polished to a decrement of .007 had an error of .081.
+        So the decrement is asked down by the square of what the error has to fall by. An error that the last polish at these weights
+        didn't lower isn't x's, and no further one is asked for it."""
+        if state.error <= share:
+            return state
+        resolved = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
+        if resolved is not None:
+            # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
+            # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
+            # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
+            # derived refstate arm, 177 cycles a minute for over an hour).
+            state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
+        weights = hyperparameters[model].log_smoothing.tobytes()
+        before = blurred[model][1] if blurred[model][0] == weights else np.inf
+        if share < state.error < before and state.decrement > 0.0:
+            blurred[model] = weights, state.error
+            polish_tolerances[model] = min(polish_tolerances[model], state.decrement * (share / state.error) ** 2)
+        return state
+
     def decide(model: int, state: _State, step: HyperStep) -> tuple[_State, HyperStep, float, float]:
         """The certificate at the state and its step: (state, step, predicted, remaining), each resolvable piece
         tightened where they, not the decision's fixed part, stop it.
@@ -1632,6 +1670,12 @@ def fit_hyperparameters(
         except where x's own decrement is over its share: x polishes first there, and a finer C changes nothing."""
         fixed = remainders[model] + unjudged[model]
         predicted = step.evidence - state.value
+        if state.polished and tolerance < predicted < np.inf:
+            # The trial is accepted where its gain less the errors of both its ends is above the tolerance (``_rises``). One that realizes all
+            # of the prediction leaves them this much together, so from a place known less well than its half none is judged. No place is asked
+            # for more than a certificate asks of one of its four pieces (below).
+            state = sharper(model, state, max(0.5 * (predicted - tolerance), 0.25 * tolerance))
+            predicted = step.evidence - state.value
         pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
         resolvable = float(sum(pieces))
         remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
@@ -1643,20 +1687,7 @@ def fit_hyperparameters(
         if state.decrement <= theta * state.error:
             corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
         if state.error > 0.0:
-            share = theta * state.error
-            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
-            if resolved_state is not None:
-                # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
-                # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
-                # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
-                # derived refstate arm, 177 cycles a minute for over an hour).
-                state = replace(resolved_state, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-            if state.error > share and state.decrement > share:
-                # The state's error cannot reach its share by re-certification alone: its floor is x's own decrement
-                # there (on ENSG00000254709.8 [real] a polished state's error 0.0029 was its decrement, and the
-                # certificate, needing it twice with the step's, stood at 0.0096 against the tolerance 0.0078).
-                # x polishes further, to the share (the refused-trial chain below re-opens the polish).
-                polish_tolerances[model] = min(polish_tolerances[model], share)
+            state = sharper(model, state, theta * state.error)
         if step.evidence_error > 0.0 and step.resolve is not None:
             resolved_step = step.resolve(theta * step.evidence_error, corrections[model])
             if resolved_step is not None:
@@ -1924,7 +1955,8 @@ def fit_hyperparameters(
         for model, entry in enumerate(pending):
             if entry is not None and entry.newton is None:
                 pending[model] = placed(model, entry)
-        trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
+        # As they were asked for before a stop: another processor's last digits would belong to other fixed points.
+        trials = once("trials", lambda: [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)])
         warm_from_states()
         trial_points = list(fixed_points(trials))
         for model, entry in enumerate(pending):
@@ -1977,8 +2009,7 @@ def fit_hyperparameters(
                 state = states[model]
                 assert state is not None and entry.step is not None
                 if trial_point is not None and entry.certifying and entry.fraction == 1.0:
-                    current = points[model]
-                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                    moves = _moves(points[model], trial_point)
                     allowed = np.full(moves.shape[0], 2.0 * tolerance)
                     # Reported as the most-used share of a block's budget, in that block's units.
                     with np.errstate(divide="ignore", invalid="ignore"):
@@ -2027,7 +2058,9 @@ def fit_hyperparameters(
                         rises = _rises(gain, resolution, trial_state, tolerance)
                         report("accepted" if rises else "refused", trial_state, resolution)
                         if rises:
-                            # A new state: its polish starts from its own Cauchy radius (as at an entered trial).
+                            # A new state: its polish starts from its own Cauchy radius (as at an entered trial), and goes as far as
+                            # any place's until its own plan asks for more (``sharper``).
+                            polish_tolerances[model] = tolerance
                             hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
                             displaced[model], pending[model], radii[model] = False, None, None
                             inner_gains[model] = []
@@ -2043,8 +2076,7 @@ def fit_hyperparameters(
                             # followed by a polish: from a state whose step predicted no gain, bench-real's refused
                             # trials (realized 1e-7 against a resolution of 0.004) polished x along B + S's negative
                             # curvature for hours [real, bench-finish loso runs, c4d92b29].
-                            current = points[model]
-                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                            moves = _moves(points[model], trial_point)
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)
                             if bool(np.all(moves <= allowed)):
                                 worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, np.where(moves > 0.0, np.inf, 0.0))))
@@ -2074,8 +2106,7 @@ def fit_hyperparameters(
                             # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
                             # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
                             # and a fit certified there missed a record that explains a fifth of the trait.
-                            current = points[model]
-                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                            moves = _moves(points[model], trial_point)
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)
                             if bool(np.all(moves <= allowed)):
                                 worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, 0.0)))
@@ -2267,8 +2298,7 @@ def fit_hyperparameters(
                 accepted = not left
             if accepted:
                 if previous_state is None and trial_state is None and last_steps[model] is not None:
-                    current = points[model]
-                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                    moves = _moves(points[model], trial_point)
                     if bool(np.all(moves <= 2.0 * tolerance)):
                         # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
                         # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing
