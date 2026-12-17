@@ -47,10 +47,6 @@ versions have finished it. It takes at least 24 of the 32 SV traits, three of th
 fewer nothing is decided. Slow fits finish last, so the seeds that every kind has finished are also counted by themselves, and rules 1 and 2 have to hold there too. Traits
 that aren't finished are named. What happens if the prior's change with length (`../prior_sv_class`) goes in as well is written there.
 
-Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
-quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
-together. The 26 over the genotypes are also counted by themselves, and there the mean r2 must not be lower either.
-
 ## What is expected
 
 `predicted.tsv`, and: slopes from -1.1 to -.75 where the true one is -1; most of the 82 between -.6 and -.2; seven to ten solves more in the first stage, which takes three
@@ -62,8 +58,8 @@ slope back. The test of this step compares it with a full search.
 ## What this can't show
 
 - What real traits gain. All these effects follow one straight line in log Var(genotype), which is the form the fit looks for.
-- How large the gain is in real LD. Up to 100 kb, LD in the simulated people is close to that of 122 unrelated people from 1000 Genomes
-  (`../speed_100k` has the numbers; an earlier version of this page said that it reached too far, which was wrong). How the records of a strong LD region are chosen
-  hasn't been compared with real data.
+- How large the gain is in real LD. LD reaches further in the simulated strong LD traits than in the people they imitate:
+  the population history was estimated with 2.35e-8 mutations per base and generation (Gutenkunst et al. 2009), while `benchmarks/simulate.py` draws them at 1.25e-8.
+  The comparison of the versions is fair, as each fits the same people.
 - A slope that bends or differs between classes of variants. The function of the allele frequency can still open later, as before.
 - Anything about many more people, where the data outweigh where a prior starts.

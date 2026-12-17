@@ -24,9 +24,9 @@ the band. True LD between blocks two apart is what Stage 0's partition cuts at t
 data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField``):
+over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
 the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
-solve in place of one per sweep. The far field's size at the fitted state is logged
+solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
 (``far_field_ratio``).
 
 Memory. The band is read block by block from Stage 0's files, never mapped whole (``LdGramStore.read_gram``); each
@@ -374,7 +374,7 @@ class GramBand:
             field = self._block_field(block, grouped, np, within)
             base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
             row_kernel(
-                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid)[None], np.array([grid.shape[0]]), self.squares[group[members]] / noise,
+                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
                 np.ascontiguousarray(class_index[members]), log_density, base, conditional,
             )
             state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]
@@ -403,7 +403,7 @@ class GramBand:
 
         node_count = int(grid.shape[0])
         kernels = CudaPanelKernels(cupy, node_count)
-        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)[None]
+        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
         noise_device = cupy.full(1, float(noise))
         device_grouped = cupy.asarray(grouped)
         squares = cupy.asarray(self.squares)
@@ -423,7 +423,7 @@ class GramBand:
             conditional, base = cupy.empty((count, node_count)), cupy.empty((count, node_count))
             kernels.node_terms(
                 log_scale=cupy.asarray(scales[members]), squares=member_squares, classes=cupy.asarray(class_index[members]), log_density=log_density_device,
-                grid=grid_device, nodes=cupy.asarray([node_count]), noise=noise_device, first=0, width=count, conditional=conditional, base=base,
+                grid=grid_device, noise=noise_device, first=0, width=count, conditional=conditional, base=base,
             )
             for first in range(0, members.shape[0], PANEL):
                 last = min(first + PANEL, members.shape[0])

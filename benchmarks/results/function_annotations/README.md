@@ -43,8 +43,7 @@ tables agree.
 3. **All SVs in one class of their own,** without annotations and with the three. In the package a long deletion is in one class with the short ones, although
    in these traits an SV has an effect more often than a small variant (.068 against .010 on these records), and an SV with an effect has about 11 times the
    variance, because a few SVs change many elements. An annotation moves only how large effects are. So a part of what a fit loses may come from the classes and
-   not from missing annotations. A class of SVs has a border at 50 bases. Beside it stands a prior without one: the density of effects changes smoothly with a
-   variant's length, as far as the data ask for it. In these fits every column has the length as an annotation, too.
+   not from missing annotations.
 
 Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
 squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
@@ -70,11 +69,6 @@ ancestries, for whom the right variant matters more than a good tag.
   claim to be the first.
 
 ## What this can't show
-
-**What SVs do in general.** Three of the 176 SVs hold 91% of the variance that is expected from all SVs, and 48% of that from all records. Each changes 252 to
-628 conserved elements outside exons, so it almost surely has an effect, in every trait. The traits differ in the sizes and signs of these three effects, not in
-which SVs matter. So a difference between two priors for SVs is about three very large ones, and its standard error over the traits is too small for any wider
-statement. (Counted before any pair of fits was read.)
 
 Whether real effects follow function in this way: the traits are drawn to do so. `function_expression` asks that in real data. The enrichments were
 measured for common SNVs; that SVs follow them through what they remove is an assumption.

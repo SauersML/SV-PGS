@@ -78,10 +78,11 @@ def measured_ends(engine, outer, frequency: dict, ends: list):
         if np.isfinite(getattr(fits[0], "evidence", np.nan)):
             end |= {"V": float(fits[0].evidence), "V error": float(fits[0].evidence_error)}
         elif (point := oracle([place])[0]) is not None:
-            correction = engine.curvature_correction(prior, place.coefficients, point.cavity, point.curvature, working_bytes, tolerance)
+            correction = engine.curvature_correction(prior, place.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
             state = engine._outer_state(prior, place, point, correction, working_bytes, tolerance)
             if state is not None:
                 end |= {"V": float(state.value + state.offset), "V error": float(state.error)}
+        oracle._solve_starts.close()  # as the package leaves them
         ends.append(end)
         return fits
 
@@ -98,7 +99,7 @@ def simpler_search(engine, seed: int) -> dict:
         problem, _data = shared_people.drawn(*TRAIT, seed, pool)
         points = BlockPoints(problem.prior, problem.grams, problem.scores, problem.noise, "bound", problem.pool, problem.square, problem.degrees, learn_noise=True)
         start = engine.initial_hyperparameters(problem.prior, 0.1 * problem.people / float(np.diag(problem.grams[0]).sum()))
-        (end,) = engine.fit_hyperparameters([problem.prior], [start], points, BYTES, 0.5 / DRAWS)
+        (end,) = engine.fit_hyperparameters(problem.prior, [start], points, BYTES, 0.5 / DRAWS)
         points([end.hyperparameters])
         r2, slope = problem.accuracy(points.mean)
     if not np.all(np.isposinf(end.hyperparameters.log_smoothing)):

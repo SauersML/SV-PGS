@@ -33,9 +33,6 @@ EXACT = {"with": "all", "without": "without SVs", "guessed": "guessed SVs"}
 SVS = ("scenario", "seed", "heritability", "trained", "people", "record", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered",
        "effect_held", "one_density", "full", "strength_alone", "one_causal_record", "averaged_neighbours")
 FORMS, PACKAGE = SVS[-3:], SVS[-5:-3]
-REAL = {f"{form}, {named}": f"{key}_{data}" for named, data in (("own noise", "own_noise"), ("whole trait", "whole_trait"))
-        for form, key in (("one_causal_record", "one"), ("averaged_neighbours", "one_by_q1"))}
-"""The forms at the score that each SV really had, by their names in ``ceiling``'s lines; only where those have them."""
 EDGES = {"people_x_h2": GROUPS["strength"], "r2_from_snps": GROUPS["r2_from_snps"]}
 SETTING = "scenario", "heritability", "trained", "people"
 POOLED = "all", "all"
@@ -88,8 +85,7 @@ def ceilings(paths: list[Path], root: Path, commit: str, by_group: bool) -> tupl
             own = min(max(sv["beyond"], 0.0), 1.0)
             svs.append({**same, "record": sv["record"], "people_x_h2": line["people"] * sv["explains"], "r2_from_snps": 1.0 - own, "near_copies": sv["tags"], "others_causal": sv["others_causal"],
                         "weight": sv["explains"] * own, "recovered": sv["recovered"], "effect_held": sv.get("effect_held"),
-                        "strength_alone": sv["one_untagged"], "one_causal_record": sv["one"][0], "averaged_neighbours": sv["one_by_q1"],
-                        **{form: sv[key] for form, key in REAL.items() if key in sv}})
+                        "strength_alone": sv["one_untagged"], "one_causal_record": sv["one"][0], "averaged_neighbours": sv["one_by_q1"]})
     return fits, svs
 
 
@@ -132,13 +128,12 @@ def fitted(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
 
 def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
     """Columns and rows of ``recovered.tsv`` from the rows of ``svs.tsv``."""
-    forms = [*FORMS, *(form for form in REAL if svs and form in svs[0])]
-    columns = (*SETTING, "group", "value", "svs", "seeds", "recovered", "se", *(f"{form}{end}" for form in forms for end in ("", "_off_by", "_off_by_se")))
+    columns = (*SETTING, "group", "value", "svs", "seeds", "recovered", "se", *(f"{form}{end}" for form in FORMS for end in ("", "_off_by", "_off_by_se")))
     rows = []
     each = sorted({tuple(sv[name] for name in SETTING) for sv in svs})
     for setting in [*each, *sorted({(*POOLED, *setting[2:]) for setting in each})]:
         chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING[2:]) == setting[2:] and setting[:2] in (POOLED, tuple(sv[name] for name in SETTING[:2]))]
-        value = {name: numbers(chosen, name) for name in ("seed", "heritability", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *forms)}
+        value = {name: numbers(chosen, name) for name in ("seed", "heritability", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *FORMS)}
         strength, tagged = value["people_x_h2"] / (1.0 - value["heritability"]), value["r2_from_snps"]
         close, left = value["near_copies"] > 0, strength * (1.0 - tagged)
         split = np.where(strength < SPLIT[0], "", np.where(~close, "none", np.where(left < SPLIT[1], "some, can't be told apart", "some, can be told apart")))
@@ -154,7 +149,7 @@ def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
             weight, seed = value["weight"][members], value["seed"][members]
             row = dict(zip(columns, (*setting, group, named, int(members.sum()), np.unique(seed).size)))
             row["recovered"], row["se"] = pooled_ratio(weight * value["recovered"][members], weight, seed)
-            for form in forms:
+            for form in FORMS:
                 row[form] = pooled_ratio(weight * value[form][members], weight, seed)[0]
                 row[f"{form}_off_by"], row[f"{form}_off_by_se"] = pooled_ratio(weight * (value["recovered"] - value[form])[members], weight, seed)
             rows.append(row)
@@ -196,7 +191,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "fits.tsv").write_text(text(FITS, fits))
     (args.out / "compare.tsv").write_text(text(("first", "second", "measure", "per"), compared(fits)))
-    (args.out / "svs.tsv").write_text(text((*SVS, *(form for form in REAL if svs and form in svs[0])), svs))
+    (args.out / "svs.tsv").write_text(text(SVS, svs))
     for name, content in tables(args.out).items():
         (args.out / name).write_text(content)
 
