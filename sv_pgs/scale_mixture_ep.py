@@ -3773,9 +3773,8 @@ def _ascend_evidence(
     radius, projected onto the bounds, and the radius follows the ratio of actual to predicted gain
     (Nocedal and Wright, Algorithm 4.1). A trial's x starts from the first-order predictor
     x_rho + (dx/drho) delta; a trial whose inner answer is not a certified maximum counts as V = -infinity.
-    It stops when no step inside the radius promises more than ``tolerance`` nats by the model. The whole Newton step's
-    promise is no such rule: it stays as it is when refused trials shorten the radius, so a climb ended only at half of
-    double precision, after about thirteen trials that could gain nothing, each with its line integrals.
+    It stops when the model's predicted gain falls to ``tolerance`` nats, or the radius to half of double
+    precision.
     """
     weights = np.clip(start_weights, lower, upper)
     current = start
@@ -3786,15 +3785,16 @@ def _ascend_evidence(
     radius = float(np.linalg.norm(gradient))
     while True:
         free = ~(((weights <= lower) & (gradient < 0.0)) | ((weights >= upper) & (gradient > 0.0)))
-        if not np.any(free) or not radius > 0.0:
+        if not np.any(free):
             return weights, current
         free_hessian = hessian[np.ix_(free, free)]
+        if 0.5 * float(gradient[free] @ np.linalg.solve(free_hessian, gradient[free])) <= max(tolerance, _EPSILON * current.magnitude):
+            return weights, current
+        # A NaN radius cannot contract to the limit either.
+        if not radius > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))):
+            return weights, current
         step = np.zeros_like(weights)
         step[free] = _trust_region_step(free_hessian, gradient[free], radius)
-        # Before the step is cut at the range's ends: the cut can take one weight's gain away while others have theirs.
-        promised = float(gradient[free] @ step[free]) - 0.5 * float(step[free] @ free_hessian @ step[free])
-        if not promised > max(tolerance, _EPSILON * current.magnitude):
-            return weights, current
         trial_weights = np.clip(weights + step, lower, upper)
         step = trial_weights - weights
         predicted = float(gradient @ step) - 0.5 * float(step @ hessian @ step)
@@ -3936,7 +3936,7 @@ def _maximize_evidence(
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
     at an extreme weight. Once the interior ascent converges, every finite weight is compared with its infinity edge,
-    and the edge is taken where it raises V past the tolerance; an edge weight is released to the
+    and the best edge that raises V past the tolerance is taken; an edge weight is released to the
     centre of its resolvable range when the certified V is higher there. That is one probe of the interior per
     block, not a proof over its range: a V below the edge at the centre and above it elsewhere in the range keeps
     the block at its edge, and what the fit then certifies is the stationarity it reached, as
@@ -3973,9 +3973,9 @@ def _maximize_evidence(
     # Blocks released from their edge below, once each per search: a block the ascent then returns to its edge is
     # not tried again; ``held_edges`` (``hyper_step``) are never released.
     released_once: set[int] = set(held_edges)
-    untried = list(range(len(bounds)))
     while True:
-        finite = np.array([position for position in range(len(bounds)) if position not in infinite], dtype=np.int64)
+        edges = infinite
+        finite = np.array([position for position in range(len(bounds)) if position not in edges], dtype=np.int64)
         view, allowed = _restricted_prior(prior, infinite)
         entry = _edge_evidence(prior, weights, infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
         if entry is None:
@@ -3996,40 +3996,52 @@ def _maximize_evidence(
                 continue
         weights[finite] = finite_weights
         coefficients = allowed @ evidence.coefficients
-        # Every weight is tried on its other side and stays there where the certified V is higher by more than the tolerance. The ascent then runs
-        # from there and the trials go on with the weight after it, so the search ends when each has been tried since the last move.
-        #
-        # A finite weight's other side is its infinity edge, whether or not the gradient points there: the certified V can prefer an edge the
-        # Laplace gradient does not see. An edge weight's is the centre of its resolvable range, the weight at which the penalty's geometric-mean
-        # eigenvalue matches the data's curvature (the log-midpoint of the two half-precision ends): the one scale-free point where the two are
-        # commensurate. The range's upper end cannot release anything: the penalty swamps the data there past half precision, so V is the
-        # edge's to the tolerance by construction and its slope is O(e^-rho) (on the mean-field test problem V's interior maximum sits
-        # mid-range, 2.7 nats above the edge on one class, with a slope of -0.0004 +- 0.06 at the upper end).
-        #
-        # The Laplace form screens a release (``_best_certified``): the corrections are taken only where the Laplace V is itself above the
-        # edge. The screen is a heuristic on the search, not a certificate: a correction can be positive (measured on bench-real chr22 [real]:
-        # 2 of 89 on ENSG00000254709.8, the larger +0.55 nats, against 1-66 nats of lowering elsewhere), so a trial whose Laplace V sits within
-        # such a correction below the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen buys:
-        # on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
+        current_value = evidence.value
         moved = False
-        while untried and not moved:
-            position = untried.pop(0)
-            closed = position in infinite
-            if position in (released_once if closed else held_finite):
-                # ``held_finite``: the outer loop measured the move to the edge at its own fixed point, and it lost.
+        # Every finite weight is compared with its infinity edge, not only one the gradient points to: the certified V
+        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken.
+        best_edge = None
+        for position in (int(index) for index in finite):
+            if position in held_finite:
+                # The outer loop measured this block's move to its edge at its own fixed point and it lost.
                 continue
-            trial_weights = weights.copy()
-            if closed:
+            trial_infinite = infinite | {position}
+            trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
+            if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
+                best_edge = (trial_infinite, trial)
+        if best_edge is not None:
+            infinite, moved = frozenset(best_edge[0]), True
+            coefficients = best_edge[1][0] @ best_edge[1][1].coefficients
+        if not moved:
+            # An edge weight is released where the certified V at the centre of its resolvable range is above the
+            # edge's by more than the tolerance. The centre is the weight at which the penalty's geometric-mean
+            # eigenvalue matches the data's curvature (the log-midpoint of the two half-precision ends): the one
+            # scale-free point where the two are commensurate. The range's upper end cannot release anything: the
+            # penalty swamps the data there past half precision, so V is the edge's to the tolerance by
+            # construction and its slope is O(e^-rho) (on the mean-field test problem V's interior maximum sits
+            # mid-range, 2.7 nats above the edge on one class, with a slope of -0.0004 +- 0.06 at the upper end).
+            # The Laplace form screens the centre (``_best_certified``): the corrections are taken only where the
+            # Laplace V is itself above the edge, and the ascent from the centre then searches the interior. The
+            # screen is a heuristic on the search, not a certificate: a correction can be positive (measured on
+            # bench-real chr22 [real]: 2 of 89 on ENSG00000254709.8, the larger +0.55 nats, against 1-66 nats of
+            # lowering elsewhere), so a trial whose Laplace V sits within such a correction below
+            # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
+            # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
+            for position in sorted(edges):
+                if position in released_once:
+                    continue
+                trial_infinite = infinite - {position}
+                trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
-            trial = _edge_evidence(
-                prior, trial_weights, infinite ^ {position}, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
-                screen=evidence.value + tolerance if closed else None,
-            )
-            if trial is not None and trial[1].value > evidence.value + tolerance:
-                if closed:
+                trial = _edge_evidence(
+                    prior, trial_weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
+                    screen=current_value + tolerance,
+                )
+                if trial is not None and trial[1].value > current_value + tolerance:
                     released_once.add(position)
-                infinite, weights, coefficients, moved = infinite ^ {position}, trial_weights, trial[0] @ trial[1].coefficients, True
-                untried = [(position + step) % len(bounds) for step in range(1, len(bounds) + 1)]
+                    infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
+                    coefficients = trial[0] @ trial[1].coefficients
+                    break
         if not moved:
             log_smoothing = weights.copy()
             log_smoothing[sorted(infinite)] = np.inf
