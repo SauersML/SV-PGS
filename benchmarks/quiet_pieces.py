@@ -263,6 +263,15 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
         extra = np.stack([main["squares"][chosen] * (solution["variance"][chosen] - main["variance"][chosen]) for solution in solutions], axis=1).sum(axis=0) / (2 * noise)
         local[cell] = (residual @ fitted[cell]) / noise - extra - (divergences[chosen] - divergences[chosen, :1]).sum(axis=0)
 
+    # E_bc over the whole genome as one piece against the fit's own ELBO, which has each solution at its own noise.
+    images = fitted.sum(axis=0, dtype=np.float64)
+    whole = local.sum(axis=0) - 0.5 * np.sum(images**2, axis=0) / noise
+    # What the pieces' evidence leaves out: the products of two pieces' moves.
+    split = local.sum(axis=0) - 0.5 * lengths.sum(axis=0)
+    answer[0]["evidence_less_elbo"] = [round(float(value), 3) for value in whole - np.array([solution["elbo"] - main["elbo"] for solution in solutions])]
+    answer[0]["pieces_less_whole"] = [round(float(value), 3) for value in split - whole]
+    answer[0]["noises"] = [round(solution["noise"] / noise, 5) for solution in solutions]
+
     def averaged(chosen: list[int], cells_a_piece: int) -> tuple[np.ndarray, float]:
         """The score with each piece's solutions weighted by their evidence there, copies counted once, and the mean number of solutions that count."""
         score, effective = base_score.copy(), []
