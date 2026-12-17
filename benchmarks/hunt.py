@@ -192,8 +192,9 @@ def outside(method: str, study: drivers.Study, trait: int, threads: int) -> dict
 
 
 def best(study: drivers.Study) -> list[dict[str, float]]:
-    """The exact posterior mean under the prior that drew the effects (``drivers.references``), without the ridge regression."""
-    return drivers.references(study)["best"]
+    """The exact posterior mean under the prior that drew the effects (``drivers.references``), without the ridge regression. The sampler's
+    log odds are infinite at a causal share of 1."""
+    return drivers.references(dataclasses.replace(study, causal=np.minimum(study.causal, 1 - 1e-9)))["best"]
 
 
 def exact_under_learned(study: drivers.Study, kept: Mapping[str, np.ndarray], trait: int) -> dict[str, float]:
@@ -234,7 +235,8 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
     """One study's line: its setting, every method's scores and every engine's fits."""
     study = simulate(knobs, seed)
     row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
-                              **rivals(study, threads), "best": best(study) if ladder else None, "engines": {}}
+                              **rivals(study, threads), "best": best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
+                              "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         path = Path(directory) / "study"
         with open(path, "wb") as handle:
@@ -274,7 +276,7 @@ AIMS = {
     "loss": lambda fit, other: other["r2"] - fit["r2"],
     "share": lambda fit, other: (other["r2"] - fit["r2"]) / (other["r2"] + 0.02),
     "slope": lambda fit, other: off_scale(fit) - off_scale(other) if max(fit["r2"], other["r2"]) > FOUND else 0.0,
-    "silent": lambda fit, other: float(silent(fit) and other["r2"] > FOUND),
+    "silent": lambda fit, other: float(silent(fit) and other["r2"] > FOUND and not silent(other)),
     "open": lambda fit, other: float(fit.get("converged") != "yes"),
     "seconds": lambda fit, other: math.log(fit.get("seconds", LIMIT)),
 }
