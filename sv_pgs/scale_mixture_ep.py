@@ -3263,7 +3263,9 @@ def _correction_slopes(
     h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
     rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
     certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
-    positive definite there), the step halves. The error estimate is a posteriori; it is not a bound.
+    positive definite there), a fold lies within the step, no s bounds V's derivatives, and the slope is unmeasured: a
+    shorter step has no error to state. So is a slope whose error is above both what was asked and its own scale s.
+    The error estimate is a posteriori; it is not a bound.
     """
     count_weights = weights.shape[0]
     slopes = np.zeros(count_weights)
@@ -3314,21 +3316,19 @@ def _correction_slopes(
         left = np.zeros(count_weights)
         for position in inside:
             step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
-            while True:
-                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
-                if ends[0] is not None and ends[1] is not None:
-                    slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-                    slopes[position], left[position] = slope, abs(slope - by_gauss)
-                    errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
-                    break
-                if not step > limit:
-                    slopes[position], errors[position] = 0.0, np.inf
-                    break
-                step = max(0.5 * step, limit)
+            ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
+            if ends[0] is None or ends[1] is None:
+                slopes[position], errors[position] = 0.0, np.inf
+                continue
+            slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
+            slopes[position], left[position] = slope, abs(slope - by_gauss)
+            errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
         excess = float(np.max(left[inside] / np.asarray(targets)[inside]))
         if excess <= 1.0 or excess >= missed or share <= floor:
             break
         missed, share = excess, share / excess
+    unmeasured = interior & ~(errors <= np.maximum(scale, targets))
+    slopes[unmeasured], errors[unmeasured] = 0.0, np.inf
     log(
         f"eb slopes: {inside.shape[0]} weights x {count} lines over {view.variant_count} variants, {time.monotonic() - started:.1f} s "
         f"to {float(np.max(errors[inside])):.2g} of {float(np.min(np.asarray(targets)[inside])):.2g} asked"
@@ -4098,6 +4098,8 @@ def _stationarity(
         step = max(float(np.cbrt(3.0 * (known if measured else laplace_error[position]) / scale[position])), limit)
         if not np.isfinite(step):
             raise FloatingPointError("the B-evidence stationarity step is not finite")
+        # A weight's penalty grows e-fold over a unit of rho, and its bound s with it: no step is longer.
+        step = min(step, 1.0)
         while True:
             fold, places = 0.0, {0.0: (np.where(own & measured, slope, base.gradient), known)}
             for side in (climb, -climb):

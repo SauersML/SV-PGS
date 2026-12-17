@@ -2803,6 +2803,27 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
 
 
+def test_a_slope_with_a_fold_within_its_step_is_unmeasured_at_once(monkeypatch):
+    """The first weight's basin ends 1e-7 above the state. Its slope was taken over ever shorter steps, each a pass over every line, until one
+    fell short of the fold, and stated from there: on 10,560 records that took 678 s and left an error of 8e7."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, interior = _ascended(prior, cavity)
+    assert np.count_nonzero(interior) > 1
+    first, standardized, reached = int(np.flatnonzero(interior)[0]), engine._standardized, set()
+
+    def folded(view, at, *arguments):
+        length = float(at[first] - weights[first])
+        reached.add(abs(length))
+        return None if length > 1e-7 else standardized(view, at, *arguments)
+
+    monkeypatch.setattr(engine, "_standardized", folded)
+    slopes, errors = engine._correction_slopes(prior, weights, evidence, interior, cavity, _WORKING_BYTES, engine._coarse_targets(evidence, interior, _EVIDENCE_TOLERANCE))
+    assert slopes[first] == 0.0 and errors[first] == np.inf
+    assert np.all(np.isfinite(errors[np.flatnonzero(interior)[1:]]))
+    # The state itself, and one step to either side.
+    assert len(reached) == 2, sorted(reached)
+
+
 def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
     # Along a ray on which the objective only approaches its supremum, no request for x to double precision ends. The
     # base falls back to the decrement it has; its sides asked for more, failed at every step, and the check raised
