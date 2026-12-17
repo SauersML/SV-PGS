@@ -63,6 +63,7 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs import linked_trial
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -510,6 +511,7 @@ class _ModelState:
     elbo: float
     version: int
     sites: BernoulliSites | None = None
+    linked: float = 0.0
 
 
 _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "residual")
@@ -851,6 +853,8 @@ class _FullDataMeanField:
         self.mean_move = np.full(model_count, np.inf)
         self.noise_gain = np.full(model_count, np.inf)
         self.elbo = np.full(model_count, -np.inf)
+        self.linked = np.zeros(model_count)
+        self._grams: dict[int, F64Array] = {}
         self.refusals: list[str] = []
         self.refreshes = 0
         self.reweights = 0
@@ -1095,7 +1099,7 @@ class _FullDataMeanField:
             moments=kept(lambda: self._copied(model)) if at is None else at.moments,
             noise=float(self.noise[model]), effective=float(self.effective[model]), mean_move=float(self.mean_move[model]),
             noise_gain=float(self.noise_gain[model]), site_rate=float(self.site_rate[model]), elbo=float(self.elbo[model]),
-            version=self.version, sites=self.sites[model],
+            version=self.version, sites=self.sites[model], linked=float(self.linked[model]),
         )
 
     def _move_sites(self, model: int, sites: BernoulliSites | None) -> None:
@@ -1124,6 +1128,7 @@ class _FullDataMeanField:
         if not isinstance(state.sites, Gone):
             self._move_sites(model, state.sites)
         self._behind[model] = state
+        self.linked[model] = state.linked
         self.noise[model], self.effective[model] = state.noise, state.effective
         self.mean_move[model], self.noise_gain[model], self.site_rate[model], self.elbo[model] = state.mean_move, state.noise_gain, state.site_rate, state.elbo
         self._at[model] = state
@@ -1764,12 +1769,12 @@ class _FullDataMeanField:
         with self.gaussian.source.in_step():
             solved = self._solved(hyperparameters, solving) if solving else []
         self.refreshes += bool(solved)
+        solved = [model for model in solved if self._fixed_point(model, hyperparameters[model]) is not None]
         for model in solved:
-            self._fixed_point(model, hyperparameters[model])
             state, best = self._at[model], self.best[model]
             if first and np.all(hyperparameters[model].log_smoothing == np.inf):
                 self.start[model] = state, hyperparameters[model]
-            if state.elbo > (-np.inf if best is None else best[0].elbo):
+            if state.elbo + state.linked > (-np.inf if best is None else best[0].elbo + best[0].linked):
                 self.best[model] = state, hyperparameters[model]
         return [self._held[model][2] if model in held or model in solved else None for model in range(self.model_count)]
 
@@ -1850,7 +1855,7 @@ class _FullDataMeanField:
     def ended_at(self, model: int, fit: OuterFit, tolerance: float) -> float:
         """The most the model's evidence can be where its search ended: its ELBO less the penalty, which a V over an almost flat direction can
         exceed, and its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches."""
-        ended = self._less_penalty(float(self.elbo[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
+        ended = self._less_penalty(float(self.elbo[model] + self.linked[model]), fit.hyperparameters.log_smoothing, fit.hyperparameters.coefficients)
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
     def leaves_open(self, model: int, fit: OuterFit, tolerance: float) -> bool:
@@ -1901,10 +1906,10 @@ class _FullDataMeanField:
         for model, (fit, start, best) in enumerate(zip(fits, self.start, self.best)):
             ended, weights = fit.hyperparameters, fit.hyperparameters.log_smoothing
             place, name = start, "its start"
-            below = -np.inf if start is None else start[0].elbo - self.ended_at(model, fit, tolerance)
+            below = -np.inf if start is None else start[0].elbo + start[0].linked - self.ended_at(model, fit, tolerance)
             if not below > tolerance and best is not None and not np.any((weights == np.inf) & (best[1].log_smoothing < np.inf)):
                 place, name = best, "a state it had visited"
-                below = self._less_penalty(best[0].elbo, weights, best[1].coefficients) - self._less_penalty(float(self.elbo[model]), weights, ended.coefficients)
+                below = self._less_penalty(best[0].elbo + best[0].linked, weights, best[1].coefficients) - self._less_penalty(float(self.elbo[model] + self.linked[model]), weights, ended.coefficients)
             if not below > tolerance:
                 continue
             self._restore_state(place[0], model)
@@ -1920,7 +1925,7 @@ class _FullDataMeanField:
         return kept
 
     @part("fixed_point")
-    def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
+    def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint | None:
         """Model ``model``'s state as the outer loop's fixed point, with its curvature in the hyperparameters x.
 
         By the envelope theorem d ELBO/dx = sum_j d log Z_j(x; omega_j, h_j)/dx at fixed (omega, h). Its curvature needs
@@ -1974,7 +1979,24 @@ class _FullDataMeanField:
             return answer
 
         home = (self.prior.coefficient_map @ hyperparameters.coefficients)[self.prior.density_size :]
-        cavity = Cavity(precision=omega, shift=state.moments.shift, home=home)
+        held = None
+        if not known_noise:
+            moments = state.moments
+            if model not in self._grams:
+                image = self._image(np.eye(self.prior.variant_count), model, metric)
+                self._grams[model] = image.T @ image
+            found = linked_trial.slopes(
+                self._grams[model] / noise, float(self.residual_dimension[model]), moments.mean, moments.variance, moments.shift,
+                *self._higher_moments(hyperparameters.coefficients, omega, moments.shift),
+            )
+            if found is None:
+                log(f"linked: model {model}: no value, the bound rises along a direction here")
+                return None
+            held = linked_trial.linked(self.prior, found, np.asarray(omega), moments.shift, moments.mean, moments.variance)
+            self.linked[model] = held.term
+            state = replace(state, linked=held.term)
+            log(f"linked: model {model}: bound {float(self.elbo[model]):.6f}, T {held.term:.6f}, J from {held.smallest:.4g}")
+        cavity = Cavity(precision=omega, shift=state.moments.shift, home=home, linked=held)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 
         @recorded
@@ -2010,6 +2032,7 @@ class _FullDataMeanField:
             self._held[model] = (hyperparameters, state, point)
 
         held_value = float(self.elbo[model]) - offset
+        offset += float(self.linked[model])
 
         def rise(other: MixtureHyperparameters) -> float:
             """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: ``coupling``'s product, no solve.
@@ -2026,7 +2049,8 @@ class _FullDataMeanField:
                     together = coupling(moved.mean) * float(omega @ np.square(move))
                     alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
                     gives = alone / (alone + together) if together > 0.0 else 1.0
-                    return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
+                    further = 0.0 if held is None else linked_trial.value(self.prior, other.coefficients, held)
+                    return float(np.sum(moved.log_normalizer)) + further - held_value - 0.5 * together * gives
 
             return expected()
 
