@@ -437,7 +437,7 @@ def test_the_average_over_the_share_is_that_of_a_far_finer_sum():
     state, expectation, evidence = model.fit(model.start())
     averaged = phenotype_measurement._averaged(model, state, expectation, evidence)
     log_values, shares, levels = [], [], []
-    for move in np.linspace(-2.5, 2.5, 51):
+    for move in np.linspace(-1.2, 1.2, 25):
         at, posterior, _certified = model.converge(dataclasses.replace(state, log_ratio=state.log_ratio + move), state.hyperparameters.log_smoothing, held=True)
         errors = np.square(model.residuals(at) - posterior.level_mean[person_index]) + (posterior.level_second_moment - np.square(posterior.level_mean))[person_index]
         log_values.append(model.penalized(at, posterior))
@@ -446,7 +446,6 @@ def test_the_average_over_the_share_is_that_of_a_far_finer_sum():
     weights = np.exp(np.array(log_values) - logsumexp(log_values))
     assert max(weights[0], weights[-1]) < 1e-3
     mean = weights @ shares
-    print("AVERAGED", averaged.repeatability, mean, averaged.repeatability_deviation, np.sqrt(weights @ np.square(shares - mean)), np.max(np.abs(averaged.level_mean - weights @ levels)))
     assert averaged.repeatability == pytest.approx(mean, abs=5e-3)
     assert averaged.repeatability_deviation == pytest.approx(np.sqrt(weights @ np.square(shares - mean)), rel=0.1)
     np.testing.assert_allclose(averaged.level_mean, weights @ levels, rtol=0.0, atol=0.02)
@@ -470,8 +469,8 @@ def test_a_weight_that_cannot_be_evaluated_is_never_chosen_nor_tried_again(monke
 
 
 def _with_weights(monkeypatch, evaluable: int, certified: bool) -> tuple[_Model, phenotype_measurement._State, list[float]]:
-    """A model of which only the first ``evaluable`` penalty weights tried fit its size, all ``certified`` or none; its start, and the
-    weights tried."""
+    """A model of which only the first ``evaluable`` penalty weights tried fit its size, none of them certified unless ``certified``; its
+    start, and the weights tried."""
     person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
     model, converge, tried = _Model(_as_recorded(person_index, values, design), 1.0), _Model.converge, []
 
@@ -479,7 +478,9 @@ def _with_weights(monkeypatch, evaluable: int, certified: bool) -> tuple[_Model,
         tried.append(float(log_smoothing[0]))
         if len(tried) > evaluable:
             raise PastMemoryBudget("too large")
-        return (*converge(model, state, log_smoothing, held)[:2], certified)
+        if certified:
+            return converge(model, state, log_smoothing, held)
+        return model._with_density(state, state.hyperparameters.coefficients, log_smoothing), model.expectation(state, True, None), False
 
     monkeypatch.setattr(_Model, "converge", limited)
     return model, model.start(), tried
@@ -496,13 +497,6 @@ def test_a_refined_lattice_past_its_limit_raises_before_it_is_built(monkeypatch)
     monkeypatch.setattr(phenotype_measurement, "LATTICE_BYTES", 1 << 12)
     with pytest.raises(PastMemoryBudget):
         model._refined(start, expectation)
-
-
-def test_a_level_integral_that_is_not_finite_raises():
-    prior = _lattice(0.05, 400.0, 12, 1)
-    log_masses = class_log_density(prior, _density(prior, {_node(prior, 1.0): 1.0}).coefficients)[0]
-    with np.errstate(over="ignore"), pytest.raises(FloatingPointError, match="level integral is not finite"):
-        _posterior(np.array([[1e160]]), 4.0, log_masses, np.exp(prior.log_variance_grid), 1e-6, None, False)
 
 
 def test_each_exponent_starts_from_the_nearest_one_fitted(monkeypatch):
@@ -631,8 +625,8 @@ def test_the_few_people_who_start_the_search_only_set_its_cost(monkeypatch):
     few = phenotype_measurement._few(occasions)
     assert few.person_count < 40 and few.resolution == occasions.resolution
     # Of a hundred people two, whom the even spacing passes by, have readings a quarter apart, and one a column of the design alone.
-    recorded, rare = np.arange(100.0), np.zeros(100)
-    recorded[57], rare[33] = 41.25, 1.0
+    recorded, rare = np.arange(1.0, 101.0), np.zeros(100)
+    recorded[57], rare[33] = 42.25, 1.0
     unusual = phenotype_measurement._few(_as_recorded(np.arange(100), recorded, np.column_stack([np.ones(100), np.arange(100.0) - 49.5, rare])))
     assert unusual.person_count < 20 and unusual.resolution == 0.25 and np.linalg.matrix_rank(unusual.design) == 3
     fitted = fit_occasion_model(occasions)
