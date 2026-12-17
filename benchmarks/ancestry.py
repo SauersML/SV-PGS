@@ -54,7 +54,7 @@ HERITABILITIES = (0.05, 0.008)
 CASES = 0.05
 COMPONENT_ERROR = 0.01
 """Standard deviation of the error with which the ancestry components that every fit gets show a person's proportions."""
-COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
+COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "open_gain", "best_other", "seconds", "peak_gb", "cores", "commit", "tool", "python",
            "processor", "note", "raw_r2")
 """``r2`` and ``slope`` are of the true genetic value on the score, within the people scored and beyond the covariates; ``raw_r2`` leaves the covariates in."""
 WITHIN = tuple(f"r2_{name}" for name in SHARES)
@@ -243,13 +243,14 @@ def wide(found: list[dict]) -> list[dict]:
 
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: for each study and method the mean ``r2`` over the seeds with its standard error, over everybody and within each population, and the
-    differences between two methods on the same seeds. A fit without a score counts as 0."""
+    differences between two methods on the same seeds. A fit without a score counts as 0. ``converged`` counts the seeds on which every fit that says whether it converged
+    did, and is empty where none says."""
     from benchmarks.summarize import mean_error, read_table, table_text
 
     measures, studies = ("r2", *WITHIN), {}
     for row in read_table(folder / "fits.tsv", (*COLUMNS, *WITHIN)):
         methods_of = studies.setdefault(tuple(row[name] for name in STUDY), {})
-        methods_of.setdefault(row["method"], {})[row["seed"]] = [float(row[name] or 0) for name in measures], bool(row["note"])
+        methods_of.setdefault(row["method"], {})[row["seed"]] = [float(row[name] or 0) for name in measures], bool(row["note"]), row["converged"]
     named = {(row["scenario"], row["heritability"]): row["method"] for row in read_table(folder.parent / "contest_sizes" / "named.tsv", ("scenario", "heritability", "method"))}
     lines = []
     for study, found in studies.items():
@@ -260,12 +261,14 @@ def tables(folder: Path) -> dict[str, str]:
         for first, second in [*((name, None) for name in found), *(pair for pair in pairs if set(pair) <= set(found) and pair[0] != pair[1])]:
             seeds = [seed for seed in found[first] if not second or seed in found[second]]
             numbers = [[value - other for value, other in zip(found[first][seed][0], found[second][seed][0] if second else [0.0] * len(measures))] for seed in seeds]
-            line = dict(zip(STUDY, study)) | {"what": f"{first} - {second}" if second else first, "seeds": len(seeds),
-                                              "failed": sum(found[name][seed][1] for name in (first, second) if name for seed in seeds)}
+            compared = [name for name in (first, second) if name]
+            said = [{found[name][seed][2] for name in compared} - {""} for seed in seeds]
+            line = dict(zip(STUDY, study)) | {"what": " - ".join(compared), "seeds": len(seeds), "converged": sum(words == {"yes"} for words in said) if any(said) else None,
+                                              "failed": sum(found[name][seed][1] for name in compared for seed in seeds)}
             for name, values in zip(measures, zip(*numbers)):
                 line[name], line[f"{name}_se"] = mean_error(values)
             lines.append(line)
-    columns = (*STUDY, "what", "seeds", "failed", *(column for name in measures for column in (name, f"{name}_se")))
+    columns = (*STUDY, "what", "seeds", "converged", "failed", *(column for name in measures for column in (name, f"{name}_se")))
     return {"summary.tsv": table_text(columns, lines)} if lines else {}
 
 

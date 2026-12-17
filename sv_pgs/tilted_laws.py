@@ -611,7 +611,7 @@ def _responses(position, log_density, density, grid, exp_grid, log_scale_value, 
             for k in range(terms.shape[0]):
                 terms[k] *= powers[k] / total
             return np.log(total) + m, False
-    value, _first, _second, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
+    value, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
     for k in range(terms.shape[0]):
         terms[k] = np.exp(terms[k] - value)
     return value, improper
@@ -872,8 +872,8 @@ def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavit
 
 @compiled(error_model="numpy", inline="always")
 def _moving_exact(log_density, step, eta, grid, P, h2, terms):
-    """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); the nodes' mean
-    conditional variance and mean squared one; and whether some 1 + v P <= 0."""
+    """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); and
+    whether some 1 + v P <= 0."""
     nodes = grid.shape[0]
     bad = False
     peak = -np.inf
@@ -892,14 +892,10 @@ def _moving_exact(log_density, step, eta, grid, P, h2, terms):
         if terms[k] > peak:
             peak = terms[k]
     shift_peak = peak if np.isfinite(peak) else 0.0
-    total, first, second = 0.0, 0.0, 0.0
+    total = 0.0
     for k in range(nodes):
-        term = np.exp(terms[k] - shift_peak)
-        conditional = 1.0 / (1.0 / np.exp(eta + grid[k]) + P)
-        total += term
-        first += term * conditional
-        second += term * conditional * conditional
-    return np.log(total) + shift_peak, first / total, second / total, bad
+        total += np.exp(terms[k] - shift_peak)
+    return np.log(total) + shift_peak, bad
 
 
 # exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below

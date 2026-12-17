@@ -345,7 +345,7 @@ class CardSampler:
     def _points(self, likelihoods: Likelihoods) -> _Points:
         """They go out to where the widest node of any record has lost what its likelihood wins there, and what ``DEVIATIONS`` cost."""
         cupy, prior, traits = self._cupy, self.prior, len(likelihoods.reach)
-        ratio = cupy.ReductionKernel("T scale, T square, T unit", "T largest", "scale + log(square / unit)", "a > b ? a : b", "-INFINITY", "largest", "largest_ratio")
+        ratio = cupy.ReductionKernel("T scale, T square, T unit", "T largest", "scale + log(square / unit)", "a > b ? a : b", "-__int_as_float(0x7F800000)", "largest", "largest_ratio")
         largest = to_host(ratio(prior.log_scale, prior.squares, likelihoods.terms[:, :, CURVE.index("square")], axis=0)).astype(np.float64)
         size, there = np.full(traits, -np.inf), np.any(to_host(prior.density) > 0.0, axis=1)
         np.maximum.at(size, self._owner, self.sizes)

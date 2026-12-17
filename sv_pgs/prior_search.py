@@ -23,7 +23,7 @@ from sv_pgs._typing import F64Array
 from sv_pgs.fit_journal import once, pause, recorded
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.phase_timer import part
-from sv_pgs.prior_curvature import CavityCoupling, CavityCurvature, CurvatureCorrection, NoResponse, _anchored, _response, curvature_correction
+from sv_pgs.prior_curvature import CavityCurvature, CurvatureCorrection, NoResponse, _anchored, curvature_correction
 from sv_pgs.prior_evidence import (
     _Evidence, _certified_evidence, _coarse_targets, _corrected, _correction_slopes, _evidence, _first_radius,
     _gain_beyond, _maximize_evidence, _penalized, _prior_digest, _repeated, _restricted_prior, _smoothing_bounds,
@@ -34,7 +34,7 @@ from sv_pgs.scale_mixture import (
     _EPSILON, _HALF_PRECISION, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, _penalty_matrix, _penalty_value,
     log_normal_hyperparameters, log_scale,
 )
-from sv_pgs.tilted_laws import PLAN_PASSES, _PASSES_LEFT, Cavity, PlanTooLong, _data_objective, _step_scoped, tilted_moments
+from sv_pgs.tilted_laws import PLAN_PASSES, _PASSES_LEFT, Cavity, PlanTooLong, _data_objective, _step_scoped
 
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
@@ -74,8 +74,6 @@ class HyperStep:
     tighten: Callable[[float], "HyperStep | None"] | None = None
     # ``resolve(budget, C)``: this step with V at its returned weights certified to ``budget``, where a decision needs it.
     resolve: Callable[[float, "CurvatureCorrection"], "HyperStep | None"] | None = None
-    # How the effects act together at this step's x, and this step with V at that (``hyper_step``).
-    measured: Callable[[], "tuple[float, HyperStep] | None"] | None = None
     # Local numerical diagnostic for approximate evidence, not a joint log-normalizer error bound.
     evidence_error: float = 0.0
     # The weights for which V had a value at a finite place in this step's search (``_maximize_evidence``).
@@ -83,7 +81,7 @@ class HyperStep:
 
     def __getstate__(self) -> dict[str, object]:
         """Its numbers: what goes on from it needs the search that made it, and is over where the step leaves that search's process."""
-        return {**vars(self), "tighten": None, "resolve": None, "measured": None}
+        return {**vars(self), "tighten": None, "resolve": None}
 
 
 @dataclass(frozen=True)
@@ -319,16 +317,50 @@ def _stationarity(
     return _Stationarity(gradient, error, curvature, steps, folds, gain, None, floor=alpha, decrement=decrement, fold=fold)
 
 
+@recorded
 @part("weights")
 @_step_scoped
-def _searched_step(
+def hyper_step(
     prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
     release_provisional: bool = False,
 ) -> HyperStep:
-    """``hyper_step`` with the moves' coupling as ``correction`` has it."""
-    prior = _anchored(prior, correction, prior.coefficient_map @ hyperparameters.coefficients, cavity, working_bytes)
+    """Maximize the B-evidence over every penalty weight in [0, infinity], with x at the penalized maximum for each, to
+    ``tolerance`` nats: the resolution the fit certifies (1/(2K) for a scorer with K posterior draws).
+
+    The search steers by V's own Laplace gradient and accepts on the certified V (with B). At the end, V's
+    stationarity is checked from its analytic gradient, corrections included, and a difference of that
+    gradient per interior weight (``_stationarity``): while the weights' Newton decrement exceeds ``tolerance``, the
+    search takes the Newton step, accepting steps whose gain's certified lower bound exceeds ``tolerance`` (so every
+    such move gains a resolved amount: V is bounded above), and, where none does (the band: a real gain within the
+    tolerance), the full Newton step on a certified rise, kept only when the next check's decrement falls (natural
+    monotonicity, so Newton's local convergence ends it); a weight whose basin ends on its climbing side
+    within the difference's step contributes the most V can climb before the fold.
+
+    On the way the step is taken by the curvature of V's Laplace part. V's own, whose slopes cost most of a check, is measured
+    where no such step gains more than ``tolerance``, and the search ends by it alone.
+
+    The returned step's ``tighten`` re-checks its stationarity at the final weights with the bound tightened to a
+    budget (``_stationarity``), with no new search.
+
+    ``held_edges`` are blocks the search leaves at their lambda = infinity edge: those the outer loop released on
+    this model's proposal and returned (``fit_hyperparameters``: x polished at the freed weights certified below
+    the state it left), so the local model's account of that interior was measured and refuted at its own fixed
+    point, which stands above what the model predicts here. ``held_finite`` are blocks the search never moves to
+    their edge: those whose edge the outer loop took on this model's proposal and refused at its own fixed point
+    (the same measurement, the other way: on the mean-field test problem the model put a block back at its edge
+    from the interior state whose E stood 2.9 nats above the edge's, and the edge lost there by 0.14). With
+    ``release_provisional`` (the outer loop's call), a search that released a block returns at once with an infinite
+    stationarity gain: the outer loop takes the release at its own fixed point and its next hyper step there searches
+    the weights afresh, so the released weights' polish and certificate here would be discarded; a standalone call
+    keeps the full certificate.
+
+    The search is over the evidence's local model about the fixed point at ``hyperparameters.coefficients``, where
+    ``correction`` was solved (``_Anchor``): x_rho maximizes F - 1/2 (x - x_k)'C(x - x_k) - P, whose curvature
+    A + C + S is the one V's determinant takes, so V is the Laplace evidence of one integrand.
+    """
+    prior = _anchored(prior, correction, prior.coefficient_map @ hyperparameters.coefficients)
     start_objective = _data_objective(prior, hyperparameters.coefficients, cavity, working_bytes)
     bounds = _smoothing_bounds(prior, start_objective)
     # There is no lambda = 0 edge: a -inf start weight means its range's lower end.
@@ -478,69 +510,6 @@ def _searched_step(
     )
 
 
-@recorded
-def hyper_step(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
-    held_edges: frozenset[int] = frozenset(),
-    held_finite: frozenset[int] = frozenset(),
-    release_provisional: bool = False,
-) -> HyperStep:
-    """Maximize the B-evidence over every penalty weight in [0, infinity], with x at the penalized maximum for each, to
-    ``tolerance`` nats: the resolution the fit certifies (1/(2K) for a scorer with K posterior draws).
-
-    The search steers by V's own Laplace gradient and accepts on the certified V (with B). At the end, V's
-    stationarity is checked from its analytic gradient, corrections included, and a difference of that
-    gradient per interior weight (``_stationarity``): while the weights' Newton decrement exceeds ``tolerance``, the
-    search takes the Newton step, accepting steps whose gain's certified lower bound exceeds ``tolerance`` (so every
-    such move gains a resolved amount: V is bounded above), and, where none does (the band: a real gain within the
-    tolerance), the full Newton step on a certified rise, kept only when the next check's decrement falls (natural
-    monotonicity, so Newton's local convergence ends it); a weight whose basin ends on its climbing side
-    within the difference's step contributes the most V can climb before the fold.
-
-    On the way the step is taken by the curvature of V's Laplace part. V's own, whose slopes cost most of a check, is measured
-    where no such step gains more than ``tolerance``, and the search ends by it alone.
-
-    The returned step's ``tighten`` re-checks its stationarity at the final weights with the bound tightened to a
-    budget (``_stationarity``), with no new search.
-
-    ``held_edges`` are blocks the search leaves at their lambda = infinity edge: those the outer loop released on
-    this model's proposal and returned (``fit_hyperparameters``: x polished at the freed weights certified below
-    the state it left), so the local model's account of that interior was measured and refuted at its own fixed
-    point, which stands above what the model predicts here. ``held_finite`` are blocks the search never moves to
-    their edge: those whose edge the outer loop took on this model's proposal and refused at its own fixed point
-    (the same measurement, the other way: on the mean-field test problem the model put a block back at its edge
-    from the interior state whose E stood 2.9 nats above the edge's, and the edge lost there by 0.14). With
-    ``release_provisional`` (the outer loop's call), a search that released a block returns at once with an infinite
-    stationarity gain: the outer loop takes the release at its own fixed point and its next hyper step there searches
-    the weights afresh, so the released weights' polish and certificate here would be discarded; a standalone call
-    keeps the full certificate.
-
-    The search is over the evidence's local model about the fixed point at ``hyperparameters.coefficients``, where
-    ``correction`` was solved (``_Anchor``): x_rho maximizes F - P less the response's term (``_response``), whose curvature
-    A + s C + S is the one V's determinant takes, so V is the Laplace evidence of one integrand.
-
-    How the effects act together is measured where the search ends (``HyperStep.measured``). Where that lowers V there, the search starts again
-    from x_k with it. The term only grows with that coupling and is 0 at x_k whatever it is, so the step is a place where the measured V is no
-    lower than the search had it, and so no lower than where the search began, to ``tolerance``.
-    """
-    try:
-        while True:
-            step = _searched_step(prior, hyperparameters, cavity, correction, working_bytes, tolerance, held_edges, held_finite, release_provisional)
-            assert step.measured is not None
-            found = step.measured()
-            if found is None:
-                return step
-            ratio, judged = found
-            if not judged.evidence < step.evidence - tolerance:
-                return judged
-            log(f"eb hyper step: the moves' coupling is {ratio:.4g}, not {correction.ratio:.4g}: V {judged.evidence:.6g}, not {step.evidence:.6g}; searched again with it")
-            correction = correction.coupled(ratio)
-    finally:
-        # A number per variant and node, formed anew where the step is asked for more.
-        if correction.start is not None:
-            correction.start.cache_clear()
-
-
 def _checked_hyper_step(
     check: _Stationarity, evidence: _Evidence, final_view: ScaleMixturePrior, weights: F64Array, interior: F64Array,
     cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float, final_allowed: F64Array,
@@ -562,37 +531,20 @@ def _checked_hyper_step(
             tightened, evidence, final_view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing, tried,
         )
 
-    def measured() -> tuple[float, HyperStep] | None:
-        """The coupling of the means' moves to this step's x, by one genotype product, and this step with V there at it. None where V doesn't depend on
-        it to the tolerance."""
-        response = _response(final_view, evidence.coefficients, cavity, working_bytes)
-        if correction.coupling is None or response.open <= tolerance:
-            return None
-        ratio = correction.coupling(tilted_moments(final_view, MixtureHyperparameters(evidence.coefficients, weights), cavity, working_bytes).mean)
-        moved = response.value - response.at_ratio(ratio)
-        known = replace(evidence, value=evidence.value + moved, laplace_value=evidence.laplace_value + moved)
-        assert final_view.anchor is not None
-        coupled = correction.coupled(ratio)
-        return ratio, _checked_hyper_step(
-            check, known, _anchored(final_view, coupled, final_view.anchor.center, cavity, working_bytes), weights, interior, cavity, coupled, working_bytes, tolerance,
-            final_allowed, log_smoothing, tried,
-        )
-
     @recorded
-    def resolve(budget: float, tightened: CurvatureCorrection) -> HyperStep | None:
-        """This step with V at its returned weights certified to ``budget`` with C from ``tightened``: x
+    def resolve(budget: float, correction: CurvatureCorrection) -> HyperStep | None:
+        """This step with V at its returned weights certified to ``budget`` with C from ``correction``: x
         re-maximized to the inner tolerance that budget asks (the determinant's first-order move under x's remaining
         decrement), then the line integrals resolved to it; the stationarity check as it stands. None where V has no
         certified value there."""
         assert final_view.anchor is not None
-        finer = tightened.coupled(correction.ratio)
-        view = _anchored(final_view, finer, final_view.anchor.center, cavity, working_bytes)
-        refined = _evidence(view, weights, evidence.coefficients, cavity, finer, working_bytes, budget)
-        resolved = _corrected(view, weights, refined, cavity, finer, working_bytes, budget)
+        view = _anchored(final_view, correction, final_view.anchor.center)
+        refined = _evidence(view, weights, evidence.coefficients, cavity, correction, working_bytes, budget)
+        resolved = _corrected(view, weights, refined, cavity, correction, working_bytes, budget)
         if resolved is None:
             return None
         return _checked_hyper_step(
-            check, resolved, view, weights, interior, cavity, finer, working_bytes, tolerance, final_allowed, log_smoothing, tried,
+            check, resolved, view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing, tried,
         )
 
     return HyperStep(
@@ -607,7 +559,6 @@ def _checked_hyper_step(
         stationarity_fold=check.fold,
         tighten=tighten,
         resolve=resolve,
-        measured=measured,
         evidence_error=evidence.error,
         tried=tried,
     )
@@ -649,8 +600,6 @@ class FixedPoint:
     # How far E is expected to stand at other hyperparameters above its value here, before their fixed point is solved
     # (``_expected_rise``). None where the oracle can't tell.
     rise: Callable[[MixtureHyperparameters], float] | None = None
-    # How the effects' moves act together (``CavityCoupling``). None where they don't: independent effects.
-    coupling: CavityCoupling | None = None
 
 
 @recorded
@@ -751,7 +700,7 @@ class _NewtonB:
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
     """The fixed-cavity gradient of the penalized objective in x: at a fixed point, the evidence's."""
     objective = _data_objective(prior, coefficients, cavity, working_bytes, hessian_too=False)
-    return _penalized(prior, objective, weights, _penalty_matrix(prior, weights), cavity, working_bytes, coefficients)[1]
+    return _penalized(prior, objective, weights, _penalty_matrix(prior, weights), coefficients)[1]
 
 
 @part("inner")
@@ -767,7 +716,7 @@ def _newton_b(
     weights = log_smoothing[np.isfinite(log_smoothing)]
     origin = allowed.T @ coefficients
     objective = _data_objective(view, origin, point.cavity, working_bytes)
-    value, gradient, hessian, _term = _penalized(view, objective, weights, _penalty_matrix(view, weights), point.cavity, working_bytes, origin)
+    value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
     # At the fixed point the correction makes A + S exactly B + S.
     total = -hessian + correction.on(view.coefficient_map)
     total = 0.5 * (total + total.T)
@@ -1007,14 +956,14 @@ def _outer_state(
     # anchor. The order is exact: z_k is the same in every view, and ``_restricted_prior`` re-anchors a restricted
     # view with the same correction and center.
     view, allowed = _restricted_prior(prior, infinite)
-    view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients, point.cavity, working_bytes)
+    view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients)
     weights = log_smoothing[np.isfinite(log_smoothing)]
     place = allowed.T @ hyperparameters.coefficients
     evidence = _evidence(view, weights, place, point.cavity, correction, working_bytes, tolerance, maximize=False)
     corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance)
     if corrected is None:
         # Which test failed: B + S is not finite, or has a direction that is not down, or neither and another term is not resolved.
-        total = -_penalized(view, _data_objective(view, place, point.cavity, working_bytes), weights, _penalty_matrix(view, weights), point.cavity, working_bytes, place)[2]
+        total = -_penalized(view, _data_objective(view, place, point.cavity, working_bytes), weights, _penalty_matrix(view, weights), place)[2]
         if np.all(np.isfinite(total)):
             eigenvalues = np.linalg.eigvalsh(total)
             reason = f"B + S has eigenvalues {eigenvalues[0]:.3g} to {eigenvalues[-1]:.3g}, " + (
@@ -1441,7 +1390,7 @@ class _Search:
     # places
 
     def _solve_state(self, trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
-        correction = curvature_correction(self.prior, trial.coefficients, point.cavity, point.curvature, self.working_bytes, self.tolerance, point.coupling)
+        correction = curvature_correction(self.prior, trial.coefficients, point.cavity, point.curvature, self.working_bytes, self.tolerance)
         state = _outer_state(self.prior, trial, point, correction, self.working_bytes, self.tolerance)
         if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
             state = None

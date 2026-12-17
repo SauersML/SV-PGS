@@ -519,7 +519,7 @@ def _settle(which, turns, begins, ends, models, laws, held):
                 held[models[k], quantity, j] = laws[k, quantity, j]
 
 
-@compiled(nogil=True)
+@compiled(nogil=True, inline="always")
 def _look_up(values, covariates, person, place, shared, owns, counts):
     """``values`` [column]: the person's value of the covariate that each column has at ``place``, 0 where it has none. Only this goes by which columns are
     moved together: what is calculated with them is one loop for all, so a column's last digits don't depend on the others."""
@@ -671,6 +671,9 @@ class PieceSweeps:
     ``device_sweep.PanelSweeps``' calls. ``group``, ``sign``: each member's column and its sign there. ``covariates`` [n, columns]: those of all models that
     ever share these genotypes."""
 
+    _KEPT_IN: type = np.float64
+    """What the models' weights and images over the people are."""
+
     def __init__(self, source: Any, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, parts: Sequence[Part]) -> None:
         self._pieces = parts[0].pieces[0]
         if any(own.key != self._pieces.key for part in parts for own in part.pieces):
@@ -685,8 +688,9 @@ class PieceSweeps:
         self._owns, self._factors = np.full(shape, -1, dtype=np.int64), np.zeros((*shape, shape[1]))
         for model, (own, factor) in enumerate(zip(self._models.columns, self._models.factors)):
             self._owns[model, : own.shape[0]], self._factors[model, : own.shape[0], : own.shape[0]] = own, factor
-        self._weights = np.ascontiguousarray(np.square(self._models.masks).T)
-        self._image = np.zeros(self._weights.shape)
+        self._image = np.zeros(self._models.masks.shape[::-1], dtype=self._KEPT_IN)
+        # Straight into their place: here every mask and residual is held twice already, by ``parts`` too.
+        self._weights = np.square(self._models.masks.T, out=np.empty_like(self._image), casting="same_kind")
 
     @property
     def model_count(self) -> int:

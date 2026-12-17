@@ -41,7 +41,6 @@
 #define NEAR .3f  // how far a may lie from a law's own before a new walk
 #define UNIT (1.0f / 32767.0f)  // of the correlations, as in piece_sweeps.py
 #define WHOLE 2097152.0f  // 2^21, as in genotypes.cu
-#define INFINITY __int_as_float(0x7F800000)  // there is no <math.h> where a kernel is compiled at run time
 
 // The law at a, near ``law``: log Z by the same series.
 __device__ __forceinline__ float log_normalizer_near(const Law& law, const float a)
