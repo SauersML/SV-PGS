@@ -355,15 +355,15 @@ class Memory(NamedTuple):
     order: int
 
 
-def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
-    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders), order_bytes(members, samples, covariates))
+def host_memory(share: int, members: int, samples: int, covariates: int, orders: int, on_card: bool = False) -> Memory:
+    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders, on_card), order_bytes(members, samples, covariates, on_card))
 
 
 def host_beside_card(size: FitSize, orders: int, columns: int, free: int) -> Memory:
     """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and one
     curvature with so many ``columns``: it has the room for its turn whatever the fits beside it hold."""
     taken = unasked_bytes(size) + turn_bytes(size.records, size.nodes, columns)
-    return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders)
+    return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders, on_card=True)
 
 
 def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
