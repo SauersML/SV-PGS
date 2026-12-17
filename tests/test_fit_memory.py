@@ -14,6 +14,7 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.shared_rows import sums_bytes
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -73,6 +74,14 @@ def test_tables_of_their_own_take_the_shared_ones_place_where_no_trait_goes_by_t
     # One card has all tables.
     beside_card = SIZE._replace(tables=False)
     assert learned_bytes(beside_card, three._replace(own=3)) == learned_bytes(beside_card, three) == learned_bytes(SIZE, three) - table
+
+
+def test_the_sums_of_a_product_are_counted_for_all_chains_in_the_same_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    size, cases = SIZE._replace(people=100_000), {LEARNING: 32, LEARNING.of(100): 3_200, LEARNING.of(100)._replace(sampling=4): 800}
+    counted = [learned_bytes(size, learning) for learning in cases]
+    monkeypatch.setattr(fit_memory, "sums_bytes", lambda _people, _columns: 0)
+    assert [whole - learned_bytes(size, learning) for whole, learning in zip(counted, cases, strict=True)] == [sums_bytes(size.people, chains) for chains in cases.values()]
+    assert sums_bytes(size.people, 3_200) > 2 * GB
 
 
 def test_as_many_traits_learn_side_by_side_as_fit() -> None:

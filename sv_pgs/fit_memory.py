@@ -139,9 +139,9 @@ def design_bytes(size: FitSize) -> int:
     return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
 
 
-def once_bytes(size: FitSize) -> int:
-    """What all fits of the group share: the sums of a product and the look at the end of a solve are one fit's at a time."""
-    shared = sums_bytes(size.people, 1) + look_bytes(min(PIECE, size.records))
+def once_bytes(size: FitSize, columns: int = 1) -> int:
+    """What all fits of the group share: the sums of a product, which has at most so many ``columns``, and the look at the end of a solve are one fit's at a time."""
+    shared = sums_bytes(size.people, columns) + look_bytes(min(PIECE, size.records))
     return unasked_bytes(size) + size.genotypes + shared + (table_bytes(size.records) if size.tables else 0)
 
 
@@ -190,8 +190,9 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
+    together = learning.traits * max(learning.starts * learning.chains, learning.sampling)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(shared) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(shared, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
