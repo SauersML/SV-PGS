@@ -11,6 +11,7 @@ from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _products, _times, _transposed_products, _transposed_times
+from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.side_by_side import side_by_side
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
@@ -162,6 +163,7 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     from sv_pgs.scale_mixture_ep import extended_lattice
     from tests.test_full_data_fit import _two_trait_oracle
 
+    monkeypatch.setattr(full_data_fit._FullDataMeanField, "_kernels", CpuPanelKernels())  # a card's sweeps, which go together
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
     alone, together, sweeps = [oracle_of([0]), oracle_of([1])], [oracle_of([0]), oracle_of([1])], []
     longer, starts[1] = extended_lattice(prior, starts[1])
