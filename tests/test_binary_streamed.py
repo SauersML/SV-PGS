@@ -10,13 +10,13 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
+from all_of_us.held_out_comparison import auc_components
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
-from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -84,6 +84,31 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
+
+
+def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
+    """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
+    algebra's, and no pass over the genotypes is made for it."""
+    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    size = moment_starts(statistics, prior)[0].mean_variance
+
+    def solved(mean_variance: float) -> _FullDataMeanField:
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        assert oracle([initial_hyperparameters(prior, mean_variance)])[0] is not None
+        return oracle
+
+    main, other = solved(size), solved(0.1 * size)
+    rows, move = sites.training, main.mean[:, 0] - other.mean[:, 0]
+    weights = main.sites[0].weights[rows]
+    assert np.max(np.abs(other.sites[0].weights[rows] / weights - 1.0)) > 0.01
+    root = np.sqrt(weights)[:, None]
+    basis = np.linalg.qr(root * covariates[rows])[0]
+    image = root[:, 0] * (standardized[rows] @ move)
+    dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
+    before = gaussian.count.passes
+    apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
+    assert gaussian.count.passes == before
+    np.testing.assert_allclose(apart, dense, rtol=1e-8)
 
 
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])
