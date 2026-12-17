@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, frequency_slopes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, frequency_slopes, lattice_end, scoring_models, stage0_lattice, state_digest
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_buffers import build_sample_layout
@@ -620,11 +620,14 @@ def _fit_group(
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
-    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
+    # A binary model's start is an equal-weight problem (``BernoulliSites.start``).
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance, highest, int(mask[:, 0].sum()))
+
+    def ends(target: int, measure: F64Array) -> float:
+        return lattice_end(float(start_noise[target]), measure, model_sites[target] if binary else None)
+
+    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance, ends(0, offsets), int(mask[:, 0].sum()))
     shared = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
@@ -639,9 +642,9 @@ def _fit_group(
         """The prior whose log variance per allele starts with ``slope`` over log Var(genotype), its offsets still at most 0, on the model's
         lattice there. The lattice is its own, so its fit doesn't depend on which others share its group."""
         shift = slope * log_genotype_variance
-        shift = shift - shift.max()
-        lattice = stage0_lattice(statistics, target, float(start_noise[target]), offsets + shift, tolerance, highest, int(mask[:, target].sum()))
-        return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=shared.log_variance_offset + shift)
+        measure = offsets + shift - shift.max()
+        lattice = stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance, ends(target, measure), int(mask[:, target].sum()))
+        return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=measure)
 
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
@@ -737,7 +740,7 @@ def _fit_group(
         # A prior without a frequency function (one record, or a study's arm) has no slope over it either.
         slopes = np.zeros(len(columns)) if all(group.name != FREQUENCY for group in annotations.groups) else frequency_slopes(
             gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=start_noise[columns],
-            highest=highest, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=fit_sites,
+            draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=fit_sites,
         )
         fit_priors = [begun(column, float(slope)) for column, slope in zip(columns, slopes)]
         fit = solve(fit_priors, **modes)
@@ -747,7 +750,8 @@ def _fit_group(
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
             checks = {model: lattice_check(
-                fit_priors[model], fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count, highest,
+                fit_priors[model], fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count,
+                ends(columns[model], fit_priors[model].log_variance_offset),
             ) for model in pending}
             for model, check in checks.items():
                 log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_priors[model].grid_size} nodes: {check.record()}")
