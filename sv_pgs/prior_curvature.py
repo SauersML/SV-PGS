@@ -16,6 +16,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import _block_side, _launch_blas, product as dense_product, row_kernel, workers_for
 from sv_pgs.looked_up_moves import LookedUpMoves, Moved
+from sv_pgs.shared_arrays import shared
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, to_host
 from sv_pgs.phase_timer import part
 from sv_pgs.progress import log
@@ -33,8 +34,8 @@ class CavityMoves(Protocol):
     def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
         """Y' diag(weight) Y (r x r), and Y' by_mean + W' by_variance (r)."""
 
-    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
-        """diag(weight) Y T for the ``combinations`` T (r x s), into the leading s columns of ``out``."""
+    def columns(self, combinations: F64Array, weight: F64Array, beside: int) -> F64Array:
+        """diag(weight) Y T for the ``combinations`` T (r x s), and ``beside`` columns more for the caller to fill."""
 
 
 CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
@@ -434,6 +435,8 @@ class _DensityMoves:
     """``CavityMoves`` along the directions ``along`` (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's.
     ``pieces``: ``_derivative_pieces`` for pieces of whole parts, the number of records it is given."""
 
+    stays_here = True  # with what the pieces are made of (``own_process``)
+
     def __init__(self, pieces: Callable[[int], Iterator[tuple[int, I64Array, Any, Any, Any]]], prior: ScaleMixturePrior, along: F64Array) -> None:
         self._pieces, self._prior, self._along = pieces, prior, along
 
@@ -467,13 +470,16 @@ class _DensityMoves:
         return square, pull
 
     @part("moves")
-    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
+    def columns(self, combinations: F64Array, weight: F64Array, beside: int) -> F64Array:
+        # A fit's largest array, and another process may solve with it.
+        out = shared((self._prior.scale_design.shape[0], combinations.shape[1] + beside))
         if not combinations.shape[1]:  # BLAS takes no operand without columns
-            return
+            return out
         design, span = np.ascontiguousarray(self._prior.scale_design), _block_side()
         for rows, fields, means, _seconds, density, scale in self._parts(self._along @ combinations):
             with workers_for(rows.size * density.size):
                 _launch_blas(_moved_columns, rows, fields, means, design, density, scale, weight, span, out)
+        return out
 
 
 @compiled(nogil=True)

@@ -19,6 +19,17 @@ _last_line: float = _start_time
 _watch: threading.Thread | None = None
 
 
+def began() -> float:
+    """When the run began, on the clock that every process of the machine reads (``time.monotonic``)."""
+    return _start_time
+
+
+def begin_at(moment: float) -> None:
+    """This process belongs to a run that ``began`` at ``moment``."""
+    global _start_time
+    _start_time = moment
+
+
 def mem() -> str:
     """The most memory this process has held so far, and what it holds now (/proc/self/status).
 
@@ -67,8 +78,8 @@ def _places_at_work() -> list[str]:
     for thread in threads:
         stack = [(Path(file), line, name) for file, line, name in _FRAME.findall(thread)]
         shown = [entry for entry in stack if entry[0].resolve().is_relative_to(package)]
-        if thread.startswith("Current thread") or not shown:
-            continue
+        if thread.startswith("Current thread") or not shown or shown[0][0].name == "own_process.py":
+            continue  # who waits there waits for another process, which says itself where it is
         if shown[0] is not stack[0]:
             shown.insert(0, stack[0])
         places.append(" < ".join(f"{file.name}:{line} {name}" for file, line, name in shown))

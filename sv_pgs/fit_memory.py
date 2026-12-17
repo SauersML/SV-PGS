@@ -27,6 +27,12 @@ _FLOAT_BYTES = np.dtype(np.float64).itemsize
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
 
+OWN_PROCESS_BYTES = 1 << 28
+"""What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
+_POINTS_THERE = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
+_POINT_ARRAYS = ("the cavities' precision", "their shift", "the means")
+"""What it holds more than a search in the fit's own process, once a record: these of the fixed points it goes back to, and the offset."""
+
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
 
@@ -111,6 +117,11 @@ def search_bytes(size: FitSize, on_card: bool = False) -> int:
     return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 
+def passed_bytes(size: FitSize) -> int:
+    """What a search in a process of its own holds more than one in the fit's."""
+    return _FLOAT_BYTES * (len(_POINTS_THERE) * len(_POINT_ARRAYS) + 1) * size.records
+
+
 def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
@@ -129,9 +140,11 @@ def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = Fal
 def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_card: bool = False) -> int:
     """The most that fits hold at once, ``seats`` of them side by side with ``beside`` orders each at a time. How many come after each other doesn't
     matter: a finished one stays in its file (``saved_fit``)."""
-    searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
+    # Beside others on the processors each has a process, for as long as the group runs.
+    processes = seats if seats > 1 and not on_card else 0
+    searching = seats * search_bytes(size, on_card) + processes * passed_bytes(size) + curvature_bytes(size, on_card)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size, on_card) + min(seats, size.sets) * set_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size, on_card) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:

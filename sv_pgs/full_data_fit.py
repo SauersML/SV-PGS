@@ -702,6 +702,7 @@ def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> i
 
 
 class _FullDataMeanField:
+    stays_here = True  # a search in another process asks for its fixed points here (``own_process``)
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -1940,16 +1941,30 @@ def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
     return np.frombuffer(digest.digest(), dtype=np.uint8).copy()
 
 
+def _timed(search: Callable[..., Any], prior: ScaleMixturePrior, starts: Sequence[Any], oracle: Callable, *given: Any) -> Any:
+    """``search`` from ``starts`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
+    each round's solve and the rest, written as the search runs); what it finds is the unwrapped oracle's."""
+    timed = TimedOracle(oracle)
+    try:
+        return search(prior, starts, timed, *given)
+    finally:
+        timed.close()
+
+
 def _timed_hyperparameters(
     prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, courses: Sequence[Course],
 ) -> list:
-    """``fit_hyperparameters`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
-    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's."""
-    timed = TimedOracle(oracle)
+    """``fit_hyperparameters``, timed."""
+    return _timed(fit_hyperparameters, prior, starts, oracle, working_bytes, tolerance, courses)
+
+
+def _with_courses(search: Callable[..., Any], courses: Sequence[Course], tell: Callable[[Sequence[Course]], None], *given: Any) -> Any:
+    """``search(*given, courses)``, which writes into ``courses`` as it goes. ``tell`` hears what they hold at its end, also where it raises: in another
+    process they are copies."""
     try:
-        return fit_hyperparameters(prior, starts, timed, working_bytes, tolerance, courses)
+        return search(*given, courses)
     finally:
-        timed.close()
+        tell(courses)
 
 
 def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = "") -> list[OuterFit]:
@@ -2003,13 +2018,11 @@ def learned_shift(
         statistics, prior = group[0], group[1](prior)
     oracle = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]), sites=[sites])
     oracle.pass_allowance = np.array([EB_PASSES])
-    timed = TimedOracle(oracle)
     try:
         with device_scope(gaussian.array_module), gaussian.source.apart():
-            shift, = fit_shift(prior, [moment.mean_variance], timed, working_bytes, tolerance, spread)
+            shift, = gaussian.source.elsewhere(_timed, fit_shift, prior, [moment.mean_variance], oracle, working_bytes, tolerance, spread)
         return shift
     finally:
-        timed.close()
         # The fit's oracle forms its own.
         oracle._panel_grams.clear()
 
@@ -2068,6 +2081,10 @@ def fit_empirical_bayes(
     # Each model's course, the continued fit's first; that fit may be the one kept, so its own stays as it is.
     courses = deepcopy(list(courses)) or [Course() for _model in range(gaussian.model_count)]
 
+    def heard(told: Sequence[Course]) -> None:
+        for own, course in zip(courses, told, strict=True):
+            vars(own).update(vars(course))
+
     def stage(model_prior: ScaleMixturePrior) -> str:
         return f"the stage {'with' if model_prior.annotation_groups else 'without'} annotations on {model_prior.grid_size} nodes"
 
@@ -2092,12 +2109,11 @@ def fit_empirical_bayes(
         """The oracle at each model's one log-normal, and that (``fit_place``): the first stage of a quantitative trait, and what a yes/no trait's
         fitted prior is averaged with. It asks for no response, so nothing is factored."""
         oracle = oracle_on(model_prior, noise, None, model_sites)
-        timed = TimedOracle(oracle)
         try:
             with device_scope(device), gaussian.source.apart():
-                return oracle, fit_place(model_prior, [moment.mean_variance for moment in moments], timed, working_bytes, 0.5 / draw_count)
+                variances = [moment.mean_variance for moment in moments]
+                return oracle, gaussian.source.elsewhere(_timed, fit_place, model_prior, variances, oracle, working_bytes, 0.5 / draw_count)
         finally:
-            timed.close()
             charge(oracle)
             # The next stage's oracle forms its own.
             oracle._panel_grams.clear()
@@ -2109,7 +2125,9 @@ def fit_empirical_bayes(
         oracle = oracle_on(model_prior, noise, start_mean, start_sites)
         try:
             with device_scope(device), gaussian.source.apart():
-                fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
+                fits = gaussian.source.elsewhere(
+                    _with_courses, _timed_hyperparameters, courses, heard, model_prior, starts, oracle, working_bytes, 0.5 / draw_count,
+                )
                 return oracle, ended(model_prior, oracle.restore_best(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())

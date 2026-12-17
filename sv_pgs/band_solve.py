@@ -238,8 +238,7 @@ def mean_field_curvature(
     lengths, axes = np.linalg.eigh(0.5 * (own + own.T))
     axes = axes[:, lengths > _EPSILON * count * np.max(lengths, initial=0.0)]
     rank = axes.shape[1]
-    columns = np.empty((mean.shape[0], rank + (noise is not None)))
-    moves.columns(axes, inverse, columns)
+    columns = moves.columns(axes, inverse, int(noise is not None))
     if noise is not None:
         columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
     form, error = inverse_form(columns)
