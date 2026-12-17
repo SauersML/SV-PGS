@@ -229,6 +229,32 @@ def card_back_and_there(source: Any, wanted: Sequence[tuple[CardCodes, Covariate
     return BlockWork(answers=answers)
 
 
+def card_back(source: Any, wanted: Sequence[tuple[CardCodes, Covariates, np.ndarray, float, Any]]) -> BlockWork:
+    """A'P [variant][column] on the host for each (codes, C, W, sigma^2, P [person][column] on the card, free of the covariates in W's metric), from the first one's
+    codes, in single precision's digits."""
+    codes = wanted[0][0]
+
+    def answers() -> list[np.ndarray]:
+        cupy, genotypes = codes.cupy, codes._held(source).genotypes
+        genotypes.widen(max(given.shape[1] for *_metric, given in wanted))
+        reads, found = list[Callable[[Group], Any]](), [np.zeros((source.variant_count, given.shape[1])) for *_metric, given in wanted]
+        for _codes, covariates, weights, _noise, given in wanted:
+            _genotypes, metric = codes.weighted(source, [covariates], weights[None])
+            people = metric.beside(cupy, np.zeros(given.shape[1], dtype=np.int64))
+            people.residuals[:, : codes.people] = (cupy.sqrt(metric.weights[0, : codes.people].astype(np.float64))[:, None] * given).T
+            reads.append(genotypes.reading(people))
+        for group in genotypes.groups:
+            genotypes.open_group(group)
+            here = slice(group.first, group.last)
+            stands = codes.stands[here]
+            variants, signs = codes.variants[here][stands], codes.signs[here][stands, None]
+            for back, own, (_codes, _covariates, _weights, noise, _given) in zip(reads, found, wanted, strict=True):
+                own[variants] = to_host(back(group)).T[stands] * signs / np.sqrt(noise)
+        return found
+
+    return BlockWork(answers=answers)
+
+
 def card_squares(source: Any, wanted: Sequence[tuple[CardCodes, Covariates, np.ndarray, np.ndarray]]) -> BlockWork:
     """``dual_solve.column_squares`` of each (codes, covariates C, weights W, F with F F' = (C'WC)^+): every variant's x'Wx without the covariates' part, and its
     x'WCF, from the first one's codes, in single precision's digits."""

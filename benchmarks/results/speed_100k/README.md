@@ -20,6 +20,18 @@ them, so those fits didn't use the annotations.
 **A curvature from few directions halves the rounds.** Prepared by a few directions of the people, made once in 51 seconds, the curvature of the evidence took 118 seconds in place of 440, and the
 rounds 349 in place of 698 (8367a624 against 4dad22be, one fit each, one after the other on the same machine). The scores agree to 1e-7 of their standard deviation.
 
+**Trying every penalty weight, and learning the frequency slope first, both raise r2 here and both cost time.** The same people and trait; no fit converged.
+
+| Compared | r2 with the genetic part | Seconds, whole fit | Seconds, the prior's own work |
+|---|---|---|---|
+| no end before every weight was tried (6c3a1565 against de1bdd7f) | .4315 to .4573 | 1,668 to 5,377 | 24 to 3,613 |
+| slope over allele frequency learned first (290714df against 7bcf469c) | .4315 to .4446 | 2,234 to 3,555 | 35 to 922 |
+| the same with another seed for the fit's random numbers | .4333 to .4543 | 2,152 to 4,303 | 35 to 883 |
+
+The first pair ran side by side on one machine, the slope's versions on two machines of the same type, so those seconds are rougher. The learned slope was -.448 with both seeds, and the simulation's is -.38, which was also
+the centre of its prior, N(-.38, .5^2). The package has a narrower one by now, which wasn't measured here. All of this is one trait: it says what these changes cost at this size and not whether they help other traits. 6c3a1565 isn't in the
+package. All four versions are older than the repair of V, the criterion by which the weights are chosen.
+
 **Genotypes or band.** Until 6382431a the package timed one sweep over the people's genotypes and one over the band, and took the faster way. At 84a23460 and 16 cores a sweep took .5 seconds over the
 genotypes of 30,000 people and 10.2 over the band; with 100,000 people it was 1.1 against 4.4. The fits marked in the notes left out that choice, so their seconds say what the band costs. Now every
 fit goes over the genotypes. The 3.8 hours were two fits: the first, on the band, ended uncertified and was refused, and the second began again from the start over the genotypes. Another fit of
