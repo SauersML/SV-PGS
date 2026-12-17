@@ -315,7 +315,7 @@ def fit(args: argparse.Namespace) -> None:
         share, size = law(counts, structural, laws[max((name for name in laws if folder.name.startswith(f"{name}_")), key=len)])
         chosen, legends = columns_for(args.columns, annotations, share * size, structural, cohort.table["sv_length"])
         table = {**cohort.table, "class_names": classes_for(args.columns, cohort.table["class_names"], structural)}
-        result, = fit_arm(replace(cohort, table=table, annotations=chosen, legends=legends), [folder], "full", False)
+        result, = fit_arm(replace(cohort, table=table, annotations=chosen, legends=legends), [folder], "full")
         out.parent.mkdir(parents=True, exist_ok=True)
         record = {**assess(cohort, result), "columns": args.columns, "trained_on": group, **provenance()}
         out.write_text(json.dumps(record, indent=1))

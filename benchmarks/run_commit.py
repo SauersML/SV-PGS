@@ -52,14 +52,15 @@ def store(cohort: Path, work: Path) -> None:
 
 
 PASS_COSTS = {"samples": (0.0, float("inf")), "band": (float("inf"), 0.0)}
-"""A fit takes the route whose pass costs less: these costs, over the samples and over the band, settle it."""
+"""An older commit's fit takes the route whose pass costs less: these costs, over the samples and over the band, settle it. Later ones have
+only the samples, and cut their blocks at a fixed width."""
 
 
 def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
     from sv_pgs import stage2_wiring
     from sv_pgs.cli import main
 
-    if route != "free":
+    if route != "free" and hasattr(stage2_wiring, "pass_costs"):
         costs = PASS_COSTS[route]
         inspect.signature(stage2_wiring.pass_costs).bind(None, None, None)  # an error where the engine asks otherwise
         stage2_wiring.pass_costs = lambda band, source, array_module: costs
@@ -76,14 +77,15 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
 
 
 def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: str) -> None:
-    """``benchmarks/speed.py``: the traits ``names`` in one fit, quantitative ones over the band, with LD blocks at most ``cap`` records
-    wide where memory and disk allow wider. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
+    """``benchmarks/speed.py``: the traits ``names`` in one fit. An older commit takes quantitative ones over the band, with LD blocks at
+    most ``cap`` records wide where memory and disk allow wider. The search for other solutions tries ``orders`` orders; "all" leaves it as it is."""
     from sv_pgs import fit_model, stage2_wiring
     from sv_pgs.cli import main
 
-    widest = stage2_wiring._block_cap
-    stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
-    stage2_wiring.pass_costs = lambda *given: PASS_COSTS["band"]
+    if hasattr(stage2_wiring, "pass_costs"):
+        widest = stage2_wiring._block_cap
+        stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
+        stage2_wiring.pass_costs = lambda *given: PASS_COSTS["band"]
     if orders != "all":
         models = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"mode_orders": int(orders)}))
