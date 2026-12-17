@@ -32,7 +32,7 @@ import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -457,8 +457,8 @@ def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> 
     return {part: [float(f"{total:.5g}") for total in np.bincount(group, value, len(TYPES) * (len(FREQUENCY_BINS) + 1))] for part, value in values.items()}
 
 
-def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None) -> Iterator[dict[str, object]]:
-    """Every score of every trait of one region: one line for each."""
+def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None, done: Set[tuple[str, str]] = frozenset()) -> Iterator[dict[str, object]]:
+    """Every score of every trait of one region: one line for each, but for the pairs of trait and method in ``done``."""
     from benchmarks.methods import fit_and_score
 
     train, heritability, cases = job["train"], job["heritability"], job["cases"]
@@ -483,6 +483,8 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             factor = norm.pdf(norm.ppf(1 - share)) / (share * (1 - share))  # the log odds that go with one unit of the liability
         about_trait = about | {"trait": name} | {"facts": facts(people, name)}
         for method in job["methods"]:
+            if (name, method) in done:
+                continue
             line, started = about_trait | {"method": method}, time.perf_counter()
             by_frequency = method != "best_no_frequency"
             relation = relations.get((trait, by_frequency)) if form == "evolved" else None
@@ -544,6 +546,12 @@ PLANS: dict[str, dict[str, object]] = {
 }
 
 
+def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, str]]:
+    """The pairs of trait and method that ``files`` have for this plan and region. A fit that failed counts, because it would fail again."""
+    lines = (json.loads(text) for path in files for text in path.read_text().splitlines())
+    return {(line["trait"], line["method"]) for line in lines if (line["plan"], line["region"]) == (plan, region)}
+
+
 def fit(arguments: argparse.Namespace) -> None:
     from benchmarks.prior_study.arms import provenance
 
@@ -552,7 +560,7 @@ def fit(arguments: argparse.Namespace) -> None:
         strength, _, seed = arguments.region.partition("_")
         others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
         relations = {(name.partition("_")[0], by_frequency): Relation.of(others, name.partition("_")[0], by_frequency) for name in job["traits"] if name.endswith("_evolved") for by_frequency in (True, False)} if others else {}
-        for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep):
+        for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep, finished(arguments.done, arguments.plan, arguments.region)):
             print("LINE " + json.dumps(line), flush=True)
         return
     processors, free, about = sorted(os.sched_getaffinity(0)), Queue(), provenance()
@@ -560,7 +568,7 @@ def fit(arguments: argparse.Namespace) -> None:
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
     again = ["--genomes", str(arguments.genomes), "--plan", arguments.plan, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--traits", *arguments.traits] if arguments.traits else []),
-             *(["--methods", *arguments.methods] if arguments.methods else [])]
+             *(["--methods", *arguments.methods] if arguments.methods else []), *(["--done", *map(str, arguments.done)] if arguments.done else [])]
 
     def one(name: str) -> None:
         mine = free.get()
@@ -580,7 +588,9 @@ def fit(arguments: argparse.Namespace) -> None:
             print(name, "ended with", running.returncode, *rest, sep="\n  ", flush=True)
         free.put(mine)
 
+    wanted = {(trait, method) for trait in job["traits"] for method in job["methods"]}
     names = [f"{strength}_{seed}" for seed in range(*arguments.seeds) for strength in arguments.strengths if (arguments.genomes / f"{strength}_{seed}" / "sites.npz").exists()]
+    names = [name for name in names if wanted - finished(arguments.done, arguments.plan, name)]
     with ThreadPoolExecutor(arguments.workers) as pool:
         list(pool.map(one, names))
 
@@ -734,6 +744,7 @@ def main() -> None:
     command.add_argument("--threads", type=int, default=2)
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
     command.add_argument("--out", type=Path)
+    command.add_argument("--done", type=Path, nargs="+", default=[], help="files of earlier runs whose fits aren't made again")
     command.set_defaults(run=fit)
     command = commands.add_parser("table", help="the fits as fits.tsv, effects.tsv and bar.tsv")
     command.add_argument("fits", type=Path, nargs="+")

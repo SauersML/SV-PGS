@@ -1,11 +1,12 @@
 """What ``benchmarks/evolve.py`` and ``benchmarks/evolved_traits.py`` compute from the regions that evolved."""
+import json
 from itertools import product
 
 import numpy as np
 import pytest
 
 from benchmarks.evolve import GROUPS, SAMPLE, power_of, shape
-from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, law_of
+from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, finished, law_of
 
 
 def test_power_of_finds_the_power_of_the_effects_it_was_given():
@@ -89,3 +90,11 @@ def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero()
     assert abs(better["difference"] - (-0.02 - 0.04 + 0.10 - 0.20) / 4) < 1e-12
     assert better["worst"] == "some 3: -0.200"
     assert rows["ridge"]["traits"] == 1 and rows["ridge"]["se"] is None
+
+
+def test_fits_of_earlier_runs_are_found_by_plan_and_region(tmp_path):
+    lines = [("main", "weak_1", "some_evolved", "svpgs"), ("main", "weak_2", "some_evolved", "ridge"), ("small", "weak_1", "some_evolved", "given")]
+    path = tmp_path / "fits.jsonl"
+    path.write_text("".join(json.dumps(dict(zip(("plan", "region", "trait", "method"), line))) + "\n" for line in lines))
+    assert finished([path], "main", "weak_1") == {("some_evolved", "svpgs")}
+    assert finished([], "main", "weak_1") == set()
