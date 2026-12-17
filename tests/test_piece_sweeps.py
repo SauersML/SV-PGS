@@ -260,11 +260,11 @@ def standing(codes, residual, mean, classes, log_density, grid):
     """One model with these means, its noise and squares as large as its people are many, and what sweeps it once and returns F."""
     members, samples = codes.shape
     part = entering(
-        Pieces([np.arange(members)]), masks=np.ones((1, samples)), residuals=residual[None].copy(), factors=[np.full((1, 1), samples**-0.5)],
-        log_density=log_density, grid=grid[None], log_scale=np.zeros((members, 1)), squares=np.full((members, 1), float(samples)),
+        Pieces([np.arange(members)]), masks=np.ones((1, samples)), residuals=residual[None].copy(), columns=np.arange(1), factors=[np.full((1, 1), samples**-0.5)],
+        classes=classes, log_density=log_density, grid=grid[None], log_scale=np.zeros((members, 1)), squares=np.full((members, 1), float(samples)),
         mean=mean[:, None].copy(), shift=np.zeros((members, 1)),
     )
-    sweeps = PieceSweeps(Source(), np.arange(members), np.ones(members), classes, np.ones((samples, 1)), [part])
+    sweeps = PieceSweeps(Source(), np.arange(members), np.ones(members), np.ones((samples, 1)), [part])
 
     def sweep() -> float:
         sweeps.begin(np.array([float(samples)]))
