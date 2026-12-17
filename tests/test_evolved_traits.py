@@ -73,6 +73,7 @@ def test_the_shape_tells_a_flat_relation_from_a_bent_one():
     assert found["SVs", "square"][0] < -5 * found["SVs", "square"][1]
     assert found["SVs", "bend"][0] == pytest.approx(0.05, rel=0.2)
     assert found["SVs", "gain"][0] > 50
+    assert found["SVs", "exponent"][0] == pytest.approx(1, rel=0.2) and found["SVs", "turn"][0] == pytest.approx(0.05, rel=0.5)
     assert found["SVs less small", "power"][0] == pytest.approx(found["SVs", "power"][0] - found["small", "power"][0])
     assert sum(value for (kind, measure), (value, _) in found.items() if kind == "SVs" and measure.startswith("causal")) == 240_000
 
