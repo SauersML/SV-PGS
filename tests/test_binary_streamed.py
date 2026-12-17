@@ -89,6 +89,31 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.parametrize("seed", [5, 7])
+def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    """Single precision's sums on a card (``wide_sweeps``) are off by a part that stays, and every update of the sites starts from an exact value. The
+    sweep after it neither loses nor gains by that part: a nat too much and a nat too little take the same sweeps to the same end."""
+    sweeps, ends = _FullDataMeanField._sweeps, []
+    for off in (0.0, 1.0, -1.0):
+        folder = tmp_path / str(off)
+        folder.mkdir()
+        _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, seed)
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+
+        def carried(self, requests, off=off):
+            self._exact = sweeps(self, requests)
+            return {model: (divergence + off, *others) for model, (divergence, *others) in self._exact.items()}
+
+        if off:
+            monkeypatch.setattr(_FullDataMeanField, "_sweeps", carried)
+        (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])
+        assert point is not None and oracle.reweights > 1 and oracle.mean_move[0] <= 1.0 / DRAWS
+        ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0])))
+    (plain, passes), (low, low_passes), (high, high_passes) = ends
+    assert low_passes == high_passes <= passes + 4  # what they are off by is found once
+    assert low == pytest.approx(high, rel=1e-10) and abs(low - plain) <= 0.5 / DRAWS
+
+
 def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_path: Path) -> None:
     """``FixedPoint.rise`` at the working weights against dense arithmetic, and against the solved evidence, whose sites move as well: both have the
     same slope, so a tenth of a short step leaves about a hundredth of what parts them."""

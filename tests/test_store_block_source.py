@@ -73,8 +73,9 @@ def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_pat
         for block, tile in source.iter_tiles():
             seen.append(block)
             span = slice(offsets[block], offsets[block + 1])
-            expected = CodeBlockTile(xp.asarray(signed[BLOCK_ROWS[block]][:, selected]), xp.asarray(means[span]),
-                                     xp.asarray(scales[span]), xp, WORKSPACE_BYTES)
+            assert np.array_equal(_bits(source.means[span]), _bits(means[span])) and np.array_equal(_bits(source.scales[span]), _bits(scales[span]))
+            # With the source's own means: a card's library may order a float64 sum by where its terms lie in memory, and an H100's gave another last digit.
+            expected = CodeBlockTile(xp.asarray(signed[BLOCK_ROWS[block]][:, selected]), source.means[span], source.scales[span], xp, WORKSPACE_BYTES)
             right = xp.asarray(rng.normal(size=(tile.variant_count, 2)))
             # Which records share a run, and so the order of the sums, follows from the records beside them.
             for own, other in ((tile.rmatmat(left), expected.rmatmat(left)), (tile.matmat(right), expected.matmat(right))):

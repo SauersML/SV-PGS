@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import subprocess
 import sys
 import traceback
@@ -129,7 +130,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 f"sv-pgs {args.command}: the graphics card failed. Run the same command again: a fit keeps its finished models. If the card "
                 "fails again, set CUDA_VISIBLE_DEVICES to nothing, and the command runs on the processors.\n"
             )
-            return 1
+            # At Python's own end every array on the card would be freed, and hundreds of lines on how that failed would follow the sentence.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1)
         return 0
 
     raise AssertionError(f"unhandled command {args.command!r}")

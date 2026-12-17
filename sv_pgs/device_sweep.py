@@ -42,6 +42,9 @@ from sv_pgs.memory_broker import device_pool, to_host
 
 PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
+GRAM_COLUMNS = 16 * PANEL
+"""Members whose columns are dense at once where panel Grams are built: three arrays of people by these. The memory that is free doesn't set
+it, or a fit's last digits would depend on what else the device holds."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
 MOMENTS = ("mean", "variance", "shift", "third", "fourth")
@@ -655,7 +658,7 @@ class PanelSweeps:
     (members x M), ``covariate_factors`` F (k x k),
     F F' = (C'M^2 C)^+, on the caller's device, and with it ``regressions`` X'M^2 C F of the groups' columns (groups x k, on the host). F F' is
     never multiplied out: a residual moved by M C (F F') C'M^2 X would be off by the square of M C's condition number, and keep a part in
-    the covariates' span. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
+    the covariates' span. ``gram_columns`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
 
     Every sum is a model's own and runs in one order, so each model's sweep is the same to the bit whichever share it, where their lattices are of one length."""
@@ -663,7 +666,7 @@ class PanelSweeps:
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: Sequence[PanelGrams], names: Sequence[int], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
-        regressions: Sequence[np.ndarray], gram_columns: Callable[[], int], every_panel: bool = False, node_counts: Sequence[int] | None = None,
+        regressions: Sequence[np.ndarray], gram_columns: int = GRAM_COLUMNS, every_panel: bool = False, node_counts: Sequence[int] | None = None,
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._names = xp, kernels, layout, grams, names
         self._gram_columns = gram_columns
@@ -771,7 +774,7 @@ class PanelSweeps:
         (models, samples), count = residuals.shape, means.shape[0]
         worst, reach = xp.zeros(models), xp.sqrt(xp.sum(residuals * residuals, axis=1))
         # Half a Gram build's members: beside their columns stand the residuals before each of their panels.
-        width = max(PANEL, self._gram_columns() // (2 * PANEL) * PANEL)
+        width = max(PANEL, self._gram_columns // (2 * PANEL) * PANEL)
         for first in range(0, count, width):
             last = min(first + width, count)
             members = slice(block.offset + first, block.offset + last)
@@ -856,7 +859,7 @@ class PanelSweeps:
         missing = [row for row, grams in enumerate(found) if grams is None]
         if missing:
             metrics = [(state.masks[row], state.factors[row]) for row in missing]
-            built = self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], device.covariates, metrics, self._gram_columns())
+            built = self._kernels.piece_grams(tile, device.rows[positions], device.signs[positions], device.covariates, metrics, self._gram_columns)
             for row, grams in zip(missing, built, strict=True):
                 found[row] = grams
                 self._grams[row].keep(pool, (self._names[row], members), grams)
