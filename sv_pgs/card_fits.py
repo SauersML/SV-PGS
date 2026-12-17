@@ -389,6 +389,8 @@ class CardStarts(_Fit):
     """``law_learning.Starts`` of a measured trait whose genotypes are on cards. Its stretches are the pieces of the cards' first layout, and only that one is read."""
 
     def __init__(self, trait: Any, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
+        if trait.labels is not None or not trait.counted.all():
+            raise ValueError("a law is learned on cards for measured traits that all people of their group have")
         source = trait.main.gaussian.source
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()

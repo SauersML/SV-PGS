@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.card_law import NUMBERS, CardLaws
 from sv_pgs import effect_law
+from sv_pgs.card_law import NUMBERS, CardLaws
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.piece_chains import SUMS
 

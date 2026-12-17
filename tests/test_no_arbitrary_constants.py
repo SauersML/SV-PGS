@@ -227,6 +227,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('card_sampler.py', 'laid_out_bytes'): ('definitional', frozenset({6}), 'the arrays with one int32 a record: its place in its packed piece, its row, its way into the tile, its number, its place among the sums and where its partners begin'),
     ('card_sampler.py', 'sampler_bytes'): ('definitional', frozenset({3}), "a trait's weights, start and target by person, and what a column's sums hold beside the covariates"),
     ('card_sampler.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
+    ('card_law.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, as everywhere; no result depends on it'),
     ('card_sweep.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
     ('card_sweep.py', '_DIRECTLY'): ('derived', frozenset({12}), 'where the two ways to multiply should take equally long on an A100: calculated from measured rates of memory and arithmetic, not measured itself. Both end at the same solution'),
     ('card_sweep.py', 'CardSweeps.seat'): ('definitional', frozenset({3, 4, 5}), 'a group\'s four sums, the three whole numbers kept of each disease, and the five numbers of a walked law'),
