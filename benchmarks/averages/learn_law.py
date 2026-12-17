@@ -528,6 +528,24 @@ def true_law(file: Path, trait: Trait, products: Products) -> Law | None:
     return np.clip(chance, 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
 
 
+def in_form(law: Law, columns: np.ndarray, base: np.ndarray, varies: np.ndarray, small: float) -> np.ndarray:
+    """The numbers of the learner's own form that come closest to a law in which a record acts or doesn't: least squares over the records that vary, weighed by their chance to act. Whatever the
+    columns can't say, a step in frequency for one, is left out. The width is a half, which the data hardly tell from none, and ``small`` the log small variance."""
+    chance, middle = law[:2]
+    weight, width = np.sqrt(chance * varies), 0.5
+    table = np.column_stack([np.ones(chance.size), columns]) * weight[:, None]
+    odds, sizes = (np.linalg.lstsq(table, weight * values, rcond=1e-8)[0] for values in (np.log(chance / (1.0 - chance)), middle - base))
+    return np.concatenate([[odds[0], sizes[0] - 0.5 * width**2, np.log(width), small], odds[1:], sizes[1:]])
+
+
+def log_prior(numbers: np.ndarray, centre: np.ndarray) -> float:
+    """The log density of the learner's prior at some numbers, up to a constant. Every column counts as one that matters: the narrow prior of the others is high, but holds no more than half."""
+    own = (numbers.size - 4) // 2
+    squares = np.square(numbers[4 : 4 + own]) + np.square(numbers[4 + own :])
+    columns = np.log((MATTERS / np.square(WIDTHS[1:]) * np.exp(-0.5 * squares[:, None] / np.square(WIDTHS[1:]))).sum(axis=1))
+    return float(columns.sum() - 0.5 * np.square((numbers[:4] - centre[:4]) / PRIOR_SPREAD).sum())
+
+
 def factors(found: dict) -> np.ndarray:
     """What each column does to the log of the expected variance per unit: [mean, low, high] with the 95 % interval, by column."""
     draws, count = found["draws"], found["matters"].size
@@ -605,7 +623,7 @@ def main() -> None:
     parser.add_argument("--known", type=Path, help="priors from other traits, for each trait (``known_of``)")
     parser.add_argument("--first", type=Path, help="a folder of laws that this program wrote for the same traits and starts: go on from their numbers")
     parser.add_argument("--walk", nargs="+", help="learn nothing: the exact log evidence of all records together along each walk, there and back, less that of its first law. A walk is laws with commas: PLACE@WIDTH, a log-normal "
-                        "placed as the package's prior; @WIDTH, one with the true law's expected variance; true; or a start, for the law that was learned from it and lies in OUT")
+                        "placed as the package's prior; @WIDTH, one with the true law's expected variance; true; form, the true law as far as the learner's columns can say it; or a start, for the law that was learned from it and lies in OUT. The last two come with the log density of the learner's prior")
     given = parser.parse_args()
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
@@ -630,6 +648,7 @@ def main() -> None:
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
                 expected = float((truth[0] * np.exp(truth[1])).sum())
+                centre = Update("few", products.level(), columns.shape[1], 1, 1, 0, given.acting).centre
                 for number, path in enumerate(given.walk):
                     words, stops = path.split(","), []
                     for word in words:
@@ -637,7 +656,9 @@ def main() -> None:
                         if word == "true":
                             stops.append(truth)
                         elif not _at:
-                            stops.append(each(np.load(given.out / f"{name}.{word}.npz")["numbers"], columns, base))
+                            numbers = in_form(truth, columns, base, offset != STILL, centre[3] - PRIOR_SPREAD[3]) if word == "form" else np.load(given.out / f"{name}.{word}.npz")["numbers"]
+                            print("PRIOR", name, word, round(log_prior(numbers, centre), 1), "numbers", np.round(numbers[:4], 2).tolist(), "columns", dict(zip(names, np.round(numbers[4:].reshape(2, -1).T, 2).tolist())), flush=True)
+                            stops.append(each(numbers, columns, base))
                         else:
                             stops.append(log_normal(float(place) if place else np.log(expected / np.exp(offset).sum()) - 0.5 * float(width) ** 2, float(width), offset))
                         print("STOP", name, word, "expected variance in all", round(float((stops[-1][0] * np.exp(stops[-1][1] + 0.5 * stops[-1][2] ** 2)).sum()), 5), "middle", round(float(np.mean(stops[-1][1] - offset)), 2), flush=True)
