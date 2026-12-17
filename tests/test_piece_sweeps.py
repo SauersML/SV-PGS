@@ -226,7 +226,7 @@ def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding
     sweeps, lengths, advance = PieceSweeps(Source(), np.arange(2), np.ones(2), np.zeros(2, dtype=np.int64), np.ones((samples, 1)), [part]), [], PieceSweeps._advance
     monkeypatch.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
     sweeps.begin(noise)
-    held = sweeps._models.held
+    held = np.stack(sweeps._models.held)
     before = np.sum(residuals**2, axis=1) / (2.0 * noise) + np.sum(held[:, piece_sweeps._KL] + 0.5 * held[:, piece_sweeps._VARIANCE], axis=1)
     sweeps.step(0, CodeBlockTile(codes.astype(np.int8), means, scales, np, 1 << 24))
     left, totals = sweeps.end()
@@ -322,24 +322,27 @@ def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeyp
     monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
     members, samples, models, source = 20_000, 2_000, 6, Source()
     zeros = np.zeros((members, models))
-    part = entering(
-        Pieces([np.arange(members)]), masks=np.ones((models, samples)), residuals=np.ones((models, samples)), factors=[np.ones((1, 1))] * models,
-        log_density=np.zeros((models, 1, 2)), grid=np.zeros((models, 1, 2)), log_scale=zeros, squares=zeros, mean=zeros, shift=zeros,
-    )
+
+    def entered() -> piece_sweeps.Part:
+        return entering(
+            Pieces([np.arange(members)]), masks=np.ones((models, samples)), residuals=np.ones((models, samples)), factors=[np.ones((1, 1))] * models,
+            log_density=np.zeros((models, 1, 2)), grid=np.zeros((models, 1, 2)), log_scale=zeros.copy(), squares=zeros, mean=zeros, shift=zeros,
+        )
 
     def sweeps(parts) -> PieceSweeps:
         return PieceSweeps(source, np.arange(members), np.ones(members), np.zeros(members, dtype=np.int64), np.ones((samples, 1)), parts)
 
-    sweeps([part])  # the tables are the source's from here on
+    sweeps([entered()])  # the tables are the source's from here on
     tracemalloc.start()
     try:
-        first = sweeps([part])
-        sweeps([first.part([model]) for model in range(models)])
+        first = sweeps([entered()])
+        second = sweeps([first.part([model]) for model in range(models)])
+        assert all(np.shares_memory(own, other) for own, other in zip(first._models.held, second._models.held, strict=True))
         taken = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
     of_all = 2 * 8 * (4 * members + 4 * samples)  # each member's column, sign and class, and the covariates
-    assert 0.9 * models * swept_bytes(members, samples) < taken < models * swept_bytes(members, samples) + of_all
+    assert 0.75 * models * swept_bytes(members, samples) < taken < models * swept_bytes(members, samples) + of_all
 
 
 @pytest.mark.parametrize("size", [1e-3, 1.0, 30.0])
