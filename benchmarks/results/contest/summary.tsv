@@ -298,6 +298,8 @@ classes	0.05	all	10000	all	all	r2	sbayesrc - svpgs	4	-0.0823	0.029937				1	1 sba
 classes	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	4	-0.093425	0.028208				1	1 sbayesrc_plain: failed: Rscript stopped with 1	60f1a579 9616e254 a9629492 48eb7e86
 classes	0.05	all	10000	all	all	r2	svpgs, repeated - svpgs	1	2.4e-05					0		9616e254
 classes	0.05	all	10000	all	all	seconds	svpgs, repeated - svpgs	1	-1988.9					0		9616e254
+classes	0.05	all	10000	all	all	r2	bayesr, repeated - bayesr	1	-0.00139					0		23ddda21 83fc9e9f
+classes	0.05	all	10000	all	all	seconds	bayesr, repeated - bayesr	1	120.99					0		23ddda21 83fc9e9f
 classes	0.05	all	10000	all	converged	r2	svpgs, repeated - svpgs	0						1	1 svpgs, repeated: not converged	
 classes	0.05	all	10000	all	converged	seconds	svpgs, repeated - svpgs	0						1	1 svpgs, repeated: not converged	
 infinitesimal	0.05	all	10000	all	all	r2	bayesr	5	0.25345	0.020817		471.74		0		83fc9e9f
