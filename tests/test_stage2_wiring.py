@@ -35,7 +35,7 @@ from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.units import discard
-from tests.budgets import cpu_budget, pin_route
+from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store, write_store
 
 
@@ -69,11 +69,7 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", ended)
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    # Timing selects an accelerator only. Both routes retain the full-data likelihood.
-
-    pin_route(monkeypatch, route)
+def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     samples = store.n_samples
     training = np.arange(samples) < samples * 4 // 5
@@ -97,9 +93,8 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     assert model.certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
     # predicts more than the state's error; otherwise x polishes first (``fit_hyperparameters``' plan). Here the
-    # second plan predicted 0.007 nats against the state's error 0.011 on the samples route (0.024 against 0.025 on the
-    # Gram route): its trial was refused, and the inner step that followed was that trial's own move in x. Both choices count:
-    # from the learned single variance a fit can certify by polishing alone.
+    # second plan predicted 0.007 nats against the state's error 0.011: its trial was refused, and the inner step that followed
+    # was that trial's own move in x. Both choices count: from the learned single variance a fit can certify by polishing alone.
     planned: dict[str, tuple[float, float]] = {}
     start = None
     trials = polished_first = 0
@@ -466,7 +461,6 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
             assert plans[-1] <= 9 + 2 * scale_mixture_ep.EB_STALL_TRIALS, "the outer loop does not end"
 
     monkeypatch.setattr(scale_mixture_ep, "log", counted)
-    pin_route(monkeypatch, "samples")
     store, covariates, targets = _founder_segments(tmp_path / "store")
     training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
     budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
@@ -476,7 +470,6 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
 
 def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
     """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
-    pin_route(monkeypatch, "samples")
     store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
     expected = _fit(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
     stopped = tmp_path / "kept" / "model0" / "band"
@@ -494,24 +487,19 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
     np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
-# The band preconditions the curvature's solves ("gram") or nothing does ("samples"): the extended check.
-@pytest.mark.parametrize("route", [pytest.param("samples", marks=pytest.mark.slow), "gram"])
-def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Three traits on two training sets: one fit per training set, with the traits as its columns, gives each model the
     fit it gets alone, up to the Monte Carlo error of the probes and draws it shares with its group and the start lattice
     that covers its group's. Whether the outer criterion is met is the engine's own outcome on this store either way, and
-    it flips both ways between a model's fits.
-
-    Each model alone is fitted with no band. Timing alone chooses whether there is one, so both are pinned."""
+    it flips both ways between a model's fits."""
 
     store, covariate, model_targets, training, held_out = _three_traits(tmp_path / "store")
-    pin_route(monkeypatch, route)
     lines: list[str] = []
     engine_log = scale_mixture_ep.log
     monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (lines.append(message), engine_log(message))[1])
     together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
     # An inner step from a certified state never stands outside every basin (``fit_hyperparameters``: it is refused
-    # and shortened). On the Gram route a polish from a state of error 1.36 took 101 and then 217 units there and came
+    # and shortened). Once a polish from a state of error 1.36 took 101 and then 217 units there and came
     # back to a certified state of error 15.1 five fixed points later.
     errors: dict[str, float] = {}
     for line in lines:
@@ -524,7 +512,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             assert not (np.isfinite(errors.get(model, np.inf)) and value == np.inf), line
         if kind != "joint trial" or line.endswith(": accepted"):
             errors[model] = value
-    pin_route(monkeypatch, "samples")
     for model in (1, 4):  # another trait on each training set
         alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
         joint, single = together.scoring[model], alone.scoring[0]
@@ -541,15 +528,16 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
 
 
 def test_a_group_with_no_joint_start_is_fitted_model_by_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A group whose joint fit has no certified start is fitted model by model on the same Stage 0, each once and with a band of
-    its own, and its refusals say why. A stub refuses the joint start."""
+    """A group whose joint fit has no certified start is fitted model by model on the same Stage 0, each once, and its refusals say
+    why. A stub refuses the joint start."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    pin_route(monkeypatch, "gram")
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[int] = []
+    shared: list[object] = []
 
     def refusing(**arguments):
-        assert arguments["solver_band"] is not None
+        shared.append(arguments["directions"])
+        assert arguments["directions"] is shared[0]  # the cohort's, one for every fit
         if "starts" not in arguments:  # not continued on a lattice moved for it
             calls.append(arguments["gaussian"].model_count)
             if calls[-1] > 1:
@@ -557,37 +545,19 @@ def test_a_group_with_no_joint_start_is_fitted_model_by_model(tmp_path: Path, mo
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
-    events: list[tuple[str, stage2_wiring.GramBand]] = []
-
-    class RecordedBand(stage2_wiring.GramBand):
-        def __init__(self, *arguments, **keywords):
-            super().__init__(*arguments, **keywords)
-            events.append(("built", self))
-
-        def release(self):
-            events.append(("released", self))
-            super().release()
-
-    monkeypatch.setattr(stage2_wiring, "GramBand", RecordedBand)
     # Two traits on the first training set: one group.
     fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
     assert calls == [2, 1, 1]
-    # The group's band is released before any model's own is built: two caches of the working share are never live.
-    group_band = events[0][1]
-    assert events[1][0] == "released" and events[1][1] is group_band
-    assert not any(what == "built" and band is group_band for what, band in events[1:])
     for model in range(2):
         reasons = [reason for reason in fitted.certificate.refusals if reason.startswith(f"model {model}: ")]
         assert any("joint fit of models 0, 1 had no certified start, so each was fitted on its own" in reason for reason in reasons)
         assert fitted.scoring[model].store_rows.shape[0] > 0
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_model_with_no_start_costs_the_group_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, one_fixed_point) -> None:
+def test_a_model_with_no_start_costs_the_group_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A stub refuses the joint fit's start and the second model's own: the first model of the group is fitted, and only the
     second is failed, with both failures in its refusal."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    pin_route(monkeypatch, route)
     engine = stage2_wiring.fit_empirical_bayes
     joint: list[np.ndarray] = []
 
@@ -611,12 +581,10 @@ def test_a_model_with_no_start_costs_the_group_no_other(tmp_path: Path, monkeypa
     assert not first and "a starting point has no certified fixed point (stub)" in second
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, one_fixed_point) -> None:
+def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A fit that ends with the outer criterion unmet and the remaining gain unmeasured is not made again: its own state comes
     back, bit for bit the one a fit that met it returns, and the gate reads the unmet criterion."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    pin_route(monkeypatch, route)
     met = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "met", 5)
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[bool] = []
@@ -643,13 +611,10 @@ def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path,
     assert not decision["accepted"] and "outer_criterion_met" in [issue["code"] for issue in decision["issues"]]
 
 
-@pytest.mark.parametrize(("route", "trait_type"), [("samples", TraitType.QUANTITATIVE), ("gram", TraitType.QUANTITATIVE), ("samples", TraitType.BINARY)])
-def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, trait_type: TraitType,
-) -> None:
+@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
+def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, trait_type: TraitType) -> None:
     """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
     other fold trained on, have other genotypes, outcomes and covariates."""
-    pin_route(monkeypatch, route)
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
     training = np.column_stack([np.roll(~held_out, store.n_samples // 5), ~held_out])
@@ -720,7 +685,6 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     A failed quadratic, or a refit with no room, does the same; certified refits still advance until their lattice check
     passes. The modes are searched once, at the fit that is kept."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
-    pin_route(monkeypatch, "samples")
 
     engine = stage2_wiring.fit_empirical_bayes
     fits, nodes, searched = [], [], []
@@ -798,7 +762,6 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
             for model, fit in enumerate(full_data_fit._ended_fits(oracle, tolerance))
         ]
 
-    pin_route(monkeypatch, "samples")
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3 + again), 0.0, 0.0, 0.5))
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)

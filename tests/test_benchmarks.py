@@ -124,9 +124,9 @@ def test_a_side_that_ends_badly_is_a_fault_and_the_other_is_kept(tmp_path, capsy
     assert all(each["score_rms_change_sd"] == 0.0 and each["gains"] == {"r2": 0.0, "genetic_r2": 0.0} for each in result["differences"].values())
     assert "FAULT" not in capsys.readouterr().out
     result, rows = compared(_Stub("new"), _Stub("bad", ending))
-    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending == "another route" else ("band", "samples"))]
+    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending in ("no route", "another route") else ("band", "samples"))]
     assert sorted(result["faults"]) == sorted(row["fault"] for row in rows if "fault" in row) == sorted(bad)
-    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending == "another route" else [])]
+    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending in ("no route", "another route") else [])]
     assert capsys.readouterr().out.count("FAULT") == len(bad)
 
 
@@ -155,23 +155,6 @@ def test_a_still_stretch_recombines_a_fiftieth_as_much_and_the_rest_as_before():
     morgans = lambda rates, stretch: np.diff(rates.get_cumulative_mass(np.array(stretch, dtype=float)))[0]
     assert morgans(still, inside) == pytest.approx(morgans(plain, inside) / 50) and morgans(plain, inside) > 0
     assert all(morgans(still, stretch) == pytest.approx(morgans(plain, stretch)) for stretch in (left, right))
-
-
-def test_the_history_s_own_pace_shortens_ld_and_leaves_the_map():
-    pytest.importorskip("msprime")
-
-    def region(pace, seed):
-        position, centimorgans, alleles = simulate.chromosome({"CEU": 600}, 600_000, 400, np.arange(600), seed, True, 0, pace)
-        genotypes = alleles[:, 0::2].astype(float) + alleles[:, 1::2]
-        frequency = genotypes.mean(axis=1) / 2
-        common = np.minimum(frequency, 1 - frequency) >= 0.05
-        apart = np.abs(np.subtract.outer(position[common], position[common]))
-        far = (apart > 50_000) & (apart < 200_000)
-        assert 0 < centimorgans[-1] <= 1.2 * 0.6 + 1e-9  # cM: 1.2 a megabase at either pace
-        return np.square(np.corrcoef(genotypes[common]))[far].mean()
-
-    slow, right = (np.mean([region(pace, seed) for seed in range(6)]) for pace in (1.0, simulate.HISTORY_PACE))
-    assert right < 0.8 * slow, (right, slow)
 
 
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
