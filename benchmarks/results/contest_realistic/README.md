@@ -1,0 +1,68 @@
+# On traits like people's own, with 100,000 people, is SV-PGS more accurate than the best other tools?
+
+*Design, bar and expectation were written before a trait was fitted. Not known yet.*
+
+## Why
+
+The traits of our other comparisons have more acting variants, or far more signal, than traits of real people. `contest_sizes` puts the variance of a whole trait's worth into 5 Mb. These
+traits have both numbers as published, on a whole chromosome, so that every tool can learn from more than one short stretch how many variants act.
+
+## Design
+
+- **People:** the cohort `chromosome` (`benchmarks/prior_study/cohort.py`): 120,000 mosaics of public haplotypes of all ancestries, 40,000 records of all of chromosome 22, all 2,011 SVs
+  included. 99,999 people train, 20,001 are held out.
+- **Independent pieces:** 3,017 among the 15,767 records with a minor allele frequency from 1% on, counted in the training people as in `independent_pieces`.
+- **Traits:** four, by two numbers for each independent piece, both counted on the records from 1% on:
+
+| Trait | Acting records a piece | People x heritability a piece | Acting records here | Like |
+|---|---|---|---|---|
+| `real_measured` | 0.12 | 0.18 | 362 | a measured trait in 100,000 people |
+| `real_most_polygenic` | 0.5 | 0.49 | 1,509 | the most polygenic published trait in 100,000 people |
+| `real_disease_binary_10` | 0.05 | 0.061 | 151 | a common disease, 10% cases in 100,000 people |
+| `real_few_cases_binary_1` | 0.013 | 0.034 | 39 | a disease with 1% cases in 500,000 people |
+
+  For a yes/no trait the heritability is that of the zeros and ones. The numbers come from Zeng et al. (2021), Zhang et al. (2018, 2020), O'Connor et al. (2019) and Prive et al. (2023). The last
+  trait has 1,000 cases in training and the signal that five times as many would give.
+- **Effects:** every record acts with the same chance, SVs and rare ones included. A record's variance per allele goes with [2p(1 - p)]^-0.5. No annotation says anything about the effects, so SV-PGS
+  can't gain from the ones it reads.
+- **Seeds:** 2000000 to 2000011, twelve traits of each kind. Nobody has used them.
+- **Tools:** LDpred2-auto, LDAK's elastic net and MegaPRS, both kinds of ridge regression (one variance per allele, and `gblup`, one per standard deviation), logistic ridge regression for the
+  yes/no traits, and SBayesR, run as SBayesRC's own package without annotations (`sbayesrc_plain`). Versions and settings are those of `contest_sizes` and `CONTEST.md`; none is chosen on these
+  seeds. BayesR, gVAMP and the lasso are left out: in `contest_sizes` they had the lowest means with 10,000 people.
+- **Chance:** two identical calls of MegaPRS can differ by 0.2 in `r2` on one trait. It runs three times on every trait, and the mean of the three `r2` counts.
+- **SV-PGS:** one commit, named here before its first fit. The first column is a clean test.
+- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours.
+- **Measures:** as in `contest_sizes`. A failed fit counts as 0 for every tool. A fit stopped at the limit is counted by itself, and if there is one, every comparison is shown twice: with it
+  as 0, and without its trait for all tools.
+
+## Named beforehand
+
+For each kind of trait one tool: the highest mean `r2` in the kinds of `contest_sizes` with 10,000 people that lie nearest by both numbers. That stretch has 519 independent pieces, so its trait with few
+acting variants has 0.04 acting records a piece, and the one with many has 8. Fixed before a fit of these seeds was read, and for the two rows at heritability 0.008 before that table was read:
+
+| Trait | Nearest in `contest_sizes` | Their acting and signal a piece | Tool |
+|---|---|---|---|
+| `real_measured` | `sparse`, 0.008 | 0.04 and 0.12 | open until that table is read |
+| `real_most_polygenic` | mean of `sparse` and `infinitesimal`, 0.05 | 0.04 and 8; 0.76 | elastic net |
+| `real_disease_binary_10` | `sparse_binary_50`, 0.008 | 0.04 and 0.08 | open until that table is read |
+| `real_few_cases_binary_1` | `sparse_binary_1`, 0.05 | 0.04 and 0.05 | logistic ridge regression |
+
+`named.tsv` holds the four. The best run per trait picked afterwards is shown too; that favours the tools. The bar uses neither.
+
+## The bar
+
+The first four conditions of `contest_sizes`, word for word, over these four kinds of trait. The fifth compares time and memory with BayesR's, which isn't run here; both are shown without a bar.
+
+## Expectation
+
+- **`r2` of the best tool:** about 0.2 for the measured trait, 0.35 for the most polygenic, 0.08 for the disease, 0.05 for the few cases.
+- **SV-PGS less the tool named beforehand:** between -0.02 and +0.01 in every kind. Level over all four. The bar is missed on the slope, 1.1 to 1.5 where `r2` is above 0.05, and probably on the
+  first condition, because the tools lie close together where the signal is this weak.
+- **SBayesR** gets through on at least 40 of the 48 traits, unlike on 5 Mb.
+- **Ridge regression** is within 0.02 of the best tool for the most polygenic trait and clearly behind for the disease and the few cases.
+
+## What this can't show
+
+- One chromosome is about 1% of a genome. In a real study every tool learns how many variants act from far more.
+- The people are mosaics of 3,108 haplotypes, so records are better tagged than in real people.
+- A disease with few cases in 100,000 people has a fifth of the signal used here.
