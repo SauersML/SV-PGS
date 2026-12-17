@@ -327,9 +327,11 @@ def test_a_line_past_a_held_density_is_the_objective_itself():
             moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
             direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
         held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+        moved = engine.on_lattice(prior, np.linspace(-13.0, 3.0, 33), -8.0, 2.0)
     np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
     assert np.abs(np.diff(line)).min() > 0.01
     np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
+    assert not prior.coefficient_map[29:58].any() and not moved.coefficient_map[33:66].any() and moved.coefficient_map[:33].any()
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])

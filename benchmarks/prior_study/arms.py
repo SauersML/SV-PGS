@@ -191,7 +191,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
     to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
     coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
-    built, parts, lines = scale_mixture_prior, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
+    built, on_nodes, parts, lines = scale_mixture_prior, scale_mixture_ep._on_nodes, scale_mixture_ep._density_and_scale, scale_mixture_ep._lines
     line_start: list[np.ndarray | None] = [None]
 
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
@@ -200,10 +200,13 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     def prior_with_svs(*, class_index, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
         svs, nodes = class_index == 1, np.asarray(nodes)
         node = nodes[effect_node(nodes, log_variance_offset, svs)]
-        prior = built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
-        reach = prior.coefficient_map.copy()
-        reach[prior.grid_size : 2 * prior.grid_size] = 0.0
-        return replace(prior, coefficient_map=reach)
+        return built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
+
+    def out_of_reach(nodes: np.ndarray, *schema) -> dict[str, object]:
+        """The parts of a prior that its lattice sets, whichever call moves it there, without the held class's rows of the map."""
+        made = on_nodes(nodes, *schema)
+        made["coefficient_map"][len(nodes) : 2 * len(nodes)] = 0.0
+        return made
 
     def density_and_scale(prior: ScaleMixturePrior, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         density, scale = parts(prior, coefficients)
@@ -222,7 +225,7 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
             line_start[0] = None
 
     with (
-        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale),
+        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(scale_mixture_ep, _density_and_scale=density_and_scale, _on_nodes=out_of_reach),
         replaced(scale_mixture_ep, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
     ):
         yield
