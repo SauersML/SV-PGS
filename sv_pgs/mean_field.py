@@ -19,11 +19,8 @@ import numpy as np
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def _node_term(variance, log_variance, omega, log_density):
-    """A node's part of every law at precision ``omega``, whatever its shift: log pi - log(1 + v omega) / 2 and the conditional
-    variance c = v / (1 + v omega).
-
-    A node whose variance overflows has the limits log(1 + v omega) = log v + log omega and c = 1 / omega. Compiled with
-    reassociation and contraction only: full fastmath assumes no infinities, which deletes that branch."""
+    """A node's part of every law at precision ``omega``: log pi - log(1 + v omega) / 2 and its variance c = v / (1 + v omega), or
+    their limits where v overflows. Full fastmath assumes no infinities and would delete that branch."""
     ratio = variance * omega
     if ratio == np.inf:
         return log_density - 0.5 * (log_variance + np.log(omega)), 1.0 / omega

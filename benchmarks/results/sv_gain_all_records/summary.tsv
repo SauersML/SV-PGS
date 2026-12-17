@@ -1,0 +1,401 @@
+scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	predicted	median_seconds	converged	left_out	why	commits
+sv_10_often	0.05	EUR	10000	all	all	r2	oracle	16	0.29214	0.016995		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	slope	oracle	16	1.1611	0.02876		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	seconds	oracle	16	141.41	4.782		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	peak_gb	oracle	16	20.802	0.0088699		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	error	oracle	16	0.71501	0.016499		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	r2	oracle, without SVs	16	0.27488	0.015999	0.282	152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	slope	oracle, without SVs	16	1.2807	0.035732		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	seconds	oracle, without SVs	16	159.52	8.5816		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	peak_gb	oracle, without SVs	16	20.736	0.0086299		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	error	oracle, without SVs	16	0.73936	0.015292		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	r2	oracle - oracle, without SVs	16	0.017254	0.0071654	0.0148			0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	r2 per sv_share	oracle - oracle, without SVs	16	0.1246	0.049181	0.109			0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	error	oracle - oracle, without SVs	16	-0.024356	0.0071278				0		c38a9884
+sv_10_often	0.05	EUR	10000	all	all	error per sv_share	oracle - oracle, without SVs	16	-0.17589	0.044146				0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	r2	oracle	16	0.45181	0.017602		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	slope	oracle	16	1.1828	0.02402		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	seconds	oracle	16	141.41	4.782		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	peak_gb	oracle	16	20.802	0.0088699		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	error	oracle	16	0.55997	0.017635		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	r2	oracle, without SVs	16	0.4344	0.017512	0.438	152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	slope	oracle, without SVs	16	1.2803	0.031139		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	seconds	oracle, without SVs	16	159.52	8.5816		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	peak_gb	oracle, without SVs	16	20.736	0.0086299		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	error	oracle, without SVs	16	0.58739	0.017039		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	r2	oracle - oracle, without SVs	16	0.017411	0.0071638	0.0197			0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	r2 per sv_share	oracle - oracle, without SVs	16	0.15076	0.062471	0.168			0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	error	oracle - oracle, without SVs	16	-0.027411	0.0070353				0		c38a9884
+sv_10_often	0.05	EUR	10000	EUR	all	error per sv_share	oracle - oracle, without SVs	16	-0.23735	0.052082				0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	r2	oracle	16	0.17519	0.015815		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	slope	oracle	16	1.1049	0.039656		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	seconds	oracle	16	141.41	4.782		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	peak_gb	oracle	16	20.802	0.0088699		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	error	oracle	16	0.82901	0.015145		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	r2	oracle, without SVs	16	0.15967	0.013146	0.167	152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	slope	oracle, without SVs	16	1.2682	0.051895		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	seconds	oracle, without SVs	16	159.52	8.5816		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	peak_gb	oracle, without SVs	16	20.736	0.0086299		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	error	oracle, without SVs	16	0.8499	0.011821		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	r2	oracle - oracle, without SVs	16	0.015523	0.0069546	0.0169			0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	16	0.09638	0.038649	0.107			0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	error	oracle - oracle, without SVs	16	-0.020887	0.0076358				0		c38a9884
+sv_10_often	0.05	EUR	10000	AFR_admixed	all	error per sv_share	oracle - oracle, without SVs	16	-0.12968	0.040289				0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	r2	oracle	16	0.35761	0.018863		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	slope	oracle	16	1.1675	0.023882		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	seconds	oracle	16	141.41	4.782		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	peak_gb	oracle	16	20.802	0.0088699		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	error	oracle	16	0.65103	0.018584		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	r2	oracle, without SVs	16	0.33858	0.0185	0.339	152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	slope	oracle, without SVs	16	1.2739	0.032768		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	seconds	oracle, without SVs	16	159.52	8.5816		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	peak_gb	oracle, without SVs	16	20.736	0.0086299		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	error	oracle, without SVs	16	0.67843	0.017791		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	r2	oracle - oracle, without SVs	16	0.019027	0.0083794	0.0183			0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	16	0.15236	0.065563	0.146			0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	error	oracle - oracle, without SVs	16	-0.027399	0.0081935				0		c38a9884
+sv_10_often	0.05	EUR	10000	AMR_admixed	all	error per sv_share	oracle - oracle, without SVs	16	-0.2194	0.056859				0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	r2	oracle	16	0.30049	0.02216		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	slope	oracle	16	1.1979	0.046549		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	seconds	oracle	16	141.41	4.782		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	peak_gb	oracle	16	20.802	0.0088699		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	error	oracle	16	0.71013	0.021868		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	r2	oracle, without SVs	16	0.28466	0.019826	0.295	152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	slope	oracle, without SVs	16	1.3119	0.047384		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	seconds	oracle, without SVs	16	159.52	8.5816		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	peak_gb	oracle, without SVs	16	20.736	0.0086299		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	error	oracle, without SVs	16	0.73266	0.019065		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	r2	oracle - oracle, without SVs	16	0.015828	0.0084855	0.0053			0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	r2 per sv_share	oracle - oracle, without SVs	16	0.12355	0.060981	0.042			0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	error	oracle - oracle, without SVs	16	-0.022524	0.0087765				0		c38a9884
+sv_10_often	0.05	EUR	10000	EAS	all	error per sv_share	oracle - oracle, without SVs	16	-0.17582	0.059638				0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	r2	oracle	16	0.33771	0.018333		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	slope	oracle	16	1.1796	0.036583		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	seconds	oracle	16	141.41	4.782		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	peak_gb	oracle	16	20.802	0.0088699		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	error	oracle	16	0.67273	0.017518		145.7	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	r2	oracle, without SVs	16	0.31785	0.020018	0.325	152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	slope	oracle, without SVs	16	1.2833	0.041636		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	seconds	oracle, without SVs	16	159.52	8.5816		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	peak_gb	oracle, without SVs	16	20.736	0.0086299		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	error	oracle, without SVs	16	0.69932	0.018825		152.06	1	0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	r2	oracle - oracle, without SVs	16	0.019861	0.0076878	0.0152			0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	r2 per sv_share	oracle - oracle, without SVs	16	0.16501	0.066135	0.127			0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	error	oracle - oracle, without SVs	16	-0.026592	0.0072136				0		c38a9884
+sv_10_often	0.05	EUR	10000	SAS	all	error per sv_share	oracle - oracle, without SVs	16	-0.22094	0.058189				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	one_density	16	0.10329	0.018078		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	slope	one_density	16	467.62	235.68		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	seconds	one_density	16	470.85	24.264		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	peak_gb	one_density	16	34.537	0.028398		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error	one_density	16	0.91899	0.01825		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	one_density, without SVs	16	0.10299	0.018083	0.10	494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	slope	one_density, without SVs	16	476.75	240.88		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	seconds	one_density, without SVs	16	498.1	24.965		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	peak_gb	one_density, without SVs	16	34.379	0.015232		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error	one_density, without SVs	16	0.91917	0.018236		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	oracle	16	0.12534	0.013796		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	slope	oracle	16	1.034	0.053333		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	seconds	oracle	16	305.76	17.155		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	peak_gb	oracle	16	34.477	0.031188		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error	oracle	16	0.87854	0.013791		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	oracle, without SVs	16	0.11274	0.014524	0.103	304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	slope	oracle, without SVs	16	1.1402	0.072428		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	seconds	oracle, without SVs	16	324.43	13.208		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	peak_gb	oracle, without SVs	16	34.357	0.024793		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error	oracle, without SVs	16	0.89469	0.01292		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	one_density - one_density, without SVs	16	0.00030106	9.5017e-05	0.001			0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2 per sv_share	one_density - one_density, without SVs	16	0.0021741	0.00055599				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	oracle - oracle, without SVs	16	0.012608	0.0064058	0.0260			0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2 per sv_share	oracle - oracle, without SVs	16	0.091048	0.039294	0.191			0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error	one_density - one_density, without SVs	16	-0.00017875	6.6017e-05				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error per sv_share	one_density - one_density, without SVs	16	-0.0012908	0.00036366				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error	oracle - oracle, without SVs	16	-0.016153	0.0064166				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	error per sv_share	oracle - oracle, without SVs	16	-0.11664	0.035429				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	oracle - one_density	16	0.022056	0.0093961				0		c38a9884
+sv_10_often	0.008	all	10000	all	all	r2	oracle, without SVs - one_density, without SVs	16	0.0097489	0.0063672				0		c38a9884
+sv_10_often	0.008	all	10000	all	converged	r2	one_density	10	0.13918	0.020988		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	slope	one_density	10	1.5236	0.1599		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	seconds	one_density	10	449.08	25.61		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	peak_gb	one_density	10	34.575	0.022427		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	error	one_density	10	0.87947	0.018711		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	r2	one_density, without SVs	11	0.13455	0.01948		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	slope	one_density, without SVs	11	1.4675	0.15592		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	seconds	one_density, without SVs	11	484.22	30.663		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	peak_gb	one_density, without SVs	11	34.383	0.014826		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	error	one_density, without SVs	11	0.88248	0.017171		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	r2	one_density - one_density, without SVs	10	0.0002657	8.9484e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	r2 per sv_share	one_density - one_density, without SVs	10	0.0018067	0.0003529				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	error	one_density - one_density, without SVs	10	-0.00024	9.2472e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	error per sv_share	one_density - one_density, without SVs	10	-0.001632	0.00040622				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	r2	oracle - one_density	10	0.0066247	0.011324				6	6 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	all	converged	r2	oracle, without SVs - one_density, without SVs	11	-0.0027947	0.0044826				5	5 one_density, without SVs: not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	one_density	16	0.13678	0.025075		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	slope	one_density	16	508.11	234.06		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	seconds	one_density	16	470.85	24.264		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	peak_gb	one_density	16	34.537	0.028398		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error	one_density	16	0.89651	0.025127		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	one_density, without SVs	16	0.13651	0.025081		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	slope	one_density, without SVs	16	518.02	238.6		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	seconds	one_density, without SVs	16	498.1	24.965		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	peak_gb	one_density, without SVs	16	34.379	0.015232		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error	one_density, without SVs	16	0.89665	0.025126		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	oracle	16	0.14713	0.018969		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	slope	oracle	16	1.024	0.070759		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	seconds	oracle	16	305.76	17.155		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	peak_gb	oracle	16	34.477	0.031188		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error	oracle	16	0.86166	0.018396		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	oracle, without SVs	16	0.13547	0.019028	0.128	304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	slope	oracle, without SVs	16	1.1129	0.087145		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	seconds	oracle, without SVs	16	324.43	13.208		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	peak_gb	oracle, without SVs	16	34.357	0.024793		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error	oracle, without SVs	16	0.87589	0.016331		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	one_density - one_density, without SVs	16	0.00027131	9.3418e-05				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2 per sv_share	one_density - one_density, without SVs	16	0.0023492	0.00066679				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	oracle - oracle, without SVs	16	0.011661	0.0064495	0.0263			0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2 per sv_share	oracle - oracle, without SVs	16	0.10097	0.04704	0.225			0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error	one_density - one_density, without SVs	16	-0.00014062	6.7382e-05				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error per sv_share	one_density - one_density, without SVs	16	-0.0012176	0.00045597				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error	oracle - oracle, without SVs	16	-0.014233	0.00708				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	error per sv_share	oracle - oracle, without SVs	16	-0.12324	0.049481				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	oracle - one_density	16	0.010346	0.011037				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	all	r2	oracle, without SVs - one_density, without SVs	16	-0.0010432	0.0086422				0		c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	r2	one_density	10	0.17957	0.031988		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	slope	one_density	10	1.5092	0.16736		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	seconds	one_density	10	449.08	25.61		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	peak_gb	one_density	10	34.575	0.022427		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	error	one_density	10	0.84581	0.028348		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	r2	one_density, without SVs	11	0.17365	0.029488		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	slope	one_density, without SVs	11	1.4493	0.16333		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	seconds	one_density, without SVs	11	484.22	30.663		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	peak_gb	one_density, without SVs	11	34.383	0.014826		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	error	one_density, without SVs	11	0.84974	0.025947		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	r2	one_density - one_density, without SVs	10	0.0002303	9.8034e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	r2 per sv_share	one_density - one_density, without SVs	10	0.0017728	0.00051082				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	error	one_density - one_density, without SVs	10	-0.000183	0.00010017				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	error per sv_share	one_density - one_density, without SVs	10	-0.0014087	0.00058439				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	r2	oracle - one_density	10	-0.002133	0.015445				6	6 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EUR	converged	r2	oracle, without SVs - one_density, without SVs	11	-0.013946	0.010129				5	5 one_density, without SVs: not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	one_density	16	0.074035	0.011874		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	slope	one_density	16	477.54	245.67		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	seconds	one_density	16	470.85	24.264		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	peak_gb	one_density	16	34.537	0.028398		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error	one_density	16	0.94383	0.011701		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	one_density, without SVs	16	0.073658	0.011873		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	slope	one_density, without SVs	16	484.9	250.55		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	seconds	one_density, without SVs	16	498.1	24.965		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	peak_gb	one_density, without SVs	16	34.379	0.015232		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error	one_density, without SVs	16	0.94402	0.011674		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	oracle	16	0.099234	0.012014		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	slope	oracle	16	1.041	0.061409		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	seconds	oracle	16	305.76	17.155		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	peak_gb	oracle	16	34.477	0.031188		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error	oracle	16	0.90533	0.011639		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	oracle, without SVs	16	0.084882	0.010237	0.078	304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	slope	oracle, without SVs	16	1.1855	0.07271		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	seconds	oracle, without SVs	16	324.43	13.208		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	peak_gb	oracle, without SVs	16	34.357	0.024793		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error	oracle, without SVs	16	0.92134	0.0088247		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	one_density - one_density, without SVs	16	0.00037755	0.00014613				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2 per sv_share	one_density - one_density, without SVs	16	0.0023441	0.0008155				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	oracle - oracle, without SVs	16	0.014352	0.0076761	0.0256			0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	16	0.089105	0.041231	0.162			0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error	one_density - one_density, without SVs	16	-0.00018312	6.3612e-05				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error per sv_share	one_density - one_density, without SVs	16	-0.001137	0.00032927				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error	oracle - oracle, without SVs	16	-0.016006	0.0072059				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	error per sv_share	oracle - oracle, without SVs	16	-0.099373	0.035756				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	oracle - one_density	16	0.025199	0.0091626				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	all	r2	oracle, without SVs - one_density, without SVs	16	0.011225	0.0046963				0		c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	r2	one_density	10	0.097086	0.013134		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	slope	one_density	10	1.6286	0.17612		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	seconds	one_density	10	449.08	25.61		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	peak_gb	one_density	10	34.575	0.022427		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	error	one_density	10	0.91865	0.010518		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	r2	one_density, without SVs	11	0.0959	0.01189		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	slope	one_density, without SVs	11	1.5901	0.16471		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	seconds	one_density, without SVs	11	484.22	30.663		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	peak_gb	one_density, without SVs	11	34.383	0.014826		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	error	one_density, without SVs	11	0.9186	0.00952		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	r2	one_density - one_density, without SVs	10	0.0002871	9.7668e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	r2 per sv_share	one_density - one_density, without SVs	10	0.0018152	0.00040542				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	error	one_density - one_density, without SVs	10	-0.000249	8.7819e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	error per sv_share	one_density - one_density, without SVs	10	-0.0015743	0.00039225				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	r2	oracle - one_density	10	0.010365	0.0086624				6	6 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AFR_admixed	converged	r2	oracle, without SVs - one_density, without SVs	11	0.0036265	0.0042041				5	5 one_density, without SVs: not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	one_density	16	0.11336	0.021602		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	slope	one_density	16	430.05	216.96		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	seconds	one_density	16	470.85	24.264		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	peak_gb	one_density	16	34.537	0.028398		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error	one_density	16	0.91056	0.020901		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	one_density, without SVs	16	0.1131	0.021609		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	slope	one_density, without SVs	16	438.52	221.43		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	seconds	one_density, without SVs	16	498.1	24.965		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	peak_gb	one_density, without SVs	16	34.379	0.015232		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error	one_density, without SVs	16	0.91069	0.020898		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	oracle	16	0.12743	0.014694		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	slope	oracle	16	1.0023	0.056701		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	seconds	oracle	16	305.76	17.155		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	peak_gb	oracle	16	34.477	0.031188		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error	oracle	16	0.87762	0.0145		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	oracle, without SVs	16	0.11765	0.015848	0.107	304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	slope	oracle, without SVs	16	1.0911	0.076391		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	seconds	oracle, without SVs	16	324.43	13.208		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	peak_gb	oracle, without SVs	16	34.357	0.024793		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error	oracle, without SVs	16	0.89045	0.013995		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	one_density - one_density, without SVs	16	0.00025862	9.5457e-05				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2 per sv_share	one_density - one_density, without SVs	16	0.0020709	0.000666				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	oracle - oracle, without SVs	16	0.0097794	0.0058712	0.0202			0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	16	0.07831	0.04173	0.160			0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error	one_density - one_density, without SVs	16	-0.00013437	6.0076e-05				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error per sv_share	one_density - one_density, without SVs	16	-0.001076	0.00037363				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error	oracle - oracle, without SVs	16	-0.012831	0.0059437				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	error per sv_share	oracle - oracle, without SVs	16	-0.10275	0.038899				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	oracle - one_density	16	0.014074	0.011196				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	all	r2	oracle, without SVs - one_density, without SVs	16	0.0045531	0.0084859				0		c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	r2	one_density	10	0.1571	0.025147		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	slope	one_density	10	1.5242	0.17214		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	seconds	one_density	10	449.08	25.61		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	peak_gb	one_density	10	34.575	0.022427		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	error	one_density	10	0.86496	0.022125		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	r2	one_density, without SVs	11	0.15034	0.023673		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	slope	one_density, without SVs	11	1.4593	0.16935		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	seconds	one_density, without SVs	11	484.22	30.663		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	peak_gb	one_density, without SVs	11	34.383	0.014826		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	error	one_density, without SVs	11	0.87014	0.020657		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	r2	one_density - one_density, without SVs	10	0.0002102	8.2562e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	r2 per sv_share	one_density - one_density, without SVs	10	0.0015622	0.00041355				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	error	one_density - one_density, without SVs	10	-0.000179	8.895e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	error per sv_share	one_density - one_density, without SVs	10	-0.0013303	0.00046655				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	r2	oracle - one_density	10	-0.0048099	0.013909				6	6 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	AMR_admixed	converged	r2	oracle, without SVs - one_density, without SVs	11	-0.010243	0.0078596				5	5 one_density, without SVs: not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	one_density	16	0.13173	0.022392		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	slope	one_density	16	611.81	275.72		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	seconds	one_density	16	470.85	24.264		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	peak_gb	one_density	16	34.537	0.028398		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error	one_density	16	0.90044	0.023046		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	one_density, without SVs	16	0.13143	0.022389		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	slope	one_density, without SVs	16	626.66	283.19		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	seconds	one_density, without SVs	16	498.1	24.965		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	peak_gb	one_density, without SVs	16	34.379	0.015232		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error	one_density, without SVs	16	0.9007	0.023021		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	oracle	16	0.16444	0.019784		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	slope	oracle	16	1.118	0.062016		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	seconds	oracle	16	305.76	17.155		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	peak_gb	oracle	16	34.477	0.031188		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error	oracle	16	0.84252	0.018945		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	oracle, without SVs	16	0.14634	0.020134	0.122	304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	slope	oracle, without SVs	16	1.2228	0.075774		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	seconds	oracle, without SVs	16	324.43	13.208		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	peak_gb	oracle, without SVs	16	34.357	0.024793		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error	oracle, without SVs	16	0.86555	0.018089		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	one_density - one_density, without SVs	16	0.00030006	8.203e-05				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2 per sv_share	one_density - one_density, without SVs	16	0.0023422	0.00045363				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	oracle - oracle, without SVs	16	0.018104	0.0089265	0.0343			0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2 per sv_share	oracle - oracle, without SVs	16	0.14131	0.059579	0.271			0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error	one_density - one_density, without SVs	16	-0.00026562	9.7609e-05				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error per sv_share	one_density - one_density, without SVs	16	-0.0020734	0.00057002				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error	oracle - oracle, without SVs	16	-0.023024	0.0089059				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	error per sv_share	oracle - oracle, without SVs	16	-0.17972	0.054363				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	oracle - one_density	16	0.032711	0.010051				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	all	r2	oracle, without SVs - one_density, without SVs	16	0.014907	0.0074243				0		c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	r2	one_density	10	0.17446	0.027314		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	slope	one_density	10	1.5442	0.12433		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	seconds	one_density	10	449.08	25.61		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	peak_gb	one_density	10	34.575	0.022427		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	error	one_density	10	0.84929	0.023968		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	r2	one_density, without SVs	11	0.16679	0.025787		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	slope	one_density, without SVs	11	1.4736	0.1338		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	seconds	one_density, without SVs	11	484.22	30.663		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	peak_gb	one_density, without SVs	11	34.383	0.014826		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	error	one_density, without SVs	11	0.85565	0.022508		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	r2	one_density - one_density, without SVs	10	0.0003433	0.00012208				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	r2 per sv_share	one_density - one_density, without SVs	10	0.0021925	0.00054776				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	error	one_density - one_density, without SVs	10	-0.000359	0.00013708				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	error per sv_share	one_density - one_density, without SVs	10	-0.0022928	0.00061618				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	r2	oracle - one_density	10	0.02306	0.014862				6	6 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	EAS	converged	r2	oracle, without SVs - one_density, without SVs	11	0.00072127	0.0040854				5	5 one_density, without SVs: not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	one_density	16	0.10675	0.019842		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	slope	one_density	16	518.86	249.94		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	seconds	one_density	16	470.85	24.264		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	peak_gb	one_density	16	34.537	0.028398		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error	one_density	16	0.91689	0.019974		456.75	0.625	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	one_density, without SVs	16	0.10651	0.019833		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	slope	one_density, without SVs	16	530.31	255.83		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	seconds	one_density, without SVs	16	498.1	24.965		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	peak_gb	one_density, without SVs	16	34.379	0.015232		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error	one_density, without SVs	16	0.91706	0.019961		494.54	0.6875	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	oracle	16	0.12788	0.016101		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	slope	oracle	16	0.98954	0.06964		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	seconds	oracle	16	305.76	17.155		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	peak_gb	oracle	16	34.477	0.031188		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error	oracle	16	0.8792	0.015968		275.64	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	oracle, without SVs	16	0.11854	0.017148	0.111	304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	slope	oracle, without SVs	16	1.0744	0.088323		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	seconds	oracle, without SVs	16	324.43	13.208		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	peak_gb	oracle, without SVs	16	34.357	0.024793		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error	oracle, without SVs	16	0.89151	0.015984		304.54	1	0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	one_density - one_density, without SVs	16	0.00024344	6.9374e-05				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2 per sv_share	one_density - one_density, without SVs	16	0.0020226	0.0004404				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	oracle - oracle, without SVs	16	0.0093383	0.006115	0.0236			0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2 per sv_share	oracle - oracle, without SVs	16	0.077586	0.048338	0.197			0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error	one_density - one_density, without SVs	16	-0.00016813	5.9254e-05				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error per sv_share	one_density - one_density, without SVs	16	-0.0013968	0.00039432				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error	oracle - oracle, without SVs	16	-0.012313	0.0059176				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	error per sv_share	oracle - oracle, without SVs	16	-0.1023	0.042877				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	oracle - one_density	16	0.021127	0.010862				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	all	r2	oracle, without SVs - one_density, without SVs	16	0.012032	0.008002				0		c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	r2	one_density	10	0.14169	0.02519		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	slope	one_density	10	1.4009	0.18899		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	seconds	one_density	10	449.08	25.61		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	peak_gb	one_density	10	34.575	0.022427		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	error	one_density	10	0.87665	0.022356		434.95	1	6	6 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	r2	one_density, without SVs	11	0.13759	0.023095		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	slope	one_density, without SVs	11	1.3493	0.17917		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	seconds	one_density, without SVs	11	484.22	30.663		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	peak_gb	one_density, without SVs	11	34.383	0.014826		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	error	one_density, without SVs	11	0.87942	0.020396		503.97	1	5	5 not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	r2	one_density - one_density, without SVs	10	0.0002645	9.405e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	r2 per sv_share	one_density - one_density, without SVs	10	0.0019781	0.00052438				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	error	one_density - one_density, without SVs	10	-0.000226	8.1598e-05				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	error per sv_share	one_density - one_density, without SVs	10	-0.0016902	0.00043638				6	5 one_density: not converged and one_density, without SVs: not converged; 1 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	r2	oracle - one_density	10	0.0047702	0.01207				6	6 one_density: not converged	c38a9884
+sv_10_often	0.008	all	10000	SAS	converged	r2	oracle, without SVs - one_density, without SVs	11	-0.0039894	0.0031864				5	5 one_density, without SVs: not converged	c38a9884
+sv_10_often	0.05	all	10000	all	all	r2	one_density, without SVs	0			0.35				not measured	
+sv_10_often	0.05	all	10000	all	all	r2	one_density - one_density, without SVs	0			0.015				not measured	
+sv_10_often	0.05	all	10000	all	all	r2	full - one_density	0			0				not measured	
+sv_10_often	0.05	all	10000	all	all	r2 per sv_share	one_density - one_density, without SVs	0			0.11				not measured	
+sv_10_often	0.008	EUR	10000	all	all	r2	oracle, without SVs	0			0.079				not measured	
+sv_10_often	0.008	EUR	10000	all	all	r2	oracle - oracle, without SVs	0			0.0162				not measured	
+sv_10_often	0.008	EUR	10000	all	all	r2 per sv_share	oracle - oracle, without SVs	0			0.119				not measured	
+sv_10_often	0.008	EUR	10000	EUR	all	r2	oracle, without SVs	0			0.136				not measured	
+sv_10_often	0.008	EUR	10000	EUR	all	r2	oracle - oracle, without SVs	0			0.0200				not measured	
+sv_10_often	0.008	EUR	10000	EUR	all	r2 per sv_share	oracle - oracle, without SVs	0			0.171				not measured	
+sv_10_often	0.008	EUR	10000	AFR_admixed	all	r2	oracle, without SVs	0			0.046				not measured	
+sv_10_often	0.008	EUR	10000	AFR_admixed	all	r2	oracle - oracle, without SVs	0			0.0143				not measured	
+sv_10_often	0.008	EUR	10000	AFR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	0			0.091				not measured	
+sv_10_often	0.008	EUR	10000	AMR_admixed	all	r2	oracle, without SVs	0			0.098				not measured	
+sv_10_often	0.008	EUR	10000	AMR_admixed	all	r2	oracle - oracle, without SVs	0			0.0136				not measured	
+sv_10_often	0.008	EUR	10000	AMR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	0			0.108				not measured	
+sv_10_often	0.008	EUR	10000	EAS	all	r2	oracle, without SVs	0			0.076				not measured	
+sv_10_often	0.008	EUR	10000	EAS	all	r2	oracle - oracle, without SVs	0			0.0179				not measured	
+sv_10_often	0.008	EUR	10000	EAS	all	r2 per sv_share	oracle - oracle, without SVs	0			0.141				not measured	
+sv_10_often	0.008	EUR	10000	SAS	all	r2	oracle, without SVs	0			0.087				not measured	
+sv_10_often	0.008	EUR	10000	SAS	all	r2	oracle - oracle, without SVs	0			0.0203				not measured	
+sv_10_often	0.008	EUR	10000	SAS	all	r2 per sv_share	oracle - oracle, without SVs	0			0.169				not measured	
+sv_10_often	0.05	all	10000	all	all	r2	oracle, without SVs	0			0.350				not measured	
+sv_10_often	0.05	all	10000	all	all	r2	oracle - oracle, without SVs	0			0.0347				not measured	
+sv_10_often	0.05	all	10000	all	all	r2 per sv_share	oracle - oracle, without SVs	0			0.254				not measured	
+sv_10_often	0.05	all	10000	EUR	all	r2	oracle, without SVs	0			0.406				not measured	
+sv_10_often	0.05	all	10000	EUR	all	r2	oracle - oracle, without SVs	0			0.0289				not measured	
+sv_10_often	0.05	all	10000	EUR	all	r2 per sv_share	oracle - oracle, without SVs	0			0.247				not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	r2	oracle, without SVs	0			0.288				not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	r2	oracle - oracle, without SVs	0			0.0369				not measured	
+sv_10_often	0.05	all	10000	AFR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	0			0.234				not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	r2	oracle, without SVs	0			0.366				not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	r2	oracle - oracle, without SVs	0			0.0331				not measured	
+sv_10_often	0.05	all	10000	AMR_admixed	all	r2 per sv_share	oracle - oracle, without SVs	0			0.263				not measured	
+sv_10_often	0.05	all	10000	EAS	all	r2	oracle, without SVs	0			0.384				not measured	
+sv_10_often	0.05	all	10000	EAS	all	r2	oracle - oracle, without SVs	0			0.0329				not measured	
+sv_10_often	0.05	all	10000	EAS	all	r2 per sv_share	oracle - oracle, without SVs	0			0.260				not measured	
+sv_10_often	0.05	all	10000	SAS	all	r2	oracle, without SVs	0			0.379				not measured	
+sv_10_often	0.05	all	10000	SAS	all	r2	oracle - oracle, without SVs	0			0.0352				not measured	
+sv_10_often	0.05	all	10000	SAS	all	r2 per sv_share	oracle - oracle, without SVs	0			0.293				not measured	

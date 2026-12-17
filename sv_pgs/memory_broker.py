@@ -324,9 +324,8 @@ class _LedgerAllocator:
         try:
             return self.pool.malloc(size)
         except self.cupy.cuda.memory.OutOfMemoryError:
-            # The ledger admitted it against the outside bytes as last measured and the device did not: the device gave
-            # bytes outside the pool since (a library's workspace, another process). The meter measures them again and
-            # the ledger decides against the device's own count.
+            # The device gave bytes outside the pool since they were last measured (a library's workspace, another process):
+            # they are measured again, and the ledger decides against the device's own count.
             self.broker.held(name)
             self._make_room(name, rounded)
         try:
@@ -340,10 +339,8 @@ class _LedgerAllocator:
 
 
 class _DeviceMeter:
-    """A device's held bytes (the module docstring's device pools): CuPy's reserved bytes on it, plus the bytes the
-    device gave outside the pool since the meter was made, (free at the start - free now) - (reserved now - reserved
-    at the start). ``__call__`` measures them; ``bound`` reads the reserved bytes with the outside bytes as last
-    measured, in O(1); ``settle`` returns the pool's free blocks to the device."""
+    """A device's held bytes: CuPy's reserved ones and those the device gave outside the pool since the meter was made.
+    ``__call__`` measures both, ``bound`` in O(1) with the outside bytes as last measured; ``settle`` returns the pool's free blocks."""
 
     def __init__(self, cupy: Any, device_id: int) -> None:
         self.cupy = cupy

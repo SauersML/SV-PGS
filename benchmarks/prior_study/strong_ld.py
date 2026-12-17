@@ -9,8 +9,12 @@
                genotype in place of one per allele. Beside them ridge, and the exact posterior mean under the prior that drew the
                effects, which no method can be expected to beat.
 
+``search_end`` Every weight tried and a lattice for each model, before and after a fit keeps the state its search ended at wherever V has a
+               value there, in place of an earlier state with a higher bound.
+
     uv run --with msprime python benchmarks/prior_study/strong_ld.py starts OUT --seeds 9 10 13 15
     uv run --with msprime python benchmarks/prior_study/strong_ld.py frequency OUT --seeds 8 9 10 11 13 14 15 32 33
+    uv run --with msprime python benchmarks/prior_study/strong_ld.py search_end OUT --seeds 32 33 34 35
 
 Each version of the package is unpacked into a folder of its own and each fit is a process of its own; the fits of a trait follow
 each other on the same cores. ``OUT`` receives one JSON file per fit and ``fits.tsv``, whose ``earlier_state`` says yes where the
@@ -38,10 +42,13 @@ FIRST_MEASURED = "85f23eeaf115a1fb2ce00ad91f19eb4b643ddf41"
 RECENT = "a4c61bcf71aad6654dc525c105a6b95a19e1a377"
 BEFORE = "ed5f4199929092cf4fe34f06887313d5469891a0"
 AFTER = "627546ed0324d886202154e54551af0ed05f6321"
+HIGHEST_BOUND = "4333d6f798e87cbb7de47832bdafea95fa8cdba4"
+SEARCH_END = "02bc3f1eed605709a8db171616c2687a593068d2"
 # Each fit's method and version, in order: the simpler search runs with the first version and leaves its density for the restarts.
 FITS = {
     "starts": [("package_first", FIRST_MEASURED), ("simpler_search", FIRST_MEASURED), ("better_start_first", FIRST_MEASURED), ("package", RECENT), ("better_start", RECENT)],
     "frequency": [("full", BEFORE), ("full_all_tried", AFTER), ("per_genotype", BEFORE), ("ridge", BEFORE), ("true_prior", BEFORE)],
+    "search_end": [("highest_bound", HIGHEST_BOUND), ("search_end", SEARCH_END)],
 }
 TRAIT = ("dense", 0.2, 0.1)
 COLUMNS = (

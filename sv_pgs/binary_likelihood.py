@@ -1,36 +1,24 @@
 """Binary traits: the Bernoulli likelihood under a Gaussian linear predictor, its variational objective, and calibration.
 
-**Model.** Labels y_i in {0, 1} on the training rows, eta_i = c_i'alpha + x_i'beta (the covariates alpha under a flat
-prior, the effects beta under the learned prior), P(y_i = 1 | eta_i) = sigmoid(eta_i).
-
-**Objective.** With m_i and s_i the mean and variance of eta_i under q(alpha, beta),
+**Objective.** P(y_i = 1 | eta_i) = sigmoid(eta_i), eta_i = c_i'alpha + x_i'beta with alpha under a flat prior. With m_i and s_i
+the mean and variance of eta_i under q(alpha, beta),
 
     L(q) = sum_i l_i(m_i, s_i) - KL(q(beta) || p(beta)) + H(q(alpha | beta)),
-    l_i(m, s) = E log p(y_i | eta) = y_i m - E log(1 + e^eta),   eta ~ N(m, s),
+    l_i(m, s) = E log p(y_i | eta) = y_i m - E log(1 + e^eta),   eta ~ N(m, s)   (``normal_expectation``).
 
-by the trapezoid rule of ``normal_expectation``. It is the evidence lower bound where eta_i is Gaussian
-under q, as it is for a Gaussian q and, by the central limit theorem, for a product over many small effects; one
-dominant non-Gaussian effect makes it an approximation. The predictive P(y_i = 1) = E sigmoid(eta_i) uses the same law.
+It is the evidence lower bound where eta_i is Gaussian under q, as it nearly is for a product over many small effects; one
+dominant non-Gaussian effect makes it an approximation. The predictive E sigmoid(eta_i) uses the same law.
 
-**Sites.** dl/dm = y - E sigmoid(eta) and dl/ds = -E sigmoid'(eta) / 2, so with
+**Sites.** With omega_i = E sigmoid'(eta_i) and b_i = y_i - E sigmoid(eta_i) + omega_i m_i, the quadratic
+b_i eta - omega_i eta^2 / 2 has l_i's gradient in both moments, so a q that maximizes the quadratic objective built at itself is
+stationary for L. At fixed sites that objective is a Gaussian regression with weights omega, response z = b / omega and unit
+noise: the Gaussian solvers take W^1/2 X and W^1/2 z, the covariates projected in the metric W = diag(omega).
 
-    omega_i = E sigmoid'(eta_i),   b_i = y_i - E sigmoid(eta_i) + omega_i m_i,
+**Ascent** (``SiteAscent``). Rebuilding the sites at each solve is a natural-gradient step on L of length one. The quadratic
+is not a bound, so L is evaluated at every solve and a step that lowers it is retaken, shorter, from where it began.
 
-the quadratic b_i eta - omega_i eta^2 / 2 + a_i, a_i chosen to equal l_i at (m_i, s_i), has l_i's gradient in both
-moments there. A q that maximizes the quadratic objective built at itself is therefore stationary for L. At fixed sites
-that objective is a weighted Gaussian regression with weights omega, response z = b / omega and known unit noise, so
-every Gaussian solver of this package serves it unchanged, on W^1/2 X and W^1/2 z with the covariates projected in the
-metric W = diag(omega).
-
-**Ascent** (``SiteAscent``). Solving at the current sites and rebuilding them there is a natural-gradient step on L of
-length one. The quadratic is not a bound, so the step can overshoot: L is evaluated at every solve, and a step that
-lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken.
-
-**The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
-projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
-rank) to the projected Gaussian value. A flat prior needs labels that no direction of the covariates (quasi-)separates
-(``assert_no_separation``), or the posterior is improper.
-"""
+**The covariates** add k/2 log(2 pi) - 1/2 log pdet(C'WC), k their rank, to the projected Gaussian value
+(``covariate_evidence``). Labels that they separate make the posterior improper (``assert_no_separation``)."""
 
 from __future__ import annotations
 
@@ -56,12 +44,10 @@ class SeparatedLabels(ValueError):
 
 
 def assert_no_separation(covariates: F64Array, labels: F64Array) -> None:
-    """Raise ``SeparatedLabels`` if some direction a with C a != 0 has (2 y_i - 1) c_i'a >= 0 for every sample.
-
-    A linear program maximizes sum_i (2 y_i - 1) q_i'a over the unit box, Q an orthonormal basis of C's columns
-    (separation depends on their span alone, and the solver's tolerances are absolute). The solver lets each
-    constraint fail by its feasibility tolerance t, which by duality raises the maximum by at most t sum_i lambda_i,
-    lambda the constraints' multipliers; a maximum above that and the sum's rounding is a true separation."""
+    """Raise ``SeparatedLabels`` if some direction a with C a != 0 has (2 y_i - 1) c_i'a >= 0 for every sample. A linear program
+    maximizes sum_i (2 y_i - 1) q_i'a over the unit box, Q an orthonormal basis of C's columns. Its feasibility tolerance t raises
+    the maximum by at most t sum_i lambda_i, lambda the constraints' multipliers; more than that and the sum's rounding is a
+    separation."""
     outcome = np.asarray(labels, dtype=np.float64)
     if not np.all((outcome == 0.0) | (outcome == 1.0)):
         raise ValueError("labels must be 0/1.")
@@ -93,17 +79,11 @@ _WIDEST_STRIP = math.sqrt(2.0 * math.log(2.0 / _EPSILON))
 
 
 def _trapezoid_rule(variance: F64Array) -> tuple[F64Array, I64Array]:
-    """Step h and half-width K (nodes k h for |k| <= K) of the trapezoid rule for E[sigmoid(eta + sqrt(v) Z)].
+    """Step h and half-width K (nodes k h for |k| <= K) of the trapezoid rule for E[sigmoid(eta + sqrt(v) Z)], to 2 eps.
 
-    In z the integrand f(z) = sigmoid(eta + sqrt(v) z) phi(z) is analytic in |Im z| < pi / sqrt(v), since
-    sigmoid's poles sit at Im w = +-pi. On |Im z| <= a with a <= pi / (2 sqrt(v)), Re e^-w >= 0 gives
-    |sigmoid| <= 1, and the integral of |phi(x + i y)| over x is e^(y^2/2), so M = e^(a^2/2). The infinite
-    trapezoid sum with step h then errs by at most 2 M / (e^(2 pi a / h) - 1) (Trefethen and Weideman 2014,
-    Theorem 5.1), which is eps at h = 2 pi a / ln(1 + 2 e^(a^2/2) / eps). The strip is
-    a = min(pi / (2 sqrt(v)), _WIDEST_STRIP). Every omitted node k > K has h phi(k h) below the integral
-    of phi over the step before it, and sigmoid <= 1, so the nodes beyond K h >= _TRUNCATION omit at most
-    eps. The result is within 2 eps plus the rounding of its sum of the exact predictive.
-    """
+    On the strip |Im z| <= a = min(pi / (2 sqrt(v)), _WIDEST_STRIP) sigmoid is analytic with |sigmoid| <= 1, so the integrand's
+    integral there is at most M = e^(a^2/2), and the infinite sum errs by at most 2 M / (e^(2 pi a / h) - 1) (Trefethen and
+    Weideman 2014, Theorem 5.1): eps at h = 2 pi a / ln(1 + 2 M / eps). Nodes beyond K h >= _TRUNCATION omit at most eps."""
     with np.errstate(divide="ignore"):
         strip = np.minimum(np.pi / (2.0 * np.sqrt(variance)), _WIDEST_STRIP)
     step = 2.0 * np.pi * strip / np.log1p(2.0 * np.exp(0.5 * strip * strip) / _EPSILON)
@@ -111,12 +91,9 @@ def _trapezoid_rule(variance: F64Array) -> tuple[F64Array, I64Array]:
 
 
 def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array, variance: F64Array) -> F64Array:
-    """E f(mean + sqrt(variance) Z) per entry [functions, entries], ``function`` mapping an array of entries to its
-    values [functions, entries], by the a-priori trapezoid rule of ``_trapezoid_rule``.
-
-    The rule's error is eps relative to |f|'s bound on its strip: 1 for sigmoid and its derivative, and
-    |Re eta| + log 2 + pi / 2 for log(1 + e^eta). Entries are processed in order of their node count, so the work is
-    the total node count and the memory is linear in the entries whatever their variances."""
+    """E f(mean + sqrt(variance) Z) per entry [functions, entries] by ``_trapezoid_rule``, to eps relative to |f|'s bound on its
+    strip: 1 for sigmoid and its derivative, |Re eta| + log 2 + pi / 2 for log(1 + e^eta). Entries go in order of their node
+    count, so the work is the total count and the memory is linear in the entries."""
     step, half_width = _trapezoid_rule(variance)
     order = np.argsort(half_width, kind="stable")
     half_width, step, center, spread = half_width[order], step[order], mean[order], np.sqrt(variance[order])
@@ -155,12 +132,8 @@ def predictive_intercept_shift(
     predictor_variance: F64Array,
     targets: F64Array,
 ) -> float:
-    """The shift c with mean_i P(y_i = 1) = prevalence on the given training samples.
-
-    The mean predictive rises strictly with c from 0 to 1, so the root is unique;
-    any fixed subsample of the training set estimates c with an error that shrinks
-    with its size.
-    """
+    """The shift c with mean_i P(y_i = 1) = prevalence on the given training samples: unique, since the mean rises strictly
+    with c from 0 to 1. A fixed subsample of the training set estimates it."""
     outcome = np.asarray(targets, dtype=np.float64)
     if not np.all((outcome == 0.0) | (outcome == 1.0)):
         raise ValueError("targets must be 0/1.")
@@ -251,12 +224,10 @@ class BernoulliSites:
         return float(np.sum(np.abs(self.intercept) + 0.5 * self.pull * self.response))
 
     def updated(self, mean: F64Array, variance: F64Array) -> tuple["BernoulliSites", F64Array, float]:
-        """(the sites at these moments, l_i less this site's quadratic there, a bound on what the new sites can gain).
-
-        The new quadratic objective differs from this one in its gradient, g_i = d(b_i - omega_i m_i) in the predictor's
-        mean and d omega_i in its precision. Where q solves this one and its conditional precision is at least the
-        likelihood's, the first gains at most sum_i g_i^2 / (2 omega_i), since X R^-1 X' <= W^-1, and the second at most
-        sum_i (d omega_i / omega_i)^2 omega_i s_i / 4 to second order, by the same inequality."""
+        """(the sites at these moments, l_i less this site's quadratic there, a bound on what the new sites can gain). The new
+        objective's gradient differs by g_i = d(b_i - omega_i m_i) in the predictor's mean and d omega_i in its precision. Where q
+        solves this one with at least the likelihood's precision, they gain at most sum_i g_i^2 / (2 omega_i), since X R^-1 X' <=
+        W^-1, and, to second order, sum_i (d omega_i / omega_i)^2 omega_i s_i / 4."""
         rows = self.training
         new = BernoulliSites.at(self.labels, rows, mean, variance)
         center, spread = np.where(rows, mean, 0.0), np.where(rows, variance, 0.0)
@@ -279,17 +250,13 @@ class BernoulliSites:
 
 @dataclass
 class SiteAscent:
-    """The site updates of one solve (module docstring), for any solver that can put back an earlier state.
+    """The site updates of one solve (module docstring), for any solver that can put back an earlier state. ``bound`` is L at the
+    last accepted solution and ``pending`` an estimate of the gain left there.
 
-    ``bound`` is L at the last accepted solution and ``pending`` an estimate of the gain left there.
-
-    **The curvature.** Interpolated sites have the fraction t of L's gradient where the step starts, so a step of length
-    t whose quadratic objective ends P higher has slope 2 P / t in L. The parabola with that slope and L's realized rise
-    D bends c = 2 / t - D / P times as much as the sites' quadratic. Its vertex, the next step's length, is 1 / c, at
-    most one (a longer step could leave a weight negative). The full step's quadratic gain, at most the smaller of the
-    new sites' bound (``BernoulliSites.updated``) and P / t^2, is 1 / c of L's own: where L bends less than its sites,
-    as under a wide prior on nearly separated labels, many updates of that size are still to come. c is measured along the
-    last step, and L can bend less in other directions, so ``pending`` can be below what is left."""
+    A step of length t whose quadratic objective ends P higher has slope 2 P / t in L at its start. The parabola with that slope
+    and L's realized rise D bends c = 2 / t - D / P times as much as the sites' quadratic, so the next step's length is 1 / c, at
+    most one (a longer one could leave a weight negative), and the full step's gain, at most the new sites' bound and P / t^2, is
+    1 / c of L's own. c is measured along one direction, so ``pending`` can be below what is left."""
 
     tolerance: float
     bound: float = -np.inf

@@ -27,9 +27,8 @@ class _Schedules(threading.local):
 
 _schedules = _Schedules()
 
-# Numba's workqueue threading layer, its fallback where neither TBB nor GNU OpenMP is installed, is not thread-safe: two
-# threads launching parallel kernels at once abort or crash the process. Every parallel launch holds this lock; each
-# launch uses every worker anyway.
+# Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
+# Every launch holds this lock and uses every worker anyway.
 _LAUNCH = threading.Lock()
 
 
@@ -48,13 +47,9 @@ def _one_worker(start, kernel, workers, arguments):
 
 
 def row_kernel(kernel, node_visits: int, *arguments, blas: bool = False):
-    """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work.
-
-    The first call of a shape warms up, then times both schedules and remembers the faster one. A shape is the kernel,
-    the worker count, and the octave of ``node_visits`` and of every array extent: exact sizes would be timed again at
-    nearly every call of a kernel whose step count changes. A kernel must overwrite its outputs completely, since a
-    timing runs it three times. The arithmetic is the same in either schedule. ``blas``: its workers call BLAS.
-    """
+    """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work: the kernel, the
+    worker count, and the octave of ``node_visits`` and of every array extent. A shape's first call warms up and times both, so a
+    kernel must overwrite its outputs completely. The results are the same either way. ``blas``: its workers call BLAS."""
     start, workers = _launch_blas if blas else launch, numba.get_num_threads()
     if workers == 1:
         return start(kernel, *arguments)
