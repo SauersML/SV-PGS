@@ -197,7 +197,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('looked_up_records.py', '_KEY_BITS'): ('definitional', frozenset({40}), 'bits of one whole number for a cell, which leaves 23 for its stretch and width'),
     ('looked_up_records.py', '_derive'): ('definitional', frozenset({3}), 'three rows to work in'),
     ('looked_up_records.py', '_polynomials'): ('definitional', frozenset({7, 8}), 'float64 values in a 64-byte cache line, to whose multiple a batch is filled with zeros'),
-    ('looked_up_records.py', '_PARTS'): ('definitional', frozenset({64}), 'parts of the records summed apart, as many whatever the threads; it orders the terms of a sum and changes nothing else'),
+    ('looked_up_records.py', '_PARTS'): ('definitional', frozenset({256}), 'parts of the records summed apart, as many whatever the threads; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_TRACE'): ('definitional', frozenset({3}), 'the names of what a pass gives, which count the derivatives in s it takes'),
     ('looked_up_records.py', '_ROWS'): ('definitional', frozenset({8}), 'rows that _point_sums and _point_forms name (a to h); it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_EXP_TAYLOR'): ('derived', frozenset({14}), 'Taylor terms of exp to r^13 / 13!, below 1e-17 of 1 from the next on where |r| <= log(2) / 2'),
