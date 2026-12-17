@@ -911,12 +911,12 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_the_memory() -> No
     """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
     one model holds, for one model as for many; and half of a model's part is always left to its work."""
     orders, alone = 64, 0
-    for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
-        held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
-        further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+    for members, samples in ((300, 900), (100_000, 100_000), (5_000_000, 100_000)):
+        held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, 2 + orders))
+        further = max(HOST_PIECE_BYTES, order_bytes(members, samples))
         for fits in (1, 3, 100):
             for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
-                seats, room, beside = fit_places(share, fits, orders, members, samples, covariates)
+                seats, room, beside = fit_places(share, fits, orders, members, samples)
                 assert 1 <= seats <= fits and 1 <= beside <= orders and room >= min(share, HOST_PIECE_BYTES)
                 if share >= 2 * held:
                     assert seats * (held + (beside - 1) * further + room) <= share

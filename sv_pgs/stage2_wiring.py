@@ -354,12 +354,12 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int) -> tuple[int, int, int]:
+def fit_places(share: int, fits: int, orders: int, members: int, samples: int) -> tuple[int, int, int]:
     """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
     of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
     first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
-    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
-    further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, 2 + orders))
+    further = max(HOST_PIECE_BYTES, order_bytes(members, samples))
     seats = max(1, min(fits, share // (2 * held)))
     part = share // seats
     beside = max(1, min(orders, 1 + (part // 2 - held) // further))
@@ -386,21 +386,21 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 5}
+UNIT_VERSIONS = {"stage0": 6}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
-def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
+def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
     genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two pieces on their way to a card."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
-    working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * 2 * people * min(records, PIECE)
-    beside = state_bytes(people, records, covariates) + working  # a person of a piece takes less than 2 bytes
+    working = likelihood_bytes(people, records) + table_bytes(records) if on_host else 2 * 2 * people * min(records, PIECE)
+    beside = state_bytes(people, records) + working  # a person of a piece takes less than 2 bytes
     # Some records at a time are read as bytes, also those that say how small all become.
     needed = beside + read_together(store, records) * store.n_samples
     if needed <= free:
@@ -481,11 +481,10 @@ class _OwnRecords:
 
     def in_group(self, prior: ScaleMixturePrior, store: DosageStore, group: GenotypeSufficientStatistics) -> ScaleMixturePrior:
         """``prior`` over the ``group``'s records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the
-        two, so the offset is the log variance in the group's scale less the largest in the model's own."""
-        table, rows = store.variant_table, np.asarray(group.active_rows, dtype=np.int64)
-        own = 2.0 * np.log(np.asarray(self.statistics.scales, dtype=np.float64) / self.codes_per_unit)
-        wide = 2.0 * np.log(np.asarray(group.scales, dtype=np.float64) / table.codes_per_unit[rows])
-        return over_more_records(prior, self.places, np.asarray(table.variant_class[rows], dtype=np.int64), wide - own.max())
+        two, and so is its prior deviation."""
+        ratio = np.asarray(group.scales, dtype=np.float64)[self.places] / np.asarray(self.statistics.scales, dtype=np.float64)
+        kinds = np.asarray(store.variant_table.variant_class[np.asarray(group.active_rows, dtype=np.int64)], dtype=np.int64)
+        return over_more_records(prior, self.places, kinds, prior.log_variance_offset + 2.0 * np.log(ratio))
 
 
 def _fit_group(
@@ -580,7 +579,7 @@ def _fit_group(
     candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
-    _require_memory(store, candidates, training_columns, max(widths), binary, budget.device_kind == "cpu")
+    _require_memory(store, candidates, training_columns, budget.device_kind == "cpu")
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
@@ -638,7 +637,7 @@ def _fit_group(
     seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
         orders = draw_count if mode_orders is None else mode_orders
-        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, max(widths))
+        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count)
     for column in missing:
         awaited[kind_of[column][0]] += 1
 
@@ -752,21 +751,24 @@ def _fit_group(
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        # What a fit that ran out of memory held can be in cycles.
-        gc.collect()
         try:
-            results[model] = fitted(column, seat)
+            fit = fitted(column, seat)
         except _NO_FIT as error:
             reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
-            results[model] = _failed_model(trait_type, widths[model], draw_count, reason)
+            fit = _failed_model(trait_type, widths[model], draw_count, reason)
         kind = kind_of[column][0]
         with reading:
             awaited[kind] -= 1
             if not awaited[kind]:
                 records.pop(kind, None)
         if kept:
-            _keep(kept[model], results[model])
+            # Beside those still fitted a finished model holds no memory: it is read from its unit.
+            _keep(kept[model], fit)
+            fit = load_fit(kept[model].place)
+        results[model] = fit
+        # What the fit held can be in cycles.
+        gc.collect()
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)

@@ -44,8 +44,8 @@ PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
-MOMENTS = ("mean", "variance", "shift", "third", "fourth")
-"""A member's state a sweep moves."""
+MOMENTS = ("mean", "variance", "shift")
+"""A member's state that a sweep moves and hands back."""
 MAX_THREADS = 1024
 """CUDA's maximum threads per block."""
 

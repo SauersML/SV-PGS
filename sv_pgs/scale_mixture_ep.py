@@ -728,17 +728,18 @@ def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
 
 
 def over_more_records(prior: ScaleMixturePrior, places: I64Array, kinds: I64Array, log_variance_offset: F64Array) -> ScaleMixturePrior:
-    """``prior`` over the records of a group of traits, its own at ``places`` among them, each with a class label (``kinds``) and an offset. The data say
+    """``prior`` over the records of a group of traits, each with a class label (``kinds``), its own at ``places`` among them with these offsets. The data say
     nothing about the trait's effect of another record: its normalizer is 0 and its posterior the prior, whatever that is, so it has no part in what is learned.
-    It has no annotation, and the class its label has here, or the first where none of the trait's own records has that label."""
+    It has no offset and no annotation, and the class its label has here, or the first where none of the trait's own records has that label."""
     class_of = np.zeros(int(kinds.max()) + 1, dtype=np.int64)
     class_of[kinds[places]] = prior.class_index
     class_index, design = class_of[kinds], np.zeros((kinds.shape[0], prior.scale_design.shape[1]))
-    design[places] = prior.scale_design
+    offsets = np.zeros(kinds.shape[0])
+    design[places], offsets[places] = prior.scale_design, log_variance_offset
     ends = np.cumsum(np.bincount(class_index, minlength=prior.class_count))[:-1]
     return replace(
         prior, class_index=class_index, class_rows=tuple(np.split(np.argsort(class_index, kind="stable"), ends)),
-        log_variance_offset=np.asarray(log_variance_offset, dtype=np.float64), scale_design=design,
+        log_variance_offset=offsets, scale_design=design,
     )
 
 

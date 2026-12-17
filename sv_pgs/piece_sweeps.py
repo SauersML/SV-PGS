@@ -63,10 +63,10 @@ _NO_PRECISION = np.sqrt(np.finfo(np.float64).tiny)
 _ROUNDS = 1.5 * 2.0**52
 """Added to a small number it leaves the nearest whole one in the lowest bits."""
 
-_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _THIRD, _FOURTH = range(7)
+_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT = range(5)
 """What a law leaves per member, on the second axis of the laws held. ``_SIZE`` is that of the KL term's pieces."""
 
-_QUANTITIES = _FOURTH + 1
+_QUANTITIES = _SHIFT + 1
 
 
 class Pieces:
@@ -221,8 +221,7 @@ def _largest(values):
 
 @compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
 def _law(h, omega, scratch):
-    """The law at shift ``h`` on the nodes that ``_nodes`` left in ``scratch``, as (log normalizer, mean, variance, third and fourth central moments). With c_k the nodes'
-    variances and d_k = h c_k - m, mu_3 = sum_k w_k (d_k^3 + 3 c_k d_k) and mu_4 = sum_k w_k (d_k^4 + 6 c_k d_k^2 + 3 c_k^2)."""
+    """The law at shift ``h`` on the nodes that ``_nodes`` left in ``scratch``, as (log normalizer, mean, variance)."""
     level, share, root, weights, powers = scratch[0], scratch[1], scratch[2], scratch[3], scratch[4]
     unit = 1.0 / max(omega, _NO_PRECISION)
     half = 0.5 * h * h * unit
@@ -232,7 +231,7 @@ def _law(h, omega, scratch):
     for node in range(level.shape[0]):
         weights[node] -= peak
     _exponentials(weights, powers)
-    total = centre = second = third = fourth = 0.0
+    total = centre = second = 0.0
     for node in range(level.shape[0]):
         weights[node] *= root[node]
         total += weights[node]
@@ -241,11 +240,8 @@ def _law(h, omega, scratch):
     for node in range(level.shape[0]):
         own = share[node] * unit
         offset = h * own - mean
-        square = offset * offset
-        second += weights[node] * (own + square)
-        third += weights[node] * offset * (square + 3.0 * own)
-        fourth += weights[node] * (square * square + 6.0 * own * square + 3.0 * own * own)
-    return peak + np.log(total), mean, second / total, third / total, fourth / total
+        second += weights[node] * (own + offset * offset)
+    return peak + np.log(total), mean, second / total
 
 
 @compiled(nogil=True)
@@ -272,14 +268,14 @@ def _walk(products, record, signs, table, turns, begins, ends, models, classes, 
             omega, root, product = own / s, signs[j] * np.sqrt(own), signs[j] * products[record[j], k]
             h = (product - root * np.float64(moved[j]) + own * mean) / s
             _nodes(omega, log_scale[model, j], log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch)
-            log_normalizer, m, v, third, fourth = _law(h, omega, scratch)
+            log_normalizer, m, v = _law(h, omega, scratch)
             step = m - mean
             steps[k, j] = step
             _add_row(np.float32(root * step * _UNIT), table[j], moved)
             pull, shrink = h * m, 0.5 * omega * (m * m + v)
             kl, along = pull - shrink - log_normalizer, step * product / s
             laws[k, _KL, j], laws[k, _SIZE, j] = kl, abs(pull) + shrink + abs(log_normalizer)
-            laws[k, _MEAN, j], laws[k, _VARIANCE, j], laws[k, _SHIFT, j], laws[k, _THIRD, j], laws[k, _FOURTH, j] = m, v, h, third, fourth
+            laws[k, _MEAN, j], laws[k, _VARIANCE, j], laws[k, _SHIFT, j] = m, v, h
             change += kl - held[model, _KL, j] + 0.5 * omega * (v - held[model, _VARIANCE, j]) - along
             square += omega * step * step
             size += laws[k, _SIZE, j] + abs(along)
@@ -296,7 +292,7 @@ def _law_with_mean(wanted, h, omega, log_scale, log_density, grid, scratch, out)
     low, high, before, last = -np.inf, np.inf, np.inf, np.inf
     _nodes(omega, log_scale, log_density, grid, scratch)
     while True:
-        log_normalizer, m, v, third, fourth = _law(h, omega, scratch)
+        log_normalizer, m, v = _law(h, omega, scratch)
         reach = max(np.sqrt(omega), abs(h))
         missing, least = (wanted - m) / v, 4.0 * _DOUBLE * reach
         if not (least < abs(missing) < np.inf):
@@ -314,7 +310,7 @@ def _law_with_mean(wanted, h, omega, log_scale, log_density, grid, scratch, out)
         h = following
     pull, shrink = h * wanted, 0.5 * omega * (wanted * wanted + v)
     out[_KL], out[_SIZE] = pull - shrink - log_normalizer, abs(pull) + shrink + abs(log_normalizer)
-    out[_MEAN], out[_VARIANCE], out[_SHIFT], out[_THIRD], out[_FOURTH] = wanted, v, h, third, fourth
+    out[_MEAN], out[_VARIANCE], out[_SHIFT] = wanted, v, h
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
@@ -624,7 +620,7 @@ class PieceSweeps:
     def moments(self, models: slice = slice(None)) -> dict[str, np.ndarray]:
         """Each of ``MOMENTS`` of ``models`` after the last sweep, [members, M]."""
         found = {}
-        for name, quantity in zip(MOMENTS, (_MEAN, _VARIANCE, _SHIFT, _THIRD, _FOURTH), strict=True):
+        for name, quantity in zip(MOMENTS, (_MEAN, _VARIANCE, _SHIFT), strict=True):
             values = self._models.held[models, quantity]
             found[name] = np.empty(values.shape[::-1])
             found[name][self._pieces.members] = values.T

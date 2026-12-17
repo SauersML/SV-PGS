@@ -101,9 +101,7 @@ def test_with_everybody_and_no_covariate_in_the_model_a_sweep_is_the_dense_one(s
             moments = sweeps.moments(slice(model, model + 1))
             for name in MOMENTS:
                 expected = states[model][name]
-                # a third or fourth moment of a law near the edge between two nodes moves many times as far as its mean
-                within = 1e-2 if name in MOMENTS[3:] else 1e-4
-                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=within * np.max(np.abs(expected)), err_msg=name)
+                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=1e-4 * np.max(np.abs(expected)), err_msg=name)
             np.testing.assert_allclose(residuals[model], dense_residuals[model], atol=1e-4 * np.linalg.norm(dense_residuals[model]))
             assert totals[model] == pytest.approx([divergence, weighted_variance, sizes], rel=1e-4)
 
@@ -230,7 +228,7 @@ def test_a_law_is_found_by_its_mean(size: float) -> None:
     for j, kind in enumerate(problem["classes"]):
         omega = problem["squares"][j, 1] / problem["noise"][1]
         piece_sweeps._nodes(omega, problem["log_scale"][j, 1], problem["log_density"][1, kind], problem["grid"][1, kind], scratch)
-        _normalizer, own, variance, _third, _fourth = piece_sweeps._law(found["shift"][j, 0], omega, scratch)
+        _normalizer, own, variance = piece_sweeps._law(found["shift"][j, 0], omega, scratch)
         assert abs(own - mean[j]) <= 1e-10 * (abs(mean[j]) + np.sqrt(variance)) and variance == pytest.approx(found["variance"][j, 0])
 
 
@@ -462,12 +460,13 @@ def test_a_law_is_that_of_its_nodes_one_by_one(omega: float, h: float, log_scale
     expected = law_moments(h, terms[0], terms[1], np.empty(67))
     piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
     # The moments go by the nodes' distances from the mean, which are no more exact than the mean is.
-    _normalizer, mean, variance, _third, fourth = expected
+    _normalizer, mean, variance, _third, _fourth = expected
     spread = np.sqrt(variance)
     rounding = 1e-13 + 16.0 * np.finfo(np.float64).eps * abs(mean) / spread
-    sizes = np.array([1.0, spread, variance, spread * np.sqrt(fourth), fourth])
-    error = np.abs(np.subtract(piece_sweeps._law(h, omega, scratch), expected))
-    assert np.all(error <= 1e-9 * np.abs(expected) + rounding * sizes), (error, expected)
+    sizes = np.array([1.0, spread, variance])
+    # A sweep needs no moment beyond the variance.
+    error = np.abs(np.subtract(piece_sweeps._law(h, omega, scratch), expected[:3]))
+    assert np.all(error <= 1e-9 * np.abs(expected[:3]) + rounding * sizes), (error, expected)
 
 
 def test_blocks_out_of_place_are_refused() -> None:
