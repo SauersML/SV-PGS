@@ -662,9 +662,9 @@ def _fit_group(
                 courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": [start], "courses": courses}))
             except (ArithmeticError, np.linalg.LinAlgError) as error:
-                # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check that fit
-                # failed was never resolved, so the artifact never reads as a passed check. A refit without room fails the model
-                # instead: the memory that is free never chooses between two results.
+                # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check
+                # that fit failed was never resolved, so the artifact never reads as a passed check. A refit without room
+                # fails the model instead: the memory that is free never chooses between two results.
                 return finish(fit, prior, f"lattice check unresolved ({check.record()}): the fit on {prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}")
             # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
             # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
