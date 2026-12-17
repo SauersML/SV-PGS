@@ -33,7 +33,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -571,7 +571,7 @@ def _fit_group(
     A binary model's metric moves with its own sites, so each has a fit of its own, as it has alone; they share Stage 0, the codes
     and, as many as the memory holds (``binary_fit_bytes``), the passes over them. Each is saved in its unit of ``kept`` (one per
     model, or none) as soon as it is done, and one that is there already is not fitted again. One whose labels the covariates
-    separate has no fit. Stage 0 runs on the sites at the training prevalence p (every weight p (1 - p)). Its target for a row
+    separate has no fit. Stage 0 runs on the sites at the training prevalence p (every weight the same). Its target for a row
     that doesn't count for a model is what the covariates predict there, so that row's residual is zero and the model's scores
     X'(I - H) y are those of its own rows; the records' means, scales and LD are the group's.
 
@@ -674,10 +674,11 @@ def _fit_group(
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
-    # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
+    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, int(mask[:, target].sum())) for target in range(count)]
+    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, highest, int(mask[:, target].sum())) for target in range(count)]
 
     def start_prior(columns: Sequence[int]) -> ScaleMixturePrior:
         """The prior on one start lattice for the models ``columns`` (positions in ``genetic``)."""
