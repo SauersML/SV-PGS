@@ -45,7 +45,8 @@ BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
 REACH = {"linked": None, "linked_128": 128, "linked_32": 32}
 """Which pairs of records count: all, or only those at most so many records apart."""
-MEASURES = ("bound", "evidence", *REACH, "linked_most", "exact", "sampled", "sampled_error", "learned_variance", "people_genetic", "widest", "people_variance")
+SOLUTIONS = ("linked_most", "solutions", "unfactored", "variance_most")
+MEASURES = ("bound", "evidence", *REACH, *SOLUTIONS, "exact", "sampled", "sampled_error", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
 RARE = 0.01
 
@@ -67,8 +68,9 @@ def widest(law) -> float:
 def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     """-1/2 log|I + V^1/2 C V^1/2| in nats: V the effects' posterior variances, C the genotypes' products over the noise with 0 on the diagonal, the
     covariates taken out. A law of several solutions is weighed by their bounds, so its part is log sum w exp(part); ``linked_most`` is the largest
-    one. None where a cut matrix isn't positive definite, and for a law with several priors, which has no one bound."""
-    law, found = scoring.posterior_draws, dict.fromkeys((*REACH, "linked_most"))
+    one. None where a matrix isn't positive definite, which can happen where an effect's posterior variance is above the noise over its genotype's
+    square (``variance_most`` > 1; never for a normal prior), and for a law with several priors, which has no one bound."""
+    law, found = scoring.posterior_draws, dict.fromkeys((*REACH, *SOLUTIONS))
     if getattr(law, "prior", None) is not None:
         return found
     genotypes = correctness.beyond_covariates(draw, draw.dosage[np.asarray(scoring.store_rows), : correctness.TRAINED])
@@ -76,12 +78,14 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     products, count = genotypes @ genotypes.T, len(genotypes)
     apart = np.abs(np.subtract.outer(np.arange(count), np.arange(count)))
     parts: dict[str, list[float]] = {name: [] for name in REACH}
+    largest = 0.0
     held = np.flatnonzero(law.weights)
     for component in held:
         alone = replace(law, shift=law.shift[[component]], omega=law.omega[[component]], weights=np.ones(1))
         square = alone.marginal_summary(0, count, np.zeros(count))[0]
         mean = (2.0 * square - alone.marginal_summary(0, count, np.sqrt(square))[0]) / (2.0 * np.sqrt(square))
         known = np.sqrt(np.maximum(square - mean**2, 0.0) * law.omega[component])
+        largest = max(largest, float(np.square(known).max()))
         whole = known[:, None] * products * known
         np.fill_diagonal(whole, 1.0)
         for name, reach in REACH.items():
@@ -92,7 +96,8 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     weights = np.asarray(law.weights)[held]
     for name, values in parts.items():
         found[name] = float(np.log(weights @ np.exp(values))) if np.all(np.isfinite(values)) else None
-    return found | {"linked_most": max(parts["linked"])}
+    factored = np.isfinite(parts["linked"])
+    return found | {"linked_most": max(np.array(parts["linked"])[factored], default=None), "solutions": int(held.size), "unfactored": float(weights[~factored].sum()), "variance_most": largest}
 
 
 def exact_evidence(draw: correctness.Draw, noise: float) -> float:
