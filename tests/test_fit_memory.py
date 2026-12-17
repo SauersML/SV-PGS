@@ -13,6 +13,7 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, peak_bytes, places_within, require
 from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.memory_broker import TooLittleMemory
+from sv_pgs.piece_sweeps import table_bytes
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -28,6 +29,7 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
         *([SIZE._replace(covariates=20)] if on_card else [SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(strong=2 * SIZE.strong), SIZE._replace(products=2 * SIZE.products)]),
     ]
     assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
+    assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records)
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)

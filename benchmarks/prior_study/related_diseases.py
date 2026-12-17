@@ -346,8 +346,8 @@ def joined(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str, 
            further: Callable[[list[dict[str, np.ndarray]]], dict[str, np.ndarray]] = lambda _parts: {}) -> list[dict[str, object]]:
     """The rows of one scenario in every part: each disease by itself (``nothing``), ``told``, and the finished effects added up with weights
     from all parts (``relatives``) and from this one alone (``relatives_part``). ``further`` gives other arms' weights
-    from all parts, and the folders ``known`` and ``data_first`` have the finished scores of other arms."""
-    first, others_scores, rows = parts_of(folder, name), [parts_of(folder / way, name) for way in ("known", "data_first")], []
+    from all parts, and the folders ``known``, ``data_first`` and ``chains`` have the finished scores of other arms."""
+    first, others_scores, rows = parts_of(folder, name), [parts_of(folder / way, name) for way in ("known", "data_first", "chains")], []
     if not first:
         return rows
     started, seen = time.time(), pairs_of(list(first.values()))

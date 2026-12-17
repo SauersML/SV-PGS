@@ -75,7 +75,7 @@ class Timed(PieceChains):
 
 
 def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: Path) -> np.ndarray:
-    """Each read's conditional means, of each half of the chains [reads, 2, members], in the order of the fit's members."""
+    """Each read's conditional means, of each half of the chains [reads, 2, members]."""
     source, noise = main.gaussian.source, np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
     began = time.perf_counter()
     moving = chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
@@ -89,9 +89,8 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
         before, began = dict(moving.seconds), time.perf_counter()
         moving.restart()
         source.together(one_read, (moving, noise))
-        seconds, means = time.perf_counter() - began, np.empty((2, moving.effect.shape[1]), dtype=np.float32)
-        means[:, main.pieces.members] = moving.averages()[:, SUMS.index("mean")]
-        kept.append(means)
+        seconds = time.perf_counter() - began
+        kept.append(moving.averages()[:, SUMS.index("mean")].astype(np.float32))
         saving = time.perf_counter()
         np.savez(state.with_suffix(".new.npz"), means=np.stack(kept), **moving.held())
         os.replace(state.with_suffix(".new.npz"), state)

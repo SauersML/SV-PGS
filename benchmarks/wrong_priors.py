@@ -179,7 +179,7 @@ def one(out: Path, method: str, commit: str, arm: str, seed: int, sweeps: int) -
         meta = kept["result"]["meta"]
         found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "seconds": round(meta["fit_seconds"], 2), "people_genetic": kept.get("people"), "widest": widest(kept["fitted"].scoring[0].posterior_draws)}
         part, means = linked_part(draw, kept["fitted"].scoring[0])
-        found |= part
+        found |= part or {"note": "; ".join(filter(None, (found["note"], "a law over several priors has no one bound: nothing linked, sampled or apart")))}
         if arm == "true_prior":
             found["exact"] = exact_evidence(draw, float(kept["fitted"].noise_variance[0]))
     except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row

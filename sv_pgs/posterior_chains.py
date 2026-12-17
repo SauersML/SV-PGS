@@ -112,9 +112,9 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
 
 
 def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float], draws: F32Array, seed: int) -> Posterior:
-    source, members, moving = main.gaussian.source, main.pieces.members, chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
+    source, moving = main.gaussian.source, chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
     random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
-    draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(members.size, dtype=np.int64)
+    draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
     target, measured = np.asarray(main.projected_targets[model], dtype=np.float64), main.sites[model] is None
     states = -(-draw_count // CHAINS)
     # The states kept lie evenly over the reads that count, the last one among them.
@@ -135,13 +135,12 @@ def _sampled(main: Any, model: int, part: Part, prior: Callable[[float], float],
             above += np.count_nonzero(moving.effect > 0.0, axis=0)
         if (number := keeping.get(read)) is not None:
             first = number * CHAINS
-            draws[members, first : first + CHAINS] = moving.effect[: draw_count - first].T
+            draws[:, first : first + CHAINS] = moving.effect[: draw_count - first].T
     averages = moving.averages()
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
-    mean, apart, spread, positive = np.empty(members.size), np.empty((members.size, 1)), np.empty(members.size), np.empty(members.size)
-    mean[members], apart[members, 0] = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
-    spread[members], positive[members] = variance + np.maximum(square - np.square(halves.mean(axis=0)), 0.0), above / (READS * CHAINS)
-    wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart, mean[:, None]))
+    mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
+    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), above / (READS * CHAINS)
+    wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart[:, None], mean[:, None]))
     log(
         f"posterior: model {model}: {CHAINS} chains, {BURN} + {READS} reads of {PASSES} passes; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at the fixed point; "
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "

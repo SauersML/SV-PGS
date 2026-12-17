@@ -22,31 +22,34 @@ _THREADS = 256
 
 
 class Layout:
-    """The records in pieces of ``PIECE``, the first one of ``first`` records, and the pieces' correlations without what the ``covariates`` explain: traits with other
-    covariates need a layout of their own. ``beside`` pieces, as far apart as they can be, are drawn at once from the same residuals: what they have in common isn't
-    foreseen, so linked records must not be among them. Two records that are nearly the same mix
-    well only inside one piece, so reads should take turns between layouts whose pieces end at other records."""
+    """The members in pieces of ``PIECE``, the first one of ``first`` members, and the pieces' correlations without what the ``covariates`` explain: traits with other
+    covariates need a layout of their own. Member i is number ``group`` [i] of the ``packed`` records, or its negation where ``sign`` [i] is -1: a copy has its own effect.
+
+    ``beside`` pieces, as far apart as they can be, are drawn at once from the same residuals, or fewer where neighbours would be among them: what they have in common
+    isn't foreseen, so linked records must not be drawn at once. Copies can lie anywhere in the genome, so the pieces follow the packed records, and all members that stand for one lie side by side. Two records that are
+    nearly the same mix well only inside one piece, so reads should take turns between layouts whose pieces end at other members."""
 
     def __init__(
-        self, cupy: Any, people: int, packed: PackedGenotypes, means: np.ndarray, scales: np.ndarray, covariates: Covariates, columns: int,
-        first: int, beside: int,
+        self, cupy: Any, people: int, packed: PackedGenotypes, means: np.ndarray, scales: np.ndarray, group: np.ndarray, sign: np.ndarray,
+        covariates: Covariates, columns: int, first: int, beside: int,
     ) -> None:
-        records = int(packed.starts[-1])
-        bounds = np.array([0, *range(first, records, PIECE), records])
-        groups = far_apart(bounds.size - 1, beside)
-        order = np.concatenate([np.arange(*bounds[number : number + 2]) for numbers in groups for number in numbers])
-        self.spans = [[tuple(bounds[number : number + 2].tolist()) for number in numbers] for numbers in groups]
+        bounds = np.array([0, *range(first, group.size, PIECE), group.size])
+        pieces = bounds.size - 1
+        groups = far_apart(pieces, min(beside, max(1, pieces // 2)))
+        along = np.argsort(group, kind="stable")
+        self.numbers = [np.concatenate([along[slice(*bounds[number : number + 2])] for number in numbers]) for numbers in groups]
+        order = np.concatenate(self.numbers)
         self.genotypes = CardGenotypes(cupy, people, packed, means, scales, PIECE * max(map(len, groups)), columns)
-        self.genotypes.arrange([np.diff(bounds)[list(numbers)] for numbers in groups], order, np.ones(records))
+        self.genotypes.arrange([np.diff(bounds)[list(numbers)] for numbers in groups], group[order], sign[order])
         self.correlations = CardSweeps(cupy, self.genotypes, PIECE, 1).correlations
         padded = covariates.among(covariates.count).shape[1]
         everyone = cupy.zeros((1, padded), dtype=np.float32)
         everyone[:, :people] = 1.0
         alike = People(cupy, [covariates], everyone, cupy.zeros((1, padded), dtype=np.float32), np.zeros(1, dtype=np.int64))
-        for group, tables, (_here, found, regressions) in zip(self.genotypes.groups, self.correlations, self.genotypes.squares(alike), strict=True):
-            _take_covariates_out(cupy, group.starts, tables, found[:, 0], regressions[:, 0], alike.grams[0])
-        self.members = [cupy.asarray(order[group.first : group.last], dtype=np.int32) for group in self.genotypes.groups]
-        self.partners = [_partners(cupy, group.starts, tables) for group, tables in zip(self.genotypes.groups, self.correlations, strict=True)]
+        for own, tables, (_here, found, regressions) in zip(self.genotypes.groups, self.correlations, self.genotypes.squares(alike), strict=True):
+            _take_covariates_out(cupy, own.starts, tables, found[:, 0], regressions[:, 0], alike.grams[0])
+        self.members = [cupy.asarray(numbers, dtype=np.int32) for numbers in self.numbers]
+        self.partners = [_partners(cupy, own.starts, tables) for own, tables in zip(self.genotypes.groups, self.correlations, strict=True)]
 
 
 def _take_covariates_out(cupy: Any, starts: Sequence[int], tables: Any, squares: Any, regressions: Any, gram: np.ndarray) -> None:
@@ -188,7 +191,6 @@ class CardSampler:
             ))
             self._launch("take")((columns,), (_THREADS,), (members, group.scales, self.effect, self._steps, count, np.int32(columns)))
             genotypes.there(group, self._steps, state)
-            for first, last in layout.spans[number]:
-                self.visits[first:last] += self._passes
+            self.visits[layout.numbers[number]] += self._passes
         genotypes.settle(state, 0)
         self.reads += 1

@@ -1,4 +1,4 @@
-"""How many reads of the genotypes the sampler inside the package (``in_package``) needs when its chains start from the fit's own solution.
+"""How many reads of the genotypes the package's sampler (``posterior_chains``) needs when its chains start from the fit's own solution.
 
     python -m benchmarks.averages.reads_needed COHORT TRAIT=LAW... [--chains 8] [--inner 10] [--reads 60]
 

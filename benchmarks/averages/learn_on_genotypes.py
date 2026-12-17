@@ -45,7 +45,7 @@ NUMBERS = len(learn_law.TRAIT)
 
 
 class Engine(NamedTuple):
-    """A trait on the package's genotypes. All arrays over records are in the order of the pieces."""
+    """A trait on the package's genotypes. All arrays over records are in the fit's own order of its members."""
 
     main: Any
     rows: np.ndarray
@@ -61,8 +61,8 @@ class Engine(NamedTuple):
 
     @property
     def stretches(self) -> list[np.ndarray]:
-        bounds = self.main.pieces.bounds
-        return [np.arange(first, stop) for first, stop in zip(bounds[:-1], bounds[1:])]
+        """The records of each piece, along the genome."""
+        return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
 
 
 def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None]) -> None:
@@ -72,11 +72,11 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None]) ->
     def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, own: Any, **_rest: Any) -> None:
         moment, = moment_starts(own[0], np.zeros(own[0].ties.member_count), gaussian.training_counts)
         main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moment.noise]))
-        members, people = main.pieces.members, int(main.training_counts[0])
+        people = int(main.training_counts[0])
         try:
             work(Engine(
-                main, np.asarray(statistics.active_rows, dtype=np.int64)[members], np.asarray(statistics.scales, dtype=np.float64)[members],
-                np.maximum(main.member_squares[members, 0] / people, 1e-9), people, moment.mean_variance, moment.noise,
+                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64),
+                np.maximum(main.member_squares[:, 0] / people, 1e-9), people, moment.mean_variance, moment.noise,
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
