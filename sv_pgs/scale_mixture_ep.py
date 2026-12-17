@@ -4160,6 +4160,33 @@ def _edge_evidence(
     return None if evidence is None else (allowed, evidence)
 
 
+def _edge_promises(
+    view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
+) -> list[tuple[float, float, F64Array]]:
+    """For each weight of ``view`` what V's Laplace form gains if it goes to infinity: the most it can, its gain in the quadratic model of the
+    objective at ``coefficients``, and the model's x there. ``coefficients`` is a certified maximum at ``weights``.
+
+    With y = lambda^1/2 R x the block's penalized part, C = lambda R (B + S)^-1 R' and E = lambda R S^+ R' (the identity where no
+    direction is penalized twice over),
+        V(infinity) - V(lambda) = 1/2 log|E| - 1/2 log|C| - 1/2 y' C^-1 y,
+    the determinants' gain less what the objective loses where R x = 0. Its maximum there is never above the one at lambda, however far x
+    moves, so the determinants' gain is the most V can gain but for B's own change on the way."""
+    objective = _data_objective(view, coefficients, cavity, working_bytes)
+    data, unit = _unpenalized_curvature(view, objective), _unit_penalty(view, weights)
+    null_basis = _split_null(view, coefficients, data + _penalty_matrix(view, weights))[0]
+    fixed = _profiled_factor(data, null_basis, unit)
+    total = fixed if view.anchor is not None else _profiled_factor(data + correction.on(view.coefficient_map), null_basis, unit)
+    promises = []
+    for position in range(len(view.smoothing_blocks)):
+        own = view.factor_blocks == position
+        rows, pull = unit.rows[own], unit.weighted[own]
+        penalized = pull @ coefficients
+        held = np.linalg.solve(rows @ fixed.penalized_weight @ rows.T, penalized)
+        most = 0.5 * float(np.linalg.slogdet(rows @ rows.T)[1] - np.linalg.slogdet(rows @ total.penalized_weight @ rows.T)[1])
+        promises.append((most, most - 0.5 * float(penalized @ held), coefficients - fixed.inverse @ (pull.T @ held)))
+    return promises
+
+
 def _maximize_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -4237,12 +4264,14 @@ def _maximize_evidence(
         current_value = evidence.value
         moved = False
         # Every finite weight is compared with its infinity edge, not only one the gradient points to: the certified V
-        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken.
+        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken. A weight is
+        # passed over where the determinants' gain (``_edge_promises``) and the line integrals' whole loss here, which may be this
+        # block's, together stay within the tolerance.
         best_edge = None
-        for position in (int(index) for index in finite):
-            if position in held_finite:
-                # The outer loop measured this block's move to its edge at its own fixed point and it lost.
-                continue
+        # A held block's move to its edge lost at its own fixed point, where the outer loop measured it.
+        compared = [index for index, position in enumerate(finite) if int(position) not in held_finite]
+        promises = _edge_promises(view, finite_weights, evidence.coefficients, cavity, correction, working_bytes) if compared else []
+        for position in (int(finite[index]) for index in compared if promises[index][0] + max(evidence.laplace_value - evidence.value, 0.0) > tolerance):
             trial_infinite = infinite | {position}
             trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
