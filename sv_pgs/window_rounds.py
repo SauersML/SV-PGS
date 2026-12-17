@@ -39,12 +39,18 @@ WINDOW = 1024
 """Records of a window at most."""
 _PEOPLE = 8192
 """People the windows' directions are made from, at most: chance correlation between two records is then .011."""
+_UNPACKED = 32
+"""Records a thread unpacks for everybody at a time: 26 MB at 100,000 people."""
 _SHARED = 1.0
 """A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more."""
 _WIDE = 0.25
 """A record is wide where its posterior variance times what the directions leave of its x'x / noise is above this: its own products are then exact."""
 _SETTLED = 0.01
 """The sweeps between two reads end where one gains less than this share of the first, or of what the solve may miss: below that they only turn over rounding."""
+_MEANS = 1e-9
+"""The share of a mean by which the law found for it may miss it."""
+_ROUNDING = 1e-13
+"""The share of the terms' sizes by which two values of the bound may differ from rounding alone."""
 _PASSES, _SWEEPS = 4, 50
 """At most so many passes over a window at a visit, and so many visits of all windows between two reads."""
 
@@ -95,8 +101,10 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
     parts: list[np.ndarray] = []
 
     def made(tile: Any, low: int, high: int) -> tuple[np.ndarray, np.ndarray]:
-        rows = np.arange(low, high)
-        columns = ((np.asarray(tile.codes_of(rows))[:, people] - np.asarray(tile.means)[rows, None]) / np.asarray(tile.scales)[rows, None]).T
+        columns = np.empty((people.size, high - low))
+        for first in range(low, high, _UNPACKED):  # everybody's columns, a few records at a time
+            rows = np.arange(first, min(first + _UNPACKED, high))
+            columns[:, rows - low] = np.asarray(tile.columns(rows))[people]
         return _directions(columns - basis @ (basis.T @ columns))
 
     overlaps, before = [], None
@@ -287,8 +295,11 @@ def _sweep(
 
 @compiled(nogil=True, parallel=True, error_model="numpy")
 def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log_scale, classes, found):
-    """The laws whose means are ``target``: a mean rises with its shift, at the rate of its variance, so Newton's steps between two bounds
-    find it. ``found`` is (shift, mean, variance, third, fourth, normalizer) a member."""
+    """The laws whose means are ``target``, and in ``found`` their (shift, mean, variance, third, fourth, normalizer) a member.
+
+    A mean is its shift h times the average of the nodes' variances at h, which rises with |h| from its value at 0 to the widest node's: so h lies
+    between target / widest and target / (the average at 0), on the target's side of 0. Between these bounds, as far as they have closed in, Newton's
+    steps go at the rate of the law's variance, and where one leaves them the next is their geometric mean: the upper bound can be many orders too far."""
     nodes = grid.shape[1]
     for task in numba.prange(target.shape[0]):
         member = np.int64(task)
@@ -297,21 +308,25 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
         for node in range(nodes):
             log_variance = log_scale[member] + grid[row, node]
             base[node], conditional[node] = _node_term(np.exp(log_variance), log_variance, omega, log_density[row, node])
-        low, high, h, wanted = -np.inf, np.inf, guess[member], target[member]
-        for _step in range(200):
-            normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
-            if mean < wanted:
-                low = h
-            elif mean > wanted:
-                high = h
-            if abs(mean - wanted) <= 1e-14 * abs(wanted) or not variance > 0.0:
-                break
-            new = h + (wanted - mean) / variance
-            if not low < new < high:
-                new = 0.5 * (low + high) if np.isfinite(low) and np.isfinite(high) else (2.0 * h + np.sign(wanted - mean))
-            if new == h:
-                break
-            h = new
+        wanted, side = abs(target[member]), 1.0 if target[member] >= 0.0 else -1.0
+        low, high, h = 0.0, 0.0, 0.0
+        normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
+        if wanted > 0.0:
+            low, high = wanted / conditional.max(), wanted / variance
+            h = side * guess[member] if low <= side * guess[member] <= high else low
+            for _step in range(200):
+                normalizer, mean, variance, third, fourth = law_moments(h, base, conditional, weights)
+                if mean < wanted:
+                    low = max(low, h)
+                else:
+                    high = min(high, h)
+                new = h + (wanted - mean) / variance
+                if not low <= new <= high:
+                    new = np.sqrt(low) * np.sqrt(high)
+                if mean == wanted or abs(new - h) <= 4e-16 * h:
+                    break
+                h = new
+            h, mean, third = side * h, side * mean, side * third
         found[0, member], found[1, member], found[2, member] = h, mean, variance
         found[3, member], found[4, member], found[5, member] = third, fourth, normalizer
 
@@ -359,14 +374,18 @@ def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array
     launch(
         _laws_of_means, mean, guess, members.record, problem.squares, problem.noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found,
     )
+    apart = np.abs(found[1] - mean)
+    if not np.all(apart <= _MEANS * np.abs(mean)):
+        worst = int(np.argmax(apart))
+        raise FloatingPointError(f"no law with member {worst}'s mean {mean[worst]:.6g}: the nearest found has {found[1, worst]:.6g}, at the shift {found[0, worst]:.6g}")
     return Laws(*found)
 
 
 def shortened(
     problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array, tolerance: float,
 ) -> tuple[float, Laws]:
-    """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the bound is no lower at its end and still rises, or else to
-    the first place found where its slope turns, which is never below the start. ``before`` and ``after`` are the records' products at both ends, and in between a
+    """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the bound is no lower at its end and still rises (both but for
+    rounding and what the solve may miss), or else to the first place found where its slope turns, which is never below the start. ``before`` and ``after`` are the records' products at both ends, and in between a
     straight line; the move takes ``image`` from ``residual``.
 
     The bound isn't concave along the line: a law can have two modes. At the start it rises, since every record's own step goes towards the best mean it can have there; where it
@@ -386,7 +405,7 @@ def shortened(
 
     first = _laws_at(problem, members, begin.mean, begin.shift)
     least = value(0.0, first)
-    if slope(1.0, end) >= 0.0 and value(1.0, end) >= least:
+    if slope(1.0, end) >= -_SETTLED * tolerance and value(1.0, end) >= least - _ROUNDING * divergence(problem, first, record)[2]:
         return 1.0, end
     low, high, best = 0.0, 1.0, first
     for halving in range(50):
