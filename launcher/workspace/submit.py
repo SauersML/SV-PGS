@@ -91,6 +91,15 @@ def uses_gpus(job: str, settings: dict) -> bool:
     return job == "fit" and settings["GPU_TYPE"] != "" and settings["GPU_COUNT"] != "0"
 
 
+def unfit_disk(machine_type: str, disk_type: str, disk_gb: int) -> str:
+    """Why a machine can't have a run disk, empty where it can."""
+    if disk_type != "local-ssd":
+        return ""
+    if re.fullmatch(r"c3d-\w+-\d+", machine_type):
+        return f"{machine_type} takes no local-ssd: its run disk is pd-balanced or pd-ssd"
+    return f"a local-ssd run disk is a multiple of {LOCAL_SSD_GB} GB, one local SSD each; got {disk_gb}" if disk_gb % LOCAL_SSD_GB else ""
+
+
 def settings_of(job: str, environment) -> dict:
     """The ``job``'s settings from ``environment``, each checked."""
     settings = {name: environment.get(name, default) for name, (_form, default, _meaning) in SETTINGS.items()}
@@ -99,6 +108,7 @@ def settings_of(job: str, environment) -> dict:
     for name, (form, _default, meaning) in SETTINGS.items():
         if settings[name] is None or not re.fullmatch(form, settings[name]):
             raise RoundError(f"{name} is {meaning}; " + ("it is not set" if settings[name] is None else f"got {settings[name]!r}"))
+    disk = unfit_disk(settings["MACHINE_TYPE"], settings["RUN_DISK_TYPE"], int(settings["RUN_DISK_GB"]))
     prepares, parted = settings["THROUGH"] in PREPARED, settings["TASK_COUNT"] != "1" or settings["STORE_SHARDS"] != ""
     for wrong, why in (
         (job == "store" and not prepares, f"a store job's THROUGH is a step before the fit, one of {' '.join(PREPARED)}"),
@@ -109,7 +119,7 @@ def settings_of(job: str, environment) -> dict:
         (job == "fit" and has_gpus(settings["MACHINE_TYPE"]) != uses_gpus(job, settings), f"GPU_TYPE is {SETTINGS['GPU_TYPE'][2]}, and GPU_COUNT is {SETTINGS['GPU_COUNT'][2]}; "
          f"{settings['MACHINE_TYPE']} comes with{'' if has_gpus(settings['MACHINE_TYPE']) else 'out'} GPUs"),
         (settings["BASE_RUN"] == settings["RUN_ID"], "BASE_RUN is another run than RUN_ID"),
-        (settings["RUN_DISK_TYPE"] == "local-ssd" and int(settings["RUN_DISK_GB"]) % LOCAL_SSD_GB, f"a local-ssd RUN_DISK_GB is a multiple of {LOCAL_SSD_GB}, one local SSD each"),
+        (disk != "", f"RUN_DISK_TYPE and RUN_DISK_GB: {disk}"),
     ):
         if wrong:
             raise RoundError(why)

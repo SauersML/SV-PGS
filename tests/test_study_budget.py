@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from all_of_us.config import WorkspaceConfig
 from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
@@ -396,14 +397,15 @@ def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, s
 
 
 def test_a_fit_on_a_machine_without_gpus_asks_for_none_and_one_with_gpus_names_them(tmp_path):
-    environment = {**_fake_cloud(tmp_path), "MACHINE_TYPE": "n2d-highmem-64", "GPU_TYPE": ""}
+    environment = {**_fake_cloud(tmp_path), "MACHINE_TYPE": "c3d-highmem-60", "GPU_TYPE": ""}
     spec, script = _submitted(environment)
     (instance,) = spec["allocationPolicy"]["instances"]
-    assert instance["policy"]["machineType"] == "n2d-highmem-64" and "accelerators" not in instance["policy"] and "installGpuDrivers" not in instance
+    assert instance["policy"]["machineType"] == "c3d-highmem-60" and "accelerators" not in instance["policy"] and "installGpuDrivers" not in instance
     assert "\nUV_EXTRAS=''\n" in script
     a100 = {"MACHINE_TYPE": "a2-highgpu-1g", "GPU_TYPE": "nvidia-tesla-a100"}
     for changes in ({"GPU_TYPE": "nvidia-tesla-a100"}, {"MACHINE_TYPE": "a2-highgpu-1g"}, {**a100, "GPU_COUNT": "0"}):
         _refused(environment, "GPU_TYPE is the type of a fit job's GPUs", BUDGET_SLOT="next", **changes)
+    _refused(environment, "c3d-highmem-60 takes no local-ssd", BUDGET_SLOT="next", RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="1500")
     (instance,) = _submitted(environment, BUDGET_SLOT="next", **a100)[0]["allocationPolicy"]["instances"]
     assert instance["policy"]["accelerators"] == [{"type": "nvidia-tesla-a100", "count": 1}] and instance["installGpuDrivers"] is True
 
@@ -704,6 +706,19 @@ def test_both_jobs_mount_the_workspace_cdr_read_only(tmp_path, job, slot, throug
     environment.update(PROVISIONING_MODEL="STANDARD", BUDGET_SLOT="train-1")
     spec, _script = _submitted(environment, job=job)
     assert spec["allocationPolicy"]["instances"][0]["policy"]["provisioningModel"] == "STANDARD"
+
+
+def test_a_pilot_is_the_study_with_one_disease_and_one_model_an_arm(tmp_path: Path) -> None:
+    study = json.loads(re.sub(r"\$\{[A-Z_0-9]+\}", "1", (LAUNCHER / "run_config.template.json").read_text()))
+    (tmp_path / "study.json").write_text(json.dumps(study))
+    made = [sys.executable, str(LAUNCHER / "pilot.py"), str(tmp_path / "study.json")]
+    pilot = json.loads(subprocess.run([*made, "type2_diabetes", "aou-pilot"], capture_output=True, text=True, check=True).stdout)
+    assert {key for key in pilot if pilot[key] != study.get(key)} == {"diseases", "panel", "marker_directory", "cross_fit"}
+    config, whole = WorkspaceConfig.from_mapping(pilot), WorkspaceConfig.from_mapping(study)
+    assert (config.diseases, config.model_folds(), config.marker_directory) == (("type2_diabetes",), (0,), Path("/mnt/disks/ops/svpgs/aou-pilot/markers"))
+    assert (len(whole.diseases), len(whole.model_folds())) == (15, 6)
+    refused = subprocess.run([*made, "gallstones", "aou-pilot"], capture_output=True, text=True)
+    assert refused.returncode != 0 and "gallstones is none of the config's diseases" in refused.stderr
 
 
 def test_staging_refuses_a_run_config_with_a_placeholder_or_a_missing_key(tmp_path: Path) -> None:

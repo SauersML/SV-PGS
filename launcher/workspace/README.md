@@ -6,6 +6,7 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
+| `pilot.py` | makes a study's config into that of its pilot: one disease, one model for each arm |
 | `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs or on CPUs alone), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
 | `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
@@ -35,11 +36,20 @@ Some settings have to be right before these steps start. None of them makes a fi
 
 ## A fit without GPUs
 
-    MACHINE_TYPE=n2d-highmem-64 GPU_TYPE= python3 launcher/workspace/submit.py fit
+    MACHINE_TYPE=c3d-highmem-60 GPU_TYPE= RUN_DISK_TYPE=pd-balanced RUN_DISK_GB=2000 python3 launcher/workspace/submit.py fit
 
-with the other settings of a fit job. It installs no GPU packages and asks for no GPU. `submit.py` refuses a `GPU_TYPE` on a machine that has
-no GPUs, and a machine with GPUs without one: the fit would run on its CPUs at the GPUs' price. `fit_memory_gb` still needs a
-`card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's arms belong on the same type of machine.
+with the other settings of a fit job. It installs no GPU packages and asks for no GPU. A C3D machine takes no local SSD, an N2D one does.
+`submit.py` refuses a `GPU_TYPE` on a machine that has no GPUs, and a machine with GPUs without one: the fit would run on its CPUs at the
+GPUs' price. `fit_memory_gb` still needs a `card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's
+arms belong on the same type of machine.
+
+## A pilot
+
+    python3 launcher/workspace/pilot.py run_config.json type2_diabetes aou-pilot > pilot.json
+
+makes the study's config into that of a run with one disease and one model for each arm. Stage it as `aou-pilot` and submit it like any
+other run, with the study's machine and `BASE_RUN` for the store. The fit's log then says `the with_sv fit took 5.20 h in this run`, and the
+same for `snv_indel`. An attempt after a preemption counts only its own hours; `spend.py` counts all of them.
 
 ## A round
 
@@ -60,7 +70,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 | `traits` | each trait's name, its code in the runs' names, and the run whose steps before the fit it takes; a trait may set a job shape of its own | required |
 | `arms` | `snv_indel` (without SVs), `with_sv` | both |
 | `canaries` | the arms, as `TRAIT:ARM`, that try the round's job shape first; every other arm then takes two GPUs | none |
-| `machine_type`, `gpu_type`, `gpu_count`, `run_disk_type`, `run_disk_gb` | a fit job's shape; a machine without GPUs, such as `n2d-highmem-64`, needs only its name | one A100, four local SSDs |
+| `machine_type`, `gpu_type`, `gpu_count`, `run_disk_type`, `run_disk_gb` | a fit job's shape; a machine without GPUs, such as `c3d-highmem-60`, needs only its name | one A100, four local SSDs; 2 TB of pd-balanced on C3D |
 | `provisioning_model`, `max_retries` | `SPOT` or `STANDARD`; how often Batch starts a job again whose VM went away | `SPOT`; 1 on Spot, else 0 |
 | `max_run_hours` | the cap of each attempt | 8 |
 | `max_resubmissions` | how many more jobs `--follow` may submit for a planned one | 4 |

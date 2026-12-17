@@ -34,14 +34,14 @@ try:
     from launcher.workspace.cloud import (
         ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
     )
-    from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus
+    from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus, unfit_disk
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
     from cloud import (
         ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
     )
-    from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus
+    from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus, unfit_disk
 
 HERE = Path(__file__).resolve().parent
 SLOTS = {"snv_indel": "train-1", "with_sv": "train-2"}
@@ -149,13 +149,13 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("run_prefix", f"aou-{spec['round']}")
     spec.setdefault("max_retries", 1 if spec["provisioning_model"] == "SPOT" else 0)
     spec.setdefault("env_from", traits[0]["base_run"])
-    spec = {**ONE_GPU, **gpus_of(spec["machine_type"]), **spec}
+    spec = {**ONE_GPU, **named_shape(spec["machine_type"]), **spec}
     for run_id, trait, arm in jobs_of(spec):
         shape = shape_of(spec, trait, arm)
         if len({has_gpus(shape["machine_type"]), shape["gpu_type"] != "", shape["gpu_count"] > 0}) > 1:
             raise RoundError(f"{run_id}'s gpu_type and gpu_count are those of its machine_type, \"\" and 0 without GPUs; got {shape}")
-        if shape["run_disk_type"] == "local-ssd" and shape["run_disk_gb"] % LOCAL_SSD_GB:
-            raise RoundError(f"{run_id}'s local-ssd run_disk_gb is a multiple of {LOCAL_SSD_GB}; got {shape['run_disk_gb']}")
+        if disk := unfit_disk(shape["machine_type"], shape["run_disk_type"], shape["run_disk_gb"]):
+            raise RoundError(f"{run_id}'s run_disk_type and run_disk_gb: {disk}")
     return spec
 
 
@@ -164,19 +164,19 @@ def jobs_of(spec: dict) -> list:
     return [(f"{spec['run_prefix']}-{trait['code']}", trait, arm) for trait in spec["traits"] for arm in spec["arms"]]
 
 
-def gpus_of(machine_type: str) -> dict:
-    """The type and number of an A2 machine's GPUs by its name, or that a machine has none; nothing of another family with GPUs."""
+def named_shape(machine_type: str) -> dict:
+    """What a machine's name says of its shape: an A2 machine's GPUs, or that it has none, and a disk that a C3D machine takes."""
     if not has_gpus(machine_type):
-        return {"gpu_type": "", "gpu_count": 0}
+        return {"gpu_type": "", "gpu_count": 0, **({"run_disk_type": "pd-balanced", "run_disk_gb": 2000} if machine_type.startswith("c3d-") else {})}
     a2 = re.fullmatch(r"(a2-\w+)-(\d+)g", machine_type)
     return {"gpu_type": GPU_TYPES[a2[1]], "gpu_count": int(a2[2])} if a2 and a2[1] in GPU_TYPES else {}
 
 
 def shape_of(spec: dict, trait: dict, arm: str) -> dict:
     """An arm's machine and disk: the round's, but TWO_GPU's for an arm that is not a canary while canaries are named, and
-    the trait's own keys over either, a machine of its own with that machine's GPUs."""
+    the trait's own keys over either, a machine of its own with what its name says (``named_shape``)."""
     shape = TWO_GPU if spec["canaries"] and f"{trait['code']}:{arm}" not in spec["canaries"] else spec
-    own = {**(gpus_of(trait["machine_type"]) if "machine_type" in trait else {}), **trait}
+    own = {**(named_shape(trait["machine_type"]) if "machine_type" in trait else {}), **trait}
     return {key: own.get(key, shape[key]) for key in SHAPE_KEYS}
 
 
