@@ -418,7 +418,7 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
                    "seconds": notes.get("seconds", ""), "seconds_test": f"{max(seconds):.0f}", "tested_at": at}
             fresh = not out.exists()
             with open(out, "a", newline="") as handle:
-                writer = csv.DictWriter(handle, COLUMNS, delimiter="\t", lineterminator="\n")
+                writer = csv.DictWriter(handle, COLUMNS, delimiter="\t", lineterminator="\n", extrasaction="ignore")  # a cohort's own annotations stand in the printed row and in the law
                 if fresh:
                     writer.writeheader()
                 writer.writerow(row)

@@ -179,7 +179,9 @@ def test_the_number_of_workers_changes_no_bit():
         _, shared = _both(codes)
         image = np.zeros((PEOPLE, 23))
         shared.accumulate(right, image)
-        return shared.back(left), shared.back_squared(left**2), image, shared.row_squares(right[:, 0] ** 2)
+        single = np.zeros((PEOPLE, 23), dtype=np.float32)
+        shared.accumulate(right, single)
+        return shared.back(left), shared.back_squared(left**2), image, shared.row_squares(right[:, 0] ** 2), shared.back(left, kind=np.float32), single
 
     expected = products()
     try:
@@ -240,17 +242,30 @@ def test_threads_that_ask_at_once_get_the_room_they_ask_for(monkeypatch):
         assert min(pool.map(smallest_excess, range(threads))) >= 0
 
 
+@pytest.mark.parametrize("exceptions, imputed", [(0.0, False), (0.05, True), (0.6, True)])
+def test_products_in_single_precision_are_those_in_double_to_its_digits(exceptions, imputed):
+    rng, (_, shared) = np.random.default_rng(12), _both(_cohort(exceptions, imputed))
+    left, right = rng.standard_normal((PEOPLE, 23)), rng.standard_normal((VARIANTS, 23))
+    image, single = np.zeros((PEOPLE, 23)), np.zeros((PEOPLE, 23), dtype=np.float32)
+    shared.accumulate(right, image)
+    shared.accumulate(right, single)
+    for expected, actual in ((shared.back(left), shared.back(left, kind=np.float32)), (image, single)):
+        difference = np.abs(actual - expected).max() / np.abs(expected).max()
+        assert 0.0 < difference < 1e-5
+
+
+@pytest.mark.parametrize("kind", [np.float64, np.float32])
 @pytest.mark.parametrize("others", [1, 3, 8, 15, 63, 99])
-def test_a_column_has_the_same_bits_alone_and_beside_others(others):
+def test_a_column_has_the_same_bits_alone_and_beside_others(others, kind):
     rng = np.random.default_rng(11)
     _, shared = _both(_cohort(0.05, True))
     left, right = rng.standard_normal((PEOPLE, 1 + others)), rng.standard_normal((VARIANTS, 1 + others))
-    together, image = shared.back(left), np.zeros((PEOPLE, 1 + others))
+    together, image = shared.back(left, kind=kind), np.zeros((PEOPLE, 1 + others), dtype=kind)
     shared.accumulate(right, image)
     for column in {0, others // 2, others}:
-        alone = np.zeros((PEOPLE, 1))
+        alone = np.zeros((PEOPLE, 1), dtype=kind)
         shared.accumulate(right[:, [column]], alone)
-        np.testing.assert_array_equal(shared.back(left[:, [column]])[:, 0], together[:, column])
+        np.testing.assert_array_equal(shared.back(left[:, [column]], kind=kind)[:, 0], together[:, column])
         np.testing.assert_array_equal(alone[:, 0], image[:, column])
 
 

@@ -5,7 +5,7 @@
 BASE and NEW are commits. ``LEVELS``: ``seconds`` are small studies, among them the 48 of ``one_strong_record`` whose whole signal a fit can lose, and yes/no traits
 with 1 % cases; ``minutes`` are the 204 of the yardstick. Every trait is fitted by itself, in the checkout of its commit, NEW and BASE one after the
 other on the same processors. Each study's line goes to a file of this run in STORE, and what STORE has of a commit already isn't fitted again, so a
-commit of main is fitted once for everybody. ``--time`` fits both anyway: seconds are compared only between fits of one run.
+commit of main is fitted once for everybody. ``--time`` fits both anyway, until the seconds have their answer: they are compared only between fits of one run.
 
 ``--between`` takes the versions between BASE and NEW, the oldest first. Where NEW is worse or slower, they get the studies that show it most, and the last lines
 name the step between two of them that did it, with its commits. At most ``STEPS`` of them are fitted at once, evenly
@@ -285,7 +285,7 @@ def blamed(held: Fits, trees: Iterable[str], telling: Sequence[Study], slower: b
 
 def compare(store: Path, base: str, new: str, name: str, workers: int, run: str, again: bool, between: Sequence[str] = ()) -> bool:
     """Fits, looks, and ends as soon as the answer is clear. Returns whether NEW is worse or slower."""
-    level, seen, said = LEVELS[name], [], "open"
+    level, seen, each = LEVELS[name], [], {}
     store.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         def unpacked(commits: Sequence[str]) -> dict[str, str]:
@@ -304,7 +304,7 @@ def compare(store: Path, base: str, new: str, name: str, workers: int, run: str,
         every = {study for studies in level.studies for study in studies}
         warm({commit: tree for commit, tree in trees.items() if again or every - held[commit].keys()}, level.limit)
         for look, studies in enumerate(level.studies):
-            fit(studies, held, trees, level, workers, store / f"{run}.jsonl", again)
+            fit(studies, held, trees, level, workers, store / f"{run}.jsonl", again and each.get("seconds", "open") == "open")
             seen += studies
             left = [study for later in level.studies[look + 1 :] for study in later]
             found = pairs(held, *trees, seen)
