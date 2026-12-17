@@ -234,7 +234,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
         return
     if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+        # In place of the whole first stage, which would learn one variance and begin the densities there.
+        with replaced(full_data_fit, fit_place=lambda prior, mean_variances, *_engine: [sparse_start(prior, value) for value in mean_variances]):
             yield
         return
     if arm == "one_density":
