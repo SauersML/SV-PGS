@@ -318,6 +318,11 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     np.testing.assert_allclose(scores.means[:TRAINING, 0], problem.standardized()[:TRAINING] @ fit.member_mean[:, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[TRAINING:, 0], problem.genetic[TRAINING:])[0, 1] > 0.5
     assert certificate.remaining_gain[0] <= 0.5 / DRAWS
+    # Each draw's covariate coefficients are the least squares of what its effects leave, ties and their signs included.
+    effects = np.column_stack([fit.member_mean[:, 0], scoring[0].posterior_draws.tile(0, member_count)])
+    left = problem.targets[:TRAINING, None] - problem.standardized()[:TRAINING] @ effects
+    expected = np.linalg.lstsq(problem.covariates[:TRAINING], left, rcond=None)[0]
+    np.testing.assert_allclose(np.column_stack([scoring[0].alpha, scoring[0].covariate_draws]), expected, rtol=1e-8, atol=1e-10)
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):

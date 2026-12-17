@@ -193,6 +193,24 @@ def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
     store.close()
 
 
+def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(tmp_path: Path) -> None:
+    store, training, covariates, _targets = _problem(tmp_path / "store", 6)
+    targets = np.random.default_rng(7).standard_normal((TRAINING, 5))
+
+    def statistics(own: list[int]):
+        return compute_product_statistics(store, TrainingCodes(store, np.arange(store.n_variants), training), covariates, targets[:, own], 3, cpu_budget(), WORKSPACE)
+
+    together, turned = statistics([0, 1, 2, 3, 4]), statistics([4, 2, 0])
+    for beside, places in ((together, range(5)), (turned, (4, 2, 0))):
+        for place, target in enumerate(places):
+            alone = statistics([target])
+            np.testing.assert_array_equal(beside.score[:, [place]], alone.score)
+            np.testing.assert_array_equal(beside.covariate_target[:, [place]], alone.covariate_target)
+            assert beside.target_gram[place, place] == alone.target_gram[0, 0]
+            np.testing.assert_array_equal(beside.square_columns, alone.square_columns)
+    store.close()
+
+
 def test_a_copy_may_count_its_alleles_another_way() -> None:
     """Records whose standardized columns are equal or opposite: other steps between the codes, another origin, and the same with the
     alleles swapped; a record that differs in one person is none."""

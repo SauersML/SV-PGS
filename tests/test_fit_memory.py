@@ -10,7 +10,8 @@ import pytest
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, finished_bytes, once_bytes, peak_bytes, places_within, require
+from sv_pgs.fit_memory import GB, FitSize, once_bytes, peak_bytes, places_within, require
+from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.thin_factors import cohort_directions, direction_bytes
 from tests.oracles import DenseDualSource
@@ -20,33 +21,29 @@ SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, a
 
 
 def test_more_of_anything_never_takes_less() -> None:
-    least = peak_bytes(SIZE, 3, 16)
+    least = peak_bytes(SIZE, 16)
     larger = [
         SIZE._replace(people=40_000), SIZE._replace(covariates=20), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
         SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(nodes=2 * SIZE.nodes), SIZE._replace(curvature=2 * SIZE.curvature),
     ]
-    assert all(peak_bytes(size, 3, 16) > least for size in larger)
-    assert peak_bytes(SIZE, 4, 16) > least and peak_bytes(SIZE, 3, 16, 2) > least and peak_bytes(SIZE, 3, 64, 1, 64) > peak_bytes(SIZE, 3, 64)
+    assert all(peak_bytes(size, 16) > least for size in larger)
+    assert peak_bytes(SIZE, 16, 2) > least and peak_bytes(SIZE, 64, 1, 64) > peak_bytes(SIZE, 64)
 
 
 def test_the_places_are_as_many_as_fit() -> None:
-    roomy = peak_bytes(SIZE, 5, 16, 5, 4)
-    assert places_within(SIZE, roomy, 5, 16, 5, 4) == (5, 4)
-    seats, beside = places_within(SIZE, roomy - 1, 5, 16, 5, 4)
-    assert (seats, beside) != (5, 4) and peak_bytes(SIZE, 5, 16, seats, beside) < roomy
-    assert places_within(SIZE, 0, 5, 16, 5, 4) == (1, 1)
+    roomy = peak_bytes(SIZE, 16, 5, 4)
+    assert places_within(SIZE, roomy, 16, 5, 4) == (5, 4)
+    seats, beside = places_within(SIZE, roomy - 1, 16, 5, 4)
+    assert (seats, beside) != (5, 4) and peak_bytes(SIZE, 16, seats, beside) < roomy
+    assert places_within(SIZE, 0, 16, 5, 4) == (1, 1)
 
 
-def test_the_refusal_names_a_number_of_traits_and_a_machine_that_fit() -> None:
-    one, ten = (peak_bytes(SIZE, traits, 64) for traits in (1, 10))
-    require(SIZE, 10, 64, ten)
-    with pytest.raises(TooLittleMemory, match="for 10 traits, one after the other") as refusal:
-        require(SIZE, 10, 64, one + 3 * finished_bytes(SIZE, 64))
-    traits, machine = (int(number) for number in re.search(r"up to (\d+) traits in one run, or a machine with (\d+) GB free$", str(refusal.value)).groups())
-    assert traits == 4 and machine * GB >= ten
-    require(SIZE, traits, 64, one + 3 * finished_bytes(SIZE, 64))
-    with pytest.raises(TooLittleMemory, match=r"What would fit: a machine with \d+ GB free$"):
-        require(SIZE, 10, 64, one - 1)
+def test_the_refusal_names_a_machine_that_fits() -> None:
+    needed = peak_bytes(SIZE, 64)
+    require(SIZE, 64, needed)
+    with pytest.raises(TooLittleMemory, match=r"What would fit: a machine with \d+ GB free$") as refusal:
+        require(SIZE, 64, needed - 1)
+    require(SIZE, 64, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB)
 
 
 def test_the_directions_take_no_more_than_counted() -> None:
@@ -77,6 +74,5 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     )
     assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
     said = capsys.readouterr().out.splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 traits; genotypes 0\.0 GB", said[0])
-    one, three = (float(re.search(r": (\d+\.\d) GB$", line)[1]) for line in said[1:3])
-    assert fit_memory.PROCESS_BYTES / GB < one <= three
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 traits, {MODE_ORDERS} orders each; genotypes 0\.0 GB", said[0])
+    assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[1])[1])
