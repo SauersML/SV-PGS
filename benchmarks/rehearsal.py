@@ -270,6 +270,17 @@ def write_study(given: argparse.Namespace) -> None:
         able = np.ones(people, dtype=bool) if sex is None else female == (sex == "female")
         cases[name] = able & (liability > np.quantile(liability[able], 1 - float(trait["cases"])))
         trait["n_cases"] = int(cases[name].sum())
+    # A disease that readings can prove is the usual reading itself, or the healthy would meet its criterion too. Those near the threshold still may.
+    measured = {str(trait["name"]): trait for trait in traits if trait["cases"] is None}
+    for trait in (trait for trait in traits if trait["cases"] is not None):
+        name = str(trait["name"])
+        for criterion in phenotypes.disease_named(name).lab_criteria:
+            if criterion.measurement in levels:
+                usual, above = made_up_records.usual_value(criterion.measurement, levels[criterion.measurement], female, age), criterion.qualifies_at_or_above
+                cases[name] = usual >= criterion.threshold if above else usual < criterion.threshold
+                values[name] = values[criterion.measurement] * (1 if above else -1)
+                trait |= {key: value for key, value in measured[criterion.measurement].items() if key != "name"}
+                trait |= {"cases": float(cases[name].mean()), "n_cases": int(cases[name].sum()), "read_from": criterion.measurement}
     np.savez(root / "truth.npz", research_ids=ids.astype(str), **values)
     np.savez(root / "cases.npz", research_ids=ids.astype(str), **cases)
     (root / "traits.json").write_text(json.dumps(traits, indent=1))
