@@ -84,10 +84,10 @@ best. Four reasons are known so far, the largest first.
   right size reliably by itself yet. One that had to try every part of the prior seemed to, with 0.586, but 12 of its 16
   fits returned a state that their search had already left, without proof that it was the best. When the end of the
   search was kept, 0.534 remained (its table isn't in the repository yet).
-2. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior r2 is 0.31 instead of 0.25 at
-  20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five fits with 5% cases ran away: they learned
-  thousands of times the true variance. Their bound on the evidence is higher than at the true prior, so a better search
-  alone doesn't help them.
+2. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior, given in log odds as the fit
+  needs it, r2 is 0.31 instead of 0.25 at 20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five
+  fits with 5% cases ran away: they learned thousands of times the true variance. Their bound on the evidence is higher
+  than at the true prior, so a better search alone doesn't help them.
 3. **SVs have no prior of their own.** A long deletion shares one with all short deletions. In these traits one SV in
   ten has an effect, but only one in 86 of all variants, so the fit wants more evidence for an SV than it should. That
   is the gap between the two columns in the second finding.
