@@ -22,9 +22,9 @@ from all_of_us.held_out import evaluation_cells, write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import development_calibration, read_cohort
-from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table
+from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, memory_report, run_pipeline
-from all_of_us.run import COMPLETE_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from benchmarks.bench_real import aou_compare, aou_rivals
@@ -549,6 +549,11 @@ def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace,
     held = {path.name for path in whole.iterdir()}
     assert held == {path.name for path in made.iterdir()} and len(held) == 8
     assert all((made / name).read_bytes() == (whole / name).read_bytes() for name in held - {COMPLETE_FILE})
+    # Each table as it is made, by itself, with nothing kept in between.
+    for definition in (disease_named("atrial_fibrillation"), trait_named("total_bilirubin")):
+        prepare_sample_table(definition, tmp_path / "alone" / f"{definition.canonical_name}.tsv", client)
+    alone = {path.name: path.read_bytes() for path in (tmp_path / "alone").iterdir()}
+    assert alone == {name: (whole / name).read_bytes() for name in held - {COMPLETE_FILE, KEY_FILE}} and len(alone) == 6
 
 
 @pytest.mark.parametrize("entry, said", [
