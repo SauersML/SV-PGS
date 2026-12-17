@@ -1551,13 +1551,13 @@ class _FullDataMeanField:
                 log(f"mean-field oracle: {kept[model].refusal}")
         return kept
 
-    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
-        """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models are not where the loop ended, those back at their start
+    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], evidence: Sequence[float], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
+        """Each model whose search ended without a V (``evidence`` NaN) back at its highest-ELBO refreshed state where that is above
+        where the outer loop ended by more than ``tolerance``: the ELBO lacks V's price for a finite penalty weight. Returns each model's hyperparameters and which models are not where the loop ended, those back at their start
         (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
-            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
+            if np.isnan(evidence[model]) and best is not None and best[0].elbo > self.elbo[model] + tolerance:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
@@ -2170,7 +2170,7 @@ def fit_empirical_bayes(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
-    hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
+    hyperparameters, restored = fixed_points.restore_best(hyperparameters, [fit.evidence for fit in fits], 0.5 / draw_count)
     for model in np.flatnonzero(restored):
         refusals.append(
             f"model {int(model)}: the fit returns its {'start' if fixed_points.kept_start[model] else 'best-ELBO state'}, not the one the outer loop ended at; the outer loop's "
