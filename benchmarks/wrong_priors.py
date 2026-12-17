@@ -45,7 +45,7 @@ BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
 REACH = {"linked": None, "linked_128": 128, "linked_32": 32}
 """Which pairs of records count: all, or only those at most so many records apart."""
-MEASURES = ("bound", "evidence", *REACH, "linked_most", "exact", "learned_variance", "people_genetic", "widest", "people_variance")
+MEASURES = ("bound", "evidence", *REACH, "linked_most", "exact", "sampled", "sampled_error", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
 RARE = 0.01
 
@@ -105,7 +105,23 @@ def exact_evidence(draw: correctness.Draw, noise: float) -> float:
     return float(-0.5 * (freedom * np.log(2.0 * np.pi * noise) + np.linalg.slogdet(precision)[1] + trait @ trait / noise - seen @ np.linalg.solve(precision, seen)))
 
 
-def one(out: Path, method: str, commit: str, arm: str, seed: int) -> None:
+def sampled_evidence(draw: correctness.Draw, scoring, noise: float, sweeps: int) -> tuple[float, float]:
+    """The log evidence of the prior a fit ended with, at this noise, by chains and not by the fit (``gibbs.log_evidence``), with the same constant left
+    out as in ``exact_evidence``, and its Monte Carlo error."""
+    from benchmarks import gibbs
+
+    law = scoring.posterior_draws
+    genotypes, trait = (correctness.beyond_covariates(draw, values[..., : correctness.TRAINED]) for values in (draw.dosage[np.asarray(scoring.store_rows)], draw.trait))
+    genotypes /= np.linalg.norm(genotypes, axis=1, keepdims=True)
+    log_density = np.atleast_2d(np.asarray(law.log_density, dtype=np.float64))
+    variance = np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid)) * (np.asarray(law.omega)[0] * noise)[:, None]
+    above, error = gibbs.log_evidence(genotypes @ genotypes.T, genotypes @ trait, noise, log_density - np.logaddexp.reduce(log_density, axis=1, keepdims=True),
+                                      np.asarray(law.class_index), variance, sweeps, draw.seed)
+    freedom = correctness.TRAINED - draw.covariates.shape[1]
+    return float(above - 0.5 * (freedom * np.log(2.0 * np.pi * noise) + trait @ trait / noise)), error
+
+
+def one(out: Path, method: str, commit: str, arm: str, seed: int, sweeps: int) -> None:
     """One fit in this process, with the package of the working directory."""
     sys.path.insert(0, os.getcwd())
     from benchmarks.prior_study import arms
@@ -145,11 +161,13 @@ def one(out: Path, method: str, commit: str, arm: str, seed: int) -> None:
     except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row
         found = {"note": f"no score: {type(error).__name__}: {error}"[:200]}
     signal.alarm(0)
+    if sweeps and "bound" in found and getattr(kept["fitted"].scoring[0].posterior_draws, "prior", None) is None:
+        found["sampled"], found["sampled_error"] = sampled_evidence(draw, kept["fitted"].scoring[0], float(kept["fitted"].noise_variance[0]), sweeps)
     row = {"seed": seed, "method": method if arm == "own" else f"{method}, {arm}", "commit": commit[:8], "seconds": round(time.time() - began, 2), **found}
     (out / "rows" / f"{method}.{arm}.{seed}.json").write_text(json.dumps(row))
 
 
-def fits(out: Path, methods: dict[str, str], chosen: list[str], at_once: int) -> None:
+def fits(out: Path, methods: dict[str, str], chosen: list[str], at_once: int, sweeps: int) -> None:
     """Every fit that has no row yet, and ``fits.tsv`` from all rows."""
     (out / "rows").mkdir(parents=True, exist_ok=True)
     repository = Path(__file__).resolve().parents[1]
@@ -163,7 +181,7 @@ def fits(out: Path, methods: dict[str, str], chosen: list[str], at_once: int) ->
             seed, (method, commit), arm = part
             if (out / "rows" / f"{method}.{arm}.{seed}.json").exists():
                 return
-            command = [sys.executable, os.path.abspath(__file__), str(out), "--one", method, commit, arm, str(seed)]
+            command = [sys.executable, os.path.abspath(__file__), str(out), "--one", method, commit, arm, str(seed), str(sweeps)]
             with (out / "rows" / f"{method}.{arm}.{seed}.log").open("w") as log:
                 # Kernels compiled once for each package, and not shared between two of them.
                 ended = subprocess.run(command, cwd=trees[commit], env=os.environ | threads | {"NUMBA_CACHE_DIR": str(trees[commit] / "kernels")}, stderr=log).returncode
@@ -207,12 +225,13 @@ def main() -> None:
     parser.add_argument("--methods", nargs="+", default=[], metavar="METHOD=COMMIT")
     parser.add_argument("--arms", nargs="+", choices=list(ARMS), default=["own"])
     parser.add_argument("--at-once", type=int, default=1, help="processes, each on its share of the cores")
-    parser.add_argument("--one", nargs=4, help=argparse.SUPPRESS)
+    parser.add_argument("--sampled", type=int, default=0, metavar="SWEEPS", help="also sample the exact evidence of each fit's prior, with so many sweeps at each of 64 powers of the likelihood")
+    parser.add_argument("--one", nargs=5, help=argparse.SUPPRESS)
     given = parser.parse_args()
     if given.one:
-        method, commit, arm, seed = given.one
-        return one(given.out, method, commit, arm, int(seed))
-    fits(given.out.resolve(), dict(item.split("=") for item in given.methods), given.arms, given.at_once)
+        method, commit, arm, seed, sweeps = given.one
+        return one(given.out, method, commit, arm, int(seed), int(sweeps))
+    fits(given.out.resolve(), dict(item.split("=") for item in given.methods), given.arms, given.at_once, given.sampled)
 
 
 if __name__ == "__main__":
