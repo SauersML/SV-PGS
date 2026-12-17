@@ -1,6 +1,6 @@
 """The judge of yes/no traits: forty with a known law, the best score anybody can make of each, and ridge regression beside it.
 
-    python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort
+    python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort; with --reference two others
     python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait
     python -m benchmarks.yes_no_judge table COHORT OUT [NAME:UNIT=PLACE ...] both beside the scores of other methods, all judged alike
 
@@ -12,8 +12,8 @@ information, a record at z looks like z / sqrt(i) once the liabilities are fille
 record's new value is proposed from an approximation that depends on the other records alone, and accepted by the likelihood of all people, so the approximation costs time and no accuracy: for a common
 record a parabola from products of records, for a rare one the likelihood of its own carriers. Effects also move between linked records.
 
-**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``. Newton's steps use the products at the covariates' chances, which is exact in the solution
-and close in the evidence."""
+**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``. The products are those at the covariates' chances first and
+then at the best solution's."""
 from __future__ import annotations
 
 import argparse
@@ -50,6 +50,8 @@ def traits() -> dict[str, tuple[str, float, float]]:
 
 
 TRAITS = traits()
+REFERENCE = {"reference0_middle": ("middle", 0.05, 0.05), "reference1_middle": ("middle", 0.01, 0.05)}
+"""Two more, which are in no table: who builds a method may compare every record's mean with the exact one on them, with either link."""
 CHAINS, FIRST, BURN, SWEEPS, THIN = 16, 300, 500, 2_000, 40
 """``FIRST`` sweeps find where the parabolas are drawn, which then stay; ``BURN`` more are thrown away."""
 RARE = 0.05
@@ -63,7 +65,7 @@ REACH, PER = 12.0, 128
 # ---------------------------------------------------------------- the traits
 
 
-def cohort(source: Path, laws: Path, out: Path) -> None:
+def cohort(source: Path, laws: Path, out: Path, reference: bool) -> None:
     out.mkdir(parents=True)
     records, people = dict(np.load(source / "records.npz")), dict(np.load(source / "people.npz"))
     (out / "codes.npy").symlink_to((source / "codes.npy").resolve())
@@ -77,8 +79,8 @@ def cohort(source: Path, laws: Path, out: Path) -> None:
     np.savez(out / "people.npz", **people)
     np.savez(out / "spreads.npz", spread=spread, left=left)
     kept = {}
-    for number, (name, (kind, share, heritability)) in enumerate(TRAITS.items()):
-        rng = np.random.default_rng([SEED, 1, number])
+    for number, (name, (kind, share, heritability)) in enumerate((REFERENCE if reference else TRAITS).items()):
+        rng = np.random.default_rng([SEED, 2 if reference else 1, number])
         if KINDS[kind] is None:
             weights, group, variances = np.array([[0.995, 0.005]]), np.zeros(len(codes), dtype=np.int64), np.array([0.0, 1.0])
         else:
@@ -104,8 +106,12 @@ def cohort(source: Path, laws: Path, out: Path) -> None:
 
 _middle = (np.arange(round(2 * REACH * PER)) + 0.5) / PER - REACH
 _steep = -np.exp(norm.logpdf(_middle) - log_ndtr(-_middle))
-TABLE = np.column_stack([log_ndtr(-_middle), _steep, 0.5 * _steep * (-_middle - _steep)])
-"""log Phi(-x), its slope and half its bend in the middle of each piece."""
+_chance = 1.0 / (1.0 + np.exp(-_middle))
+TABLES = {
+    "probit": np.column_stack([log_ndtr(-_middle), _steep, 0.5 * _steep * (-_middle - _steep)]),
+    "logistic": np.column_stack([-np.logaddexp(0.0, _middle), -_chance, -0.5 * _chance * (1.0 - _chance)]),
+}
+"""The logarithm of the chance to be a control at x, its slope and half its bend in the middle of each piece, for either link."""
 
 
 @numba.njit(inline="always")
@@ -292,13 +298,13 @@ def weighted(dosages: np.ndarray, weight: np.ndarray, axes: np.ndarray) -> tuple
 
 
 class Ceiling:
-    """The exact posterior of one trait's effects per dosage, on a scale where the liability's noise is 1."""
+    """The exact posterior of one trait's effects per dosage. The chain has them times ``unit``: on a scale where the liability's noise is 1, or for the logistic link on the log odds."""
 
-    def __init__(self, codes: np.ndarray, dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, law: law_test.Law, noise: float, workers: int) -> None:
-        self.codes, self.dosages, self.workers = codes, dosages, workers
+    def __init__(self, codes: np.ndarray, dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, law: law_test.Law, unit: float, workers: int, link: str = "probit") -> None:
+        self.codes, self.dosages, self.workers, self.unit, self.link = codes, dosages, workers, unit, link
         self.sign, self.design = np.where(values > 0.5, -1.0, 1.0), np.column_stack([np.ones(values.size), covariates])
         order = np.argsort(law.variance)
-        self.share, self.group, self.variance = np.ascontiguousarray(law.share[:, order]), law.kind, law.variance[order] / noise
+        self.share, self.group, self.variance = np.ascontiguousarray(law.share[:, order]), law.kind, law.variance[order] * unit**2
         if not np.allclose(law.scale, law.scale[0]):
             raise ValueError("the records of a kind have one law here")
         self.variance = self.variance * law.scale[0]
@@ -309,7 +315,7 @@ class Ceiling:
         self.whom = np.concatenate(lists).astype(np.int32)
         self.muches = np.concatenate([(codes[j, who].astype(np.float64) - usual[j]) / 127.0 for j, who in enumerate(lists)]).astype(np.float32)
         slopes = np.zeros(self.design.shape[1])
-        slopes[0] = norm.ppf(values.mean())
+        slopes[0] = norm.ppf(values.mean()) if link == "probit" else np.log(values.mean() / (1.0 - values.mean()))
         for _step in range(50):
             slope, weight = self.answers(self.design @ slopes)
             step = np.linalg.solve((self.design * weight[:, None]).T @ self.design, self.design.T @ slope)
@@ -321,6 +327,8 @@ class Ceiling:
     def answers(self, liability: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The slope of each person's log likelihood in the liability, and the bend one expects of it."""
         state = self.sign * liability
+        if self.link == "logistic":
+            return -self.sign / (1.0 + np.exp(-state)), 1.0 / (2.0 + np.exp(liability) + np.exp(-liability))
         return -self.sign * np.exp(norm.logpdf(state) - log_ndtr(-state)), np.exp(2 * norm.logpdf(liability) - log_ndtr(liability) - log_ndtr(-liability))
 
     def refer(self, liability: np.ndarray) -> None:
@@ -348,7 +356,7 @@ class Ceiling:
             field -= self.middles * float(np.sum(self.slope - self.weight * (liability - self.reference)))
             total, draws = np.zeros(effect.size), np.zeros((max(1, -(-sweeps // THIN)), effect.size), dtype=np.float32)
             tried, taken, state = chain(self.codes, self.sign, state, effect, part, field, self.products, self.middles, self.axes, self.beside, self.begins, self.whom, self.muches, self.share, self.group,
-                                        self.variance, self.link_begins, self.links, self.link_weights, TABLE, sweeps, burn, THIN, seed + number, total, draws)
+                                        self.variance, self.link_begins, self.links, self.link_weights, TABLES[self.link], sweeps, burn, THIN, seed + number, total, draws)
             return total, draws, tried, taken, (state, effect, part)
 
         with ThreadPoolExecutor(self.workers) as pool:
@@ -369,7 +377,7 @@ class Ceiling:
         self.refer(np.mean([self.sign * end[0] for *_rest, end in found], axis=0))
         found = self.run([end for *_rest, end in found], sweeps, burn, seed + 1000)
         tried, taken = (sum(one[at] for one in found) for at in (2, 3))
-        return np.stack([one[0] for one in found]) / sweeps, np.concatenate([one[1] for one in found]), dict(zip(("values", "steps", "moves", "covariates"), np.round(taken / np.maximum(tried, 1), 3).tolist(), strict=True))
+        return np.stack([one[0] for one in found]) / sweeps / self.unit, np.concatenate([one[1] for one in found]) / np.float32(self.unit), dict(zip(("values", "steps", "moves", "covariates"), np.round(taken / np.maximum(tried, 1), 3).tolist(), strict=True))
 
 
 # ---------------------------------------------------------------- the ridge
@@ -390,36 +398,40 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, varia
         slopes += step
         if np.abs(step).max() < 1e-10:
             break
-    weight = chance * (1 - chance)
-    root = np.linalg.cholesky((design * weight[:, None]).T @ design)
-    axes = np.linalg.solve(root, design.T)
-    products, middles, beside = weighted(dosages, weight, axes)
-    products = products.astype(np.float64) - beside.T.astype(np.float64) @ beside  # what the covariates leave of them
-    best, effects, free, lower = (-np.inf, None, 0.0), np.zeros(count), slopes.copy(), 0
-    for variance in variances:
-        system = products.copy()
-        system[np.diag_indices(count)] += 1.0 / variance
-        factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
-        for _step in range(200):
-            log_odds = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64)
-            left = values - chances(log_odds)
-            constant = axes @ left
-            slope = (dosages @ left.astype(np.float32)).astype(np.float64) - middles * left.sum()
-            step = cho_solve(factor, slope - beside.T @ constant - effects / variance, check_finite=False)
-            effects += step
-            # The products are those about the records' means, which the constant takes.
-            free += np.linalg.solve(root.T, constant - beside @ step)
-            free[0] -= middles @ step
-            if step @ (products @ step + step / variance) < 1e-6:
+    best, log_odds = (-np.inf, np.zeros(count), 0.0, slopes, None), design @ slopes
+    for _turn in range(2):
+        chance = chances(log_odds)
+        weight = chance * (1 - chance)
+        root = np.linalg.cholesky((design * weight[:, None]).T @ design)
+        axes = np.linalg.solve(root, design.T)
+        products, middles, beside = weighted(dosages, weight, axes)
+        products = products.astype(np.float64) - beside.T.astype(np.float64) @ beside  # what the covariates leave of them
+        best, effects, free, lower = (-np.inf, *best[1:]), best[1].copy(), best[3].copy(), 0
+        for variance in variances:
+            system = products.copy()
+            system[np.diag_indices(count)] += 1.0 / variance
+            factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
+            for _step in range(200):
+                log_odds = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64)
+                left = values - chances(log_odds)
+                constant = axes @ left
+                slope = (dosages @ left.astype(np.float32)).astype(np.float64) - middles * left.sum()
+                step = cho_solve(factor, slope - beside.T @ constant - effects / variance, check_finite=False)
+                effects += step
+                # The products are those about the records' means, which the constant takes.
+                free += np.linalg.solve(root.T, constant - beside @ step)
+                free[0] -= middles @ step
+                if step @ (products @ step + step / variance) < 1e-6:
+                    break
+            else:
+                raise ValueError("the ridge's steps don't settle")
+            height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())
+            lower = 0 if height > best[0] else lower + 1
+            if lower == 0:
+                best = height, effects.copy(), float(variance), free.copy(), log_odds
+            elif lower == 2:
                 break
-        else:
-            raise ValueError("the ridge's steps don't settle")
-        height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())
-        lower = 0 if height > best[0] else lower + 1
-        if lower == 0:
-            best = height, effects.copy(), float(variance)
-        elif lower == 2:
-            break
+        log_odds = best[4]
     return best[1], best[2]
 
 
@@ -435,7 +447,7 @@ def judged(truth: np.ndarray, covariates: np.ndarray, score: np.ndarray) -> dict
     return {"r2": 0.0, "slope": 0.0}
 
 
-def judge(folder: Path, out: Path, names: list[str], workers: int) -> None:
+def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     people, kept = np.load(folder / "people.npz"), np.load(folder / "traits.npz")
     training, covariates = people["training"], people["covariates"]
@@ -445,14 +457,15 @@ def judge(folder: Path, out: Path, names: list[str], workers: int) -> None:
     for name in names or TRAITS:
         if (out / f"{name}.json").exists():
             continue
-        (kind, share, heritability), values, began = TRAITS[name], kept[name][training], time.perf_counter()
-        truth, noise = beyond(outside, kept[f"genetic_{name}"][~training]), 1.0 - heritability
+        (kind, share, heritability), values, began = (TRAITS | REFERENCE)[name], kept[name][training], time.perf_counter()
+        truth = beyond(outside, kept[f"genetic_{name}"][~training])
+        unit = 1.0 / np.sqrt(1.0 - heritability) if link == "probit" else float(kept[f"slope_{name}"]) / (share * (1.0 - share))
         row = {"trait": name, "kind": kind, "share": share, "heritability": heritability, "cases": int(values.sum()), "variance": float(truth.var())}
         effects, row["ridge_variance"] = ridge(dosages, covariates[training], values, np.exp(np.arange(-14.0, -3.0, 0.5)))
         row |= {f"ridge_{key}": value for key, value in judged(truth, outside, effects @ held).items()} | {"ridge_seconds": time.perf_counter() - began}
-        began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), noise, workers)
+        began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), unit, workers, link)
         means, draws, accepted = exact.posterior(CHAINS, FIRST, BURN, SWEEPS, SEED)
-        means, scores = means * np.sqrt(noise), (draws * np.float32(np.sqrt(noise))) @ held
+        scores = draws @ held
         design = np.linalg.qr(np.column_stack([np.ones(len(outside)), outside]))[0].astype(np.float32)
         scores -= (scores @ design) @ design.T
         low, high = np.quantile(scores, (0.05, 0.95), axis=0)
@@ -461,7 +474,7 @@ def judge(folder: Path, out: Path, names: list[str], workers: int) -> None:
         row |= {f"best_{key}": value for key, value in judged(truth, outside, means.mean(axis=0) @ held).items()}
         row |= {"best_halves": [judged(truth, outside, half)["r2"] for half in halves], "best_halves_alike": float(np.corrcoef(halves)[0, 1]) ** 2, "best_expected_r2": float(np.mean(scores.mean(axis=0) ** 2) / np.mean(scores**2)), "best_in_interval": float(np.mean((low <= truth) & (truth <= high))),
                 "acting": float(np.count_nonzero(draws, axis=1).mean()), "accepted": accepted, "best_seconds": time.perf_counter() - began, "most_memory": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}
-        np.savez(out / f"{name}.npz", best=means.mean(axis=0), ridge=effects)
+        np.savez(out / f"{name}.npz", best=means.mean(axis=0), best_error=means.std(axis=0, ddof=1) / np.sqrt(CHAINS), ridge=effects)
         (out / f"{name}.json").write_text(json.dumps(row))
         print("ROW", json.dumps(row), flush=True)
 
@@ -520,6 +533,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("cohort")
+    make.add_argument("--reference", action="store_true")
     for name in ("source", "laws", "out"):
         make.add_argument(name, type=Path)
     run = commands.add_parser("judge")
@@ -527,15 +541,16 @@ def main() -> None:
     run.add_argument("out", type=Path)
     run.add_argument("traits", nargs="*")
     run.add_argument("--workers", type=int, default=16)
+    run.add_argument("--link", choices=TABLES, default="probit")
     show = commands.add_parser("table")
     show.add_argument("folder", type=Path)
     show.add_argument("out", type=Path)
     show.add_argument("others", nargs="*", help="NAME:UNIT=PLACE of other methods' scores of the people outside, PLACE with {trait} in it and UNIT one of liability, log odds and trait")
     given = parser.parse_args()
     if given.command == "cohort":
-        cohort(given.source, given.laws, given.out)
+        cohort(given.source, given.laws, given.out, given.reference)
     elif given.command == "judge":
-        judge(given.folder, given.out, given.traits, given.workers)
+        judge(given.folder, given.out, given.traits, given.workers, given.link)
     else:
         table(given.folder, given.out, given.others)
 

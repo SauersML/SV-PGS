@@ -3,6 +3,7 @@ from itertools import product
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from scipy.special import log_ndtr, logsumexp
 
 from benchmarks import methods, yes_no_judge
@@ -16,19 +17,22 @@ def test_the_traits_are_balanced():
     assert all(sum(own == kind for own, *_ in traits) == 10 for kind in yes_no_judge.KINDS)
 
 
-def test_the_ceiling_is_the_integral():
-    """A common record and a rare one that goes along with it, with few cases, and an unknown constant."""
+@pytest.mark.parametrize(("link", "copy"), [("probit", False), ("logistic", False), ("probit", True)])
+def test_the_ceiling_is_the_integral(link, copy):
+    """A common record, and a rare one that goes along with it or a near copy with another unit, with few cases and an unknown constant."""
     rng, people = np.random.default_rng(5), 300
     first = rng.binomial(2, 0.3, people)
     second = np.zeros(people, dtype=int)
     second[rng.choice(np.flatnonzero(first), 12, replace=False)] = 1
+    if copy:
+        second = np.where(rng.random(people) < 0.06, 1, np.minimum(first, 1))
     values = (-1.5 + 0.15 * first + 0.9 * second + rng.standard_normal(people) > 0).astype(float)
     shares, variances = np.array([[0.6, 0.3, 0.1], [0.5, 0.1, 0.4]]), np.array([0.0, 0.03, 0.8])
-    grid, constants = np.linspace(-4, 4, 161), np.linspace(-3, 0, 101)
+    grid, constants = np.linspace(-4, 4, 161), np.linspace(-5, 0, 126)
     cells, counts = np.unique(np.column_stack([values, first, second]), axis=0, return_counts=True)
-    logs = np.zeros((grid.size, grid.size, constants.size))
+    logs, height = np.zeros((grid.size, grid.size, constants.size)), log_ndtr if link == "probit" else lambda x: -np.logaddexp(0, -x)
     for (value, one, two), count in zip(cells, counts, strict=True):
-        logs += count * log_ndtr((2 * value - 1) * (grid[:, None, None] * one + grid[None, :, None] * two + constants))
+        logs += count * height((2 * value - 1) * (grid[:, None, None] * one + grid[None, :, None] * two + constants))
     logs, zero, step = logsumexp(logs, axis=2), np.argmin(np.abs(grid)), grid[1] - grid[0]
 
     def prior(record: int, part: int) -> np.ndarray:
@@ -43,10 +47,11 @@ def test_the_ceiling_is_the_integral():
     square = np.array([weight.sum(axis=1) @ grid**2, weight.sum(axis=0) @ grid**2]) - exact**2
     codes = np.stack([first, second]).astype(np.uint8) * np.uint8(127)
     law = SimpleNamespace(share=shares, kind=np.arange(2), variance=variances, scale=np.ones(2))
-    ceiling = yes_no_judge.Ceiling(codes, codes.astype(np.float32) / 127, np.zeros((people, 0)), values, law, 1.0, 4)
-    assert np.diff(ceiling.begins).tolist() == [0, 12]
+    ceiling = yes_no_judge.Ceiling(codes, codes.astype(np.float32) / 127, np.zeros((people, 0)), values, law, 1.0, 4, link)
+    assert np.diff(ceiling.begins).tolist() == [0, 0 if copy else 12]
     means, draws, accepted = ceiling.posterior(4, 400, 1_000, 60_000, 1)
     print(exact, means.mean(axis=0), means.std(axis=0) / 2, square, draws.var(axis=0), accepted)
+    assert (accepted["moves"] > 0.02) == copy
     np.testing.assert_allclose(means.mean(axis=0), exact, atol=0.012)
     np.testing.assert_allclose(draws.var(axis=0), square, rtol=0.1)
 
