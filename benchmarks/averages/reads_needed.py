@@ -2,7 +2,7 @@
 
     python -m benchmarks.averages.reads_needed COHORT TRAIT=LAW... [--chains 8] [--inner 10] [--reads 60]
 
-COHORT is a folder of ``law_test``'s with its products. LAW is a law's file, or PLACE@WIDTH: a log-normal placed as the package's prior. Quantitative traits only; the noise is the trait's own.
+COHORT is a folder of ``law_test``'s with its products. LAW is a law's file, PLACE@WIDTH, a log-normal placed as the package's prior, or @WIDTH, one that expects the trait's true genetic variance. Quantitative traits only; the noise is the trait's own.
 
 The sweeps inside a piece are the package's, by its table of correlations and with exchanges between linked records of one piece. A record's product with what the effects leave of the trait
 is exact at every read, here from the records' products with each other in place of the genotypes. The mean-field solution under the same law stands for the package's fit. Four runs of each case:
@@ -79,7 +79,8 @@ def numbers_of(law: str, trait: Trait, plain: np.ndarray, offset: np.ndarray, pe
         log_scale = np.log(np.maximum(given.scale / CODES_PER_ALLELE**2, np.exp(LOWEST)))
         grid = np.tile(np.log(np.maximum(given.variance, np.exp(LOWEST))), (len(given.share), 1))
         return Numbers(given.kind, squares, log_scale, np.log(np.maximum(given.share, 1e-300)), grid, trait.noise)
-    place, width = (float(word) for word in law.split("@"))
+    word, width = law.split("@")[0], float(law.split("@")[1])
+    place = float(word) if word else np.log((trait.variance - trait.noise) / np.exp(offset[plain > 0.0]).sum()) - 0.5 * width**2
     log_scale = np.maximum(place + offset - np.where(plain > 0.0, np.log(np.maximum(plain, 1.0) / people), 0.0), LOWEST)
     return Numbers(np.zeros(plain.size, dtype=np.int64), squares, log_scale, np.log(learn_law.SHARES)[None], width * learn_law.SPREAD[None], trait.noise)
 
