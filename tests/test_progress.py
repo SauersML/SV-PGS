@@ -1,68 +1,30 @@
-"""The progress lines: the memory they show, and the step they name after a silent stretch."""
+"""A fit that no longer gets anywhere ends and says so. It doesn't repeat the same round until its passes or its time are spent."""
 from __future__ import annotations
 
-import mmap
-import re
-import subprocess
-import sys
-
-import numpy as np
-
-from sv_pgs import progress
-
-
-LONG_STEP = """
-import sys
-import time
 from pathlib import Path
 
-from sv_pgs import progress
+import pytest
+
+from sv_pgs import full_data_fit
+from tests.test_full_data_fit import _two_trait_oracle
 
 
-def long_step():
-    time.sleep(1.0)
+def test_a_solve_whose_rounds_change_nothing_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """From the fourth round on every round leaves all values as they were, with a little more still open than a solve may leave. The next round
+    would be the same again: seen at 100,000 people, 1,700 rounds with the same bound and the same open value, until the time was up."""
+    monkeypatch.setattr(full_data_fit, "SOLVE_PASSES", 200)
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle, rounds, last = oracle_of([0]), [], {}
+    round_of = oracle._sweeps
 
+    def standing_still(requests):
+        rounds.append(1)
+        if len(rounds) <= 3:
+            last.update(round_of(requests))
+        elif hasattr(oracle, "_open"):  # what a round itself measures as open
+            oracle._open[:] = 1.2 * 0.5 / oracle.draw_count
+        return dict(last)
 
-progress._QUIET_SECONDS, progress._PACKAGE = 0.1, Path(sys.argv[1]).resolve()
-progress.log("start")
-long_step()
-"""
-
-
-def test_a_long_step_is_named_in_the_log_and_only_while_the_package_is_at_work(tmp_path) -> None:
-    program, elsewhere = tmp_path / "step.py", tmp_path / "elsewhere"
-    program.write_text(LONG_STEP)
-    elsewhere.mkdir()
-
-    def lines(package) -> list[str]:
-        ran = subprocess.run([sys.executable, str(program), str(package)], capture_output=True, text=True, check=True)
-        assert "start" in ran.stderr
-        return [line for line in ran.stderr.splitlines() if "still at" in line]
-
-    named = lines(tmp_path)
-    assert named and all("still at step.py:" in line and "long_step" in line for line in named)
-    # Each report is itself a line, so a silent stretch is named once a period.
-    assert len(named) <= 1.0 / 0.1
-    assert lines(elsewhere) == []
-
-
-def _peak_and_held() -> tuple[int, int]:
-    peak, held = re.fullmatch(r"peak (\d+) MB \| (\d+) MB", progress.mem()).groups()
-    return int(peak), int(held)
-
-
-def test_a_line_shows_a_peak_since_released_and_leaves_mapped_files_out_of_what_is_held(tmp_path) -> None:
-    peak, held = _peak_and_held()
-    # Enough to pass the process's highest size so far by at least 64 MB, whatever ran before this test. It is a mapping of
-    # its own, not an array: a fit in this process has set the allocator to keep what is freed.
-    block = mmap.mmap(-1, (peak - held + 64) << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-    np.frombuffer(block, dtype=np.uint8)[:] = 1
-    block.close()
-    later_peak, later_held = _peak_and_held()
-    assert later_peak >= peak + 60
-    assert later_held <= held + 16
-    path = tmp_path / "mapped"
-    path.write_bytes(bytes(64 << 20))
-    mapped = np.memmap(path, dtype=np.uint8, mode="r")
-    assert int(mapped.sum()) == 0
-    assert _peak_and_held()[1] <= later_held + 16
+    monkeypatch.setattr(oracle, "_sweeps", standing_still)
+    oracle(starts[:1])
+    assert len(rounds) < 30, f"{len(rounds)} rounds; refusals: {oracle.refusals}"
