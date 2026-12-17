@@ -8,7 +8,8 @@ and Beagle imputes from the panel. "dense" types every second site, as sequencin
 SPARSE_STEP bases, as an array does. A typed record is no use here: Beagle returns its call, not a dosage.
 
 Writes to OUT: ``panel.npy`` and ``truth.npy``, the haplotypes [records, haplotypes] as packed bits; ``records.npz``;
-``codes_dense.npy`` and ``codes_sparse.npy``, dosage codes [records, people]. Needs cyvcf2, bgzip and java.
+``codes_dense.npy`` and ``codes_sparse.npy``, dosage codes [records, people]; ``stated_dense.npy`` and ``stated_sparse.npy``, the r2
+that Beagle states for each record (DR2), its mean over the batches. Needs cyvcf2, bgzip and java.
 """
 from __future__ import annotations
 
@@ -96,7 +97,8 @@ def write_vcf(path: Path, sites: list[bytes], alleles: np.ndarray, length: int, 
 
 
 def impute(out: Path, work: Path, density: str, people: int, beagle: Path, batch: int, threads: int, memory: int, seed: int) -> None:
-    """Write ``codes_<density>.npy``, the dosages Beagle gives the people typed at the ``density`` records; its files go to ``work``."""
+    """Write ``codes_<density>.npy``, the dosages Beagle gives the people typed at the ``density`` records, and ``stated_<density>.npy``;
+    its files go to ``work``."""
     from cyvcf2 import VCF
 
     records = np.load(out / "records.npz")
@@ -108,6 +110,7 @@ def impute(out: Path, work: Path, density: str, people: int, beagle: Path, batch
     write_vcf(work / "panel.vcf.gz", sites, haplotypes(packed, 0, packed.shape[1] * 4), length, threads)
     truth = np.load(out / "truth.npy", mmap_mode="r")[typed]
     codes = np.lib.format.open_memmap(out / f"codes_{density}.npy", mode="w+", dtype=np.uint8, shape=(position.size, people))
+    stated = np.zeros(position.size)
     for first in range(0, people, batch):
         last = min(people, first + batch)
         called = as_typed(haplotypes(truth, first, last), frequency[typed], position[typed], np.random.default_rng([seed, first]))
@@ -118,13 +121,16 @@ def impute(out: Path, work: Path, density: str, people: int, beagle: Path, batch
             raise SystemExit(done.stdout[-3000:] + done.stderr[-3000:])
         part, rows = np.empty((position.size, last - first), np.uint8), 0
         for record in VCF(str(work / "imputed.vcf.gz"), threads=threads):
-            part[int(record.ID[1:])] = encode_dosage_milli(np.rint(record.format("DS")[:, 0] * 1000.0).astype(np.int64))
+            row = int(record.ID[1:])
+            part[row] = encode_dosage_milli(np.rint(record.format("DS")[:, 0] * 1000.0).astype(np.int64))
+            stated[row] += record.INFO["DR2"] * (last - first) / people
             rows += 1
         if rows != position.size:
             raise SystemExit(f"Beagle returned {rows} of {position.size} records")
         codes[:, first:last] = part
         print(f"{density}: {last} of {people} people", flush=True)
     codes.flush()
+    np.save(out / f"stated_{density}.npy", stated)
 
 
 def realized(out: Path, density: str, people: int) -> None:
