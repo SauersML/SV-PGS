@@ -9,12 +9,15 @@ from __future__ import annotations
 import contextlib
 import sys
 import tracemalloc
+from functools import partial
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs import dual_solve
 from sv_pgs.memory_broker import HOST, MemoryBroker
+from sv_pgs.together import side_by_side
 from tests.oracles import DenseDualSource, mean_from_dual, rounded_operand
 from tests.memory_budget import run_within_budget
 
@@ -860,6 +863,38 @@ def test_the_first_solve_at_the_sites_solves_their_factor_with_its_own_columns()
                 assert np.all(certificate <= 1e-6)
                 _check_solve(posterior_precision, right, solved, certificate)
     assert gaussian.resolved_count == 0
+
+
+@pytest.mark.parametrize("room", [None, 12])
+def test_solves_side_by_side_share_their_reads_and_meet_their_own_bounds(monkeypatch, room) -> None:
+    """Every model's first solve at the sites, with 2 to 5 columns of its own. Where the ledger has room for 12 columns, a read takes fewer solves."""
+    genotypes, bounds, covariates, training, noise, precision, _negative = _gaussian_problem(57)
+    gaussian = _solver(genotypes, bounds, covariates, training)
+    rights = [np.random.default_rng(60 + model).standard_normal((genotypes.shape[1], 2 + model)) for model in range(MODEL_COUNT)]
+    solves = [partial(gaussian.posterior_solve, right, model, np.full(right.shape[1], 1e-6)) for model, right in enumerate(rights)]
+
+    def reads(run):
+        gaussian.set_sites(site_precision=precision, noise_variance=noise)
+        before = len(gaussian.count.records)
+        with monkeypatch.context() as patch:
+            if room is not None:
+                pass_bytes, column_bytes = dual_solve.solve_bytes(gaussian.source)
+                ledger = SimpleNamespace(reclaimable=lambda _pool: pass_bytes + room * column_bytes)
+                patch.setattr(dual_solve, "_ledger", lambda _array_module: (ledger, "host"))
+            return run(), gaussian.count.records[before:]
+
+    _answers, alone = reads(lambda: [solve() for solve in solves])
+    answers, shared = reads(lambda: side_by_side(solves))
+    widths = [gaussian._resolved[model].size + right.shape[1] for model, right in enumerate(rights)]
+    starts = [columns for label, columns, _error in shared if label == "posterior:start"]
+    assert sum(starts) == sum(widths)
+    if room is None:
+        assert len(starts) == 1 and len(shared) < len(alone) / 2
+    else:
+        assert max(starts) <= max(room, *widths) and len(starts) > 1
+    for model, (right, (solved, certificate, _duals)) in enumerate(zip(rights, answers)):
+        assert np.all(certificate <= 1e-6)
+        _check_solve(_dense_precision(genotypes, covariates, training, noise, precision, model), right, solved, certificate)
 
 
 def test_a_single_models_complement_is_the_per_column_one() -> None:

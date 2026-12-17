@@ -32,6 +32,8 @@ inertia); they are eliminated exactly by the caller's split.
 Tiles are code_products.CodeBlockTile: a read prepares its sample operand once,
 with a normwise relative error per column ||delta_k|| <= relative_error ||operand_k|| (the int8
 digit split, exact zeros kept); relative_error 0 means the exact products.
+
+A read costs little more for many columns than for a few, so solves that run side by side (``together``) share theirs.
 """
 
 from __future__ import annotations
@@ -39,15 +41,16 @@ from __future__ import annotations
 import contextlib
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol, Sequence
 
 import numpy as np
 
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
+from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, to_host
 from sv_pgs.progress import log
+from sv_pgs.together import ask
 
 _DUAL_FACTOR_ARRAYS = ("right-hand sides", "solution", "residual")
 """The n x columns arrays a factor keeps, the resolved designs being columns of the right-hand sides."""
@@ -291,6 +294,86 @@ def apply_operator(source: DualTileSource, models: DualModels, values: Any, colu
     return image
 
 
+def _ledger(array_module: Any) -> tuple[MemoryBroker, str] | None:
+    """The open ledger and its pool for this array module's memory, where it keeps one."""
+    broker = current_broker()
+    pool = HOST if array_module is np else device_pool(int(array_module.cuda.runtime.getDevice()))
+    return (broker, pool) if broker is not None and pool in broker.capacities else None
+
+
+def _shares(source: DualTileSource, widths: Sequence[int]) -> Iterator[slice]:
+    """Which of several solves' requests, of these many columns, each common read takes, in order: what the ledger has room for beside what
+    the solves hold themselves, and at least one."""
+    ledger, (pass_bytes, column_bytes), first = _ledger(source.array_module), solve_bytes(source), 0
+    while first < len(widths):
+        room = sum(widths) if ledger is None else (ledger[0].reclaimable(ledger[1]) - pass_bytes) // column_bytes
+        last = first + max(int(np.searchsorted(np.cumsum(widths[first:]), room, side="right")), 1)
+        yield slice(first, last)
+        first = last
+
+
+def _side_by_side(array_module: Any, parts: Sequence[Any]) -> Any:
+    return parts[0] if len(parts) == 1 else array_module.concatenate(parts, axis=1)
+
+
+def _split(array_module: Any, values: Any, widths: Sequence[int]) -> list[Any]:
+    return array_module.split(values, np.cumsum(widths)[:-1].tolist(), axis=1)
+
+
+def _operators(asked: list[tuple[Any, ...]]) -> list[Any]:
+    """``apply_operator`` for several solves at one set of sites. The operands are rounded as the strictest of them allows."""
+    if len(asked) == 1:
+        return [apply_operator(*asked[0])]
+    source, models, *_own, count, label = asked[0]
+    array_module, widths, images = source.array_module, [int(request[2].shape[1]) for request in asked], []
+    for share in _shares(source, widths):
+        _sources, _models, values, column_models, errors, _counts, _labels = zip(*asked[share], strict=True)
+        image = apply_operator(source, models, _side_by_side(array_module, values), array_module.concatenate(column_models), min(errors), count, label)
+        images += _split(array_module, image, widths[share])
+    return images
+
+
+def _images(asked: list[tuple[Any, ...]]) -> list[tuple[Any, Any]]:
+    """For several (source, V, sites or None, count): X V, and X's own columns at the sites."""
+    source, *_own, count = asked[0]
+    array_module, answers = source.array_module, []
+    taken = [int(values.shape[1]) + (0 if sites is None else sites.size) for _source, values, sites, _count in asked]
+    for share in _shares(source, taken):
+        requests = asked[share]
+        widths = [int(values.shape[1]) for _source, values, _sites, _count in requests]
+        image, designs = array_module.zeros((source.sample_count, sum(widths))), [[] for _request in requests]
+        for start, stop, tile in source.blocks():
+            for pieces, (_source, _values, sites, _count) in zip(designs, requests):
+                if sites is not None:
+                    pieces.append(tile.columns(sites[(sites >= start) & (sites < stop)] - start))
+            image += tile.matmat(_side_by_side(array_module, [values[start:stop] for _source, values, _sites, _count in requests]))
+        count.note(sum(taken[share]), 0.0, "posterior:start")
+        answers += zip(_split(array_module, image, widths), [array_module.concatenate(pieces, axis=1) if pieces else None for pieces in designs])
+    return answers
+
+
+def _fits(asked: list[tuple[Any, ...]]) -> list[tuple[Any, Any]]:
+    """For several (source, L, d, V, k, count): E = D X'L with D V added to the columns from the k-th on, then those columns of E, and X E."""
+    source, *_own, count = asked[0]
+    array_module, answers = source.array_module, []
+    all_widths = [int(request[1].shape[1]) for request in asked]
+    for share in _shares(source, all_widths):
+        requests, widths = asked[share], all_widths[share]
+        left = _side_by_side(array_module, [request[1] for request in requests])
+        solutions, fitted, operand = [array_module.empty(request[3].shape) for request in requests], array_module.zeros(left.shape), None
+        for start, stop, tile in source.blocks():
+            operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
+            effects = tile.rmatmat(operand)
+            for part, solution, (_source, _left, variances, added, first, _count) in zip(_split(array_module, effects, widths), solutions, requests):
+                part *= variances[start:stop, None]
+                part[:, first:] += variances[start:stop, None] * added[start:stop]
+                solution[start:stop] = part[:, first:]
+            fitted += tile.matmat(effects)
+        count.note(sum(widths), 0.0, "posterior:exact")
+        answers += zip(solutions, _split(array_module, fitted, widths))
+    return answers
+
+
 def _solve_columns(source: DualTileSource, columns: int, charged: int) -> tuple[Any, Any]:
     """The array of a solve's ``columns`` right-hand sides, not set, and the lease of what the solve takes beside its factor, to be
     released with it. On the host, ``charged`` columns' bytes are taken from the shared ledger first: the factor's
@@ -512,7 +595,7 @@ def certified_block_cg(
         elif exact_residual is not None:
             residual = exact_residual(solution)
         else:
-            residual = apply_operator(source, models, solution, column_models, 0.0, count, f"{label}:exact")
+            residual = ask(_operators, (source, models, solution, column_models, 0.0, count, f"{label}:exact"))
             array_module.subtract(right_hand_side, residual, out=residual)
         norms = _column_norms(array_module, residual)
         if not bool(array_module.all(array_module.isfinite(norms))):
@@ -563,7 +646,7 @@ def certified_block_cg(
                 left = array_module.maximum(array_module.log(residual_norms[live] / recursive_target) / rate, 1.0)
                 budget_left = array_module.maximum(drift_budget[live] - spent[live], 0.0)
                 relative_error = float(array_module.min(budget_left / (2 * operator_scale * residual_norms[live] * left)))
-            image = apply_operator(source, models, stacked, block_models, relative_error, count, f"{label}:{iterations}")
+            image = ask(_operators, (source, models, stacked, block_models, relative_error, count, f"{label}:{iterations}"))
             iterations += 1
             cycle_iterations += 1
             gathered += rounding()
@@ -840,11 +923,11 @@ class DualGaussian:
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
         nonpositive = [to_host(array_module.flatnonzero(~positive[:, model])) for model in range(self.model_count)]
         # The columns the ledger can still grant.
-        broker = current_broker()
         pass_bytes, column_bytes = solve_bytes(source)
-        pool = HOST if array_module is np else device_pool(int(array_module.cuda.runtime.getDevice()))
         room = source.variant_count * self.model_count
-        if broker is not None and pool in broker.capacities:
+        ledger = _ledger(array_module)
+        if ledger is not None:
+            broker, pool = ledger
             needed = sum(sites.size for sites in nonpositive)
             if needed * column_bytes > broker.reclaimable(pool):
                 raise MemoryError(f"{needed} sites must be eliminated, and {pool} cannot hold {column_bytes} bytes for each")
@@ -948,15 +1031,10 @@ class DualGaussian:
         bulk_values = values.copy()
         bulk_values[resolved] = 0.0
         column_models = array_module.full(columns, model)
-        weighted = state["bulk_variances"][:, model, None] * bulk_values
-        image, pieces = array_module.zeros((self.source.sample_count, columns)), []
         unsolved = sites.size > 0 and model not in state["blocks"]
-        for start, stop, tile in self.source.blocks():
-            if unsolved:
-                pieces.append(tile.columns(sites[(sites >= start) & (sites < stop)] - start))
-            image += tile.matmat(weighted[start:stop])
-        self.count.note(columns + (sites.size if unsolved else 0), 0.0, "posterior:start")
-        design = models.design_to_sample(array_module.concatenate(pieces, axis=1), array_module.full(sites.size, model)) if unsolved else None
+        image, design = ask(_images, (self.source, state["bulk_variances"][:, model, None] * bulk_values, sites if unsolved else None, self.count))
+        if design is not None:
+            design = models.design_to_sample(design, array_module.full(sites.size, model))
         return values, bulk_values, resolved, column_models, models.design_to_sample(image, column_models), design
 
     def posterior_solve(self, right: Any, model: int, error_bound: Any, start: Any = None) -> tuple[Any, Any, Any]:
@@ -1004,18 +1082,7 @@ class DualGaussian:
                 resolved_values = _core_solve(array_module, block, values[resolved] + _cross(array_module, block.design, duals[:, width:]))
                 _add_product(array_module, block.duals, -resolved_values, duals, slice(width, None))
             duals_models = array_module.full(width + columns, model)
-            left = models.sample_to_design(duals, duals_models)
-            solution = array_module.empty(values.shape)
-            fitted = array_module.zeros(duals.shape)
-            operand = None
-            for first, last, tile in source.blocks():
-                operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
-                effects = bulk_variances[first:last, None] * tile.rmatmat(operand)
-                effects[:, width:] += bulk_variances[first:last, None] * bulk_values[first:last]
-                solution[first:last] = effects[:, width:]
-                fitted += tile.matmat(effects)
-            self.count.note(width + columns, 0.0, "posterior:exact")
-            del left, operand
+            solution, fitted = ask(_fits, (source, models.sample_to_design(duals, duals_models), bulk_variances, bulk_values, width, self.count))
             residual = models.design_to_sample(fitted, duals_models)
             del fitted
             residual += duals
