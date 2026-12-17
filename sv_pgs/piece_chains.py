@@ -736,8 +736,9 @@ class PieceChains(PieceSweeps):
         return self._source.together(one_read, (self, noise))
 
     def held(self) -> dict[str, Any]:
-        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit. What the records say about a yes/no trait's ``Reference`` they say there again."""
-        found = {name: getattr(self, name).copy() for name in _HELD if name in vars(self)}
+        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit, as it stands until the next read. What the records say about a yes/no trait's
+        ``Reference`` they say there again."""
+        found = {name: getattr(self, name) for name in _HELD if name in vars(self)}
         if self._about:
             found["about"] = {trait: tuple(reference) for trait, reference in self._about.items()}
         return {"residuals": self.residuals(), "reads": np.array(self.reads), **found}

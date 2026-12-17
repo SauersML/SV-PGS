@@ -15,7 +15,6 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.effect_law import TRAIT, Nodes, SavedLaw, factors
-from sv_pgs.fit_journal import once
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, _FullDataMeanField, moment_starts, state_digest
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import timing
@@ -49,7 +48,7 @@ def fit_from_samples(
         saved, verdict, settled, notes = SavedLaw.none(), None, True, ("its law of effects was given, not learned",)
     began, before = time.perf_counter(), gaussian.count.passes
     draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
-    posterior = once("posterior", lambda: sample_further(chains, draws, seed), keeps=True)
+    posterior = sample_further(chains, draws, seed)
     timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     alpha = main.covariate_coefficients(0, posterior.mean)
     return FullDataFit(

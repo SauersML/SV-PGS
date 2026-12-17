@@ -33,6 +33,7 @@ import numpy as np
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 from sv_pgs.saved_values import decode, encode, read, write
+from sv_pgs.shared_arrays import shared
 from sv_pgs.units import Unit, discard, empty
 
 SHARE = 0.01
@@ -254,7 +255,7 @@ class Journal(_Course):
     def _value(self, number: Any) -> Any:
         value = super()._value(number)
         if isinstance(value, Gone) and number in self._written:
-            value = read(self._unit(f"held{number}").place, in_memory=True)
+            value = read(self._unit(f"held{number}").place, shared)
             self._name(value, number)
         return value
 
@@ -271,8 +272,10 @@ class Journal(_Course):
         for place in self._courses():
             record = self._unit(place.name).record()
             if record is not None and all(self._unit(f"held{number}").record() is not None for number in record["values"]["held"]):
-                self._here[:], self._lasting, self._running = read(place, in_memory=True)
+                self._here[:], self._lasting = read(place, np.empty)
                 self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
+                if -self._saves in self._written:
+                    self._running = read(self._unit(f"held{-self._saves}").place, shared)
                 break
             # The machine was taken away while this one was sent to the mirror, and the one before is whole there.
             discard(place)
@@ -291,15 +294,18 @@ class Journal(_Course):
         # What only reference cycles still hold isn't needed.
         gc.collect()
         held = {number: value for number, reference in list(self._values.items()) if isinstance(value := reference(), Apart)}
+        self._saves += 1
+        # Under a number of its own: its memory is free again once it is taken, which that of the answers isn't.
+        running = next((found for owner in reversed(self._owners) if owner is not None and (found := owner.journal_running()) is not None), None)
+        if running is not None:
+            held[-self._saves] = running
         needed = held.keys() | self._lasting
         self._values = {number: reference for number, reference in self._values.items() if reference() is not None}
         for number in sorted(needed - self._written):
             with self._unit(f"held{number}").make() as folder:
                 write(folder, held[number])
-        running = next((found for owner in reversed(self._owners) if owner is not None and (found := owner.journal_running()) is not None), None)
-        self._saves += 1
         with self._unit(f"course{self._saves}").make(held=sorted(needed)) as folder:
-            write(folder, (self._answers, self._lasting, running))
+            write(folder, (self._answers, self._lasting))
         for place in self._courses()[1:]:
             discard(place)
         for number in self._written - needed:
