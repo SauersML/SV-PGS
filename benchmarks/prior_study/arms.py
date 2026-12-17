@@ -361,8 +361,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
         return production_fit(**{"starts": [start] * models, **arguments})
 
-    def keep_moments(statistics, prior):
-        found = production_moments(statistics, prior)
+    def keep_moments(*arguments):
+        found = production_moments(*arguments)
         members["moments"] = np.log([moment.mean_variance for moment in found])
         return found
 
