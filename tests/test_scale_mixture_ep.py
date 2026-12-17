@@ -1013,6 +1013,31 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
         assert abs(slopes[position] - reference) <= errors[position] + 0.5 * _EVIDENCE_TOLERANCE / step + 1e-3
 
 
+def test_a_slope_states_the_noise_of_its_own_difference(monkeypatch):
+    """At every place but the base's each line's direction is longer or shorter by up to 1e-7, as where it is nearly as flat as rounding. Over the
+    step that rounding alone would allow, that is a slope of any sign. The error stated covers it, and a longer step brings it to what was asked."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, interior = _ascended(prior, cavity)
+    base = _corrected(
+        prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
+        cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+    )
+    scale = 0.5 * (base.effective_degrees + base.penalty_sizes)
+    slopes = lambda targets: engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, targets)
+    clean, clean_errors = slopes(1e-3 * scale)
+    generator, standardized = np.random.default_rng(7), engine._standardized
+
+    def jittered(view, at, *rest):
+        value, directions = standardized(view, at, *rest)
+        return value, directions if np.array_equal(at, weights) else directions * (1.0 + 1e-7 * generator.uniform(-1.0, 1.0, directions.shape[1]))
+
+    monkeypatch.setattr(engine, "_standardized", jittered)
+    for _repeat in range(5):
+        noisy, errors = slopes(1e-3 * scale)
+        assert np.all(errors[interior] <= 1e-3 * scale[interior])
+        assert np.all(np.abs(noisy - clean)[interior] <= 2.0 * (errors + clean_errors)[interior])
+
+
 def _ascended(prior, cavity):
     flat = initial_hyperparameters(prior).coefficients
     start = _corrected(prior, np.zeros(2), _evidence(prior, np.zeros(2), flat, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE),

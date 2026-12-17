@@ -3316,9 +3316,11 @@ def _correction_slopes(
     error cancels in the central difference).
 
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
-    rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
-    rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
-    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
+    rule is then one smooth function of rho, so its error's slope is left and not its error over h. The step h = (3 e / s)^(1/3)
+    balances the truncation h^2 s / 6 against e / h (s the scale of V's derivatives), e what the sides are known to: rounding at
+    first (eps times the objective's magnitude a line), and from then on what the lines' second differences show above h^2 s. Directions
+    nearly as flat as rounding turn by more than rounding from one place to the next. A longer step is taken while the error is
+    above what was asked and the new step at least doubles the old, up to 1, over which a penalty grows e-fold. The slope the rule leaves is estimated by the embedded Gauss
     rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
     certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
     positive definite there), a fold lies within the step, no s bounds V's derivatives, and the slope is unmeasured: a
@@ -3345,7 +3347,7 @@ def _correction_slopes(
         return slopes, errors
 
     def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
-        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
+        """Each line's correction a step ``length`` along one weight, by the base's nodes: Kronrod's row, then Gauss's."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
@@ -3358,11 +3360,11 @@ def _correction_slopes(
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            sums = sum(
+            corrections = np.array([
                 np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
                 for column, (steps, rule) in enumerate(rules)
-            )
-        return sums if np.all(np.isfinite(sums)) else None
+            ]).reshape(-1, 2).T
+        return corrections if np.all(np.isfinite(corrections)) else None
 
     missed = np.inf
     while True:
@@ -3371,16 +3373,24 @@ def _correction_slopes(
             rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
         except FloatingPointError:
             break
-        left = np.zeros(count_weights)
+        left, still = np.zeros(count_weights), total(int(inside[0]), 0.0, rules)
         for position in inside:
-            step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
-            ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
-            if ends[0] is None or ends[1] is None:
-                slopes[position], errors[position] = 0.0, np.inf
-                continue
-            slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-            slopes[position], left[position] = slope, abs(slope - by_gauss)
-            errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
+            slopes[position], errors[position], noise, step = 0.0, np.inf, count * floor, 0.0
+            while True:
+                longer = min(max(float(np.cbrt(3.0 * noise / scale[position])), limit), 1.0)
+                if errors[position] <= targets[position] or not longer > 2.0 * step:
+                    break
+                step = longer
+                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
+                if still is None or ends[0] is None or ends[1] is None:
+                    break
+                slope, by_gauss = np.sum(ends[0] - ends[1], axis=1) / (2.0 * step)
+                # The lines' noises are independent: their root sum of squares is what their sum is known to, and one sum can hide it.
+                bends = (ends[0] + ends[1] - 2.0 * still)[0]
+                noise = max(max(abs(float(np.sum(bends))), float(np.linalg.norm(bends))) - step**2 * scale[position], count * floor)
+                error = abs(slope - by_gauss) + step**2 * scale[position] / 6.0 + noise / step
+                if error < errors[position]:
+                    slopes[position], left[position], errors[position] = slope, abs(slope - by_gauss), error
         excess = float(np.max(left[inside] / np.asarray(targets)[inside]))
         if excess <= 1.0 or excess >= missed or share <= floor:
             break
