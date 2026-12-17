@@ -78,8 +78,9 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
     return means, objective
 
 
-def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None, directly=False):
-    """The card's laws after so many passes, with each disease's ``turns`` [record][disease] or the records in their own order, with the residuals before and after them and every pass's objective."""
+def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None, directly=False, empty=0):
+    """The card's laws after so many passes, with each disease's ``turns`` [record][disease] or the records in their own order, with the residuals before and after them and every pass's objective.
+    The law's top ``empty`` nodes have no weight."""
     codes, means, scales, design, covariates, weights, residuals = problem
     squares = np.empty((RECORDS, DISEASES))
     for disease, weight in enumerate(weights.astype(float)):
@@ -87,6 +88,7 @@ def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None, directly=Fa
         squares[:, disease] = (design**2) @ weight - np.einsum("ij,jk,ik->i", cross, np.linalg.inv((covariates * weight) @ covariates.T), cross)
     grid = np.linspace(-14.0, -1.0, NODES)
     density = np.exp(-0.5 * (grid + 11.0) ** 2) + 0.03 * np.exp(-0.5 * (grid + 2.4) ** 2)
+    density[NODES - empty :] = 0.0
     density /= density.sum()
     packed = packed_genotypes(cupy, codes[:, :PEOPLE])
     assert np.count_nonzero(packed.fractions) == RECORDS // 5
@@ -126,16 +128,23 @@ def _drift(problem, start, end, means):
     return np.array(found)
 
 
-@pytest.mark.parametrize(("stretches", "beside", "directly"), ((1, (1, 1, 1), False), (8, (1, 1, 1), False), (1, (2, 1), False), (1, (3,), False), (1, (2, 1), True)))
-def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, beside: tuple[int, ...], directly: bool) -> None:
+@pytest.mark.parametrize(("stretches", "beside", "directly", "empty"), (
+    (1, (1, 1, 1), False, 0), (8, (1, 1, 1), False, 0), (1, (2, 1), False, 0), (1, (3,), False, 0), (1, (2, 1), True, 0), (1, (1, 1, 1), False, 18),
+))
+def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, beside: tuple[int, ...], directly: bool, empty: int) -> None:
     """Records in runs have several solutions, so ascent from zero can end at another one than the sweeps do. A run goes on from block to block, so
-    blocks that step together have more in common here than blocks far apart."""
+    blocks that step together have more in common here than blocks far apart. With ``empty`` nodes at the law's top one record is so strong that the top one's
+    exponent is over a hundred above that of every node with a weight."""
     problem, passes = _problem(False), 150
     _codes, _means, _scales, design, covariates, weights, residuals = problem
-    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes, beside, directly=directly)
+    if empty:
+        residuals[0] += weights[0] * 0.8 * design[0]
+    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes, beside, directly=directly, empty=empty)
     assert float(sweeps.largest.max()) < 1e-4
     found = laws.mean.get()
-    wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, 20, found)
+    with np.errstate(divide="ignore"):
+        log_density = np.log(density)
+    wanted, _objective = _exact(design, covariates, weights, residuals, squares, log_density, grid, 20, found)
     scores, exact = design.T @ found, design.T @ wanted
     assert np.abs(scores - exact).max() <= 1e-3 * np.abs(exact).max()
     assert _drift(problem, start, end, found).max() <= 2e-6
