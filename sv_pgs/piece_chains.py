@@ -8,11 +8,11 @@ rounds away is gone at the piece's next product. These products are most of a re
 people's noise gives it.
 
 After every pass linked members may trade places: the effects of two records, with their nodes, or their negatives where the correlation is negative. Without that a chain
-leaves an effect at the record that found it first. Which pair is proposed depends on the correlations alone, and a trade undoes itself, so it is taken by the ratio of
-the posterior's densities."""
+leaves an effect at the record that found it first. Which pair is proposed depends on the correlations beside the covariates alone, and a trade undoes itself, so it
+is taken by the ratio of the posterior's densities."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import fields
 from typing import Any, NamedTuple
 
@@ -29,7 +29,7 @@ SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
 
 LINKED = 0.3
-"""Members with a correlation above this may trade places."""
+"""Members with a correlation above this, beside the covariates, may trade places."""
 
 _LANES = 8
 """The single-precision numbers that a processor takes at once: a member's nodes are filled up to whole ones."""
@@ -267,10 +267,10 @@ def _slope(rates, stretches, least, loss, share, seen):
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _draw(products, record, signs, table, loads, left, linked, bounds, partners, laws, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
+def _draw(products, record, signs, table, loads, left, linked, ends, bounds, partners, laws, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
     """``before`` and ``passes`` Gibbs passes of every chain over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
     variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
-    the sums of the ``passes``. ``loads`` and ``left`` (``_loads``) are by set of covariates, and ``covered`` [traits] says which is a trait's."""
+    the sums of the ``passes``. ``loads`` and ``left`` (``_loads``) and who may trade (``links``) are by set of covariates, and ``covered`` [traits] says which is a trait's."""
     numbers = laws.rates.shape[1]
     summed = found.shape[1] - numbers
     for one in numba.prange(effect.shape[0]):
@@ -284,6 +284,7 @@ def _draw(products, record, signs, table, loads, left, linked, bounds, partners,
         moved, way, seen = np.zeros(members, dtype=np.float32), np.zeros(load.shape[1], dtype=np.float32), np.zeros((members if numbers else 0, 2, nodes), dtype=np.float32)
         classes, log_density, grid, acts, log_scale = laws.classes[t], laws.log_density[t], laws.grid[t], laws.acts[t], laws.log_scale[t] + sizes[k]
         acting, resting = np.log(laws.acting[t]), np.log1p(-laws.acting[t])
+        able, begins = linked[ends[covered[t]] : ends[covered[t] + 1]], bounds[covered[t]]
         _lay_out(squares[k], log_scale, classes, log_density, grid, acts, acting, resting, count, s, terms, least)
         sums[:] = 0.0
         for turn in range(before + passes):
@@ -306,7 +307,7 @@ def _draw(products, record, signs, table, loads, left, linked, bounds, partners,
                 mine[j], node[j] = h * variance + np.sqrt(variance) * np.random.standard_normal(), chosen
                 _step(j, np.float64(mine[j]) - held, root, table, load, moved, way)
             _trade(
-                products, k, record, signs, table, load, linked, bounds, partners, classes, squares[k], log_scale, log_density, grid, acts, acting, resting, s, root, mine, node, moved,
+                products, k, record, signs, table, load, able, begins, partners, classes, squares[k], log_scale, log_density, grid, acts, acting, resting, s, root, mine, node, moved,
                 way,
             )
         for number in range(numbers):
@@ -331,12 +332,27 @@ def _partners(table, least, bounds, partners):
     return found
 
 
-def links(table: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The members of a piece that have a partner to trade places with, where each member's partners begin, and all partners."""
-    bounds, least = np.empty(table.shape[0] + 1, dtype=np.int64), int(LINKED / _UNIT)
-    partners = np.empty(_partners(table, least, bounds, np.empty(0, dtype=np.int64)), dtype=np.int64)
-    _partners(table, least, bounds, partners)
-    return np.flatnonzero(np.diff(bounds)), bounds, partners
+def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Who may trade places in a piece, by each of its ``tables`` of correlations, one table's after the other's: the members that have a partner, where each table's begin,
+    where each member's partners begin [tables, members + 1], and all partners."""
+    linked, bounds, partners = list[np.ndarray](), list[np.ndarray](), list[np.ndarray]()
+    least, found = int(LINKED / _UNIT), 0
+    for table in tables:
+        own = np.empty(table.shape[0] + 1, dtype=np.int64)
+        partners.append(np.empty(_partners(table, least, own, np.empty(0, dtype=np.int64)), dtype=np.int64))
+        _partners(table, least, own, partners[-1])
+        linked.append(np.flatnonzero(np.diff(own)))
+        bounds.append(own + found)
+        found += partners[-1].size
+    return np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.stack(bounds), np.concatenate(partners)
+
+
+def _beside(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> np.ndarray:
+    """A piece's ``table`` without what the covariates explain of each correlation, by the members' ``load`` and what is ``left`` of them (``_loads``), rounded as a card
+    keeps it. A member of which nothing is left is linked to nobody."""
+    load, per_left = load.astype(np.float64), np.where(left > _UNIT, 1.0 / np.sqrt(left), 0.0)
+    found = (table * _UNIT - load @ load.T) * per_left[:, None] * per_left
+    return np.rint(np.clip(found, -1.0, 1.0) / _UNIT).astype(np.int16)
 
 
 def _loads(genotypes: _Genotypes, directions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -401,7 +417,7 @@ class PieceChains(PieceSweeps):
         self.sums = np.zeros((int(self._sets.max()) + 1, len(SUMS) + numbers, self.effect.shape[1]))
         self.visits = np.zeros((self.sums.shape[0], len(self._pieces.bounds) - 1), dtype=np.int64)
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
-        self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         self._weights, self._image = self._weights.astype(np.float32), self._image.astype(np.float32)
         columns = [tuple(state.columns[one].tolist()) for one in self._first]
         sets = sorted(set(columns))
@@ -480,9 +496,12 @@ class PieceChains(PieceSweeps):
     def _drawn(self, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
         """Every chain's passes over a piece: its members' steps [chains, members]."""
         if number not in self._links:
-            self._links[number] = links(genotypes.table)
+            tables = list[np.ndarray]()
             for load, left, directions in zip(self._load, self._left, self._directions):
-                load[here, : directions.shape[1]], left[here] = _loads(genotypes, directions)
+                along, left[here] = _loads(genotypes, directions)
+                load[here, : directions.shape[1]] = along
+                tables.append(_beside(genotypes.table, along, left[here]))
+            self._links[number] = links(tables)
         state, laws, members = self._models, self.laws.values(), self._pieces.members[here]
         own = _Laws(
             *self._laid, np.stack([state.classes[one][here] for one in self._first]), np.stack([law.log_scale[members] for law in laws]),
