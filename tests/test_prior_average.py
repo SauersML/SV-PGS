@@ -396,9 +396,10 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
     # Its draws are of the average itself, and a trait's own records among a group's draw the numbers they draw alone.
     count, own = prior.variant_count, np.arange(1, prior.variant_count, 2)
     posterior = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 4_000, 13, None, 1 << 22, None)
-    error = np.sqrt(posterior.variance / 4_000)
+    mixing = np.random.default_rng(14).choice([-1.0, 1.0], (count, 20))  # sums over the effects: one effect alone can be far off, where a few draws hold most of its variance
     np.testing.assert_array_equal(posterior.mean, average.mean)
-    assert np.all(np.abs(posterior.draws.mean(axis=1, dtype=np.float64) - posterior.mean) <= 6.0 * error)
+    scores = posterior.draws.T.astype(np.float64) @ mixing
+    assert np.all(np.abs(scores.mean(axis=0) - posterior.mean @ mixing) <= 6.0 * scores.std(axis=0) / np.sqrt(4_000))
     np.testing.assert_allclose(posterior.positive, np.mean(posterior.draws > 0.0, axis=1), atol=6.0 * 0.5 / np.sqrt(4_000))
     expected = [np.exp(factor) * prior_second_moment(prior, replace(fitted[1], coefficients=coefficients)) for coefficients, factor in priors.laws]
     np.testing.assert_allclose(posterior.prior_variance, priors.shares @ expected, rtol=1e-12)

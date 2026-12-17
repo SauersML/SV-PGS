@@ -1,14 +1,13 @@
 """``effects_by_type``: every quantity against its definition, written out plainly on the same draws."""
 from __future__ import annotations
 
-import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
-from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
+from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
@@ -150,7 +149,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     plan = Layout.of(types, np.ones(records, dtype=np.int64), np.arange(records), np.full(records, 0.3), np.where(types == SNV, 1.0, 500.0))
     held = 0
     for repeat in range(200):
-        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), place=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
+        law = SampledDraws(effects=np.zeros((records, 64), dtype=np.float32), **{name: np.zeros(records) for name in ("mean", "variance", "positive", "prior_variance")}, key=seed_key(repeat))
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))
