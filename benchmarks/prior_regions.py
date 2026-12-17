@@ -1,0 +1,356 @@
+"""The prior learned on a sample of the genome's regions, held fixed, and all records solved once with it.
+
+    uv run python -m benchmarks.prior_regions traits FOLDER WORK
+    uv run python -m benchmarks.prior_regions fit FOLDER WORK TRAIT FORM ARM... [--people N] [--orders 16]
+
+FOLDER holds a cohort of ``simulate.py`` in ``cohort`` and its store in ``store`` (``run_commit.py store``). ``traits`` draws the traits of TRAITS
+on it. ``fit`` fits one trait with the prior of each ARM and prints a row for each; an arm whose row is in WORK already isn't fitted again.
+
+An ARM is SHARE:DRAW, the prior learned on one in SHARE of the REGIONS, those of random draw DRAW; ``1:0`` is every region. SHARE:DRAW:svs draws
+regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random orders: how far
+two scores are apart by chance.
+
+FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
+place and width and for each annotation's linear part, where the package begins with all of them switched off.
+
+Learning on a sample is the package's own fit of the sampled records alone, without its search for other solutions. The annotations' columns, their
+centring and the lattice are those of all records (``Whole``), so the learned coefficients mean the same in both. The noise is learned with the prior,
+so it holds what the other regions explain too. The last solve is of all records from zero, with the noise learned anew, and it is the same for every
+arm, ``1:0`` too: two rows of a trait differ in the prior alone. ``r2`` and ``slope`` are with the genetic value of the people outside the fit, beyond the
+covariates; ``r2_single`` is that of the first solution, before the others are averaged in.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import json
+import resource
+import tempfile
+import time
+import traceback
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from benchmarks import simulate
+from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.prior_study.arms import given_prior, learning_watched, replaced
+from sv_pgs import full_data_fit, phase_timer, stage2_wiring
+from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType
+from sv_pgs.dosage_store import DosageStore
+from sv_pgs.fit_model import DRAW_COUNT
+from sv_pgs.scale_mixture_ep import (
+    MixtureHyperparameters,
+    ScaleMixturePrior,
+    prior_second_moment,
+)
+from sv_pgs.store_rows import StoreRowReader
+
+REGIONS = 64
+"""Of as many records each, in a row."""
+OPEN = 0.0
+SEED = 20261217
+STRUCTURAL = 4
+"""The first structural class of ``simulate.CLASSES``."""
+ZERO_CODE = 127.0
+UNMOVED = SimpleNamespace(refine=False, extend=False, record=lambda: "the lattice is that of all records")
+
+
+@dataclasses.dataclass(frozen=True)
+class Trait:
+    causal: int = 1_000
+    heritability: float = 0.05
+    structural: float = 1.0
+    """How many times the simulation's own a structural variant's effect is."""
+    cases: float | None = None
+
+
+TRAITS = {
+    "measured": Trait(), "many": Trait(causal=10_000), "structural": Trait(structural=2.0), "weak": Trait(heritability=0.01),
+    "cases15": Trait(cases=0.15), "cases5": Trait(cases=0.05), "cases1": Trait(cases=0.01),
+}
+"""Beside the cohort's own, ``quantitative``."""
+
+
+def codes_of(store: DosageStore, rows: np.ndarray, people: np.ndarray, size: int = 2_048) -> Iterator[tuple[slice, np.ndarray]]:
+    reader = StoreRowReader(store, people)
+    for start in range(0, rows.size, size):
+        part = slice(start, start + size)
+        yield part, reader.read(rows[part])
+
+
+def draw_traits(folder: Path, work: Path) -> None:
+    records, covariates = np.load(folder / "cohort" / "records.npz"), np.load(folder / "cohort" / "people.npz")["covariates"]
+    drawn = {}
+    with DosageStore.open(folder / "store") as store:
+        for index, (name, trait) in enumerate(TRAITS.items()):
+            rng = np.random.default_rng([SEED, index])
+            chosen, effect = simulate.causal_effects(records["kind"], records["in_exon"], records["frequency"], min(trait.causal, records["kind"].size // 10), rng)
+            effect = np.where(records["kind"][chosen] >= STRUCTURAL, trait.structural, 1.0) * effect
+            order = np.argsort(chosen)
+            genetic = np.zeros(covariates.shape[0])
+            for part, codes in codes_of(store, chosen[order], np.arange(covariates.shape[0])):
+                genetic += effect[order][part] @ codes.astype(np.float32)
+            genetic = np.sqrt(trait.heritability) / genetic.std() * (genetic - genetic.mean())
+            values = simulate.liability(genetic, covariates[:, 0], covariates[:, 1], trait.heritability, rng)
+            drawn |= {name: values if trait.cases is None else simulate.with_cases(values, trait.cases), f"genetic_{name}": genetic}
+            print("TRAIT", name, json.dumps(dataclasses.asdict(trait)), flush=True)
+    work.mkdir(parents=True, exist_ok=True)
+    np.savez(work / "traits.npz", **drawn)
+
+
+@dataclasses.dataclass(frozen=True)
+class Problem:
+    """One trait of the cohort."""
+
+    store: DosageStore
+    training: np.ndarray
+    test: np.ndarray
+    covariates: np.ndarray
+    values: np.ndarray
+    genetic: np.ndarray
+    kind: np.ndarray
+
+    @classmethod
+    @contextlib.contextmanager
+    def open(cls, folder: Path, work: Path, trait: str, count: int | None) -> Iterator[Problem]:
+        people = np.load(folder / "cohort" / "people.npz")
+        traits = np.load(folder / "cohort" / "traits.npz" if trait == "quantitative" else work / "traits.npz")
+        genetic = traits["genetic" if trait == "quantitative" else f"genetic_{trait}"]
+        with DosageStore.open(folder / "store") as store:
+            yield cls(
+                store=store, training=np.flatnonzero(people["training"])[:count], test=np.flatnonzero(~people["training"]), covariates=people["covariates"],
+                values=traits[trait], genetic=genetic, kind=np.load(folder / "cohort" / "records.npz")["kind"],
+            )
+
+    def fitted(self, seed: int, orders: int | None = None) -> stage2_wiring.FittedModels:
+        """The package's fit, with whatever stands in for its parts at the time."""
+        covariates = np.column_stack([np.ones(self.training.size), self.covariates[self.training]])
+        values = self.values[self.training][:, None]
+        with tempfile.TemporaryDirectory(prefix="prior_regions_", ignore_cleanup_errors=True) as place:
+            return stage2_wiring.fit_models(
+                store=self.store, store_columns=self.training, covariates=covariates, covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool),
+                targets=values, training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE],
+                log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=seed, draw_count=DRAW_COUNT, mode_orders=orders,
+            )
+
+
+class Seen(Exception):
+    """Raised where the prior of all records is known, which ends the fit that made it."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Whole:
+    """The prior of all records, before anything is learned, and their rows in the store."""
+
+    prior: ScaleMixturePrior
+    rows: np.ndarray
+
+    def part(self, rows: np.ndarray) -> ScaleMixturePrior:
+        """The same prior over ``rows`` alone: their own lines of its columns, neither centred nor scaled again."""
+        place = np.searchsorted(self.rows, rows)
+        if not np.array_equal(self.rows[np.minimum(place, self.rows.size - 1)], rows):
+            raise ValueError("a sampled record isn't one of the whole fit's")
+        classes = self.prior.class_index[place]
+        return dataclasses.replace(
+            self.prior, class_index=classes, class_rows=tuple(np.flatnonzero(classes == index) for index in range(self.prior.class_count)),
+            log_variance_offset=self.prior.log_variance_offset[place], scale_design=self.prior.scale_design[place],
+        )
+
+
+@contextlib.contextmanager
+def rows_seen() -> Iterator[dict[str, np.ndarray]]:
+    """The store rows of the fit that is running, once its statistics are read."""
+    seen: dict[str, np.ndarray] = {}
+    load = stage2_wiring.load_statistics
+
+    def loaded(place):
+        statistics = load(place)
+        seen["rows"] = np.array(statistics.active_rows, dtype=np.int64)
+        return statistics
+
+    with replaced(stage2_wiring, load_statistics=loaded):
+        yield seen
+
+
+def whole_prior(problem: Problem, seed: int) -> Whole:
+    build, kept = stage2_wiring.scale_mixture_prior, {}
+
+    def built(**arguments):
+        kept["prior"] = build(**arguments)
+        raise Seen
+
+    with rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, fitted_directions=lambda *_arguments: None), contextlib.suppress(Seen):
+        problem.fitted(seed)
+    return Whole(kept["prior"], seen["rows"])
+
+
+def sampled(kind: np.ndarray, share: int, draw: int, svs: bool) -> np.ndarray:
+    """The store rows of one in ``share`` of the regions. A draw's smaller samples are parts of its larger ones."""
+    regions, rng = np.array_split(np.arange(kind.size), REGIONS), np.random.default_rng([SEED, draw])
+    weight = np.array([np.count_nonzero(kind[region] >= STRUCTURAL) if svs else 1.0 for region in regions])
+    # The largest keys u^(1 / w) are a draw without replacement with chances in proportion to w (Efraimidis and Spirakis 2006).
+    order = np.argsort(np.log(rng.random(REGIONS)) / np.maximum(weight, 0.5))[::-1]
+    return np.sort(np.concatenate([regions[index] for index in order[: REGIONS // share]]))
+
+
+@contextlib.contextmanager
+def begun_open() -> Iterator[None]:
+    """The annotated search from the end of the one before it, as in the package, but with these weights at OPEN instead of switched off."""
+    embed = full_data_fit.embed_hyperparameters
+
+    def opened(base, prior, hyperparameters) -> MixtureHyperparameters:
+        start = embed(base, prior, hyperparameters)
+        names = [block.name for block in prior.smoothing_blocks]
+        linear = [name == "deviation location and width" or name.endswith("null space") or (name.startswith("annotation") and f"{name} null space" not in names) for name in names]
+        return dataclasses.replace(start, log_smoothing=np.where(np.isinf(start.log_smoothing) & linear, OPEN, start.log_smoothing))
+
+    with replaced(full_data_fit, embed_hyperparameters=opened):
+        yield
+
+
+@contextlib.contextmanager
+def seconds_kept() -> Iterator[dict[str, list[float]]]:
+    """Each phase's seconds, in their order, from the lines the package logs, and under ``solves`` those of each search inside its solves."""
+    seconds: dict[str, list[float]] = {}
+    said = phase_timer.log
+
+    def kept(line: str) -> None:
+        said(line)
+        _word, phase, value, _unit, *extra = line.split()
+        seconds.setdefault(phase, []).append(float(value))
+        if phase == "eb":
+            seconds.setdefault("solves", []).append(float(dict(part.split("=") for part in extra)["solve"]))
+
+    with replaced(phase_timer, required=False, log=kept):
+        yield seconds
+
+
+def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: int) -> dict:
+    """The prior learned on the store rows ``rows``, and what that took."""
+    candidates, search = stage2_wiring.stage0_candidates, full_data_fit._mode_mixture
+    begun = time.perf_counter()
+    with (
+        rows_seen() as seen, seconds_kept() as seconds, learning_watched() as watched, begun_open() if form == "open" else contextlib.nullcontext(),
+        replaced(
+            stage2_wiring, stage0_candidates=lambda *arguments: np.intersect1d(candidates(*arguments), rows), lattice_check=lambda *_arguments: UNMOVED,
+            scale_mixture_prior=lambda **_arguments: whole.part(seen["rows"]),
+        ),
+        replaced(full_data_fit, _mode_mixture=lambda *arguments, **options: search(*arguments, **(options | {"models": ()}))),
+    ):
+        fit = problem.fitted(seed)
+    certificate, stages = fit.certificate, watched.stages
+    loop, solves, curvature = (sum(seconds.get(name, [])) for name in ("eb", "solves", "curvature_form"))
+    return {
+        "hyperparameters": fit.hyperparameters[0],
+        "row": {
+            "records": int(seen["rows"].size), "structural": int(np.count_nonzero(problem.kind[seen["rows"]] >= STRUCTURAL)), "noise_learning": float(fit.noise_variance[0]),
+            "seconds_learning": time.perf_counter() - begun, "seconds_search": loop, "seconds_solves": solves, "seconds_curvature": curvature,
+            "seconds_prior": loop - solves - curvature, "phases": {name: [len(values), round(sum(values), 1)] for name, values in seconds.items()},
+            "converged": bool(certificate.outer_criterion_met[0]), "never_tried": int(certificate.never_tried[0]), "remaining_gain": float(certificate.remaining_gain[0]),
+            "stages": [stage.outcomes[0][:160] for stage in stages], "bounds": [stage.bounds[0] for stage in stages],
+            "weights": {
+                block.name: float(weight) for block, weight in zip(whole.prior.smoothing_blocks, fit.hyperparameters[0].log_smoothing) if np.isfinite(weight)
+            },
+        },
+    }
+
+
+def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparameters, orders: int, seed: int) -> dict:
+    """All records with the prior held, and how well the people outside the fit are predicted."""
+    begin, search, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, {}
+
+    def searched(main, *arguments, **options):
+        single.update(mean=main.mean[:, 0].copy(), bound=float(np.ravel(main.elbo)[0]))
+        return search(main, *arguments, **options)
+
+    begun = time.perf_counter()
+    with (
+        rows_seen() as seen,
+        replaced(
+            stage2_wiring, scale_mixture_prior=lambda **_arguments: whole.prior, lattice_check=lambda *_arguments: UNMOVED, fitted_directions=lambda *_arguments: None,
+            fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})),
+        ),
+        replaced(full_data_fit, _timed_hyperparameters=given_prior, fitted_directions=lambda *_arguments: None, _mode_mixture=searched),
+    ):
+        fit = problem.fitted(seed, orders)
+    seconds = time.perf_counter() - begun
+    if not np.array_equal(seen["rows"], whole.rows):
+        raise ValueError("the last solve has other records than the prior")
+    scoring = fit.scoring[0]
+    effects, scores = np.stack([single["mean"], scoring.coefficients]), np.zeros((2, problem.test.size))
+    for part, codes in codes_of(problem.store, np.asarray(scoring.store_rows), problem.test):
+        scores += (effects[:, part] / scoring.signed_scales[part]) @ (codes - ZERO_CODE)
+    covariates = problem.covariates[problem.test]
+    truth, outcome = beyond(covariates, problem.genetic[problem.test]), beyond(covariates, problem.values[problem.test])
+    own = [score_beyond(covariates, score) for score in scores]
+
+    def r2(score: np.ndarray, against: np.ndarray) -> float:
+        return float(np.corrcoef(score, against)[0, 1] ** 2) if score.any() else 0.0
+
+    return {
+        "r2": r2(own[1], truth), "r2_single": r2(own[0], truth), "r2_trait": r2(own[1], outcome), "slope": float(own[1] @ truth / (own[1] @ own[1])) if own[1].any() else float("nan"),
+        "bound": single["bound"], "noise": float(fit.noise_variance[0]), "solutions": int(fit.certificate.mixture_components[0]), "seconds_last_solve": seconds,
+    }
+
+
+def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people: int | None, orders: int) -> None:
+    place = work / f"{trait}-{form}"
+    place.mkdir(parents=True, exist_ok=True)
+    with Problem.open(folder, work, trait, people) as problem:
+        whole = None
+        for arm in arms:
+            row_file, prior_file = place / f"{arm.replace(':', '-')}.json", place / f"{arm.removesuffix(':again').replace(':', '-')}.npz"
+            if row_file.exists():
+                continue
+            share, draw, *how = arm.split(":")
+            row = {"trait": trait, "form": form, "arm": arm, "share": 1 / int(share), "draw": int(draw), "people": int(problem.training.size), "orders": orders}
+            try:
+                if whole is None:
+                    begun = time.perf_counter()
+                    whole = whole_prior(problem, SEED)
+                    print("WHOLE", json.dumps({"records": int(whole.rows.size), "nodes": whole.prior.grid_size, "seconds": time.perf_counter() - begun, "groups": [group.name for group in whole.prior.annotation_groups]}), flush=True)
+                if "again" in how:
+                    kept = np.load(prior_file)
+                    hyperparameters, seed = MixtureHyperparameters(kept["coefficients"], kept["log_smoothing"]), SEED + 1
+                else:
+                    rows = np.arange(problem.kind.size) if int(share) == 1 else sampled(problem.kind, int(share), int(draw), "svs" in how)
+                    found, seed = learned(problem, whole, rows, form, SEED), SEED
+                    hyperparameters, row = found["hyperparameters"], row | found["row"]
+                    theta = hyperparameters.coefficients[whole.prior.coefficient_size - whole.prior.scale_size :]
+                    np.savez(
+                        prior_file, coefficients=hyperparameters.coefficients, log_smoothing=hyperparameters.log_smoothing,
+                        variance=prior_second_moment(whole.prior, hyperparameters).astype(np.float32), rows=whole.rows, class_index=whole.prior.class_index,
+                        **{f"shift_{group.name}": (whole.prior.scale_design[:, group.columns] @ theta[group.columns]).astype(np.float32) for group in whole.prior.annotation_groups},
+                    )
+                    print("LEARNED", json.dumps(row), flush=True)
+                row |= solved(problem, whole, hyperparameters, orders, seed)
+                row_file.write_text(json.dumps(row))
+            except (ValueError, ArithmeticError, np.linalg.LinAlgError, RuntimeError, MemoryError) as error:  # an arm without a result is a row too, and the others go on
+                traceback.print_exc()
+                row |= {"failed": f"{type(error).__name__}: {error}"[:300]}
+            print("ROW", json.dumps(row | {"peak_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, 1)}), flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("step", choices=("traits", "fit"))
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("rest", nargs="*", metavar="TRAIT FORM ARM")
+    parser.add_argument("--people", type=int)
+    parser.add_argument("--orders", type=int, default=16)
+    given = parser.parse_args()
+    if given.step == "traits":
+        draw_traits(given.folder, given.work)
+    else:
+        trait, form, *arms = given.rest
+        fit(given.folder, given.work, trait, form, arms, given.people, given.orders)
+
+
+if __name__ == "__main__":
+    main()
