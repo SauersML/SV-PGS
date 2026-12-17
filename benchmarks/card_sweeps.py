@@ -22,6 +22,7 @@ import numpy as np
 
 from sv_pgs import card_genotypes, card_sweep, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes, People
+from sv_pgs.compute_budget import _cupy
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.shared_codes import SharedCodes
@@ -101,8 +102,9 @@ def clocked(cupy: Any, spent: dict[str, float]) -> list[tuple[Any, str, Any]]:
 
 
 def main() -> None:
-    import cupy
-
+    cupy, missing = _cupy()
+    if cupy is None:
+        raise SystemExit(missing)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--people", type=int, default=100_000)
     parser.add_argument("--records", type=int, default=976 * PIECE)

@@ -24,6 +24,15 @@ with a machine, its disk and its hours from the settings that `submit.py` lists,
 With `BASE_RUN` it takes the steps that another run has finished, such as its store. A later commit makes none of these steps again
 because its fit has changed, so they can be run before the commit for the fits is chosen. A round then names this run as its traits' `base_run`.
 
+Some settings have to be right before these steps start. None of them makes a finished store again.
+
+| A later change of | makes again, before the fit |
+| --- | --- |
+| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | nothing |
+| `calibration_fraction`, `cross_fit` | `cohort`, `measurement`, `direct_sv` |
+| `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
+| `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |
+
 ## A round
 
     python3 launcher/workspace/round.py ROUND.json [--offline]

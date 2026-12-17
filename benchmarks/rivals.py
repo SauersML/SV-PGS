@@ -54,6 +54,8 @@ MIXTURE = "0 0.00001 0.0001 0.001 0.01 0.1"
 FREQUENCY_BINS = (0.01, 0.05)
 ENOUGH_PEOPLE, SOME_PEOPLE = 10_000, 5_000
 """From more people than the first LDAK's correlations come from as many random ones as the second, which is what LDAK asks for (CONTEST.md)."""
+MEGAPRS_FLOOR = 0.005
+"""The minor allele frequency below which LDAK leaves a record out of its correlations unless it is told otherwise."""
 LD_SCORE_PEOPLE = 5_000  # enough for a median split of the LD scores
 LD_SCORE_WINDOW = 1_000_000
 GVAMP_WEIGHTS = np.concatenate([[0.97], 0.03 * 0.5 ** np.arange(1, 23) / (0.5 ** np.arange(1, 23)).sum()])
@@ -237,7 +239,9 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
                 means[part], effects, errors, _ = marginal(part)
                 scale[part] = np.sqrt(marginal.degrees * errors**2 + effects**2)  # the outcome's deviation over the dosage's, beyond the covariates
                 gwas.writelines(f"v{row} A C {outcome.size} {effect:.10g} {error:.10g} {mean / 2:.8f}\n" for row, effect, error, mean in zip(part, effects, errors, means[part]))
-        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, "--max-threads", cores))
+        # LDAK leaves out what is rarer than its default here. A caller that hands over rarer records wants them in.
+        rarer = ["--min-maf", 0] if np.minimum(means, 2 - means).min() / 2 < MEGAPRS_FLOOR else []
+        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, *rarer, "--max-threads", cores))
         prior: list[object] = []
         if annotated:
             table = annotation_table(records)
@@ -299,8 +303,8 @@ RIVALS = {
     "bayesr": (lambda *data: mixture_sampler(*data, grouped=False), 0.0, True),
     "gvamp": (gvamp, 0.0, True),
     "elastic": (elastic, 0.0, True),
-    "megaprs": (lambda *data: mega(*data, annotated=False), 0.005, False),
-    "megaprs_annotated": (lambda *data: mega(*data, annotated=True), 0.005, False),
+    "megaprs": (lambda *data: mega(*data, annotated=False), MEGAPRS_FLOOR, False),
+    "megaprs_annotated": (lambda *data: mega(*data, annotated=True), MEGAPRS_FLOOR, False),
     "prscs": (prscs, 0.01, False),
 }
 
