@@ -111,8 +111,8 @@ def parents_sites(path: Path) -> dict[str, dict[str, tuple[np.ndarray, tuple[int
 def genetic_map(position: np.ndarray, alleles: np.ndarray, cross: np.ndarray) -> np.ndarray:
     """The centimorgans of a chromosome's sites, 100 for each change from one parent's stretch to the other's per
     offspring, averaged over the crosses. ``alleles`` [sites, offspring] is -1 where a cross's parents don't differ. A site
-    read wrongly in one offspring looks like two changes, so only sites ``MAP_SPACING`` apart are compared: with all of
-    them the map had 14,083 cM, with these it has 5,981."""
+    read wrongly in one offspring looks like two changes, so only sites ``MAP_SPACING`` apart are compared: all of them
+    together give a map three times too long."""
     total = np.zeros(position.size)
     for number in range(len(RING)):
         own = alleles[:, cross == number]

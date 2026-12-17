@@ -28,11 +28,6 @@ In each study every trait gets four scores, judged in 3,000 other people against
 - **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from. Two samplers find it. Where
   their r2 differ by more than .01 they run again, four and then sixteen times as long.
 
-**Each r2 is also given as expected.** The r2 in one study is part luck: with the same data the true effects could have been others, and then
-the same score would have had another r2, often .05 to .1 higher or lower. The samplers' 400 draws are such truths, in their right
-proportions. The mean r2 over them is the same on average as the one found, with that luck taken out, and the map is made from it. Whether
-the samplers are right shows in `summary.tsv`: the best possible score's r2 must be on average the expected one.
-
 A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, whether it found
 no genetic variance it can measure, and where its time went ([the columns](../README.md)).
 Traits fitted together share one time. A fit that isn't done after half an hour is stopped: it counts as not settled and as half an hour, and
@@ -45,7 +40,7 @@ over the observed ones. [`variant_effects`](../variant_effects) asks the same of
 ## What is read from it
 
 Seven numbers per trait: the share of the best r2 that the fit **loses**, its lead over **ridge** as a share of the best r2 (both only where the
-best r2 is at least .02 and both samplers agree on it), what the **SVs add** to r2 (these three from the expected r2), how far off it is on the **SVs' share** of the summed squared effects, whether
+best r2 is at least .02 and both samplers agree on it), what the **SVs add** to r2, how far off it is on the **SVs' share** of the summed squared effects, whether
 its search found a **better solution** than the one it stopped at, whether it **settled**, and its **seconds** (in the logarithm).
 
 Some studies have so few cases or so little heritability that even the best r2 is below .02. They stay in the table, and count for the SVs,
@@ -55,11 +50,8 @@ For each, a smooth model over all knobs is fitted with `gamfit`: a curve for eac
 
 - **A knob matters** if shuffling it makes the model's error in left-out studies larger by at least 1% of the number's variance, and by
   more than two standard errors.
-- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance, and by
-  more than two standard errors. Of 66 pairs about one passes by chance, as it did on made-up studies with known causes. So a pair just above the
-  limit is a hint, not a finding.
-- **Chance** is what still differs between traits of one study, and between 64 studies and their repeats with other people. No model can
-  explain it.
+- **Two knobs matter only together** if their surface improves the prediction of left-out studies by at least 1% of the variance.
+- **Chance** is what differs between traits of one study, and between 64 studies and their repeats with other people. No model can explain it.
 
 **Are 1,000 enough?** For the knobs, yes: a curve that explains 2% of what the others leave is found four times in five, with room for twelve
 tests. For pairs it takes 3%. Three knobs that matter only together would need many times as many studies, and are not looked for.

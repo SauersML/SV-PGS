@@ -42,7 +42,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED, acceptance
@@ -90,8 +90,8 @@ def _seed(seed: int, *keys: int) -> int:
     return int(np.random.SeedSequence([seed, *keys]).generate_state(1, dtype=np.uint64)[0])
 
 
-_FAR_FIELD_KEY = len(("directions", "fit", "scoring"))
-"""The far-field scale's draws' seed key: after the cohort's directions' (0), the fit's (1) and the scoring's (2)."""
+_FAR_FIELD_KEY = len(("dual solver", "fit", "scoring"))
+"""The far-field scale's draws' seed key: after the dual solver's (0), the fit's (1) and the scoring's (2)."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -303,6 +303,8 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         never_tried=np.zeros(1, dtype=np.int64),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
+        closed_places=((),),
+        closed_gains=((),),
     )
     return _ModelFit(
         scoring=scoring,
@@ -614,7 +616,7 @@ def _fit_group(
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")
-    # The models with a residual to fit, the columns of Stage 0's targets and of the likelihood.
+    # The models with a residual to fit, the columns of Stage 0's targets and of the dual solver.
     genetic = [model for model, result in enumerate(results) if result is None]
 
     def without_genetic_column(reason: str) -> list[_ModelFit]:
@@ -752,8 +754,6 @@ def _fit_group(
             discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
-    # One for all fits of these training rows, whatever their models and lattices.
-    directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
@@ -827,7 +827,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                sites=fit_sites, band=None, directions=directions, mode_orders=mode_orders,
+                sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
             )
             if on_band:
                 # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
@@ -874,7 +874,7 @@ def _fit_group(
                 try:
                     # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                     # penalty weight is another weight: nothing has tried it yet.
-                    courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                    courses = [dataclasses.replace(course, tried={}, refused=set()) for course in fit.courses]
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
                     # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
@@ -984,7 +984,7 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
     """The request's models as the groups with one Stage 0 (``_fit_group``), each in model order and the groups in the
     order of their first models: the models whose training rows (as store columns), adjusted covariates and trait type
     are the same. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the covariates and the
-    records, never a target, so these models share them."""
+    records, never a target, so these models share them, and quantitative ones the dual solver's passes."""
     columns = np.asarray(store_columns, dtype=np.int64)
     groups: dict[tuple, list[int]] = {}
     for model, trait_type in enumerate(trait_types):

@@ -1,41 +1,8 @@
 # Where does the fit lose accuracy: in the prior it learns, or in its approximation?
 
-*Answered for one kind of trait, `sv_10_often` at heritability .05. The other kinds are still to come; what is expected of them was written before any fit.*
+*No fit of this comparison has been started. One kind of trait was known before, see the end. The expectations were written before the rest.*
 
-**Answer.** So far for traits where a tenth of the structural variants have large effects: in the prior. Of .078 (standard error .007) in r2 below the
-best possible score, the approximation costs only .005 (.002) to .010 (.002). Three quarters of what the learned prior loses, .053 (.008) of .070, is that
-one density for all records can't say that these variants differ. With a class of their own, the prior with the highest evidence comes within .003 (.001).
-
-## What was found
-
-32 traits of `sv_10_often`, 10,000 people, one density for all records. The exact scores under the learned prior (B) are there for 16 of them, seeds 8 to 23.
-Differences in r2 with their standard errors:
-
-| | Traits | Difference |
-|---|---|---|
-| The whole loss, A - D | 32 | .078 (.007) |
-| The prior's part, A - B and C - D | 16, 32 | .070 (.008), .073 (.007) |
-| The approximation's part, A - C and B - D | 32, 16 | .005 (.002), .010 (.002) |
-
-Inside the prior's part (the steps are explained below), on the 16 traits that have them all:
-
-| Step | One density | Its share, and what was expected | SVs in their own class |
-|---|---|---|---|
-| (a) the family can't express it | .053 (.008) | .76, .6 (.4 to .8) | |
-| (b) the data can't tell | .006 (.003) | .09, .2 (.05 to .4) | (a) and (b): .003 (.001), 32 traits |
-| (c) and (d) the criterion misleads, the search stops early | .011 (.005) | .15, .2 | not measured |
-
-So the repair is a prior that can tell structural variants from the others, not a better search. How many such variants that takes, and what it costs where
-they don't differ, is in `../own_class`.
-
-Learning a share and one normal variance, averaged over what the data leave open, gives the same picture: .068 (.007) below the best score with one prior
-for all records, .009 (.002) with one for each of the two classes.
-
-**The limits of this:**
-
-- The fits D and C are from a commit before the search began with one variance for all effects, and before it searched twice. So (c) and (d) aren't those of today's fit.
-- (c) and (d) aren't separated yet.
-- In 7 of 32 traits the two chains of the highest evidence with two classes differ by .005 to .010 in r2. Without them the difference to the best score is .003 (.001) as well.
+**Answer.** Not known yet.
 
 ## What is compared
 
@@ -73,9 +40,8 @@ The set `wide` of `benchmarks/prior_study`: 10,000 records with 176 structural v
 - **Yes/no:** there is no exact solver for linked variants yet. It has to draw every person's liability in each sweep. It is built first, and
   checked on problems small enough to integrate.
 
-Yes/no traits are drawn on the liability scale, and the package works in log odds. What one unit of liability is worth there is calculated for each trait:
-the best slope of a logistic model of everybody's risk (`arms.log_odds_per_liability`). It is near f(t) / (K (1 - K)), with K the share of cases, t the
-threshold and f the normal density: 1.60 at 50% cases, 1.95 at 10% and 2.47 at 2%. `oracle` gives the true prior in these units.
+Yes/no traits are drawn on the liability scale, and the package works in log odds. One unit of liability is worth f(t) / (K (1 - K)) there, with K the share
+of cases, t the threshold and f the normal density: 1.60 at 50% cases, 1.95 at 10% and 2.47 at 2%. `oracle` has to give the true prior in these units.
 
 ## What is expected
 

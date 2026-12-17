@@ -383,7 +383,7 @@ def test_the_store_manifest_refuses_a_sample_listed_twice_in_a_half(tmp_path) ->
         write_store_manifest(tmp_path / "short", half_samples=[HalfSamples("dragen_sample", ("s1",))], **manifest)
 
 
-def test_a_long_read_no_call_takes_its_groups_mean_drawn_towards_the_common_one(tmp_path) -> None:
+def test_a_long_read_no_call_takes_its_groups_measured_mean(tmp_path) -> None:
     expected = _expected_sites()
     first, second = tmp_path / "first.vcf", tmp_path / "second.vcf"
     _write_called_batch(first, [["0|1", "./."], ["0|0", "1|1"], ["1|1", "0|0"]])
@@ -399,11 +399,10 @@ def test_a_long_read_no_call_takes_its_groups_mean_drawn_towards_the_common_one(
     assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.array([0, 1, 0, 1]), _fill_of(batches), codec="raw", threads=1)
 
     # Record 0: group 1 has no measurement, so both take the pooled mean (1000 + 2000) / 2.
-    # Record 1: group 0 measured one 0|0 and group 1 three of four alleles. A person's variance is 1/2 at the pooled frequency
-    # 1/2, the groups' 3/4, the common mean 5/6, and the one person's 0 keeps 3/5 of the weight: 1/3 of a copy.
+    # Record 1: sample 2's group 0 measured 0|0 in the other batch, so 0.
     codes = np.empty((3, 4), dtype=np.uint8)
     CodeArray(dosage_array_directory(root, 0, "chr22")).read_rows_into(0, 3, codes)
-    np.testing.assert_array_equal(codes, [[127, 191, 254, 191], [0, 254, 42, 127], [254, 0, 254, 127]])
+    np.testing.assert_array_equal(codes, [[127, 191, 254, 191], [0, 254, 0, 127], [254, 0, 254, 127]])
     assert open_column(statistic_column_directory(root, 0, "chr22", "no_calls"))[0].tolist() == [2, 1, 0]
 
 

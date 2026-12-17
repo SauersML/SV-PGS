@@ -10,8 +10,7 @@ from scipy import integrate
 from scipy.special import ndtr
 
 from benchmarks import drivers, drivers_map
-from benchmarks.prior_study.arms import accuracy
-from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
+from benchmarks.prior_study.ceiling import linked
 from benchmarks.summarize import table_text
 from sv_pgs.draw_laws import ProductMixtureDraws
 
@@ -127,40 +126,11 @@ def test_the_yes_no_posterior_mean_is_the_integral():
     assert found[0] == pytest.approx(causal * first / (causal * some + (1 - causal) * none), abs=0.01)
 
 
-def test_the_measured_traits_sampler_is_the_ceilings():
-    rng = np.random.default_rng(5)
-    people, records, noise = 80, 5, 0.8
-    basis = np.linalg.qr(np.ones((people, 1)))[0]
-    values = np.sqrt(0.8) * rng.normal(size=people) + np.sqrt(0.2) * rng.normal(size=(records, people))
-    values -= (values @ basis) @ basis.T
-    outcome, gram = 0.4 * values[1] + np.sqrt(noise) * rng.normal(size=people), values @ values.T
-    causal, variance = np.array([0.1, 0.3, 0.1, 0.05, 1.0]), np.array([0.1, 0.1, 0.4, 0.1, 0.05])
-    total = np.zeros(records)
-    for _effects in drivers.walk(values.astype(np.float32), basis.astype(np.float32), outcome, gram, noise, causal, variance, linked(gram), 500, 60_000, 1, total):
-        pass
-    np.testing.assert_allclose(total / 60_000, posterior_mean(gram, values @ outcome, noise, causal, variance, *linked(gram), 500, 200_000, 2, ALL_GIVEN)[0], atol=0.005)
-
-
-@pytest.mark.parametrize("cases", [0.0, 0.3])
-def test_the_expected_r2_is_the_mean_over_the_posteriors_draws(haplotypes, cases):
-    study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "traits": 1, "sv_variance": 0.3, "heritability": 0.4, "causal": 0.02, "cases": cases}, 2)
-    assert "expected_r2" not in drivers.judged(study, 0, study.genetic[-drivers.TEST:, 0])
-    found = drivers.references(study)
-    covariates = np.column_stack([np.ones(drivers.TEST), study.covariates[-drivers.TEST:]])
-    score = study.genetic[-drivers.TEST:, 0] + np.random.default_rng(1).normal(size=drivers.TEST)
-    each = [accuracy(truth, score, covariates)[0] for truth in study.likely[0].T]
-    assert len(each) == drivers.CHAINS * drivers.SWEEPS // drivers.EVERY
-    assert drivers.judged(study, 0, score)["expected_r2"] == pytest.approx(np.mean(each))
-    best, ridge = found["best"][0], found["ridge"][0]
-    assert best["expected_r2"] > ridge["expected_r2"] and best["r2"] == pytest.approx(best["expected_r2"], abs=0.2)
-
-
 def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
-    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "moved": [], "failed": {"package": {"why": "Stopped: at the limit", "seconds": 1800.0}}, "best": [{"r2": 0.4, "expected_r2": 0.42, "apart": 0.01}],
-             "ridge": [{"r2": 0.3, "expected_r2": 0.31}], "without_svs": [{"r2": 0.2, "expected_r2": 0.21, "converged": "yes"}], "commit": "c"}
+    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "moved": [], "failed": {"package": {"why": "Stopped: at the limit", "seconds": 1800.0}}, "best": [{"r2": 0.4, "apart": 0.01}],
+             "ridge": [{"r2": 0.3}], "without_svs": [{"r2": 0.2, "converged": "yes"}], "commit": "c"}
     row, = drivers_map.rows_of(study)
     assert row["note"] == "package: Stopped: at the limit" and row["converged_without_svs"] == "yes"
-    assert [row[column] for column in drivers_map.EXPECTED.values()] == [0.42, 0.31, None, 0.21]
     told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
     assert {name: value for name, read in drivers_map.OUTCOMES.items() if (value := read(told)) is not None} == {"settles": 0.0, "seconds": pytest.approx(np.log(1800))}
 
@@ -169,7 +139,7 @@ def test_a_cause_is_the_difference_between_twins(tmp_path):
     rows = []
     for point in range(3):
         for value, r2 in ((0.03, 0.30 + 0.01 * point), (0.18, 0.34 + 0.012 * point)):
-            rows.append(drivers.setting(point) | {"traits": 1, "sv_variance": 0.3, "heritability": value, "point": point, "seed": point, "moved": "heritability", "best_expected": 0.4, "best_apart": 0.0, "ridge_expected": 0.2, "expected": r2})
+            rows.append(drivers.setting(point) | {"traits": 1, "sv_variance": 0.3, "heritability": value, "point": point, "seed": point, "moved": "heritability", "best": 0.4, "best_apart": 0.0, "ridge": 0.2, "r2": r2})
     (tmp_path / "moved.tsv").write_text(table_text(drivers_map.FITS, rows))
     (tmp_path / "curves.tsv").write_text(table_text(("outcome", "knob", "at", "effect", "se"), [
         {"outcome": "lead over ridge", "knob": "heritability", "at": at, "effect": 0.06 * np.log(at), "se": 0.001} for at in (0.01, 0.1, 0.5)
@@ -182,21 +152,14 @@ def test_a_cause_is_the_difference_between_twins(tmp_path):
 
 
 def test_the_outcomes_and_chance_are_read_from_the_rows():
-    rows = [{**{name: str(value) for name, value in (drivers.setting(point) | {"traits": 1, "sv_variance": 0.3}).items()}, "point": str(point), "seed": str(seed), "best_expected": "0.4", "best_apart": "0.01", "ridge_expected": "0.2", "expected": str(r2),
-             "expected_without_svs": "0.25", "converged": "yes", "seconds": "60"} for point, seed, r2 in ((0, 0, 0.3), (0, 5_000, 0.34), (1, 1, 0.2))]
+    rows = [{**{name: str(value) for name, value in (drivers.setting(point) | {"traits": 1, "sv_variance": 0.3}).items()}, "point": str(point), "seed": str(seed), "best": "0.4", "best_apart": "0.01", "ridge": "0.2", "r2": str(r2),
+             "without_svs": "0.25", "converged": "yes", "seconds": "60"} for point, seed, r2 in ((0, 0, 0.3), (0, 5_000, 0.34), (1, 1, 0.2))]
     lost = drivers_map.studies(rows, "loses against the best")
     assert [study["y"] for study in lost] == pytest.approx([0.25, 0.15, 0.5])
     assert [study["y"] for study in drivers_map.studies(rows, "SVs add")] == pytest.approx([0.05, 0.09, -0.05])
     assert drivers_map.chance(rows, "loses against the best") == (pytest.approx(0.1**2 / 2), 1)
-    for unusable in ({"best_expected": "0.01"}, {"best_apart": "0.02"}):
+    for unusable in ({"best": "0.01"}, {"best_apart": "0.02"}):
         assert not drivers_map.studies([row | unusable for row in rows], "lead over ridge")
-
-
-def test_the_summary_says_whether_the_best_score_is_what_it_claims(tmp_path):
-    rows = [drivers.setting(point) | {"traits": 1, "sv_variance": 0.3, "cases": 0.0, "point": point, "seed": point, "best": 0.3 + 0.1 * point, "best_expected": 0.35} for point in range(2)]
-    (tmp_path / "fits.tsv").write_text(table_text(drivers_map.FITS, rows))
-    row, = csv.DictReader(io.StringIO(drivers_map.tables(tmp_path)["summary.tsv"]), delimiter="\t")
-    assert row["third"] == "measured traits" and row["studies"] == "2" and float(row["mean"]) == pytest.approx(0) and float(row["se"]) == pytest.approx(0.05)
 
 
 def test_a_fit_without_effects_says_nothing_about_the_svs_share():

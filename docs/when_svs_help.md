@@ -27,8 +27,6 @@ Before a study you therefore need three numbers:
 2. The number of people in training.
 3. The share of the genetic variance that you expect in SVs. The genotypes don't tell you this one. Try several.
 
-And, if you can get it, how well your SV calls agree with the truth.
-
 ## What was simulated
 
 - **People:** 120,000, put together from the public 1000 Genomes haplotypes; 20,001 of them held out.
@@ -87,19 +85,6 @@ its tags do. Measured was the reverse: per share of the variance 0.18 in admixed
 - The calculation let the best possible sum of SNPs stand in for each SV. A score has to find out which of many neighbours is the causal
   one. A second calculation includes that. For five traits whose fits its author had not seen it gave 0.31 in Europeans and 0.15 in
   admixed Africans, and the fits gave 0.31 and 0.14.
-
-**Calls with errors: only their r2 with the truth counts.** Simulated calls with an r2 of 0.95 kept 0.87 of what the SVs add, of 0.8 0.54, of 0.5 0.22 and of 0.2 0.03. A calculation made before the fits had said 0.84,
-0.55, 0.22 and 0.04. It made no measurable difference whether alleles are missed or false ones added, and on average even badly called SVs didn't make a score worse. By the same calculation, calls that are only as good as the SNPs' prediction leave
-about half of the gain.
-
-**An SV with a near twin can lose its effect abroad.** If a SNP agrees with the SV in the training people with an $r^2$ of 0.9 or more, the fit can hardly tell them apart and divides the effect between them. At home that costs
-nothing. In a group where the SNP says nothing about the SV, the $r^2$ of the score fell by 0.014 (standard error 0.006) at 0.9, by 0.03 at 0.95 and by 0.12 at 1, where SVs add 0.11 in all. SVs above the rule's 30 keep their
-effect up to about 0.95. This is the worst case, as most real SNPs still say something abroad.
-
-**People of the other ancestry in training help the whole score more than its SVs.** With 1,000 admixed Africans among 10,000 training people the $r^2$ in admixed Africans rose from 0.29 to 0.38, and without SVs from 0.18
-to 0.26. What SVs add per share of the variance didn't change measurably (+0.015, standard error 0.016). With 3,000 it may have (+0.06, 0.03).
-
-These three come from [`benchmarks/results/sv_pays`](../benchmarks/results/sv_pays/README.md), with 14 to 18 traits each.
 
 ## How well SNPs predict SVs in real people
 

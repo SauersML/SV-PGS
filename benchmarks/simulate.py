@@ -166,14 +166,9 @@ def principal_components(dosages: np.ndarray, count: int, rng: np.random.Generat
     return scores.astype(np.float64) * np.sqrt(centred.shape[1])
 
 
-def causal_weight(kind: np.ndarray, in_exon: np.ndarray) -> np.ndarray:
-    """How likely each record is to be causal, relative to the others."""
-    return CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
-
-
 def causal_effects(kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, count: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     """``count`` causal records, structural ones and exons enriched, and their effects per allele before a trait's scale."""
-    weight = causal_weight(kind, in_exon)
+    weight = CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
     chosen = rng.choice(kind.size, size=count, replace=False, p=weight / weight.sum())
     return chosen, rng.normal(size=count) * EFFECT_SCALE[kind[chosen]] * (2 * frequency[chosen] * (1 - frequency[chosen])) ** (FREQUENCY_POWER / 2)
 
