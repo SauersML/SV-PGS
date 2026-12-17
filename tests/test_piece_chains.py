@@ -183,6 +183,7 @@ def test_a_set_has_the_sums_of_its_chains() -> None:
 
 
 def test_the_passes_before_count_for_no_sum() -> None:
+    """In the first piece, for the next one's products follow from how many passes went before it."""
     problem = made(17)
     pieces, noise = Pieces(problem["member_blocks"]), np.full(2, problem["noise"][0])
     two, three, last = (
@@ -192,7 +193,8 @@ def test_the_passes_before_count_for_no_sum() -> None:
         read(chains, problem, noise)
     np.testing.assert_array_equal(last.effect, three.effect)
     assert np.all(last.visits == 1) and np.all(three.visits == 3)
-    np.testing.assert_allclose(last.sums, three.sums - two.sums, atol=1e-12 * np.max(np.abs(three.sums)))
+    first = pieces.members[: pieces.bounds[1]]
+    np.testing.assert_allclose(last.sums[..., first], three.sums[..., first] - two.sums[..., first], atol=1e-12 * np.max(np.abs(three.sums)))
 
 
 def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
