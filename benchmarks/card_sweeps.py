@@ -150,10 +150,9 @@ def main() -> None:
     sweeps = own.seated(source, most)
     on_card = cupy.zeros((most, sweeps.genotypes.people), dtype=np.float32)
     on_card[:, :people] = cupy.asarray(weights)
-    found = cupy.empty((BASE, most))
-    sweeps.genotypes.squares(People(cupy, sweeps.covariates, on_card, cupy.zeros_like(on_card), np.arange(most)), found, cupy.empty((BASE, most, sweeps.covariates.shape[0]), dtype=np.float32))
     squares = np.empty((BASE, most))
-    squares[own.members] = found.get()
+    for here, found, _regressions in sweeps.genotypes.squares(People(cupy, sweeps.covariates, on_card, cupy.zeros_like(on_card), np.arange(most))):
+        squares[own.members[here]] = found.get()
     del source, own, sweeps, on_card, found
     cupy.get_default_memory_pool().free_all_blocks()
 

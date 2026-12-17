@@ -159,6 +159,10 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 
 
+RANK = 150
+"""The directions in which a class density's 700 coefficients moved the variants independently."""
+
+
 def mean_field_curvature(
     moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
     residual_dimension: float | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]],
@@ -174,22 +178,18 @@ def mean_field_curvature(
     the last term the noise's own response; a known noise (``residual_dimension`` None) has none. ``inverse_form`` is
     T -> T'R^-1 T and its error. A variant with no variance does not respond.
 
-    Of many coefficients few move the variants independently: a class density's 700 did so in about 150 directions. Y'U tells which, to
+    Of many coefficients few move the variants independently (``RANK``). Y'U tells which, to
     float64, and U is held on those alone; over all variants it is the largest array of a fit."""
     mean, variance, shift, third, fourth = moments
     live = variance > 0.0
     inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)
     skewed, answering = omega * third * inverse, omega * live
-    own, pull = np.zeros((count, count)), np.zeros(count)
-    for rows, means, variances in moves(np.eye(count)):
-        own += cross(means, inverse[rows, None] * means)
-        pull += answering[rows] @ variances - skewed[rows] @ means
+    own, pull = moves.sums(inverse, -skewed, answering)
     lengths, axes = np.linalg.eigh(0.5 * (own + own.T))
     axes = axes[:, lengths > _EPSILON * count * np.max(lengths, initial=0.0)]
     rank = axes.shape[1]
     columns = np.empty((mean.shape[0], rank + (residual_dimension is not None)))
-    for rows, means, _variances in moves(axes):
-        columns[rows, :rank] = inverse[rows, None] * means
+    moves.columns(axes, inverse, columns)
     if residual_dimension is not None:
         columns[:, rank] = np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)
     form, error = inverse_form(columns)

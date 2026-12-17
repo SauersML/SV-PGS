@@ -207,6 +207,10 @@ if [ "$status" -eq 4 ] && [ "${#fit_arm[@]}" != 0 ] && [ "${#fit_first[@]}" = 0 
 fi
 part=""
 [ "$status" -ne 4 ] || { part=1; status=0; }
+# How much memory the fits will take, counted from the steps that are now finished: their machine is chosen by it.
+if [ "$status" -eq 0 ] && [ "$THROUGH" = direct_sv ]; then
+  "$RUN/venv/bin/all-of-us" memory --config "$OPS/run_config.json" 2>&1 | tee -a "$RUN/driver.log" || mark "memory-unknown"
+fi
 kill "$sampler" 2>/dev/null
 stop "$progressor"
 copy_progress
