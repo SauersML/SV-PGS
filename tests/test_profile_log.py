@@ -222,6 +222,13 @@ def test_a_solution_counts_by_the_share_of_its_prior(tmp_path: Path) -> None:
     assert profile_log.verdict(tmp_path) == {"converged": "yes", "open_gain": "0.5", "best_other": f"{np.log(0.75 / 0.05):.3g}"}
 
 
+def test_a_sampled_posterior_has_no_other_solution(tmp_path: Path) -> None:
+    terms = {"mixture_components": np.array([1]), "remaining_gain": np.array([0.5])}
+    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **{"scoring/0/draw_law/effects": np.zeros((3, 4), dtype=np.float32)})
+    (tmp_path / "model.json").write_text(json.dumps({"model_names": ["trait"], "refusals": [], "acceptance": {"accepted": True, "issues": []}}))
+    assert profile_log.verdict(tmp_path) == {"converged": "yes", "open_gain": "0.5", "best_other": ""}
+
+
 @pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])
 def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
     from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS

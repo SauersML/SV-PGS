@@ -54,7 +54,7 @@ from sv_pgs.fit_memory import (
     unasked_bytes,
 )
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
+from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
@@ -75,7 +75,6 @@ from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import UNDER_WAY, Unit, clean, discard, empty, facts
-from sv_pgs.warm_seeds import Seed, start_components
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -285,7 +284,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
         people=people, covariates=covariates, genotypes=genotypes, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
-        traits=max(sets.values()), tables=len(budget.device_ids) != 1,
+        traits=max(sets.values()), tables=len(budget.device_ids) != 1, partly=any(np.count_nonzero(np.frombuffer(own, dtype=bool)) < people for own, _columns in sets),
     )
 
 
@@ -465,7 +464,6 @@ def _fit_group(
     store_key: str | None = None,
     kept: Sequence[Unit] = (),
     now: BoolArray | None = None,
-    mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[ModelFit | None]:
     """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, everybody it doesn't hold out, which its
@@ -484,8 +482,7 @@ def _fit_group(
     fit and none in its scores. A model's start, lattice and prior come from the Stage 0 of its own people and covariates (``_OwnRecords``).
 
     - ``now``: the models to fit, by default all; one left out that needs a genetic fit and has none in ``kept`` comes back as None.
-    - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
-      the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
+    - ``mode_orders``: how many orders a yes/no model's mode search tries after the ridge start (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
       (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
       that was stopped goes on from its journal there (``fit_journal``), so it is the fit it would have been.
@@ -639,16 +636,6 @@ def _fit_group(
             # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
             sample_weights=own_sites.weights[:, None] if binary else None,
         )
-        modes = {}
-        if mode_orders is not None and not binary:
-            means, noises = start_components(
-                () if mode_seeds is None else mode_seeds[genetic[column]], member_rows, np.asarray(statistics.scales, dtype=np.float64),
-                store.n_variants, draw_count,
-            )
-            if noises.size:
-                modes["mixture_start"] = MixtureStart(means=tuple(means[:, :, None]), noises=tuple(noises[:, None]), counts=np.array([noises.size]))
-            else:
-                log(f"stage2 wiring: {label} has no mode start: the seeded search runs from the ridge start and its orders alone")
 
         def finish(fit: EmpiricalBayesFit, prior: ScaleMixturePrior, unresolved: str | None = None) -> ModelFit:
             """The model from ``fit`` on ``prior``'s lattice, its modes searched there, with what its lattice check left ``unresolved``."""
@@ -709,7 +696,7 @@ def _fit_group(
         with source.apart():
             nodes, floor, top = stage0_lattice(own.statistics, target, float(start_noise[column]), measure, tolerance, highest)
             prior = prior_over(own.grouped, log_variance_offset=own.scaled(measure), annotation_groups=own.annotation_groups, nodes=nodes, floor=floor, top=top)
-        fit = solve(prior, **modes)
+        fit = solve(prior)
         # The quadrature at the fitted state (``tilted_laws.lattice_check``): the start lattice is derived from the start's
         # single-variant likelihoods only. Where the fitted normalizers or moments move on the refined or the extended lattice, the
         # model is fitted again on the lattice moved for it and checked there. Its modes are searched on the last one.
@@ -733,7 +720,7 @@ def _fit_group(
                 # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                 # penalty weight is another weight: nothing has tried it yet.
                 courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
-                refit = solve(moved, **(modes | fit.continuation() | {"starts": [start], "courses": courses}))
+                refit = solve(moved, **(fit.continuation() | {"starts": [start], "courses": courses}))
             except (ArithmeticError, np.linalg.LinAlgError) as error:
                 # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check
                 # that fit failed was never resolved, so the artifact never reads as a passed check. A refit without room
@@ -854,7 +841,6 @@ def fit_models(
     annotated_prior: bool = True,
     restart: Path | None = None,
     identity: Mapping[str, str] | None = None,
-    mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
     first: Sequence[int] | None = None,
 ) -> FittedModels | None:
@@ -944,9 +930,7 @@ def fit_models(
                         store_key,
                         kept,
                         now[group],
-                        **({} if mode_orders is None else {
-                            "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
-                        }),
+                        **({} if mode_orders is None else {"mode_orders": mode_orders}),
                     )
             except TooLittleMemory:
                 raise
