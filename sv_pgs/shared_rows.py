@@ -480,6 +480,11 @@ class _Kept:
             return self.numbers
 
 
+def sums_bytes(people: int, columns: int) -> int:
+    """The most that the sums of a product with ``columns`` take beside its operands (``SharedRows._turns``)."""
+    return np.dtype(np.float64).itemsize * max(people * columns, max(people, _ROOM) * _WIDTHS[0])
+
+
 _kept: WeakKeyDictionary[SharedCodes, _Kept] = WeakKeyDictionary()
 
 

@@ -289,6 +289,11 @@ class DualModels:
             [covariate_whitener(array_module, self.root_weights[:, model : model + 1] * self.covariates) for model in range(self.model_count)]
         )
 
+    @classmethod
+    def projectors(cls, weights: Any, variant_count: int, covariates: Any, array_module: Any = np) -> DualModels:
+        """Every model without a site variance, for what only takes its covariates out. The zeros are one number."""
+        return cls(weights, array_module.broadcast_to(array_module.zeros(()), (variant_count, weights.shape[1])), covariates, array_module)
+
     @property
     def model_count(self) -> int:
         return int(self.weights.shape[1])
@@ -604,7 +609,7 @@ class DualGaussian:
         self.sample_weights = self.training if sample_weights is None else array_module.asarray(sample_weights, dtype=array_module.float64)
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
-        unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
+        unweighted = DualModels.projectors(self.sample_weights, source.variant_count, self.covariates, array_module)
         # A quantitative model's metric is this one for good, so its columns' regressions, which a card's sweeps read, are held with it (variants x
         # models x covariates, on the host), and their whitener.
         held = sample_weights is None and array_module is not np

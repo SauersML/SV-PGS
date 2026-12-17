@@ -84,8 +84,8 @@ def test_a_finished_step_is_found_wherever_it_lies(finished, first_made, tmp_pat
     if where.startswith("disk"):
         assert disk == {*STEP_NAMES, RESTART_DIRECTORY}
         return
-    # Only what was read came here: the samples step's files, which the store's key reads.
-    assert disk == ({"samples", "fit"} if where == "base" else {"samples"})
+    # Only what was read came here: the samples step's files, which the store's key reads, and before a fit what says how much memory it takes.
+    assert disk == ({"samples", "store", "cohort", "measurement", "fit"} if where == "base" else {"samples"})
     assert bool(list((tmp_path / "own" / BASES).rglob("base"))) == (where == "base")
     if where == "base":
         # Half of the steps in this run's own mirror, and the others where they were.
