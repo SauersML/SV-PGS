@@ -1107,7 +1107,7 @@ class _FullDataMeanField:
         if missing.size:
             windows.remainders.update(source.together(wide_rows, (windows, self.gaussian.covariates, missing)))
         prepared = time.perf_counter()
-        ends = {model: swept(windows, self._members, problems[model], begin[model], self._products[model][1]) for model in models}
+        ends = {model: swept(windows, self._members, problems[model], begin[model], self._products[model][1], 0.5 / self.draw_count) for model in models}
         inside = time.perf_counter()
         image = self._in_metric(_times(source, np.column_stack([ends[model][1] for model in models])), models)
         ahead = np.column_stack([self.residual[model] for model in models]) - image
@@ -1116,7 +1116,7 @@ class _FullDataMeanField:
         found, shares = {}, []
         for column, model in enumerate(models):
             before, after = self._products[model][1], np.ascontiguousarray(back[:, column])
-            share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after)
+            share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after, self.residual[model], image[:, column])
             residual = self.residual[model] - share * image[:, column]
             self.residual[model], shares = residual, [*shares, share]
             self._products[model] = residual, (1.0 - share) * before + share * after

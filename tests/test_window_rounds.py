@@ -91,7 +91,7 @@ def test_a_move_that_goes_too_far_is_shortened_to_the_top_of_its_line() -> None:
     # Every record takes the whole of what the data say, as if it were alone: far too much where they go together.
     alone = laws(records.T @ outcome / problem.squares)
     before, after = records.T @ outcome, records.T @ (outcome - records @ alone.mean)
-    share, law = shortened(problem, members, begin, alone, before, after)
+    share, law = shortened(problem, members, begin, alone, before, after, outcome, records @ alone.mean)
     assert 0.0 < share < 1.0
     around = [bound(laws(alone.mean * other)) for other in (share - 0.02, share, share + 0.02)]
     assert around[1] > max(around[0], around[2]) and around[1] > bound(begin)

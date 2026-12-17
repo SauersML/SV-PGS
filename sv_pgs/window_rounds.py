@@ -41,9 +41,11 @@ _SHARED = 1.0
 _WIDE = 0.25
 """A record is wide where its posterior variance times what the directions leave of its x'x / noise is above this: its own products are then exact."""
 _SETTLED = 0.01
-"""The sweeps between two reads end where one gains less than this share of the first."""
+"""The sweeps between two reads end where one gains less than this share of the first, or of what the solve may miss: below that they only turn over rounding."""
 _PASSES, _SWEEPS = 4, 50
 """At most so many passes over a window at a visit, and so many visits of all windows between two reads."""
+_ROUNDING = 1e-12
+"""A slope of the bound below this share of its terms' sizes is rounding: the round began at a fixed point."""
 
 
 @dataclass
@@ -299,7 +301,7 @@ def wide_records(windows: CohortWindows, members: Members, problem: Problem, law
     return np.flatnonzero(spread * problem.squares * windows.left > _WIDE * problem.noise)
 
 
-def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws, products: F64Array) -> tuple[Laws, F64Array, int]:
+def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws, products: F64Array, tolerance: float) -> tuple[Laws, F64Array, int]:
     """The sweeps between two reads, from ``laws``' means with every record's product ``products`` there: the new laws, each record's move, and the visits."""
     count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
     loading_starts, direction_starts, beside_starts = windows.starts
@@ -318,7 +320,7 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
             )
         total = float(gained.sum())
         first = total if visit == 1 else first
-        if not total > _SETTLED * first:
+        if not total > _SETTLED * max(first, tolerance):
             break
     return new, moved, visit
 
@@ -330,29 +332,50 @@ def divergence(problem: Problem, laws: Laws, record: I64Array) -> tuple[float, f
     return float((pull - shrink - laws.normalizer).sum()), float(square @ laws.variance), float((np.abs(pull) + shrink + np.abs(laws.normalizer)).sum())
 
 
-def shortened(problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array) -> tuple[float, Laws]:
-    """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the ELBO still rises at its end, or else to where its slope
-    is zero. ``before`` and ``after`` are the records' products at both; between them they are a straight line."""
+def _laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array) -> Laws:
+    """The laws whose means are ``mean``, looked for from the shifts ``guess``."""
+    found = np.empty((6, mean.shape[0]))
+    launch(
+        _laws_of_means, mean, guess, members.record, problem.squares, problem.noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found,
+    )
+    return Laws(*found)
+
+
+def shortened(
+    problem: Problem, members: Members, begin: Laws, end: Laws, before: F64Array, after: F64Array, residual: F64Array, image: F64Array,
+) -> tuple[float, Laws]:
+    """How far to go from ``begin``'s means to ``end``'s, and the laws there: the whole way where the bound is no lower at its end and still rises, or else to
+    the first place found where its slope turns, which is never below the start. ``before`` and ``after`` are the records' products at both ends, and in between a
+    straight line; the move takes ``image`` from ``residual``.
+
+    The bound isn't concave along the line: a law can have two modes. At the start it rises, since every record's own step goes towards the best mean it can have there."""
     record, sign = members.record, members.sign
     step, square = end.mean - begin.mean, problem.squares[members.record]
+    straight, bend = float(residual @ image), float(image @ image)
 
     def slope(share: float, laws: Laws) -> float:
         own = sign * ((1.0 - share) * before[record] + share * after[record])
         return float(step @ ((own + square * laws.mean) / problem.noise - laws.shift))
 
-    if slope(1.0, end) >= 0.0:
+    def value(share: float, laws: Laws) -> float:
+        """The bound less its value for the residual at the start."""
+        apart, weighted, _sizes = divergence(problem, laws, record)
+        return (share * straight - 0.5 * share * share * bend - 0.5 * weighted) / problem.noise - apart
+
+    first = _laws_at(problem, members, begin.mean, begin.shift)
+    least = value(0.0, first)
+    if slope(1.0, end) >= 0.0 and value(1.0, end) >= least:
         return 1.0, end
-    low, high, laws, share = 0.0, 1.0, end, 1.0
-    for _halving in range(12):
+    low, high, best = 0.0, 1.0, first
+    for halving in range(50):
         share = 0.5 * (low + high)
-        found = np.empty((6, step.shape[0]))
-        launch(
-            _laws_of_means, begin.mean + share * step, laws.shift, record, problem.squares, problem.noise, problem.log_density, problem.grid,
-            problem.log_scale, problem.classes, found,
-        )
-        laws = Laws(*found)
-        if slope(share, laws) > 0.0:
-            low = share
-        else:
+        laws = _laws_at(problem, members, begin.mean + share * step, best.shift)
+        if value(share, laws) < least or slope(share, laws) <= 0.0:
             high = share
-    return share, laws
+        else:
+            low, best = share, laws
+        if low > 0.0 and halving >= 11:
+            break
+    if not low > 0.0 and slope(0.0, first) < -_ROUNDING * divergence(problem, first, record)[2]:
+        raise FloatingPointError("a round's move leads down from where it began")
+    return low, best
