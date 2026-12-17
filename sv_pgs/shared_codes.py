@@ -10,6 +10,8 @@ commonest code for any other. A record whose lists would take more than a byte a
 A group of records needs no other group. So a store is read a few groups at a time, and none of it is ever held as a byte a code."""
 from __future__ import annotations
 
+import mmap
+import sys
 from collections.abc import Callable
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -21,7 +23,6 @@ from numpy.typing import NDArray
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE, MISSING_CODE
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.packed_codes import _count, _FOUR, _Growing, _take
 
 RUN = 32
 """The most records of a run."""
@@ -51,6 +52,8 @@ _HALF = CODES_PER_DOSAGE // 2
 _SPREAD = np.uint64(0x9E3779B97F4A7C15)
 """2^64 over the golden ratio: the upper half of a key's product with it says where the key stands (Knuth, volume 3, section 6.4)."""
 _HALF_WORD = np.uint64(32)
+_TABLES = 4
+"""The tables ``_count`` counts in by turns."""
 
 
 class Places(NamedTuple):
@@ -155,6 +158,27 @@ def _places(codes, records, people, out):
 
 
 @compiled(nogil=True)
+def _take(row, columns, line):
+    for k in range(columns.shape[0]):
+        line[k] = row[columns[k]]
+
+
+@compiled(nogil=True)
+def _count(line, counts):
+    """counts[0, code] = the people with that code. Several tables, since a count can't rise twice in a row without waiting."""
+    counts[:] = 0
+    whole = line.shape[0] // _TABLES * _TABLES
+    for k in range(0, whole, _TABLES):
+        for table in range(_TABLES):
+            counts[table, line[k + table]] += 1
+    for k in range(whole, line.shape[0]):
+        counts[0, line[k]] += 1
+    for table in range(1, _TABLES):
+        for code in range(counts.shape[1]):
+            counts[0, code] += counts[table, code]
+
+
+@compiled(nogil=True)
 def _differs(code, in_run, most):
     return (code != 0) & (code != CODES_PER_DOSAGE) & (code != MAXIMUM_CODE) if in_run else code != most
 
@@ -166,7 +190,7 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
     people = columns.shape[0]
     for task in numba.prange(tile.shape[0]):
         row = np.int64(task)
-        line, many = tile[row, :people], np.empty((_FOUR, MISSING_CODE + 1), np.int64)
+        line, many = tile[row, :people], np.empty((_TABLES, MISSING_CODE + 1), np.int64)
         if columns[people - 1] != people - 1:
             _take(tile[row], columns, line)
         _count(line, many)
@@ -322,6 +346,27 @@ def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
                 length = first & -first  # the other half, or the next as long as the halves before together
             else:
                 length //= 2
+
+
+class _Growing:
+    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
+
+    def __init__(self, dtype: Any) -> None:
+        self.array = np.empty(0, dtype=dtype)
+        self._memory: mmap.mmap | None = None
+
+    def extend(self, count: int) -> None:
+        dtype, size = self.array.dtype, self.array.size + count
+        if not count:
+            return
+        if self._memory is not None and sys.platform == "linux":
+            self.array = np.empty(0, dtype=dtype)  # a view of the old size would forbid the new one
+            self._memory.resize(size * dtype.itemsize)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+        else:
+            held, self._memory = self.array, mmap.mmap(-1, size * dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+            self.array[: held.size] = held
 
 
 class SharedCodes:

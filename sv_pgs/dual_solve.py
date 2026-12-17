@@ -224,8 +224,6 @@ class StreamedDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
-            if self.array_module is np:
-                tile.host_codes.share = self.fits > 1
             yield start, stop, tile
 
 

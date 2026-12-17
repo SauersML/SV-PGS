@@ -270,8 +270,8 @@ def _standardize(form, place, means, scales, out):
 
 
 class SharedRows:
-    """The products of the records ``place`` of ``codes`` with their standardized genotypes x = (s - mean) / scale, for the signed codes s [p, n]: the
-    interface of ``HostCodes``. All sums are fp64, in an order that depends neither on the threads nor on the columns beside one."""
+    """The products of the records ``place`` of ``codes`` with their standardized genotypes x = (s - mean) / scale, for the signed codes s [p, n]: a
+    block's products on the host. All sums are fp64, in an order that depends neither on the threads nor on the columns beside one."""
 
     def __init__(self, codes: SharedCodes, place: NDArray[np.int64], means: NDArray[np.float64], scales: NDArray[np.float64]) -> None:
         # the kernels check no bounds
@@ -348,16 +348,19 @@ class SharedRows:
         self._spread(operand, False, self._shift / 2.0, 2.0 * self._shift * factor, image)
         return image[:, 0]
 
-    def codes(self, variants: Any) -> NDArray[np.int8]:
-        """The codes [len(variants), n], as they were."""
+    def _index(self, variants: Any) -> NDArray[np.int64]:
         index = np.asarray(variants, dtype=np.int64)
         if index.size and not 0 <= index.min() <= index.max() < self.means.shape[0]:
             raise IndexError(f"variants must lie in [0, {self.means.shape[0]})")
-        return self.packed.signed(self.place[index])
+        return index
+
+    def codes(self, variants: Any) -> NDArray[np.int8]:
+        """The codes [len(variants), n], as they were."""
+        return self.packed.signed(self.place[self._index(variants)])
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
         """The standardized columns X[:, variants], dense [n, len(variants)] and F-ordered."""
-        index = np.asarray(variants, dtype=np.int64)
+        index = self._index(variants)
         out = np.empty((index.size, self.samples))
         with workers_for(out.size):
             launch(_standardize, self._form, self.place[index], self.means[index], self.scales[index], out)

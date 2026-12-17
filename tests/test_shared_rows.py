@@ -2,8 +2,6 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.host_kernels import HostCodes
-from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
 
@@ -23,27 +21,50 @@ def _cohort(exceptions, imputed):
     return codes.astype(np.int8)
 
 
+class _Dense:
+    """The same products from the standardized genotypes themselves."""
+
+    def __init__(self, codes, means, scales):
+        self.genotypes = ((codes - means[:, None]) / scales[:, None]).T
+
+    def back(self, left):
+        return self.genotypes.T @ left
+
+    def back_squared(self, weights):
+        return (self.genotypes**2).T @ weights
+
+    def accumulate(self, right, image):
+        image += self.genotypes @ right
+
+    def row_squares(self, weights):
+        return self.genotypes**2 @ weights
+
+    def columns(self, variants):
+        return self.genotypes[:, variants]
+
+
 def _both(codes, place=None):
-    """Both forms of the products, for the records ``place`` of all that ``codes`` holds."""
+    """The products of the records ``place`` of all that ``codes`` holds, from dense columns and from the form."""
     place = np.arange(len(codes)) if place is None else place
     means, scales = codes[place].mean(axis=1), codes[place].std(axis=1)
-    return (rows(form.of(codes), place, means, np.where(scales > 0, scales, 1.0)) for rows, form in ((HostCodes, PackedCodes), (SharedRows, SharedCodes)))
+    scales = np.where(scales > 0, scales, 1.0)
+    return _Dense(codes[place], means, scales), SharedRows(SharedCodes.of(codes), place, means, scales)
 
 
 @pytest.mark.parametrize("imputed", [False, True])
 @pytest.mark.parametrize("exceptions", [0.0, 0.002, 0.02, 0.05, 0.1, 0.3])
 def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, imputed):
     codes, rng = _cohort(exceptions, imputed), np.random.default_rng(5)
-    today, shared = _both(codes)
+    dense, shared = _both(codes)
     np.testing.assert_array_equal(shared.codes(np.arange(VARIANTS)), codes)
     some = rng.permutation(VARIANTS)[:7]
-    np.testing.assert_array_equal(shared.columns(some), today.columns(some))
+    np.testing.assert_array_equal(shared.columns(some), dense.columns(some))
     left, right = rng.standard_normal((PEOPLE, 87)), rng.standard_normal((VARIANTS, 87))
     image, other = np.ones((PEOPLE, 87)), np.ones((PEOPLE, 87))
-    today.accumulate(right, image)
+    dense.accumulate(right, image)
     shared.accumulate(right, other)
     for expected, actual in (
-        (today.back(left), shared.back(left)), (today.back_squared(left**2), shared.back_squared(left**2)), (image, other), (today.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other), (dense.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
     ):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 
@@ -55,15 +76,15 @@ def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, im
 ])
 def test_products_take_the_records_they_are_given_and_no_others(place):
     codes, rng = _cohort(0.02, True), np.random.default_rng(9)
-    today, shared = _both(codes, place)
+    dense, shared = _both(codes, place)
     np.testing.assert_array_equal(shared.codes(np.arange(place.size)), codes[place])
-    np.testing.assert_array_equal(shared.columns(np.arange(5)), today.columns(np.arange(5)))
+    np.testing.assert_array_equal(shared.columns(np.arange(5)), dense.columns(np.arange(5)))
     left, right = rng.standard_normal((PEOPLE, 5)), rng.standard_normal((place.size, 5))
     image, other = np.zeros((PEOPLE, 5)), np.zeros((PEOPLE, 5))
-    today.accumulate(right, image)
+    dense.accumulate(right, image)
     shared.accumulate(right, other)
     for expected, actual in (
-        (today.back(left), shared.back(left)), (today.back_squared(left**2), shared.back_squared(left**2)), (image, other), (today.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other), (dense.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
     ):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 

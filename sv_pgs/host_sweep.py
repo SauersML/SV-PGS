@@ -1,4 +1,4 @@
-"""The mean-field sweep's kernels on the host's cores (``device_sweep.PanelSweeps``): every model's panel on the packed codes where
+"""The mean-field sweep's kernels on the host's cores (``device_sweep.PanelSweeps``): every model's panel on the shared codes where
 they lie.
 
 The samples are taken in blocks of a size set by a core's second-level cache, never by the number of threads, and the blocks'
@@ -15,10 +15,11 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import PANEL
-from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _call_columns, _launch_blas, launch
+from sv_pgs.host_kernels import _FOUR, _LINE, _add4, _block_side, _call_columns, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
-from sv_pgs.packed_codes import room, stretch
+from sv_pgs.shared_codes import stretch
+from sv_pgs.shared_rows import SharedRows
 
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
@@ -103,7 +104,7 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
     """``_panel_step`` on the samples from ``low`` to ``high``, four members at a time straight from their codes: past the panel's end
     the last one's again, with a step of 0 or their products unread."""
     line, last_moving, last_coming = np.empty(high - low), moving.shape[0] - 1, coming.shape[0] - 1
-    held = np.empty((_FOUR, room(high - low)), np.int8)
+    held = np.empty((_FOUR, high - low), np.int8)
     for model in range(residuals.shape[0]):
         mask, residual, step = masks[model], residuals[model], scaled[model]
         if moving.shape[0]:
@@ -130,7 +131,7 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
     models, width, own = residuals.shape[0], high - low, covariates.shape[0]
     calls = range(0, models, call)
     filled = len(calls) * call
-    held, lines, row = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.zeros((filled, width)), np.empty(room(width), np.int8)
+    held, lines, row = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.zeros((filled, width)), np.empty(width, np.int8)
     if moving.shape[0]:
         for member in range(moving.shape[0]):
             _read(stretch(codes, place[moving[member]], low, high, row), held[member])
@@ -205,7 +206,7 @@ def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, fac
         first = panel * PANEL
         width = min(PANEL, rows.shape[0] - first)
         gram, cross, buffer = np.zeros((width, width)), np.zeros((width, factor.shape[0])), np.empty(width * size)
-        held = np.empty(room(size), np.int8)
+        held = np.empty(size, np.int8)
         for low in range(0, samples, size):
             high = min(low + size, samples)
             block = buffer[: width * (high - low)].reshape((width, high - low))
@@ -234,7 +235,7 @@ class CpuPanelKernels:
         """The memory pool a panel's Gram is charged to."""
         return HOST
 
-    def codes(self, tile: Any) -> HostCodes:
+    def codes(self, tile: Any) -> SharedRows:
         """A block's codes as ``panel_step`` takes them."""
         return tile.host_codes
 
@@ -252,7 +253,7 @@ class CpuPanelKernels:
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
         """As ``CudaPanelKernels.panel_step``, with every moment and ELBO piece of the members ``projected``."""
         (launch if state.direct else _launch_blas)(
-            _panel_step, codes.codes, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
+            _panel_step, codes.packed.arrays, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
             device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.base,
             state.conditional, state.node_counts, state.steps, state.covariate_steps, state.mean, state.variance, state.shift, state.third, state.fourth,
             state.pieces, state.direct, _call_columns(state.masks.shape[0]),
@@ -269,7 +270,7 @@ class CpuPanelKernels:
         for mask, factor in metrics:
             grams = np.zeros((-(-rows.shape[0] // PANEL), PANEL, PANEL))
             _launch_blas(
-                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, covariates * mask[:, None],
+                _panel_grams, codes.packed.arrays, codes.place, codes.means, codes.scales, rows, signs, mask, covariates * mask[:, None],
                 np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams,
             )
             built.append(grams)
