@@ -297,7 +297,8 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     ties, laws = TieGroups(np.arange(records), np.arange(records), generator.choice([-1.0, 1.0], records)), [
         ProductMixtureDraws(
             class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
-            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([0.4, 0.6]), key=(1, seed), draw_count=draws,
+            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([[0.4], [0.6]]),
+            place=np.zeros(records, dtype=np.int64), key=(1, seed), draw_count=draws,
         ) for seed, draws in enumerate((4, 7))
     ]
     wanted = {

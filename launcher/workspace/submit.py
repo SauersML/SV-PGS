@@ -191,10 +191,12 @@ def job_spec(job: str, settings: dict) -> dict:
 
 
 def part_of(settings: dict) -> set:
-    """What a job makes of its run where others may make the rest at the same time: its arms, or its chromosomes by their places in the
-    run config. Empty for a job that makes all there is to make."""
+    """What a job makes of its run where others may make the rest at the same time: its arms, its first diseases in each arm, or its chromosomes
+    by their places in the run config. Empty for a job that makes all there is to make."""
     if settings["TASK_COUNT"] != "1" and not settings["STORE_SHARDS"]:
         return set(range(int(settings["TASK_COUNT"])))
+    if settings["FIT_FIRST"]:
+        return {(arm, name) for arm in settings["FIT_ARMS"].split() or ARMS for name in settings["FIT_FIRST"].split()}
     return set(settings["FIT_ARMS"].split()) or set(map(int, settings["STORE_SHARDS"].split()))
 
 
@@ -216,8 +218,8 @@ def refuse_a_second_job(settings: dict, jobs: list) -> None:
             own, other = part_of(settings), part_of(theirs)
             if own and other and not own & other and set(map(type, own)) == set(map(type, other)):
                 continue
-        raise RoundError(f"the job {slot} of {run} has not ended: wait for it or delete it first. Only the run's other arm (FIT_ARMS), or other chromosomes of "
-                         "its store (STORE_SHARDS), can be made beside it, from the same STAGED_SOURCE")
+        raise RoundError(f"the job {slot} of {run} has not ended: wait for it or delete it first. Only the run's other arm (FIT_ARMS), other diseases "
+                         "(FIT_FIRST beside FIT_FIRST), or other chromosomes of its store (STORE_SHARDS), can be made beside it, from the same STAGED_SOURCE")
 
 
 def named_in(config: dict) -> list:

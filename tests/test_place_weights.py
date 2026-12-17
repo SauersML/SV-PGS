@@ -157,11 +157,11 @@ def test_laws_in_single_precision_give_the_average_of_those_in_double(monkeypatc
     """A search holds its solutions' laws in single precision (``full_data_fit._Component``): no mean moves by a ten-thousandth of its standard deviation,
     also of effects ten standard deviations from zero."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
-    case, only = _linked(3, 12, 4), np.zeros((4, 0), dtype=bool)
+    case = _linked(3, 12, 4)
     assert np.max(np.abs(case.shift) * np.sqrt(np.exp(GRID[-1]) / (1.0 + np.exp(GRID[-1]) * case.omega))) > 3.0
-    double = case.weighed(only)
+    double = case.weighed()
     case.shift, case.omega = case.shift.astype(np.float32), case.omega.astype(np.float32)
-    single = case.weighed(only)
+    single = case.weighed()
     assert not np.array_equal(single.step, double.step)
     np.testing.assert_array_equal(single.place, double.place)
     np.testing.assert_allclose(single.weights, double.weights, atol=1e-4)
