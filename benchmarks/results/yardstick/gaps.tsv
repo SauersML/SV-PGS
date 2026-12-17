@@ -12,8 +12,7 @@ main	3103129bd3	before the repair of V	ridge	middle	7	3	0.001655	0.010582
 main	3103129bd3	before the repair of V	ridge	useless_annotations	6	4	0.00853	0.0077278
 main	3103129bd3	before the repair of V	ridge	sv_copies	7	0	-0.094318	0.02127
 main	3103129bd3	before the repair of V	ridge	all hard	92	68	-0.010049	0.005262
-main	3103129bd3	before the repair of V	ridge	within the published range	7	4	-0.016492	0.011131
-main	3103129bd3	before the repair of V	ridge	outside the published range	85	64	-0.0094637	0.0052636
+main	3103129bd3	before the repair of V	ridge	unlike real traits	92	68	-0.010049	0.005262
 main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_rare_large	10	10	0.14412	0.008936
 main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_rare_larger	9	9	0.069072	0.012921
 main	3103129bd3	before the repair of V	ridge_per_sd	strong_ld_usual	10	4	-0.0018975	0.014529
@@ -27,8 +26,7 @@ main	3103129bd3	before the repair of V	ridge_per_sd	middle	7	1	-0.076955	0.02169
 main	3103129bd3	before the repair of V	ridge_per_sd	useless_annotations	6	0	-0.081308	0.012213
 main	3103129bd3	before the repair of V	ridge_per_sd	sv_copies	7	0	-0.18925	0.026734
 main	3103129bd3	before the repair of V	ridge_per_sd	all hard	92	27	-0.043081	0.0066989
-main	3103129bd3	before the repair of V	ridge_per_sd	within the published range	7	1	-0.064795	0.018388
-main	3103129bd3	before the repair of V	ridge_per_sd	outside the published range	85	26	-0.041107	0.0070236
+main	3103129bd3	before the repair of V	ridge_per_sd	unlike real traits	92	27	-0.043081	0.0066989
 main	3103129bd3	before the repair of V	ldpred2	strong_ld_rare_large	10	9	0.036356	0.0086169
 main	3103129bd3	before the repair of V	ldpred2	strong_ld_rare_larger	9	9	0.068067	0.0096342
 main	3103129bd3	before the repair of V	ldpred2	strong_ld_usual	10	10	0.074868	0.013191
@@ -42,8 +40,7 @@ main	3103129bd3	before the repair of V	ldpred2	middle	7	6	0.037283	0.0090159
 main	3103129bd3	before the repair of V	ldpred2	useless_annotations	6	6	0.030322	0.007257
 main	3103129bd3	before the repair of V	ldpred2	sv_copies	7	2	-0.011249	0.019046
 main	3103129bd3	before the repair of V	ldpred2	all hard	92	68	0.019885	0.0050151
-main	3103129bd3	before the repair of V	ldpred2	within the published range	7	6	0.038081	0.0084592
-main	3103129bd3	before the repair of V	ldpred2	outside the published range	85	62	0.01823	0.0054372
+main	3103129bd3	before the repair of V	ldpred2	unlike real traits	92	68	0.019885	0.0050151
 main	3103129bd3	before the repair of V	elastic	strong_ld_rare_large	10	10	0.11254	0.011508
 main	3103129bd3	before the repair of V	elastic	strong_ld_rare_larger	9	8	0.060316	0.01776
 main	3103129bd3	before the repair of V	elastic	strong_ld_usual	10	10	0.060076	0.013229
@@ -57,8 +54,7 @@ main	3103129bd3	before the repair of V	elastic	middle	7	5	0.015861	0.012395
 main	3103129bd3	before the repair of V	elastic	useless_annotations	6	4	-0.014092	0.01969
 main	3103129bd3	before the repair of V	elastic	sv_copies	7	0	-0.083784	0.032914
 main	3103129bd3	before the repair of V	elastic	all hard	92	69	0.026951	0.0070325
-main	3103129bd3	before the repair of V	elastic	within the published range	7	5	0.024703	0.008246
-main	3103129bd3	before the repair of V	elastic	outside the published range	85	64	0.027156	0.0074725
+main	3103129bd3	before the repair of V	elastic	unlike real traits	92	69	0.026951	0.0070325
 slope	b94947e44d	before the repair of V	ridge	strong_ld_rare_large	10	0	-0.088265	0.0093818
 slope	b94947e44d	before the repair of V	ridge	strong_ld_rare_larger	9	3	-0.0050633	0.0042396
 slope	b94947e44d	before the repair of V	ridge	strong_ld_usual	10	8	0.039782	0.010344
@@ -72,8 +68,7 @@ slope	b94947e44d	before the repair of V	ridge	middle	7	2	-0.0097893	0.0089496
 slope	b94947e44d	before the repair of V	ridge	useless_annotations	6	4	0.0045058	0.0062933
 slope	b94947e44d	before the repair of V	ridge	sv_copies	7	0	-0.12195	0.022025
 slope	b94947e44d	before the repair of V	ridge	all hard	93	43	-0.041961	0.0046415
-slope	b94947e44d	before the repair of V	ridge	within the published range	7	1	-0.027066	0.013723
-slope	b94947e44d	before the repair of V	ridge	outside the published range	86	42	-0.043315	0.0042513
+slope	b94947e44d	before the repair of V	ridge	unlike real traits	93	43	-0.041961	0.0046415
 slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_rare_large	10	9	0.021516	0.0054954
 slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_rare_larger	9	4	-0.0054683	0.010028
 slope	b94947e44d	before the repair of V	ridge_per_sd	strong_ld_usual	10	2	-0.033812	0.012297
@@ -87,8 +82,7 @@ slope	b94947e44d	before the repair of V	ridge_per_sd	middle	7	0	-0.092621	0.0160
 slope	b94947e44d	before the repair of V	ridge_per_sd	useless_annotations	6	0	-0.083321	0.010826
 slope	b94947e44d	before the repair of V	ridge_per_sd	sv_copies	7	0	-0.2145	0.013972
 slope	b94947e44d	before the repair of V	ridge_per_sd	all hard	93	16	-0.075959	0.0040508
-slope	b94947e44d	before the repair of V	ridge_per_sd	within the published range	7	1	-0.077506	0.019566
-slope	b94947e44d	before the repair of V	ridge_per_sd	outside the published range	86	15	-0.075819	0.0041634
+slope	b94947e44d	before the repair of V	ridge_per_sd	unlike real traits	93	16	-0.075959	0.0040508
 slope	b94947e44d	before the repair of V	ldpred2	strong_ld_rare_large	10	0	-0.086455	0.010077
 slope	b94947e44d	before the repair of V	ldpred2	strong_ld_rare_larger	9	4	-0.0012317	0.0056548
 slope	b94947e44d	before the repair of V	ldpred2	strong_ld_usual	10	10	0.038709	0.0080384
@@ -102,8 +96,7 @@ slope	b94947e44d	before the repair of V	ldpred2	middle	7	6	0.025276	0.0068604
 slope	b94947e44d	before the repair of V	ldpred2	useless_annotations	6	5	0.024792	0.0065572
 slope	b94947e44d	before the repair of V	ldpred2	sv_copies	7	1	-0.039136	0.015087
 slope	b94947e44d	before the repair of V	ldpred2	all hard	93	47	-0.013167	0.0035111
-slope	b94947e44d	before the repair of V	ldpred2	within the published range	7	6	0.022721	0.01065
-slope	b94947e44d	before the repair of V	ldpred2	outside the published range	86	41	-0.01643	0.0034302
+slope	b94947e44d	before the repair of V	ldpred2	unlike real traits	93	47	-0.013167	0.0035111
 slope	b94947e44d	before the repair of V	elastic	strong_ld_rare_large	10	6	-0.00901	0.01191
 slope	b94947e44d	before the repair of V	elastic	strong_ld_rare_larger	9	4	-0.019135	0.018532
 slope	b94947e44d	before the repair of V	elastic	strong_ld_usual	10	8	0.027471	0.010607
@@ -117,5 +110,4 @@ slope	b94947e44d	before the repair of V	elastic	middle	7	5	0.0096279	0.011906
 slope	b94947e44d	before the repair of V	elastic	useless_annotations	6	3	-0.013967	0.018127
 slope	b94947e44d	before the repair of V	elastic	sv_copies	7	0	-0.094442	0.019154
 slope	b94947e44d	before the repair of V	elastic	all hard	93	51	-0.0027197	0.0045772
-slope	b94947e44d	before the repair of V	elastic	within the published range	7	4	0.0092314	0.0096428
-slope	b94947e44d	before the repair of V	elastic	outside the published range	86	47	-0.0038061	0.0046397
+slope	b94947e44d	before the repair of V	elastic	unlike real traits	93	51	-0.0027197	0.0045772

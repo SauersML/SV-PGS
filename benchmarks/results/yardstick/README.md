@@ -1,12 +1,12 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
-**Answer.** In twelve settings chosen because they are hard for it, SV-PGS is behind two existing methods on average, before the repair of V: behind the elastic net by .027
-of r2 (standard error .007) and behind LDpred2 by .020 (.005). It is ahead of ridge regression by .010 (.005), and of ridge regression per standard deviation by .043 (.007). The .020 looks better than most settings do:
+**Answer.** None of these twelve settings is like a real trait studied in 100,000 people: they were chosen because they are hard for SV-PGS, and all of them have more acting records or more signal for each
+independent piece of the genome than published traits. In them it is, before the repair of V, behind the elastic net by .027 of r2 on average (standard error .007) and behind LDpred2 by .020 (.005). It is ahead of ridge regression by .010 (.005), and of ridge regression per standard deviation by .043 (.007). The .020 looks better than most settings do:
 in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .036. With a learned slope of effect
 size over allele frequency none of the four is ahead on average. Behind the best of the four, picked for each setting after seeing the scores, main is by .050 (.005) and the version with the slope by .018 (.004).
 
-Eleven of the twelve have more acting records for each independent piece of the genome than any real trait known, seven of them 4 to 21 times as many. Those losses show a limit of SV-PGS, not what it loses on
-real traits. In the one setting within the published range it is behind LDpred2 by .038 (.008) and the elastic net by .025 (.008). Four more settings in that range are being fitted.
+So these losses show where SV-PGS has a limit. They don't show what it loses on real traits, nor that it loses nothing there: with little signal, many weak effects and few strong ones look alike.
+Five settings with published numbers are being fitted.
 
 *V is the evidence by which the package chooses its prior. In every version so far it can be far too high, so both versions below may change
 once it is repaired. They will be fitted again then, and these rows stay.*
@@ -17,21 +17,21 @@ once it is repaired. They will be fitted again then, and these rows stay.*
 in every setting, so the row for all settings has the error of independent seeds. r2 is against the true genetic value of
 3,000 people who weren't in training. `3103129bd3` is main on the morning of 17 December. `b94947e44d` is a version with the slope, which isn't in main.
 
-| Setting | What is special | Acting records per piece | Best other method | Its r2 | Main | Loss | Studies lost | Loss with the slope |
-|---|---|---|---|---|---|---|---|---|
-| `strong_ld_rare_large` | 2,000 records a megabase, half of them causal; effect variance falls with frequency at a power of -1 | 12 | ridge, per SD | .467 | .323 | .144 (.009) | 10 of 10 | .022 (.005) |
-| `strong_ld_rare_larger` | the same at -.7 | 12 | LDpred2 | .537 | .469 | .068 (.010) | 9 of 9 | -.001 (.006) |
-| `strong_ld_usual` | the same at -.4 | 12 | ridge, per allele | .670 | .597 | .073 (.014) | 10 of 10 | .040 (.010) |
-| `strong_ld_flat` | the same at 0 | 12 | ridge, per allele | .722 | .651 | .071 (.020) | 7 of 7 | .051 (.015) |
-| `all_causal` | every record causal | 7 | ridge, per allele | .523 | .474 | .049 (.008) | 7 of 7 | .028 (.005) |
-| `all_causal_weak` | the same at heritability .02 | 7 | ridge, per allele | .248 | .241 | .008 (.002) | 9 of 9 | .001 (.001) |
-| `one_size` | all causal effects have one size | .72 | LDpred2 | .577 | .530 | .046 (.017) | 5 of 6 | .044 (.017) |
-| `step_at_frequency` | effect variance 100 times larger below a frequency of 2% | .72 | elastic net | .515 | .472 | .043 (.011) | 7 of 7 | .004 (.007) |
-| `ancestries_apart` | effects differ between populations | .54 (within) | LDpred2 | .447 | .409 | .038 (.008) | 6 of 7 | .023 (.011) |
-| `middle` | the setting that the others change | .72 | LDpred2 | .589 | .552 | .037 (.009) | 6 of 7 | .025 (.007) |
-| `useless_annotations` | 20 annotations that say nothing | .72 | LDpred2 | .602 | .571 | .030 (.007) | 6 of 6 | .025 (.007) |
-| `sv_copies` | every SV is a near copy of a neighbour | 2.4 | LDpred2 | .746 | .757 | -.011 (.019) | 2 of 7 | -.039 (.015) |
-| all | | | | | .504 | **.050** (.005) | 84 of 92 | **.018** (.004) |
+| Setting | What is special | Acting records per piece | Signal per acting record | Signal per piece | Best other method | Its r2 | Main | Loss | Studies lost | Loss with the slope |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `strong_ld_rare_large` | 2,000 records a megabase, half of them causal; effect variance falls with frequency at a power of -1 | 12 | .40 | 4.7 | ridge, per SD | .467 | .323 | .144 (.009) | 10 of 10 | .022 (.005) |
+| `strong_ld_rare_larger` | the same at -.7 | 12 | .61 | 7 | LDpred2 | .537 | .469 | .068 (.010) | 9 of 9 | -.001 (.006) |
+| `strong_ld_usual` | the same at -.4 | 12 | .73 | 8 | ridge, per allele | .670 | .597 | .073 (.014) | 10 of 10 | .040 (.010) |
+| `strong_ld_flat` | the same at 0 | 12 | .79 | 9 | ridge, per allele | .722 | .651 | .071 (.020) | 7 of 7 | .051 (.015) |
+| `all_causal` | every record causal | 7 | .37 | 2.6 | ridge, per allele | .523 | .474 | .049 (.008) | 7 of 7 | .028 (.005) |
+| `all_causal_weak` | the same at heritability .02 | 7 | .07 | .53 | ridge, per allele | .248 | .241 | .008 (.002) | 9 of 9 | .001 (.001) |
+| `one_size` | all causal effects have one size | .72 | 3.7 | 2.6 | LDpred2 | .577 | .530 | .046 (.017) | 5 of 6 | .044 (.017) |
+| `step_at_frequency` | effect variance 100 times larger below a frequency of 2% | .72 | 1.7 | 1.2 | elastic net | .515 | .472 | .043 (.011) | 7 of 7 | .004 (.007) |
+| `ancestries_apart` | effects differ between populations | .54 | 3.6 | 2.0 | LDpred2 | .447 | .409 | .038 (.008) | 6 of 7 | .023 (.011) |
+| `middle` | the setting that the others change | .72 | 3.7 | 2.6 | LDpred2 | .589 | .552 | .037 (.009) | 6 of 7 | .025 (.007) |
+| `useless_annotations` | 20 annotations that say nothing | .72 | 3.7 | 2.6 | LDpred2 | .602 | .571 | .030 (.007) | 6 of 6 | .025 (.007) |
+| `sv_copies` | every SV is a near copy of a neighbour | 2.4 | 3.8 | 9 | LDpred2 | .746 | .757 | -.011 (.019) | 2 of 7 | -.039 (.015) |
+| all | | | | | | | .504 | **.050** (.005) | 84 of 92 | **.018** (.004) |
 
 Everything is in [`summary.tsv`](summary.tsv), each fit in [`fits.tsv`](fits.tsv), the other methods' scores in [`rivals.tsv`](rivals.tsv).
 
@@ -41,21 +41,25 @@ No fit FAILED here; one that does counts with an r2 of 0.
 
 **Studies without a fit.** Of the 144 studies 93 were fitted before the time ran out. Slow ones are therefore under-represented.
 
-## Which settings look like real traits
+## Which settings are like real traits
 
-The share of the records that act can't be carried from one set of records to another, because it depends on how many neighbours say the same. The number of acting records for each independent
-piece of the genome can. Published shares (SBayesS, 44 traits, 1.12 million variants
-from 1 % on) go from .001 to .05, with a median of .007 for diseases. Over the 102,000 pieces of a European genome ([`independent_pieces`](../independent_pieces)) that is .01 to .55 a piece, and .08 for the median disease.
-[`pieces.tsv`](pieces.tsv) has the same number for every study here, counted among its records from 1 % on.
+Two numbers say how a trait looks to a method, whatever the records: how many of them act for each independent piece of the genome, and how much signal (people x heritability) each acting one has. Both are counted
+among the records from 1 % on. The genome of Europeans has 102,000 pieces ([`independent_pieces`](../independent_pieces)).
 
-| Settings | Loss to the best of the four, main | With the slope |
-|---|---|---|
-| within the published range (1) | .038 (.008) | .023 (.011) |
-| outside the published range (11) | .051 (.006) | .018 (.004) |
+| Published, with 100,000 people | Acting records per piece | Signal per acting record | Signal per piece |
+|---|---|---|---|
+| Disease, 10 % cases | .05 | 1.2 | .06 |
+| Measured trait | .12 | 1.5 | .18 |
+| The most polygenic | .3 to .55 | 1 | up to .5 |
+| Disease with few cases, as in 500,000 people with 1 % cases | .013 | 2.6 | .03 |
 
-- **Far outside:** dense LD (12 a piece), every record causal (7) and SV copies (2.4). In dense LD people x heritability is also 9 for each piece; half a million people and a heritability of .5 give 2.5.
-- **Just above the edge:** `middle`, `one_size`, `step_at_frequency` and `useless_annotations` have .72. The share that such studies find grows with the number of people, so these four aren't clearly beyond real traits.
-- **Within, by a hair:** `ancestries_apart` with .54. Its effects correlate by .4 between populations. Whether that is usual isn't checked here, and the number doesn't show it.
+The numbers of acting variants come from SBayesS (44 traits) and from two papers on 26 diseases; the last row is the mean of the logarithms of 13 diseases. Their median is higher, .02, because five immune diseases pull the mean down, and
+those were counted by a method that sees mainly large effects. A setting counts as like a real trait with .01 to .55 acting records and at most .5 of signal for each piece.
+
+- **Too many acting records:** dense LD (12 a piece), every record causal (7), SV copies (2.4), and by a little `middle`, `one_size`, `step_at_frequency` and `useless_annotations` (.72).
+- **Too much signal:** all twelve have more than .5 for each piece. `middle` has as much as 540,000 people would give for a heritability of .5, dense LD at 0 as much as 1.9 million. `all_causal_weak` is nearly right (.53), but far too polygenic.
+- **Nearest:** `ancestries_apart` has .54 acting records for each piece, but four times too much signal. It loses .038 (.008) to LDpred2.
+- [`pieces.tsv`](pieces.tsv) has these numbers for every study.
 
 ## Against each other method by itself
 
@@ -94,6 +98,7 @@ That looks like at least three causes, not one:
 
 - **These settings were chosen because the package looked weak in them**, in earlier rounds on other seeds. No mean over them says anything about real traits, and
   another choice of settings would order the four methods differently.
+- One region can hardly teach a method its prior, and a real study has thousands of them.
 - They are regions with 5,000 people and 2,500 records, simulated, with two measured traits each. Yes/no traits are not in it.
 - The studies are always the same. Whoever tunes a version on them has to show the gain on new seeds as well.
 
