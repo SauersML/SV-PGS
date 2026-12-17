@@ -15,8 +15,8 @@ block:
   ``assemble_half``: one batch file, checked in lockstep against the site list (gate G2), read as
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
   where the file writes GP), or as hard calls (the long-read panel members' half), and encoded;
-  then a half's batches side by side in batch order, no-calls filled with the ancestry group's
-  measured mean over the whole store, written as the half's shards.
+  then a half's batches side by side in batch order, no-calls filled with what the measured people
+  of the whole store say of the ancestry group (``group_means``), written as the half's shards.
 - ``write_store_manifest``: the MANIFEST with each half's measurement and the gate results.
 
 Everything here is AoU panel-derived site structure or genotype-derived data once applied
@@ -52,6 +52,7 @@ from sv_pgs.dosage_store import (
     write_half_samples,
     write_manifest,
 )
+from sv_pgs.group_means import drawn_means
 from sv_pgs.variant_typing import trimmed_allele_cores
 
 # GLIMPSE2 --err-imp of the aou2 imputation.
@@ -711,9 +712,8 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     """Each record's fill for a no-call [records, groups], in thousandths rounded half up.
 
     ``group_sums``/``group_counts`` total the measured dosages of every batch of every half of the
-    chromosome. The fill is the ancestry group's measured mean, the best linear predictor of a
-    genotype with no measurement, or the record's pooled mean where the group has none. A record
-    measured in no sample fails.
+    chromosome. The fill is the ancestry group's mean as ``drawn_means`` gives it, a person's variance
+    being a genotype's at the pooled allele frequency. A record measured in no sample fails.
     """
     sums = np.asarray(group_sums, dtype=np.int64)
     counts = np.asarray(group_counts, dtype=np.int64)
@@ -721,8 +721,7 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     if np.any(measured == 0):
         raise ValueError(f"record {int(np.argmin(measured))}: no sample has a measurement.")
     pooled = sums.sum(axis=1) / measured
-    means = np.where(counts > 0, sums / np.maximum(counts, 1), pooled[:, None])
-    return np.floor(means + 0.5).astype(np.uint16)
+    return np.floor(drawn_means(sums, counts, pooled * (MAXIMUM_DOSAGE_MILLI - pooled) / 2) + 0.5).astype(np.uint16)
 
 
 def _half_code_blocks(
