@@ -1,4 +1,4 @@
-"""A cohort's genotypes as a few directions of its people: what prepares every trait's curvature solve on a card (``card_solves``).
+"""A cohort's genotypes as a few directions of its people: the LD between far records, for ``linked_effects``.
 
 For the standardized columns X_b [n, p_b] of one block, less the covariates' part, and a random B [p_b, r] let Z_b be an orthonormal
 basis of X_b B. Then X_b ~ Z_b N_b' with N_b = X_b'Z_b, and N_b as the next B turns Z_b towards the leading directions. Two blocks' X_a'X_b
@@ -41,23 +41,11 @@ class CohortDirections:
     def count(self) -> int:
         return sum(part.shape[1] for part in self.loadings)
 
-    @property
-    def nbytes(self) -> int:
-        return sum(part.nbytes for part in self.loadings) + sum(middle.nbytes for _blocks, middle in self.middles)
-
 
 def direction_count(samples: int, variants: int) -> int:
     """R with R^3 = n p: the small matrix of R directions is then factored in about the arithmetic of one product with the
     genotypes, which it has to save to be worth making. Never more than there are people or records."""
     return min(int(np.cbrt(float(samples) * variants)), samples, variants)
-
-
-def direction_bytes(samples: int, chromosomes: Sequence[int], block_records: int) -> int:
-    """The most that the directions of blocks of ``block_records`` take, where each chromosome has so many records: their loadings in single precision, a
-    direction or more for each block, and the matrix between a chromosome's directions."""
-    counts = [direction_count(samples, records) for records in chromosomes]
-    loadings = sum(min(block_records, records) * count + records for records, count in zip(chromosomes, counts, strict=True))
-    return np.dtype(np.float32).itemsize * loadings + np.dtype(np.float64).itemsize * sum(count**2 for count in counts)
 
 
 @part("directions")

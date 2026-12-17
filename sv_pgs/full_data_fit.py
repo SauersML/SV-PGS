@@ -39,8 +39,7 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.column_space import covariance_root
 from sv_pgs.config import TraitType
-from sv_pgs.band_solve import RANK, inverse_form, mean_field_curvature, strong_records
-from sv_pgs.card_solves import Precision
+from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, training_prevalence
@@ -58,9 +57,8 @@ from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.thin_factors import CohortDirections, cohort_directions
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -670,6 +668,15 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
 _SOLVING_BLOCKS = ("the operand", "its projection", "the image", "its own projection", "of length one")
 """What a curvature's solve holds at once in blocks of its columns over the people, beside those it keeps (``band_solve.inverse_form``)."""
 
+_CARD_BLOCKS = ("the residuals that a product reads and moves", "the pieces of the first", "a product's own pieces and sums")
+"""What it holds more on a card, in 8 bytes or less for each person and column."""
+
+
+def solve_bytes(samples: int, columns: int, products: int, on_card: bool = False) -> int:
+    """The bytes of a curvature's solve for ``columns`` over the people, all of it there where the genotypes are multiplied."""
+    return _FLOAT_BYTES * samples * columns * (len(_SOLVING_BLOCKS) + products + (len(_CARD_BLOCKS) if on_card else 0))
+
+
 _ORDER_STATES = ("where it began", "where it ended")
 
 
@@ -690,9 +697,6 @@ def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> i
 
 
 class _FullDataMeanField:
-    # The cohort's directions, which prepare the curvature's solves on a card (``card_solves``); None on the processors and where nobody asks for a curvature: a
-    # sibling oracle's.
-    directions: CohortDirections | None = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -1146,21 +1150,31 @@ class _FullDataMeanField:
         group_omega[self.ties.group] = omega
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
-        codes = self.card_codes(source)
-        if codes is not None:
-            assert self.directions is not None
-            # Beside every other fit's that waits for one now, with products over the genotypes that the sweeps have on the card.
-            own = Precision(np.square(root[:, model]), noise, split.group_precision, group_omega, grouped, tolerance)
-            solved = source.together(card_forms, (codes, self.directions, own))
-            if isinstance(solved, np.linalg.LinAlgError):
-                raise solved
+        strong, leases, spent = strong_records(split.group_precision, group_omega).size, [], [0.0]
+
+        def asked(work: Any, *request: Any) -> Any:
+            began = time.perf_counter()
+            image = source.together(work, request)
+            spent[0] += time.perf_counter() - began
+            return image
+
+        def said(solved: InverseForm) -> tuple[F64Array, float]:
             timing(
-                "curvature_form", time.perf_counter() - started, directions=self.directions.count, columns=right.shape[1], rank=solved.rank,
-                products=solved.products, error=solved.error, negative=solved.negative,
+                "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
+                error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
             )
             return conditional + solved.form, solved.error
-        strong = strong_records(split.group_precision, group_omega).size
-        weight, scale, leases, spent = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise), [], [0.0]
+
+        codes = self.card_codes(source)
+        if codes is not None:
+            # The solve's blocks stay on the card, beside the genotypes that the sweeps have there: more at once would take more memory and no less time.
+            own = codes, np.square(root[:, model]), noise
+            with source.turn(on_card=True):
+                return said(inverse_form(
+                    lambda *parts: asked(card_columns, *own, grouped, *parts), lambda weights, people: asked(card_back_and_there, *own, weights, people),
+                    grouped, split.group_precision, group_omega, tolerance, xp, WHOLE,
+                ))
+        weight, scale = xp.asarray(root[:, model])[:, None], 1.0 / np.sqrt(noise)
         block_bytes = _FLOAT_BYTES * self.sample_count * (right.shape[1] + strong)
         if self._broker is not None:
             leases.append(self._broker.reserve(HOST, right.nbytes + len(_SOLVING_BLOCKS) * block_bytes, "the curvature solve's right side and working blocks"))
@@ -1172,26 +1186,19 @@ class _FullDataMeanField:
             """A times what ``work`` makes of ``request``: (I - H) W^1/2 of its image over sigma, on the host."""
             if self._broker is not None:
                 leases.append(self._broker.reserve(HOST, block_bytes, "the curvature solve's blocks"))  # the one that this step keeps
-            began = time.perf_counter()
-            image = source.together(work, request)
-            spent[0] += time.perf_counter() - began
+            image = asked(work, *request)
             image *= weight
             return scale * np.asarray(to_host(projected(image)), dtype=np.float64)
 
         try:
-            solved = inverse_form(
+            return said(inverse_form(
                 lambda *parts: read(_weighed_columns, (grouped, *parts)),
                 lambda weights, people: read(_back_and_there, (weights, scale * weight * projected(xp.asarray(people)))),
                 grouped, split.group_precision, group_omega, tolerance,
-            )
+            ))
         finally:
             for lease in leases:
                 lease.release()
-        timing(
-            "curvature_form", time.perf_counter() - started, strong=strong, columns=right.shape[1], rank=solved.rank, products=solved.products,
-            error=solved.error, products_s=spent[0], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
-        )
-        return conditional + solved.form, solved.error
 
     def _predictor(self, residual: F64Array, model: int) -> F64Array:
         """X m, but for a combination of the covariates, on the model's people from its state's ``residual`` y_P - Xp m: no read of
@@ -1808,7 +1815,7 @@ class _FullDataMeanField:
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
                 # On the host its solve holds its columns for every record, more than anything else in the fit, so one fit at a time has one and
-                # asks for the room where it takes it. A card solves many fits' together, and what they wait with is in the host's memory.
+                # asks for the room where it takes it. Beside a card as many fits as have room prepare theirs, and there they take turns.
                 source, columns = self.gaussian.source, min(count, RANK + self.prior.scale_size) + 1
                 with source.turn(0 if self.card_codes(source) is None else turn_bytes(self.prior.variant_count, columns)):
                     noise_response = None if known_noise else (
@@ -1994,22 +2001,12 @@ def fit_full_data(**problem: Any) -> FullDataFit:
     return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
-def fitted_directions(source: Any, covariates: Any, statistics: GenotypeSufficientStatistics, seed: int) -> CohortDirections:
-    """The cohort's directions (``thin_factors``) for every fit on ``source``, charged to the ledger while they live."""
-    directions = cohort_directions(source, covariates, statistics.chromosome_starts.tolist(), seed)
-    broker = current_broker()
-    if broker is not None:
-        broker.reserve(HOST, directions.nbytes, "the cohort's directions").release_with(directions)
-    return directions
-
-
 def fit_empirical_bayes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     sites: Sequence[BernoulliSites | None] | None = None,
     starts: Sequence[MixtureHyperparameters] | None = None,
     start_noise: F64Array | None = None,
     start_mean: F64Array | None = None,
-    directions: CohortDirections | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
     orders_beside: int = 1,
@@ -2022,7 +2019,6 @@ def fit_empirical_bayes(
       already in their metric, and ``statistics`` are those of the start's equal-weight problem (``BernoulliSites.start``).
     - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
       hyperparameters carried to this prior, in place of the nested search.
-    - ``directions``: the cohort's (``fitted_directions``) for fits on a card, made here where the caller has none to share between fits.
     - ``mixture_start``, ``mode_orders``, ``orders_beside``: where the mode search starts, how many orders it tries and how many of them at a time
       (``_mode_mixture``).
 
@@ -2087,7 +2083,6 @@ def fit_empirical_bayes(
         start_sites: Sequence[BernoulliSites | None],
     ):
         oracle = oracle_on(model_prior, noise, start_mean, start_sites)
-        oracle.directions = directions
         try:
             with device_scope(device), gaussian.source.apart():
                 fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
@@ -2116,8 +2111,6 @@ def fit_empirical_bayes(
         finally:
             charge(oracle)
 
-    if directions is None and gaussian.array_module is not np:
-        directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, seed)
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
     if starts is not None:
