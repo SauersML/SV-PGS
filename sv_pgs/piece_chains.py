@@ -674,14 +674,20 @@ class PieceChains(PieceSweeps):
         """Every chain's effects as they stand [chains, members]."""
         return self.effect.copy()
 
-    def held(self) -> dict[str, np.ndarray]:
-        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
-        return {"residuals": self.residuals(), "reads": np.array(self.reads), **{name: getattr(self, name).copy() for name in _HELD}}
+    def held(self) -> dict[str, Any]:
+        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit. What the records say about a yes/no trait's ``Reference`` they say there again."""
+        found = {name: getattr(self, name).copy() for name in _HELD if name in vars(self)}
+        if self._about:
+            found["about"] = {trait: tuple(reference) for trait, reference in self._about.items()}
+        return {"residuals": self.residuals(), "reads": np.array(self.reads), **found}
 
-    def go_on(self, residuals: np.ndarray, reads: int, **held: np.ndarray) -> None:
+    def go_on(self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, **held: np.ndarray) -> None:
+        for trait, reference in (about or {}).items():
+            self.write_about(trait, Reference(*reference))
         self._models.residuals[:], self.reads = residuals, int(reads)
-        for name in _HELD:
-            getattr(self, name)[:] = held[name]
+        self.restart()
+        for name, values in held.items():
+            getattr(self, name)[:] = values
 
     def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None) -> None:
         """A read begins, each chain at its ``noise``, 1 for a yes/no trait. Only ``pieces`` move, or all; the effects of the others stay in the residuals.

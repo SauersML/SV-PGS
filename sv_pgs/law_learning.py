@@ -13,6 +13,7 @@ import os
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -21,6 +22,7 @@ import numpy as np
 from sv_pgs import effect_law
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dual_solve import BlockWork
+from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_bytes, chains_of
 from sv_pgs.piece_sweeps import Part, entering
@@ -207,36 +209,96 @@ class Starts:
         self._total[:], self._visits[:] = 0.0, 0.0
         return found
 
+    def held(self) -> dict[str, Any]:
+        """All that starts made in the same way need to ``go_on`` elsewhere to the bit, once they ``hold`` the same laws."""
+        return {"chains": self.moving.held(), "noise": self.noise, "total": self._total, "visits": self._visits, "seconds": self.seconds}
+
+    def go_on(self, chains: dict[str, Any], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float) -> None:
+        self.moving.go_on(**chains)
+        self.noise, self.seconds, self._total[:], self._visits[:] = noise, seconds, total, visits
+
+
+@dataclass
+class _Standing(Apart):
+    """What the rounds so far leave to the next ones."""
+
+    starts: dict[str, Any]
+    updates: list[dict[str, Any]]
+    explained: dict[str, Any] | None
+    ways: list[list[dict]]
+    seconds: float
+
+
+class _Rounds:
+    """The rounds of ``learned``. In a fit that was stopped among them they go on after the last one that its journal has, to the bit (``fit_journal``)."""
+
+    def __init__(self, starts: Starts, updates: list[effect_law.Update], explained: Explained | None, rounds: int, share: int) -> None:
+        self._starts, self._updates, self._explained, self._rounds, self._sets = starts, updates, explained, rounds, starts.rounds(share)
+        self.ways: list[list[dict]] = [[] for _update in updates]
+        self._began, self._late = time.perf_counter(), rounds - rounds // 2
+        if rounds // 2 < len(self._sets):
+            raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(self._sets)} sets of pieces")
+
+    @property
+    def seconds(self) -> float:
+        return time.perf_counter() - self._began
+
+    def run(self) -> None:
+        with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+            for turn in range(self._rounds):
+                once("round", partial(self._round, turn, pool), whole=True)
+                if (standing := arrived()) is not None:
+                    self.journal_take(standing)
+                pause()
+
+    def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
+        starts, updates, keep = self._starts, self._updates, turn >= self._late
+        if turn in (self._rounds // _FIRST_TURN, self._late):
+            starts.turn()
+        starts.hold_at([update.numbers for update in updates])
+        if turn == 0:
+            starts.read()  # the way from no effects to those of the first laws
+        moved = range(len(starts.stretches)) if turn == 0 else self._sets[turn % len(self._sets)]
+        starts.read(moved, keep=keep)
+        if self._explained is not None and keep:
+            self._explained.add(starts.explained())
+        gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
+        if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
+            for update, gain, noise, way in zip(updates, gains, starts.noise, self.ways, strict=True):
+                way.append({"round": turn, "promised": gain, "noise": float(noise), "numbers": update.numbers[:NUMBERS].tolist()})
+            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most")
+
+    def journal_state(self) -> _Standing:
+        explained = None if self._explained is None else vars(self._explained)
+        return _Standing(self._starts.held(), [vars(update) for update in self._updates], explained, self.ways, self.seconds)
+
+    journal_running = journal_state
+
+    def journal_take(self, standing: _Standing | Gone) -> None:
+        if isinstance(standing, Gone):  # the rounds ended with an error, and nothing goes on from there
+            return
+        self._starts.go_on(**standing.starts)
+        for update, own in zip(self._updates, standing.updates, strict=True):
+            vars(update).update(own)
+        if self._explained is not None:
+            vars(self._explained).update(standing.explained)
+        self.ways, self._began = standing.ways, time.perf_counter() - standing.seconds
+        self._starts.hold_at([update.before[0] for update in self._updates])  # the laws of the last round
+
 
 def learned(
     starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None,
 ) -> tuple[list[dict], np.ndarray]:
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there and the ``seconds``, and the effects' means over the last half of the rounds. Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
-    kept. The ``starts`` may be on a card (``benchmarks/averages/card_law.py``)."""
-    began, ways, sets, late = time.perf_counter(), [[] for _name in names], starts.rounds(share), rounds - rounds // 2
-    if rounds // 2 < len(sets):
-        raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(sets)} sets of pieces")
+    kept. The ``starts`` may be on a card (``benchmarks/averages/card_law.py``); in a fit with a journal they have ``Starts.held`` and ``go_on``."""
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    on_the_way = _Rounds(starts, updates, explained, rounds, share)
+    once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-        for turn in range(rounds):
-            if turn in (rounds // _FIRST_TURN, late):
-                starts.turn()
-            starts.hold_at([update.numbers for update in updates])
-            if turn == 0:
-                starts.read()  # the way from no effects to those of the first laws
-            moved = range(len(starts.stretches)) if turn == 0 else sets[turn % len(sets)]
-            starts.read(moved, keep=turn >= late)
-            if explained is not None and turn >= late:
-                explained.add(starts.explained())
-            gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
-            if turn % max(rounds // _TOLD, 1) == 0 or turn == rounds - 1:
-                for update, gain, noise, way in zip(updates, gains, starts.noise, ways, strict=True):
-                    way.append({"round": turn, "promised": gain, "noise": float(noise), "numbers": update.numbers[:NUMBERS].tolist()})
-                log(f"the effects' law, round {turn + 1} of {rounds}: {time.perf_counter() - began:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most")
         found = list(pool.map(effect_law.Update.found, updates))
-    seconds = round(time.perf_counter() - began, 1)
-    return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, ways)], starts.means()
+    seconds = round(on_the_way.seconds, 1)
+    return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, on_the_way.ways, strict=True)], starts.means()
 
 
 def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
