@@ -791,17 +791,15 @@ def _fit_group(
         closing: list[float] = []
 
         def close(fit: EmpiricalBayesFit, fitted_prior: ScaleMixturePrior, ended: Sequence[int], open_checks: dict[int, str]) -> None:
-            """``finish`` with the modes of ``ended`` searched. A model that should be ridge instead (``EmpiricalBayesFit.ridge_instead``) is that,
-            unless ridge has no solution."""
+            """``finish`` with the modes of ``ended`` searched. A model whose search found nothing is ridge, unless ridge has no solution."""
             kept = []
             for model in ended:
-                try:
-                    reason = fit.ridge_instead(model)
-                    if reason:
-                        fitted([columns[model]], False, (*notes, f"{reason}: it is ridge"), ridge=True)
+                if fit.nothing[model]:
+                    try:
+                        fitted([columns[model]], False, (*notes, "its search found no genetic variance: it is ridge instead, with one variance for every effect"), ridge=True)
                         continue
-                except _NO_FIT as error:
-                    log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: ridge has no solution, so its fit stands: {error}")
+                    except _NO_FIT as error:
+                        log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: ridge has no solution, so its fit stands: {error}")
                 kept.append(model)
             if kept:
                 finish(fit.search(kept), fitted_prior, kept, {model: open_checks[model] for model in kept if model in open_checks})

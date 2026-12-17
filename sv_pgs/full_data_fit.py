@@ -288,7 +288,8 @@ class EmpiricalBayesFit:
     later stage starts where an earlier one gave up, and its own certificate cannot tell. ``search`` makes the fit: the mode
     mixture of the models it is given, every other model at this fixed point alone.
 
-    ``ridge_instead``: why a model should be ridge rather than this fit, "" where it shouldn't."""
+    ``nothing``: the models whose search ended without any genetic variance, its criterion met or not (``model_acceptance.found_nothing``). Between
+    no effect and a weak signal the evidence has a valley, so there can be a signal all the same."""
 
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise: F64Array
@@ -298,7 +299,7 @@ class EmpiricalBayesFit:
     certified: BoolArray
     courses: tuple[Course, ...]
     search: Callable[[Sequence[int]], FullDataFit]
-    ridge_instead: Callable[[int], str]
+    nothing: BoolArray
 
     def continuation(self) -> dict[str, Any]:
         """``fit_empirical_bayes``'s keywords for a fit that goes on from this fixed point."""
@@ -2009,11 +2010,6 @@ def fit_full_data(**problem: Any) -> FullDataFit:
     return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
-SIGNAL_NATS = 2.0
-"""The restricted likelihood's gain at which one variance for every effect counts as a signal: of the traits without one, half the chance that a
-chi-square with one degree of freedom passes 4 reach it, 2.3 %."""
-
-
 def fit_empirical_bayes(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     sites: Sequence[BernoulliSites | None] | None = None,
@@ -2220,22 +2216,11 @@ def fit_empirical_bayes(
             mixture, draw_count, working_bytes, gram_route,
         )
 
-    def ridge_instead(model: int) -> str:
-        """Between no effect and a weak signal the evidence has a valley, so a search can end at nothing, its criterion met, where there is a signal. With
-        one variance there is one place to end, and its restricted likelihood is known at every variance."""
-        if not found_nothing({"effective_effects": fixed_points.effective, "draw_tolerance": 1.0 / draw_count})[model]:
-            return ""
-        fixed_points._sync()
-        alone = np.exp(-np.asarray(prior.log_variance_offset, dtype=np.float64))[:, None]
-        relative = 1.0 / group_sites(fixed_points.ties, alone, np.zeros_like(alone))[0][:, 0]
-        gain = ridge_evidence(gaussian, relative, draw_count, seed, model, known_noise=bool(binary[model])).gain
-        log(f"eb: model {model} found no genetic variance, and ridge has {gain:.3g} nats over none")
-        return f"its search found no genetic variance, and one variance for every effect has {gain:.3g} nats over none" if gain >= SIGNAL_NATS else ""
-
     return EmpiricalBayesFit(
         hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
         cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
-        certified=certified, courses=tuple(courses), search=search, ridge_instead=ridge_instead,
+        certified=certified, courses=tuple(courses), search=search,
+        nothing=found_nothing({"effective_effects": fixed_points.effective, "draw_tolerance": 1.0 / draw_count}),
     )
 
 
@@ -2341,18 +2326,18 @@ def ridge_fit(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     sites: Sequence[BernoulliSites | None] | None = None,
 ) -> tuple[FullDataFit, ScaleMixturePrior]:
-    """Ridge for the one model of ``gaussian`` whose empirical Bayes has no state to return, uncertified, and its prior:
+    """Ridge for the one model of ``gaussian`` whose empirical Bayes has no state to return or found nothing, uncertified, and its prior:
     beta_j ~ N(0, v u_j), one variance v for every effect, ``prior`` on a lattice of that one node.
 
     The posterior mean under a Gaussian prior is the one solution of a linear system, certified by its residual
     (``_ridge_mean``), and coordinate ascent's fixed point has the same mean. So there is no search here, and no start that
-    could have no fixed point. v and the noise maximize the restricted likelihood (``ridge_evidence``); a binary model keeps
+    could have no fixed point. v is the average over the restricted likelihood (``ridge_evidence``); a binary model keeps
     the sites it starts from."""
     binary = sites is not None and sites[0] is not None
     alone = np.exp(-np.asarray(prior.log_variance_offset, dtype=np.float64))[:, None]
     relative = 1.0 / group_sites(TieGroups.from_tie_map(statistics.tie_map), alone, np.zeros_like(alone))[0][:, 0]
     evidence = ridge_evidence(gaussian, relative, draw_count, seed, known_noise=binary)
-    log(f"ridge: one variance {evidence.variance:.4g} for every effect, noise {evidence.noise:.4g}, {evidence.gain:.4g} nats over no effect")
+    log(f"ridge: one variance {evidence.variance:.4g} for every effect, noise {evidence.noise:.4g}, {evidence.gain:.4g} nats over no effect on average")
     node = np.log([evidence.variance])
     one_node = replace(
         prior, scale_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), log_variance_grid=node, kernel_floor=float(node[0]),

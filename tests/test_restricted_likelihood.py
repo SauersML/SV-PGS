@@ -39,26 +39,39 @@ def _problem(seed: int, heritability: float, weighted: bool):
     return gaussian, relative, np.maximum(eigenvalues, 0.0), (vectors.T @ basis.T @ (root[:, 0] * target)[seen]) ** 2
 
 
-def _evidence(eigenvalues, squares, ratio, known_noise):
-    square = np.sum(squares / (1.0 + ratio * eigenvalues))
-    return -0.5 * (np.sum(np.log1p(ratio * eigenvalues)) + (square if known_noise else squares.size * np.log(square)))
+def _average_share(eigenvalues: np.ndarray, squares: np.ndarray, own_noise: float, known_noise: bool) -> tuple[float, float]:
+    """(the share's average given the data, the log of the likelihood's average over the shares over its value without any effect), by the midpoint rule."""
+    shares = (np.arange(200_000) + 0.5) / 200_000
+    ratios = shares / (1.0 - shares) * own_noise / eigenvalues.mean()
+    gains = np.zeros(shares.size)
+    square = np.zeros(shares.size)
+    for value, part in zip(eigenvalues, squares):
+        gains -= 0.5 * np.log1p(ratios * value)
+        square += part / (1.0 + ratios * value)
+    gains -= 0.5 * (square - squares.sum() if known_noise else squares.size * np.log(square / squares.sum()))
+    chance = np.exp(gains - gains.max())
+    return float(chance @ shares / chance.sum()), float(gains.max() + np.log(chance.mean()))
 
 
 @pytest.mark.parametrize("known_noise", [False, True])
 @pytest.mark.parametrize("heritability", [0.0, 0.3, 0.9])
-def test_the_evidence_of_ridge_is_the_dense_one(heritability: float, known_noise: bool) -> None:
+def test_ridge_has_the_average_share_of_the_dense_likelihood(heritability: float, known_noise: bool) -> None:
     gaussian, relative, eigenvalues, squares = _problem(5, heritability, known_noise)
     found = ridge_evidence(gaussian, relative, DRAWS, 3, known_noise=known_noise)
+    weights = np.asarray(gaussian.sample_weights)[:, 0]
+    own_noise = float(weights[weights > 0.0].mean()) * np.pi**2 / 3.0 if known_noise else 1.0
+    share, gain = _average_share(eigenvalues, squares, own_noise, known_noise)
+    odds = found.variance / found.noise * eigenvalues.mean() / own_noise
+    # The probes' determinant is off by a share of about 1 / sqrt(K) of the likelihood's own spread, and so is the average.
+    assert abs(odds / (1.0 + odds) - share) <= 4.0 / np.sqrt(DRAWS) * np.sqrt(1.0 / 12.0)
+    assert abs(found.gain - gain) <= 4.0 / np.sqrt(DRAWS)
     ratio = found.variance / found.noise
-    spent = 1.0 / (1.0 + ratio * eigenvalues)
-    np.testing.assert_allclose(found.noise, 1.0 if known_noise else np.sum(squares * spent) / squares.size, rtol=1.0 / DRAWS)
-    np.testing.assert_allclose(found.residual_square, np.sum(squares * spent**2), rtol=1.0 / DRAWS)
-    # A probe's quadratic form in A has the variance 2 |A|^2; four standard errors of the probes' average.
-    assert abs(found.free - np.sum(spent)) <= 4.0 * np.sqrt(2.0 * np.sum((spent - spent.mean()) ** 2) / DRAWS) + squares.size / DRAWS
-    ratios = np.exp(np.linspace(np.log(ratio) - 12.0, np.log(ratio) + 12.0, 2001))
-    best = max(_evidence(eigenvalues, squares, one, known_noise) for one in ratios)
-    # The probes move the variance by a share of its own standard error, which costs little of the evidence.
-    assert _evidence(eigenvalues, squares, ratio, known_noise) >= best - 8.0 / DRAWS
-    nothing = _evidence(eigenvalues, squares, 0.0, known_noise)
-    spread = 4.0 * np.sqrt(0.5 * np.sum((np.log1p(ratio * eigenvalues) - np.log1p(ratio * eigenvalues).mean()) ** 2) / DRAWS)
-    assert abs(found.gain - (_evidence(eigenvalues, squares, ratio, known_noise) - nothing)) <= spread + 4.0 / DRAWS
+    np.testing.assert_allclose(found.noise, 1.0 if known_noise else np.sum(squares / (1.0 + ratio * eigenvalues)) / squares.size, rtol=1.0 / DRAWS)
+    assert 0.0 < odds / (1.0 + odds) < 1.0
+
+
+def test_an_outcome_that_the_covariates_explain_has_no_ridge() -> None:
+    gaussian, relative, _eigenvalues, _squares = _problem(5, 0.3, False)
+    gaussian.targets = np.zeros_like(np.asarray(gaussian.targets))
+    with pytest.raises(FloatingPointError, match="nothing of the outcome"):
+        ridge_evidence(gaussian, relative, DRAWS, 3)
