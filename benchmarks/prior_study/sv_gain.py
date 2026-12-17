@@ -10,7 +10,9 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   genetic value, of a yes/no trait in log odds, as its scores are. ``error`` is the variance of the score's error over that of
   the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the
   scored people, ``sv_share_beyond_snps`` the part of it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
-  the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
+  the scale on which studies of different sizes compare. ``weights``, ``weights_tried`` and ``weights_in_use``: how many penalty weights
+  the learned prior has, how many of them the search was ever free to move, and how many ended below infinity. ``note`` names those
+  it never tried. With no annotation's weight tried, the prior is the one without annotations.
 - ``svs.tsv``: a row per causal SV and scored group, without ``--tagging`` only in the training group: its frequency and its share of the
   genetic variance there, and what the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
   (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV (of a yes/no
@@ -66,9 +68,10 @@ GROUPS = {
 """The edges of the groups of SVs in ``recovered.tsv``. An SV's strength, whole or beyond the other records, is also crossed
 with ``r2_from_snps``: at one strength, do its neighbours help to measure an SV or hide which one is causal?"""
 TRAIT = "scenario", "heritability", "seed", "trained", "people"
+WEIGHTS = "weights", "weights_tried", "weights_in_use"
 FIT_COLUMNS = (
     *TRAIT, "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python", "processor", "note",
-    "error", "causal_svs", "sv_share", "sv_share_beyond_snps", "strength_per_causal",
+    "error", "causal_svs", "sv_share", "sv_share_beyond_snps", "strength_per_causal", *WEIGHTS,
 )
 SV_COLUMNS = (
     *TRAIT, "scored", "record", "kind", "frequency", "strength", "share", "r2_trained", "r2_all", "close_records", *(f"recovered {arm}, {variants}" for arm, variants in FITS),
@@ -91,6 +94,14 @@ def table(columns: Iterable[str], rows: Iterable[Iterable]) -> str:
         return ("" if np.isnan(value) else f"{value:.5g}") if isinstance(value, float) else "" if value is None else str(value)
 
     return "".join("\t".join(map(cell, row)) + "\n" for row in (columns, *rows))
+
+
+def weight_counts(record: dict) -> tuple[int, int, int] | tuple[None, None, None]:
+    """``WEIGHTS`` of a fit, unknown for a prior that isn't learned and for a fit that has none."""
+    weights, untried = record.get("weights"), record.get("untried")
+    if weights is None or untried is None:
+        return None, None, None
+    return len(weights), len(weights) - len(untried), sum(weight is not None for weight in weights.values())
 
 
 def read(path: Path) -> Rows:
@@ -177,7 +188,7 @@ class Trait:
             yield [
                 *self.key, record["records"], variants or VARIANTS[record["measurement"]], record["arm"], scored, judged.get("r2"), judged.get("slope"), "yes" if record["converged"] else "no",
                 float(record["fit_seconds"]), float(record["peak_rss_gb"]), record["cores"], record.get("commit"), None, record.get("python"), record.get("processor"),
-                note if failed or scored == ALL else None, None if failed else float(self.beyond(error[held], held).var() / genetic), *sizes, self.strength_per_causal,
+                note if failed or scored == ALL else None, None if failed else float(self.beyond(error[held], held).var() / genetic), *sizes, self.strength_per_causal, *weight_counts(record),
             ]
 
     def recovered(self, folder: Path, whole: bool = False) -> np.ndarray:

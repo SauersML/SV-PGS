@@ -5,7 +5,8 @@
 A name before the folder goes behind the scenario's, for fits on another draw of genes. Written is what came out of each fit:
 
 - ``fits.tsv``: a row per fit, scored in all held-out people. ``variants`` is ``arms``' ``--measurement``: ``all`` for ``truth``, both
-  the variants and the genes' records, and ``own effects only`` or ``genes only`` for one of the two. ``r2`` is against the whole true
+  the variants and the genes' records, and ``own effects only`` or ``genes only`` for one of the two. ``weights`` and the two columns
+  after it are ``sv_gain``'s: how much of the learned prior the search ever tried. ``r2`` is against the whole true
   genetic value, ``part_r2`` that of the part of the score that these variants give, against theirs. The other columns are about who
   carries such a variant (``carriers``), and who carries only ones that nobody in training did (``unseen``), in all and in each ancestry
   group; ``genes.carriers`` says what each number is. How far and in which direction the score moves people stands there for all of them only.
@@ -34,7 +35,7 @@ import numpy as np
 
 from benchmarks.prior_study.arms import ALL
 from benchmarks.prior_study.genes import BREAKING
-from benchmarks.prior_study.sv_gain import Rows, pooled_ratio, read, table
+from benchmarks.prior_study.sv_gain import WEIGHTS, Rows, pooled_ratio, read, table, weight_counts
 from benchmarks.summarize import CELL, FITS, SUMMARY, summary_rows
 
 VARIANTS = {"truth": "all", "own": "own effects only", "genes": "genes only"}
@@ -56,12 +57,12 @@ def fit_row(record: dict, name: str) -> dict[str, object]:
     """A fit's row of ``fits.tsv``."""
     case, seed = record["scenario"].rsplit("_s", 1)
     scenario, heritability = case.rsplit("_h", 1)
-    untried = record.get("untried")
     row = {
         "scenario": f"{scenario}, {name}" if name else scenario, "heritability": heritability, "seed": int(seed), "trained": record["train_group"], "people": record["train_count"],
         "records": record["records"], "variants": VARIANTS[record["measurement"]], "method": record["arm"], "scored": ALL, "converged": "yes" if record["converged"] else "no",
         "seconds": float(record["fit_seconds"]), "peak_gb": float(record["peak_rss_gb"]), "cores": record["cores"], "commit": record["commit"][:8],
-        "python": record.get("python"), "processor": record.get("processor"), "note": f"never tried: {', '.join(untried)}" if untried else None,
+        "python": record.get("python"), "processor": record.get("processor"), "note": None,
+        **dict(zip(WEIGHTS, weight_counts(record))),
     }
     if record.get("failed"):
         return row | {"note": "ended without a score"}
