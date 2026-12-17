@@ -22,11 +22,12 @@ def test_a_plain_study_is_the_generators_with_noise_of_its_own(haplotypes):  # n
     assert study.noise == pytest.approx(base.noise)
     assert study.genetic.var() == pytest.approx(0.1, rel=0.4) and (study.traits - study.genetic).var() == pytest.approx(0.9 + 0.05, rel=0.1)
     more = hunt.simulate(SMALL | {"people": 2_000, "useless": 5}, 3)
-    np.testing.assert_array_equal(more.traits[-drivers.TEST:] - more.genetic[-drivers.TEST:], pytest.approx(study.traits[-drivers.TEST:] - study.genetic[-drivers.TEST:]))
+    np.testing.assert_allclose((more.traits - more.genetic)[-drivers.TEST:], (study.traits - study.genetic)[-drivers.TEST:])
     assert list(more.records["annotation_names"][-4:]) == ["useless_1", "useless_2", "useless_3", "useless_4"] and "useless_4" in more.records
 
 
-def test_each_way_to_go_wrong_does_what_it_says(haplotypes):  # noqa: F811
+def test_each_way_to_go_wrong_does_what_it_says(haplotypes, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(hunt, "STEP_AT", 0.2)  # these made-up people have no rarer alleles
     plain = hunt.simulate(SMALL, 3)
     svs, minor = plain.records["kind"] >= drivers.SVS, np.minimum(plain.records["frequency"], 1 - plain.records["frequency"])
     sizes = np.abs(hunt.simulate(SMALL | {"equal": 1.0}, 3).effects) / np.sqrt(plain.variance)

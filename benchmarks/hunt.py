@@ -83,6 +83,11 @@ SETTINGS: dict[str, dict[str, float]] = {
     "near_one": {"heritability": 0.9, "causal": 0.3},
     "ancestries_apart": {"apart": 0.6, "minority": 0.6},
     "useless_annotations": {"useless": 20, "annotation": 0.0},
+    "huge_in_weak": {"huge": 0.6, "heritability": 0.005},
+    "huge_in_weak_useless": {"huge": 0.6, "heritability": 0.005, "useless": 18},
+    "huge_in_weak_as_found": {"people": 5_230, "records": 3_490, "heritability": 0.00433, "causal": 0.148, "sv_variance": 0.147, "frequency_power": -0.287, "density": 227.0,
+                              "annotation": 1.2, "sv_error": 0.204, "minority": 0.0843, "huge": 0.602, "step": 31.4, "apart": 0.582, "useless": 18},
+    "few_cases_strong": {"people": 4_200, "cases": 0.02, "causal": 0.9, "heritability": 0.8},
 }
 """The places where I bet that the package loses, by what each changes in ``MIDDLE``; then what the search found."""
 STEP_AT, COPY_ERROR, COPIED_FROM = 0.02, 0.03, 0.02
