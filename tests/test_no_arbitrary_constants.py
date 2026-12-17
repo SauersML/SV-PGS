@@ -67,7 +67,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('effects_by_type.py', 'LOG_SQUARES'): ('derived', frozenset({-80.0, 20.0, 5_001}), 'squared effects from e^-80 to e^20, 100 / 5,000 = 2% apart: variants within 2% count as equal'),
     ('effects_by_type.py', 'Tally.effective'): ('math', frozenset({3.0}), "a normal variable's fourth moment over its squared second"),
     ('effects_by_type.py', 'verdict'): ('definitional', frozenset({4.0}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),
-    ('full_data_fit.py', '_FullDataMeanField._inverse_form'): ('derived', frozenset({3}), "the answers are held three times: by group, given the groups' sums, and by member"),
     ('phenotype_measurement.py', 'READING_ROUNDINGS'): ('derived', frozenset({8}), "a recorded value's rounded float64 operations before the model (unit conversion, a same-day mean's sum and division), each at most half an ulp, with margin; Higham 2002 section 2.2"),
     ('fit.py', '_fit_models'): ('unit', frozenset({3600.0}), 'seconds per hour'),
     ('measurement.py', '_group_code_moments'): ('definitional', frozenset({256}), 'the 256 values of an 8-bit store code, the square lookup table'),

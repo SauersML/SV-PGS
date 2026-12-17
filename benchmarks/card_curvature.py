@@ -178,7 +178,6 @@ def main() -> None:
             with seat.turn(on_card=True), seat.in_step():
                 found = inverse_form(
                     lambda *parts: asked(wide_sweeps.card_columns, trait.right, *parts), lambda weights, people: asked(wide_sweeps.card_back_and_there, weights, people),
-                    lambda people: asked(wide_sweeps.card_back, people),
                     trait.right, trait.precision, trait.omega, tolerance, cupy, wide_sweeps.WHOLE,
                 )
             return found, spent
