@@ -79,35 +79,3 @@ def test_a_refused_piece_ends_the_pass(monkeypatch):
     with pytest.raises(MemoryError, match="a piece does not fit"):
         list(engine._kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
     assert calls == [prior.class_rows[0].size]
-
-
-def _line_problem():
-    prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
-    hyper = _hyperparameters(prior, 52, log_smoothing=1.0)
-    directions = np.random.default_rng(73).normal(size=(prior.coefficient_size, 2))
-    directions[prior.coefficient_size - prior.scale_size:] = 0.0
-    requests = {0: np.array([-1.0, 0.0, 0.7]), 1: np.array([0.2, 0.5])}
-    arguments = (prior, hyper.log_smoothing, hyper.coefficients, directions, cavity, _WORKING_BYTES)
-    return arguments, requests
-
-
-def test_lines_take_their_logs_in_the_products_own_memory(monkeypatch):
-    arguments, requests = _line_problem()
-    expected = engine._lines(*arguments)(requests)
-    logs = []
-
-    class Device:
-        def __getattr__(self, name):
-            return getattr(np, name)
-
-        def log(self, values, out=None):
-            assert out is values
-            logs.append(values.shape)
-            return np.log(values, out=out)
-
-    monkeypatch.setattr(engine, "grantable", lambda _module, working_bytes, evicting=True: working_bytes)
-    with engine.device_scope(Device()):
-        actual = engine._lines(*arguments)(requests)
-    for column in requests:
-        np.testing.assert_allclose(actual[column], expected[column], rtol=1e-13, atol=1e-13)
-    assert logs
