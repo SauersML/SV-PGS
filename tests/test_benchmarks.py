@@ -2,6 +2,8 @@
 import csv
 import json
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -132,6 +134,17 @@ def test_a_step_past_its_time_limit_is_reported_as_unfinished(tmp_path):
         compare_commits.measured(["sh", "-c", "echo begun; exec sleep 20"], tmp_path / "log", tmp_path, {"PATH": "/bin:/usr/bin"}, 1.0)
     with pytest.raises(RuntimeError, match="ended with status 3"):
         compare_commits.measured(["sh", "-c", "exit 3"], tmp_path / "log", tmp_path, {"PATH": "/bin:/usr/bin"}, 10.0)
+
+
+def test_a_commit_finds_a_cohort_named_from_where_the_caller_stands(tmp_path, monkeypatch):
+    commit = compare_commits.Commit.__new__(compare_commits.Commit)
+    commit.python, commit.environment, commit.tree, commit.runner = sys.executable, {}, tmp_path / "tree", tmp_path / "runner.py"
+    for folder in ("tree", "cohort", "work"):
+        (tmp_path / folder).mkdir()
+    commit.runner.write_text("import os, sys\nos.listdir(sys.argv[2])\nopen(os.path.join(sys.argv[3], 'made'), 'w').close()\n")
+    monkeypatch.chdir(tmp_path)
+    commit.run("store", Path("cohort"), Path("work"))
+    assert (tmp_path / "work" / "made").exists()
 
 
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
@@ -526,6 +539,19 @@ def test_a_fits_time_is_split_over_its_finished_rounds():
     }
     empty = speed.timed("nothing was logged")
     assert empty["seconds_stage0"] == empty["seconds_after"] == empty["seconds_whole"] == empty["peak_gb"] == ""
+
+
+def test_the_slope_of_a_yes_no_trait_is_the_genetic_scores_and_not_the_covariates(tmp_path):
+    rng = np.random.default_rng(6)
+    covariates, genetic = rng.standard_normal((40000, 1)), 0.5 * rng.standard_normal(40000)
+    outcome = (rng.random(40000) < 1 / (1 + np.exp(1 - covariates[:, 0] - genetic))).astype(float)
+    np.savez(tmp_path / "people.npz", training=np.zeros(40000, dtype=bool), covariates=covariates)
+    np.savez(tmp_path / "traits.npz", trait=outcome, genetic_trait=genetic)
+    (tmp_path / "out/trait").mkdir(parents=True)
+    for score, slope in ((genetic / 4, 4.0), (np.zeros(40000), None)):
+        np.savez(tmp_path / "out/trait/ridge.npz", genetic_mean=score, predictive_mean=1 / (1 + np.exp(1 - covariates[:, 0] - score)))
+        found = contest.measures(tmp_path, tmp_path / "out/trait/ridge.json")
+        assert "calibration_slope" not in found if slope is None else found["calibration_slope"] == pytest.approx(slope, rel=0.1)
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():

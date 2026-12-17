@@ -180,19 +180,22 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     unbounded = fit()
     spent = sum(int(oracle.model_passes[0]) for oracle in oracles)
     assert not any(oracle.allowance_spent[0] for oracle in oracles)
-    # An allowance the cold fit's first solve and one more trial spend.
+    # An allowance that the stage of one variance leaves room in, and the next one's first solve and one more trial spend.
+    one_variance, densities = (int(oracle.model_passes[0]) for oracle in oracles)
     oracles.clear()
-    allowance = spent // 3
+    allowance = one_variance + densities // 3
     monkeypatch.setattr(full_data_fit, "EB_PASSES", allowance)
     ended = fit()
-    (oracle,) = oracles
+    # The stage of one variance came first, within the allowance.
+    first, oracle = oracles
+    assert not first.allowance_spent[0]
     assert oracle.allowance_spent[0] and refused_calls[0] > 0
     certificate = ended.certificate
     assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
     assert any(f"spent its allowance of {allowance} sweeps" in refusal for refusal in certificate.refusals)
     # Past its allowance the stage solved only once more, at its held point (the outer loop's last call).
     assert len(solved_after) <= 1
-    assert int(oracle.model_passes[0]) < spent
+    assert int(first.model_passes[0]) + int(oracle.model_passes[0]) < spent
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
     assert float(oracle.elbo[0]) >= highest[0] - 0.5 / DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
@@ -379,6 +382,60 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise[columns])
 
     return oracle, starts, statistics, prior
+
+
+def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
+    """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
+    has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
+    from sv_pgs.scale_mixture_ep import fit_place, log_normal_hyperparameters
+
+    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
+    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
+    spacing = float(lattice[1] - lattice[0])
+    scan = oracle_of([0, 1])
+    evidence = []
+    for place in np.arange(lattice[0], lattice[-1] + 0.25 * spacing, 0.5 * spacing):
+        assert None not in scan([log_normal_hyperparameters(prior, float(place), spacing)] * 2)
+        evidence.append(scan.elbo.copy())
+    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
+    for start in (moments, np.full(2, np.exp(lattice[0])), np.full(2, np.exp(lattice[-1]))):
+        oracle = oracle_of([0, 1])
+        found = fit_place(prior, start, oracle, 1 << 22, tolerance)
+        reached, means = oracle.elbo.copy(), oracle.mean.copy()
+        assert np.all(reached >= np.max(evidence, axis=0) - 2.0 * tolerance)
+        assert np.all(reached > evidence[0] + 1.0), "the traits have signal"
+        again = oracle_of([0, 1])
+        assert None not in again(found)
+        np.testing.assert_allclose(again.elbo, reached, atol=2.0 * tolerance)
+        assert all(np.corrcoef(again.mean[:, model], means[:, model])[0, 1] > 0.99 for model in range(2))
+
+
+def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
+    fit returns the start, uncertified, and says how much was lost."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    fit = trait_problem(tmp_path, 7).fit
+    given = []
+
+    def falling(prior, starts, oracle, working_bytes, tolerance, courses):
+        given.append(list(starts))
+        assert None not in oracle(list(starts))
+        lattice = prior.log_variance_grid
+        nothing = [log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0])) for _start in starts]
+        assert None not in oracle(nothing)
+        ended = full_data_fit._ended_fits(oracle._oracle, tolerance, "the test's loop ends at no effect")
+        return [replace(one, hyperparameters=lost) for one, lost in zip(ended, nothing)]
+
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", falling)
+    ended = fit()
+    certificate = ended.certificate
+    assert not certificate.outer_criterion_met[0] and certificate.restored_best[0]
+    assert any("nats below its start, and it is back there" in refusal for refusal in certificate.refusals)
+    np.testing.assert_array_equal(ended.hyperparameters[0].coefficients, given[-1][0].coefficients)
+    assert np.all(ended.hyperparameters[0].log_smoothing == np.inf)
+    assert np.std(ended.member_mean[:, 0]) > 0.0
 
 
 def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

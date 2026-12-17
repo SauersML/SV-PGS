@@ -99,22 +99,26 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
     # predicts more than the state's error; otherwise x polishes first (``fit_hyperparameters``' plan). Here the
     # second plan predicted 0.007 nats against the state's error 0.011 on the samples route (0.024 against 0.025 on the
-    # Gram route): its trial was refused, and the inner step that followed was that trial's own move in x.
+    # Gram route): its trial was refused, and the inner step that followed was that trial's own move in x. Both choices count:
+    # from the learned single variance a fit can certify by polishing alone.
     planned: dict[str, tuple[float, float]] = {}
     start = None
-    trials = 0
+    trials = polished_first = 0
     for event in events:
         if not isinstance(event, str):
             start = event
             continue
         if (found := re.search(r"model (\d+) plan \d+: predicted gain (\S+), remaining (\S+) ", event)) is not None:
             planned[found.group(1)] = (float(found.group(2)), float(found.group(3)))
+        elif (found := re.search(r"model \d+ polishes before its trial: predicted (\S+) \+ remainder \S+ within the state's error (\S+)$", event)) is not None:
+            polished_first += 1
+            assert float(found.group(1)) <= float(found.group(2)), event
         elif (found := re.search(r"model (\d+) joint trial at fraction 1 of", event)) is not None and start is not None:
             predicted, remaining = planned[found.group(1)]
             trials += 1
             assert start.polished or start.at_resolution or remaining <= 0.5 / fit_model.DRAW_COUNT or predicted > start.error * (1.0 - 1e-3), event
             start = None
-    assert trials
+    assert trials + polished_first
     assert model.certificate["budget_unresolved"][0] == 0
     save_model(tmp_path / "model", model)
     loaded = load_model(tmp_path / "model")
@@ -485,8 +489,8 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
         on_band = arguments["band"] is not None
         if "starts" in arguments:
             # Continued from a fit that had its start: on the samples after the band, or after a lattice check. A band fit's
-            # curvature keeps the band's factor there.
-            assert (arguments["solver_band"] is not None) == (refused == "joint")
+            # curvature keeps the band's factor there, and a fit from the prior on the samples has none.
+            assert (arguments["solver_band"] is not None) == calls[-1][1]
             return engine(**arguments)
         assert arguments["solver_band"] is arguments["band"]
         calls.append((arguments["gaussian"].model_count, on_band))
