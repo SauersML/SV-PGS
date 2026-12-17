@@ -65,15 +65,16 @@ def test_the_error_over_settings_is_that_of_independent_seeds():
     assert apart["se"] == pytest.approx(0.1 / math.sqrt(2) * math.sqrt(4 / 3) / math.sqrt(2))  # 4/3 for the four seeds, where each setting by itself has 2/1
 
 
-def test_a_setting_counts_within_or_outside_the_published_range(tmp_path):
-    studies = [study(setting, SEED + number, (0.5, 0.5), (0, 0), main=[fit(r2), fit(r2)]) for setting, r2 in (("middle", 0.4), ("one_size", 0.3), ("real_disease", 0.6)) for number in range(2)]
+def test_a_setting_counts_as_real_by_both_numbers(tmp_path):
+    studies = [study(setting, SEED + number, (0.5, 0.5), (0, 0), main=[fit(r2), fit(r2)]) for setting, r2 in (("middle", 0.4), ("one_size", 0.3), ("real_disease", 0.6), ("all_causal", 0.1)) for number in range(2)]
     yardstick.keep_rivals(studies, tmp_path)
     yardstick.add(yardstick.fit_rows(studies, {"main": "a" * 10}, ""), tmp_path)
-    places = [{"setting": setting, "seed": SEED, "per_piece": value, "strength": 2.0} for setting, value in (("middle", 0.5), ("one_size", 3.0), ("real_disease", 0.1))]
+    places = [{"setting": setting, "seed": SEED, "per_piece": value, "signal": 1.5, "strength": strength} for setting, value, strength in
+              (("middle", 0.5, 0.4), ("one_size", 3.0, 0.4), ("real_disease", 0.1, 0.1), ("all_causal", 0.1, 2.0))]
     (tmp_path / "pieces.tsv").write_text(table_text(yardstick.PIECES, places))
     rows = {row["setting"]: row for row in table(yardstick.tables(tmp_path)["summary.tsv"])}
-    assert [float(rows[name]["loss"]) for name in ("all hard", yardstick.WITHIN, yardstick.OUTSIDE)] == pytest.approx([0.15, 0.0, 0.2], abs=1e-9)
-    assert (rows["one_size"]["per_piece"], rows["one_size"]["strength"], rows[yardstick.WITHIN]["per_piece"]) == ("3", "2", "")
+    assert [float(rows[name]["loss"]) for name in ("all hard", yardstick.WITHIN, yardstick.OUTSIDE)] == pytest.approx([0.7 / 3, 0.0, 0.3], abs=1e-4)
+    assert (rows["one_size"]["per_piece"], rows["one_size"]["signal"], rows["one_size"]["strength"], rows[yardstick.WITHIN]["per_piece"]) == ("3", "1.5", "0.4", "")
 
 
 def test_new_rows_join_the_old_ones_and_replace_their_own(tmp_path):
@@ -93,12 +94,11 @@ def test_the_pieces_are_the_blocks_of_equal_records():
     genotypes = np.repeat(blocks, 5, axis=0).astype(np.uint8)  # 100 records in 20 blocks of five equal ones
     rare = np.zeros((7, genotypes.shape[1]), dtype=np.uint8)
     rare[:, 0] = 1  # not counted: below 1 %
-    effects = np.zeros((2, 107))
-    effects[0, :10] = effects[1, 20:50] = effects[:, 100:] = 1
-    study = types.SimpleNamespace(genotypes=np.vstack([genotypes, rare]), training=people, covariates=rng.standard_normal((genotypes.shape[1], 3)), effects=effects)
+    causal, variance = np.full(107, 0.2), np.where(np.arange(107) < 100, 1.0, 25 / 7)  # the uncounted ones explain a fifth
+    study = types.SimpleNamespace(genotypes=np.vstack([genotypes, rare]), training=people, covariates=rng.standard_normal((genotypes.shape[1], 3)), causal=causal, variance=variance, spread=np.ones(107))
     found = yardstick.per_piece(study, {"heritability": 0.1, "cases": 0.0})
-    assert found["counted"] == 100 and found["acting"] == 20 and found["pieces"] == pytest.approx(20, rel=0.02)
-    assert found["per_piece"] == pytest.approx(1, rel=0.02) and found["strength"] == pytest.approx(people * 0.1 / 20, rel=0.02)
+    assert found["counted"] == 100 and found["acting"] == pytest.approx(20) and found["signal"] == pytest.approx(people * 0.1 * 0.8 / 20) and found["pieces"] == pytest.approx(20, rel=0.02)
+    assert found["per_piece"] == pytest.approx(1, rel=0.02) and found["strength"] == pytest.approx(people * 0.1 * 0.8 / 20, rel=0.02)
     few = yardstick.per_piece(study, {"heritability": 0.1, "cases": 0.5})
     assert few["strength"] == pytest.approx(found["strength"] * 2 / math.pi)  # half of them cases
 

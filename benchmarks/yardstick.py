@@ -36,22 +36,25 @@ SETTINGS = (
     "strong_ld_rare_large", "strong_ld_rare_larger", "strong_ld_usual", "strong_ld_flat", "all_causal", "all_causal_weak", "one_size",
     "step_at_frequency", "ancestries_apart", "middle", "useless_annotations", "sv_copies",
 )
-REAL = ("real_disease", "real_measured", "real_few_cases", "real_strong_ld")
+REAL = ("real_disease", "real_measured", "real_most_polygenic", "real_few_cases", "real_strong_ld")
 EVERY = (*SETTINGS, *REAL)
 PUBLISHED = (0.01, 0.55)
 """The fewest and the most acting records for each independent piece of the genome in published real traits: .001 to .05 of 1.12 million variants
 (SBayesS), over the 102,000 pieces of Europeans (``results/independent_pieces``)."""
-WITHIN, OUTSIDE = "within the published range", "outside the published range"
-"""``REAL``: settings with as many acting records for each independent piece of the genome as published for real traits. Chosen by that number alone, before any fit."""
+WITHIN, OUTSIDE = "like real traits", "unlike real traits"
+"""``REAL``: cut-outs of a real trait's genome, with as many acting records for each independent piece as published and as much signal for each acting record as
+100,000 people give, for the disease with few cases 500,000. Chosen by these two numbers alone, before any fit."""
+STRONGEST = 0.5
+"""The most signal for each piece in a real trait that 100,000 people have: a heritability of .5 over the 102,000 pieces."""
 SEEDS = range(hunt.CONFIRM_SEEDS + 200, hunt.CONFIRM_SEEDS + 212)
 TRAIT = ("setting", "seed", "trait")
 STORED = (*TRAIT, "genetic_variance", *(f"{name}{end}" for name in hunt.RIVALS for end in ("", "_slope")))
 FITS = ("version", "commit", "note", *TRAIT, "ended", "r2", "slope", "converged", "never_tried", "rounds", "sweeps", "seconds", "why")
 SUMMARY = (
     "version", "commit", "note", "setting", "studies", "traits", "stopped", "failed", "rival", "rival_r2", "r2", "loss", "se", "compared", "studies_lost",
-    "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds", "per_piece", "strength",
+    "change", "change_se", "converged", "slope", "median_sweeps", "median_seconds", "per_piece", "signal", "strength",
 )
-PIECES = ("setting", "seed", "counted", "acting", "pieces", "per_piece", "strength")
+PIECES = ("setting", "seed", "counted", "acting", "pieces", "per_piece", "signal", "strength")
 GAPS = ("version", "commit", "note", "rival", "setting", "compared", "studies_lost", "loss", "se")
 BEST = ("setting", *hunt.RIVALS, *(f"{name}_best" for name in hunt.RIVALS))
 
@@ -110,12 +113,12 @@ def _mean(studies: Mapping[str, float]) -> tuple[float | None, float | None]:
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: each version's loss of r2 against the setting's rival, both over the traits that the version ended, and its ``change`` against the first version
     in the file, over the traits that both ended. ``compared``: the studies with a trait that ended. The row ``all hard`` has the mean over ``SETTINGS``, and two more
-    have those over the settings whose ``per_piece`` lies within ``PUBLISHED`` and outside. ``best.tsv``: the other methods' mean r2 in
+    have those over the settings that could be real traits, with ``per_piece`` within ``PUBLISHED`` and ``strength`` up to ``STRONGEST``, and over the others. ``best.tsv``: the other methods' mean r2 in
     each setting, and in how many of its studies each of them is the best of the four. ``gaps.tsv``: the loss against each other method by itself,
     which nobody had to choose after seeing the scores."""
     others, measured = stored(folder), defaultdict(list)
     for row in read_table(folder / "pieces.tsv", PIECES):
-        measured[row["setting"]].append((float(row["per_piece"]), float(row["strength"])))
+        measured[row["setting"]].append(tuple(float(row[name]) for name in ("per_piece", "signal", "strength")))
     place = {setting: tuple(map(fmean, zip(*values))) for setting, values in measured.items()}
     studies = {setting: [study for (name, _seed), study in others.items() if name == setting] for setting in EVERY}
     means = {setting: {name: fmean(score["r2"] for study in of for score in study[name]) for name in hunt.RIVALS} for setting, of in studies.items() if of}
@@ -151,7 +154,7 @@ def tables(folder: Path) -> dict[str, str]:
                 line |= {"converged": fmean(row["converged"] == "yes" for row in ended), "slope": median(slopes) if slopes else None,
                          "median_sweeps": median(sweeps) if sweeps else None, "median_seconds": median(float(row["seconds"]) for row in ended)}
             if setting in place:
-                line["per_piece"], line["strength"] = place[setting]
+                line["per_piece"], line["signal"], line["strength"] = place[setting]
             lines.append(line)
         table += [*lines, *_groups(lines, place)]
         for rival in hunt.RIVALS:
@@ -172,7 +175,7 @@ def tables(folder: Path) -> dict[str, str]:
 def _groups(lines: Sequence[Mapping], place: Mapping[str, Sequence[float]]) -> Iterable[dict[str, object]]:
     """The rows over several settings of one version: the hard ones, and all within and outside the published range."""
     low, high = PUBLISHED
-    inside = {setting: low <= value[0] <= high for setting, value in place.items()}
+    inside = {setting: low <= value[0] <= high and value[2] <= STRONGEST for setting, value in place.items()}
     for name, chosen in (("all hard", SETTINGS), (WITHIN, [setting for setting in inside if inside[setting]]), (OUTSIDE, [setting for setting in inside if not inside[setting]])):
         if some := [line for line in lines if line["setting"] in chosen]:
             yield _over_all(some) | {"setting": name}
@@ -197,7 +200,8 @@ def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
 def per_piece(study: drivers.Study, knobs: hunt.Knobs) -> dict[str, float]:
     """How many acting records there are for each independent piece of the study's region, among the records with a minor allele frequency from 1 % on.
     ``pieces`` = P^2 / (sum of r^2 over all pairs of these P records), each with itself included, without the covariates' part and without what chance adds to r^2,
-    as in ``results/independent_pieces``. ``strength``: people x heritability for each piece, for a yes/no trait on the scale of zeros and ones."""
+    as in ``results/independent_pieces``. ``acting``: how many of them act on average over traits. ``strength`` and ``signal``: people x heritability that these records explain,
+    for each piece and for each acting record; for a yes/no trait on the scale of zeros and ones."""
     training = study.training
     genotypes = study.genotypes[:, :training].astype(np.float32)
     frequency = genotypes.mean(axis=1) / 2
@@ -209,10 +213,11 @@ def per_piece(study: drivers.Study, knobs: hunt.Knobs) -> dict[str, float]:
     np.fill_diagonal(squares, 1.0)
     count, free = rows.shape[0], training - basis.shape[1] - 1
     pieces = count**2 / (squares - (1 - squares) / free).sum()
-    acting = float(np.count_nonzero(study.effects[:, counted], axis=1).mean())
+    acting, expected = float(study.causal[counted].sum()), study.causal * study.variance * study.spread
     share = float(knobs["cases"] or 0)
     observed = NormalDist().pdf(NormalDist().inv_cdf(share)) ** 2 / (share * (1 - share)) if share else 1.0
-    return {"counted": count, "acting": acting, "pieces": float(pieces), "per_piece": acting / float(pieces), "strength": training * knobs["heritability"] * observed / float(pieces)}
+    explained = training * knobs["heritability"] * observed * float(expected[counted].sum() / expected.sum())
+    return {"counted": count, "acting": acting, "pieces": float(pieces), "per_piece": acting / float(pieces), "signal": explained / acting, "strength": explained / float(pieces)}
 
 
 def _pieces_of(task: tuple[str, int]) -> dict[str, object]:
