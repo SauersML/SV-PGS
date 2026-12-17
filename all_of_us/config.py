@@ -32,6 +32,10 @@ BASELINE_DIRECTORY = "baselines"
 """``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
 run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""
 KEY_HINTS = {
+    "tandem_repeats": (
+        "tandem_repeats is the public GIAB v3.1 BED of all tandem repeats and homopolymers, GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz from "
+        "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.1/GRCh38/LowComplexity/."
+    ),
     "gene_annotation": (
         "gene_annotation is the public GENCODE v38 basic annotation GTF, gencode.v38.basic.annotation.gtf.gz from "
         "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_38/ (GRCh38, chr-prefixed contigs)."

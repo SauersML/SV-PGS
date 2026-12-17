@@ -21,9 +21,9 @@ import numpy as np
 
 from sv_pgs import card_genotypes, card_sweep, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes, People
-from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.packed_genotypes import PackedGenotypes
-from sv_pgs.pieces import PIECE, Pieces
+from sv_pgs.piece_sweeps import PIECE, Pieces
+from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.wide_sweeps import CardCodes, WideSweeps, entering
 
 BLOCK, BASE, RUN = 8_192, 32_768, 50
@@ -49,7 +49,7 @@ class Room:
 class Source:
     """The first ``records`` records on the card, number i the base's i modulo ``BASE``, as the sweeps read them (``CardCodes``)."""
 
-    def __init__(self, cupy: Any, codes: PackedCodes, records: int, means: np.ndarray, scales: np.ndarray) -> None:
+    def __init__(self, cupy: Any, codes: SharedCodes, records: int, means: np.ndarray, scales: np.ndarray) -> None:
         self.array_module, self.codes, self.order = cupy, codes, np.arange(records) % BASE
         self.bounds = [(first, min(first + BLOCK, records)) for first in range(0, records, BLOCK)]
         self.source = SimpleNamespace(
@@ -112,7 +112,7 @@ def main() -> None:
     given, began = parser.parse_args(), time.perf_counter()
     people, most, stream = given.people, max(given.traits), cupy.cuda.get_current_stream()
     host, rng = np.random.default_rng(1), cupy.random.default_rng(2)
-    codes, means, scales = PackedCodes(BASE, people), np.empty(BASE), np.empty(BASE)
+    codes, means, scales = SharedCodes(BASE, people), np.empty(BASE), np.empty(BASE)
     effects = np.where(host.random((BASE, most)) < 0.01, host.normal(0.0, np.sqrt(50.0 / BASE), (BASE, most)), 0.0)
     genetic = cupy.zeros((most, people))
     for first in range(0, BASE, BLOCK):

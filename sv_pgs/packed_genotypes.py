@@ -1,4 +1,4 @@
-"""A fit's genotypes on one card, at 2 bits a person and a byte more for each code that is no whole genotype (``packed_codes.Places``).
+"""A fit's genotypes on one card, at 2 bits a person and a byte more for each code that is no whole genotype (``shared_codes.Places``).
 
 The host writes them in that form, a piece of records at a time, and a piece stays on the card for as long as the ledger has room for it.
 One that doesn't is written and sent again whenever it is asked for, while the card is at work on the one before."""
@@ -14,8 +14,11 @@ from numpy.typing import NDArray
 
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import HOST, MemoryBroker, device_pool
-from sv_pgs.packed_codes import GROUP, WARP, PackedCodes, Places
-from sv_pgs.pieces import PIECE
+from sv_pgs.piece_sweeps import PIECE
+from sv_pgs.shared_codes import WARP, WORD, Places, SharedCodes
+
+GROUP = WARP * WORD
+"""The people whose words a warp takes. A record's arrays end with a whole group."""
 
 _THREADS = 256
 
@@ -56,7 +59,7 @@ class PackedGenotypes:
     """The records ``records`` of ``codes`` for the current card, numbered in their order there. No piece crosses one of ``borders``, numbers
     from 0 to their count. ``starts`` are the pieces' first ones and the count, ``fractions`` each record's codes that are no whole genotype."""
 
-    def __init__(self, cupy: Any, broker: MemoryBroker, codes: PackedCodes, records: NDArray[np.int64], borders: NDArray[np.int64]) -> None:
+    def __init__(self, cupy: Any, broker: MemoryBroker, codes: SharedCodes, records: NDArray[np.int64], borders: NDArray[np.int64]) -> None:
         self._cupy, self._broker, self._codes, self._records = cupy, broker, codes, records
         self.fractions = codes.fractions[records]
         self.starts = np.array([*(first for start, stop in zip(borders[:-1], borders[1:]) for first in range(start, stop, PIECE)), records.size], dtype=np.int64)

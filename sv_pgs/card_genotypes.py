@@ -10,7 +10,7 @@ import numpy as np
 
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
-from sv_pgs.packed_codes import GROUP
+from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.packed_genotypes import PackedGenotypes
 
 _CHUNK = 8_192

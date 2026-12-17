@@ -1,4 +1,4 @@
-"""The fit's sweeps on one card, over wide blocks of genotypes that stay there (``card_sweep``), in place of ``device_sweep.PanelSweeps``.
+"""The fit's sweeps on one card, whose genotypes stay there: ``piece_sweeps``' sweeps with a card's kernels (``card_sweep``), some pieces from far apart at once.
 
 Only the laws' moments are in double. The residuals are carried in single precision, in units of r = W (z - X m - C g), so whoever takes a
 solve's end from here forms the exact ones once and goes on from them where that matters (``full_data_fit._FullDataMeanField._exact_sweep``). The objective is not
@@ -22,8 +22,8 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
-from sv_pgs.packed_codes import GROUP
-from sv_pgs.pieces import PIECE, Pieces
+from sv_pgs.packed_genotypes import GROUP
+from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.thin_factors import CohortDirections
 
 _BESIDE = 4

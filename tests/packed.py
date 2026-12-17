@@ -5,8 +5,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.packed_genotypes import PackedGenotypes
+from sv_pgs.shared_codes import SharedCodes
 
 
 class _Ledger:
@@ -28,4 +28,4 @@ class _Ledger:
 def packed_genotypes(cupy: Any, codes: np.ndarray, borders: Sequence[int] = (), stays: bool = True) -> PackedGenotypes:
     """The signed ``codes`` [record][person], in pieces that end at the ``borders`` between the records."""
     records = codes.shape[0]
-    return PackedGenotypes(cupy, _Ledger(stays), PackedCodes.of(codes), np.arange(records), np.array([0, *borders, records]))
+    return PackedGenotypes(cupy, _Ledger(stays), SharedCodes.of(codes), np.arange(records), np.array([0, *borders, records]))
