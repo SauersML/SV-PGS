@@ -1,5 +1,6 @@
 """The map of what drives the package's accuracy (``benchmarks/drivers.py``, ``drivers_map.py``): its settings, people, exact scores and tables."""
 import csv
+import inspect
 import io
 from types import SimpleNamespace
 
@@ -18,7 +19,10 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 @pytest.fixture
 def haplotypes(monkeypatch):
     """In place of the coalescent, which needs a package that isn't installed here: neighbours alike, no populations."""
-    def drawn(people, length, wanted, order, seed, _early_migration):
+    real = inspect.signature(drivers.chromosome)
+
+    def drawn(people, length, wanted, order, seed, early_migration):
+        real.bind(people, length, wanted, order, seed, early_migration)
         rng = np.random.default_rng(seed)
         latent = rng.standard_normal((wanted, 2 * order.size), dtype=np.float32)
         for row in range(1, wanted):

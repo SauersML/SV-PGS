@@ -14,7 +14,7 @@ normal, so a Gibbs sampler that keeps exact zeros is fast: only a causal record'
 Traits come from ``traits``' folders, or are drawn here from the same prior (``--draw``). A trait at another heritability
 is the same trait with its genetic values and its noise rescaled.
 
-    python -m benchmarks.prior_study.ceiling --cohort <cohort/chr22> --tagging <tagging/tagging.npz> --draw 32 --ratios 10 \
+    python -m benchmarks.prior_study.ceiling --cohort <cohort> --tagging <tagging/tagging.npz> --draw 32 --ratios 10 \
         --people 10000 --heritabilities 0.05 --out <ceilings.jsonl>
 """
 from __future__ import annotations
@@ -186,20 +186,33 @@ def linked(gram: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.cumsum([0, *map(len, lists)]), np.concatenate(lists)
 
 
-def left_by_ridge(gram: np.ndarray, targets: np.ndarray, others: np.ndarray, penalty: np.ndarray, near: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
+def left_by_ridge(gram: np.ndarray, targets: np.ndarray, others: np.ndarray, penalty: np.ndarray, near: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     """What a ridge regression on ``others``, with a penalty for each, leaves of the ``targets``: Q1 = z'Az and Q2 = z'AAz
     over z'z, A = (I + X D X')^-1. With D the others' effect variances over the noise, people x variance x Q1 / noise is
     what the data say about a target's own effect once the others' effects are averaged over. ``near``: for each target the
-    places in ``others`` that count, where all of them are too many for one factorization."""
+    places in ``others`` that count, where all of them are too many for one factorization. Without it the regression's weights
+    [others, targets] come third."""
     if near is not None:
         found = [left_by_ridge(gram, targets[index : index + 1], others[usable], penalty[usable]) for index, usable in enumerate(near)]
-        return np.concatenate([q1 for q1, _q2 in found]), np.concatenate([q2 for _q1, q2 in found])
+        return np.concatenate([q1 for q1, *_rest in found]), np.concatenate([q2 for _q1, q2, _weights in found]), None
     cross, square = gram[np.ix_(others, targets)].astype(np.float64), np.diag(gram)[targets].astype(np.float64)
     core = gram[np.ix_(others, others)].astype(np.float64)
     core[np.diag_indices_from(core)] += penalty
     weights = linalg.cho_solve(linalg.cho_factor(core, lower=True, overwrite_a=True, check_finite=False), cross, check_finite=False)
     explained = np.einsum("ok,ok->k", cross, weights)
-    return 1.0 - explained / square, 1.0 - (explained + np.einsum("o,ok,ok->k", penalty, weights, weights)) / square
+    return 1.0 - explained / square, 1.0 - (explained + np.einsum("o,ok,ok->k", penalty, weights, weights)) / square, weights
+
+
+def told(scores: np.ndarray, signal: np.ndarray, causal: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For each row of the records' ``scores`` in standard errors, if one of the records at most has an effect: the first one's
+    posterior mean effect in standard errors, the probability that it has one, and its part of the probability that any has."""
+    shrink = signal / (1.0 + signal)
+    odds = np.log(causal / (1.0 - causal)) - 0.5 * np.log1p(signal) + 0.5 * shrink * scores**2
+    peak = np.maximum(odds.max(axis=1), 0.0)
+    weights = np.exp(odds - peak[:, None])
+    named, any_of_them = weights[:, 0], weights.sum(axis=1)
+    probability = named / (any_of_them + np.exp(-peak))
+    return probability * shrink[0] * scores[:, 0], probability, named / any_of_them
 
 
 def one_causal(correlation: np.ndarray, signal: np.ndarray, causal: np.ndarray, strength: float, draws: int, seed: int) -> tuple[float, float, float]:
@@ -210,13 +223,8 @@ def one_causal(correlation: np.ndarray, signal: np.ndarray, causal: np.ndarray, 
     allows one effect at most."""
     values, vectors = np.linalg.eigh(correlation)
     noise = np.random.default_rng(seed).standard_normal((draws, signal.size)) @ (vectors * np.sqrt(np.maximum(values, 0.0))).T
-    scores, shrink = strength * correlation[0] + noise, signal / (1.0 + signal)
-    odds = np.log(causal / (1.0 - causal)) - 0.5 * np.log1p(signal) + 0.5 * shrink * scores**2
-    peak = np.maximum(odds.max(axis=1), 0.0)
-    weights = np.exp(odds - peak[:, None])
-    named, any_of_them = weights[:, 0], weights.sum(axis=1)
-    probability = named / (any_of_them + np.exp(-peak))
-    return float(np.mean(probability * shrink[0] * scores[:, 0]) / strength), float(probability.mean()), float(np.mean(named / any_of_them))
+    effect, probability, part = told(strength * correlation[0] + noise, signal, causal)
+    return float(effect.mean() / strength), float(probability.mean()), float(part.mean())
 
 
 def drawn(seed: int, ratio: float, structural: np.ndarray, variance: np.ndarray, frequency: np.ndarray, heritability: float) -> dict[str, np.ndarray]:
@@ -322,7 +330,7 @@ def main() -> None:
                 variance = trait["variance"] * heritability / args.traits_heritability
                 usable = others[(variance[others] > 0) & (np.diag(gram)[others] > 0)]
                 near = [np.flatnonzero(np.abs(position[usable] - position[row]) <= WINDOW) for row in rows] if large else None
-                averaged[name, heritability] = left_by_ridge(gram, rows, usable, (1.0 - heritability) / (trait["causal"][usable] * variance[usable]), near)
+                averaged[name, heritability] = (*left_by_ridge(gram, rows, usable, (1.0 - heritability) / (trait["causal"][usable] * variance[usable]), near), usable)
                 out.write(json.dumps({"arm": "prior", "trait": name, "heritability": heritability, "people": int(training.size), "european": args.european,
                                       "causal": trait["causal"][rows].tolist(), "explains": (variance[rows] * seen).tolist(), "beyond": (unseen / np.maximum(seen, 1e-12)).tolist(),
                                       "q1": averaged[name, heritability][0].tolist(), "q2": averaged[name, heritability][1].tolist()}) + "\n")
@@ -360,7 +368,8 @@ def main() -> None:
             carriers = np.flatnonzero(effects[rows])
             around = others[effects[others] != 0]
             known = left_by_ridge(gram, rows[carriers], around, noise / variance[around]) if arm == "with" and carriers.size else (np.zeros(carriers.size),) * 2
-            single = []
+            single, causes = [], np.flatnonzero(effects)
+            noise_alone = score - gram[:, causes] @ effects[causes] if arm == "with" else None
             for at, k in enumerate(carriers if arm == "with" else []):
                 r = gram[rows[k]] / scale[rows[k]] / scale
                 tags = np.flatnonzero((r**2 >= TAG) & (causal > 0) & (variance > 0) & (np.arange(r.size) != rows[k]))
@@ -371,6 +380,14 @@ def main() -> None:
                                "one": one_causal(gram[np.ix_(cluster, cluster)] / scale[cluster, None] / scale[None, cluster], signal, causal[cluster], strength, DRAWS, index),
                                "one_untagged": one_causal(np.eye(1), signal[:1], causal[cluster[:1]], strength, DRAWS, index)[0],
                                "one_by_q1": one_causal(np.eye(1), signal[:1] * left, causal[cluster[:1]], strength * np.sqrt(left), DRAWS, index)[0]})
+                # The same forms at the score this SV really had: with the other records' true effects taken out, and with the whole trait.
+                weights, usable = averaged[name, heritability][2:]
+                unit = np.sign(effects[rows[k]]) / np.sqrt(noise)
+                for data_name, data in (("own_noise", noise_alone + gram[:, rows[k]] * effects[rows[k]]), ("whole_trait", score)) if weights is not None else ():
+                    beyond_ridge = data[rows[k]] - weights[:, k] @ data[usable]
+                    single[-1][f"one_{data_name}"] = float(told((unit * data[cluster] / scale[cluster])[None], signal, causal[cluster])[0][0] / strength)
+                    single[-1][f"one_by_q1_{data_name}"] = float(told(np.array([[unit * beyond_ridge / scale[rows[k]] / np.sqrt(left)]]), signal[:1] * left, causal[cluster[:1]])[0][0]
+                                                                 / (strength * np.sqrt(left)))
             row["svs"] = [{**(single[at] if single else {}), "sv": int(k), "record": int(rows[k]), "present": float(present[rows[k]]), "best_tags": best_tags[k], "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
                            "effect_held": float(chains[:, rows[k]].mean() / effects[rows[k]]), "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
                            "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
