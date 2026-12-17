@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.special import digamma
 
-from benchmarks.prior_study.ceiling import ALL_GIVEN, left_by_ridge, linked, one_causal, posterior_mean
+from benchmarks.prior_study.ceiling import ALL_GIVEN, left_by_ridge, linked, one_causal, posterior_mean, told
 from benchmarks.prior_study.ceiling_tables import recovered, tables
 from benchmarks.prior_study.tagging import products, ridge
 from benchmarks.sv_value import learned
@@ -58,7 +58,7 @@ def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():
     rng = np.random.default_rng(5)
     values = rng.normal(size=(50, 4)) @ rng.normal(size=(4, 4)) + 0.5 * rng.normal(size=(50, 4))
     gram, variance, noise = values.T @ values, np.array([0.3, 0.1, 0.02, 0.2]), 0.7
-    q1, q2 = left_by_ridge(gram, np.array([0]), np.arange(1, 4), noise / variance[1:])
+    q1, q2, weights = left_by_ridge(gram, np.array([0]), np.arange(1, 4), noise / variance[1:])
     posterior = np.linalg.inv(gram / noise + np.diag(1.0 / variance))
     np.testing.assert_allclose(1.0 / posterior[0, 0], 1.0 / variance[0] + gram[0, 0] * q1[0] / noise)
     shrink = np.linalg.inv(np.eye(50) + values[:, 1:] * variance[1:] @ values[:, 1:].T / noise)
@@ -74,6 +74,25 @@ def test_one_causal_record_among_copies_and_alone():
         strengths = nodes * np.sqrt(signal)
         shares = [one_causal(np.eye(1), np.array([signal]), np.array([0.01]), strength, 40_000, at)[0] for at, strength in enumerate(strengths)]
         np.testing.assert_allclose(weights * strengths**2 @ shares / (weights.sum() * signal), learned(signal, 0.01)[0], atol=0.01)
+
+
+def test_the_data_tell_the_same_with_the_others_averaged_over_or_in_the_ridge():
+    """With normal effects for the others, the posterior of one effect needs only what the ridge leaves of its score."""
+    rng, people, noise = np.random.default_rng(12), 400, 0.8
+    genotypes = rng.standard_normal((5, people))
+    genotypes[1] += 2.0 * genotypes[0]
+    variance, causal, trait = np.array([0.05, 0.02, 0.01, 0.03, 0.02]), np.array([0.3]), rng.standard_normal(people)
+    gram, score, others = genotypes @ genotypes.T, genotypes @ trait, np.arange(1, 5)
+    (left,), _q2, weights = left_by_ridge(gram, np.array([0]), others, noise / variance[others])
+    z = (score[0] - weights[:, 0] @ score[others]) / np.sqrt(noise * left * gram[0, 0])
+    mean, present, _part = told(np.array([[z]]), np.array([variance[0] * left * gram[0, 0] / noise]), causal)
+    without = noise * np.eye(people) + genotypes[others].T @ (variance[others, None] * genotypes[others])
+    with_it = without + variance[0] * np.outer(genotypes[0], genotypes[0])
+    density = [0.5 * -(np.linalg.slogdet(one)[1] + trait @ np.linalg.solve(one, trait)) for one in (with_it, without)]
+    odds = causal[0] / (1.0 - causal[0]) * np.exp(density[0] - density[1])
+    assert np.isclose(present[0], odds / (1.0 + odds))
+    expected = present[0] * variance[0] * genotypes[0] @ np.linalg.solve(with_it, trait)
+    assert np.isclose(mean[0] / np.sqrt(left * gram[0, 0] / noise), expected)
 
 
 def test_the_products_are_those_of_the_residuals():
