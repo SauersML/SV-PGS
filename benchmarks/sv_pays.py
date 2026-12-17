@@ -5,7 +5,7 @@ neighbour each has, how many people of another ancestry train (``prior_study.alt
 many of the people are cases of a yes/no trait (``traits.SV_CASES``).
 
     python -m benchmarks.sv_pays predict --tags <sv_study_by_trait's --out> ... --mixes <the same> ... --cases <the same> ... --commit 1234abcd
-    python -m benchmarks.sv_pays rows --cohort <cohort/chr22> --results <arms' --out> --tagging <tagging.npz>
+    python -m benchmarks.sv_pays rows --cohort <cohort/chr22> ... --results <arms' --out for each> ... --tagging <tagging.npz>
 
 ``summarize`` makes ``verdicts.tsv`` from the two by the rules in the README.
 
@@ -261,8 +261,9 @@ def main() -> None:
     predict.add_argument("--cases", type=Path, nargs="+", required=True)
     predict.add_argument("--commit", required=True)
     write = commands.add_parser("rows")
-    for name in ("cohort", "results", "tagging"):
-        write.add_argument(f"--{name}", type=Path, required=True)
+    for name in ("cohort", "results"):
+        write.add_argument(f"--{name}", type=Path, nargs="+", required=True)
+    write.add_argument("--tagging", type=Path, required=True)
     for command in (predict, write):
         command.add_argument("--out", type=Path, default=FOLDER)
     args = parser.parse_args()
@@ -271,7 +272,9 @@ def main() -> None:
         expected = [*read_predictions(args.published), *tag_predictions(args.tags), *mix_predictions(args.mixes), *case_predictions(args.cases)]
         (args.out / "predicted.tsv").write_text(table_text(PREDICTED_COLUMNS, ({**row, "commit": args.commit} for row in expected)))
         return
-    fits, svs = rows(args.cohort, args.results, dict(np.load(args.tagging)))
+    tagging = dict(np.load(args.tagging))
+    made = [rows(cohort, results, tagging) for cohort, results in zip(args.cohort, args.results, strict=True)]
+    fits, svs = ([row for part in made for row in part[which]] for which in (0, 1))
     (args.out / "fits.tsv").write_text(table((*FIT_COLUMNS, *profile_log.ROW), fits))
     (args.out / "held.tsv").write_text(table_text(HELD, pooled(svs)))
 

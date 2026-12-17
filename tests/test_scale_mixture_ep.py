@@ -165,7 +165,8 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
 def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
     and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
-    best place asked for is within the tolerance of it."""
+    best place asked for is within the tolerance of it. The middle of what is left between a rise and a fall is never asked for twice in a row:
+    it leaves half, and the last digit of that half would decide."""
     lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
 
     def evidence(place):
@@ -176,10 +177,13 @@ def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
     for start in np.linspace(lowest, highest, 181):
         search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
-        place, values = next(search), []
+        place, values, rising, falling, middles = next(search), [], [], [], [False]
         while place is not None:
             assert lowest <= place <= highest
+            middles.append(bool(rising and falling) and abs(place - 0.5 * (max(rising) + min(falling))) < 1e-12)
+            assert not (middles[-2] and middles[-1]), f"from {start}: two middles in a row at {place}"
             values.append(evidence(place))
+            (rising if values[-1][1] > 0.0 else falling).append(place)
             try:
                 place = search.send(values[-1])
             except StopIteration:
@@ -1883,9 +1887,9 @@ def _objective_from_components(prior, coefficients, cavity):
     return SimpleNamespace(value=value, magnitude=magnitude, gradient=gradient, hessian=hessian)
 
 
-def test_the_fused_host_objective_is_the_sum_of_the_components(monkeypatch):
-    """``_host_objective`` (one fused pass per row, the device kernel's host twin) against the dense components' sums,
-    value, gradient and Hessian, with an annotation scale design and in small chunks; and ``_data_value``'s fused
+def test_the_fused_host_objective_is_the_sum_of_the_components():
+    """``_host_objective`` (one pass over the records, the device kernel's host twin) against the dense components' sums,
+    value, gradient and Hessian, with an annotation scale design; and ``_data_value``'s fused
     pass against the rows' normalizers."""
     from sv_pgs.scale_mixture_ep import _host_objective, _data_value, _kernel_chunks, class_log_density, log_scale
 
@@ -1893,15 +1897,13 @@ def test_the_fused_host_objective_is_the_sum_of_the_components(monkeypatch):
     assert prior.scale_size
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
     expected = _objective_from_components(prior, hyperparameters.coefficients, cavity)
-    for piece in (1 << 25, 1 << 12):
-        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
-        got = _host_objective(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, True)
-        np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
-        np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
-        scale = float(np.max(np.abs(expected.gradient)))
-        np.testing.assert_allclose(got.gradient, expected.gradient, rtol=1e-12, atol=1e-12 * scale)
-        scale = float(np.max(np.abs(expected.hessian)))
-        np.testing.assert_allclose(got.hessian, expected.hessian, rtol=1e-12, atol=1e-12 * scale)
+    got = _host_objective(prior, hyperparameters.coefficients, cavity, True)
+    np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)
+    np.testing.assert_allclose(got.magnitude, expected.magnitude, rtol=1e-12)
+    scale = float(np.max(np.abs(expected.gradient)))
+    np.testing.assert_allclose(got.gradient, expected.gradient, rtol=1e-12, atol=1e-12 * scale)
+    scale = float(np.max(np.abs(expected.hessian)))
+    np.testing.assert_allclose(got.hessian, expected.hessian, rtol=1e-12, atol=1e-12 * scale)
     log_density = class_log_density(prior, hyperparameters.coefficients)
     scales = log_scale(prior, hyperparameters.coefficients)
     held = sum(float(np.sum(rows.normalizers(log_density[c])[0])) for c, _r, rows in _kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
@@ -2112,18 +2114,15 @@ def test_the_batched_lines_are_each_lines_own_values(monkeypatch):
             np.testing.assert_allclose(batched[column], alone, rtol=1e-13, atol=1e-13 * float(np.max(np.abs(alone))))
 
 
-def test_the_objective_rows_linear_sum_is_the_log_form():
-    # Every output of the host objective kernel's linear-term rows against the device's log-form row, at ordinary rows
-    # and at the edges handed to the log form: overflowing and underflowing scales, a v P of 1e142, a
-    # near-improper negative precision, a shift whose h^2 c / 2 dwarfs everything and -inf density nodes.
-    from sv_pgs.scale_mixture_ep import _objective_row_exact, _objective_rows
-
+def test_a_record_s_responses_are_the_components():
+    # What the annotated passes take from a record, against the dense components, at ordinary records and at the edges handed to the log
+    # form: overflowing and underflowing scales, a v P of 1e142, a near-improper negative precision, a shift whose h^2 c / 2 dwarfs
+    # everything and -inf density nodes.
     generator = np.random.default_rng(74)
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
     log_density = engine._log_normalized(log_density, axis=0)
-    density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     precision = np.exp(generator.normal(scale=2.0, size=rows))
@@ -2132,13 +2131,16 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     precision[2] = 1e10
     precision[3], log_scales[3] = -0.9 * np.exp(-grid[-1]), 0.0
     shift[4] = 1e4
-    outputs = [np.empty((rows, grid.shape[0] + 1)), np.empty((rows, grid.shape[0] + 1)), np.empty(rows), np.empty(rows)]
-    expected = [np.empty_like(output) for output in outputs]
-    assert not _objective_rows(log_density, density, grid, log_scales, precision, shift, *outputs)
-    tiny = np.finfo(np.float64).tiny
+    responsibility, firsts, seconds, thirds = (np.empty((rows, grid.shape[0])) for _ in range(4))
+    log_normalizer = np.empty(rows)
     for row in range(rows):
-        assert not _objective_row_exact(row, log_density, density, grid, log_scales[row], precision[row], shift[row] ** 2, tiny, *expected)
-    for got, want in zip(outputs, expected):
+        log_normalizer[row], improper = engine._responses(
+            0, log_density[None, :], np.exp(log_density)[None, :], grid, np.exp(grid), log_scales[row], precision[row], shift[row] ** 2,
+            responsibility[row], np.empty(grid.shape[0]), firsts[row], seconds[row], thirds[row],
+        )
+        assert not improper
+    terms = engine._KernelRows(log_scales, grid, precision, shift).components(log_density)
+    for got, want in ((log_normalizer, terms.log_normalizer), (responsibility, terms.responsibility), (firsts, terms.first), (seconds, terms.second), (thirds, terms.third)):
         np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(want))))
 
 

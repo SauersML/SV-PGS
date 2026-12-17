@@ -1,9 +1,9 @@
 # When does a structural variant pay, beyond the people times the variance it explains?
 
-**Answer.** Three of the four questions are answered, all in simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.87 of the gain, with 0.8 about half and
+**Answer.** All of this is from simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.87 of the gain, with 0.8 about half and
 with 0.5 a fifth. A neighbour that is nearly the same record as the SV in the training people costs nothing at home. In an ancestry where it says nothing about the SV it costs accuracy from an r2 of about 0.9 on, and at an r2
-of 1 everything that the SVs add there. A thousand admixed Africans among 10,000 training people make the whole score much better in admixed Africans, but hardly change what SVs add per share of the variance. The fits with few
-cases are still to come.
+of 1 everything that the SVs add there. A thousand admixed Africans among 10,000 training people make the whole score much better in admixed Africans, but hardly change what SVs add per share of the variance. If all that is
+known of 10,000 people is which 200 of them are ill, the data still hold nearly all of the gain, but with the prior that it learns the fit gets only three quarters of that.
 
 **Question.** [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) says when a structural variant (SV, 50 bp or more) can be found at all: people in training times the share of the trait's variance that it explains should be
 about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours, about who takes part or about yes/no traits. Four things are asked here:
@@ -76,7 +76,37 @@ In Europeans these numbers stay at 0.97 and 0.55 to 0.59 throughout. Strong SVs 
 The rule allows 0.05 or two standard errors, which is wide here. The change from trait to trait is measured more closely: with 1,000 it stays 0.044 below what was expected, almost three standard errors. That comparison was added
 after the fits and has no verdict. In Europeans the gain per share doesn't change measurably (-0.024 (0.028) with 3,000).
 
-**4. Few cases:** no fits yet.
+**4. Few cases: the data still hold nearly all of the gain, but the learned prior loses more of it the fewer the cases.** 18 traits with a heritability of 0.2, gain per share:
+
+| Cases among 10,000 | measured | 5,000 | 1,000 | 200 |
+|---|---|---|---|---|
+| count as so many people with a measured trait | 10,000 | 6,400 | 3,400 | 1,200 |
+| true prior, expected | 0.44 | 0.43 | 0.41 | 0.35 |
+| true prior, the fits | 0.41 (0.04) | 0.41 (0.04) | 0.39 (0.03) | 0.38 (0.05) |
+| learned prior, expected | 0.42 | 0.39 | 0.34 | 0.21 |
+| learned prior, the fits | 0.40 (0.04) | 0.36 (0.04) | 0.31 (0.03) | 0.28 (0.05) |
+| learned less true prior, trait by trait | -0.013 (0.006) | -0.058 (0.017) | -0.082 (0.018) | -0.101 (0.022) |
+| r2 of the whole score, learned prior | 0.85 | 0.76 | 0.63 | 0.43 |
+| the same without SVs | 0.63 | 0.56 | 0.46 | 0.28 |
+
+With the true prior the expectation is right in all four columns. For all three yes/no traits it counts as shown that the learned prior is what fails.
+
+Part of the SVs' effect that the scores hold, with the people counted as in the first table's second row:
+
+| People times variance | Prior | measured | 5,000 | 1,000 | 200 |
+|---|---|---|---|---|---|
+| above 30 | true | 0.99 | 0.98 | 0.97 | 0.97 |
+| above 30 | learned | 0.99 | 0.99 | 0.96 | 0.95 |
+| 5 to 30 | true | 0.88 | 0.81 | 0.73 | 0.79 |
+| 5 to 30 | learned | 0.69 | 0.64 | 0.42 | 0.53 |
+| 0 to 5 | true | 0.30 | 0.28 | 0.27 | 0.26 |
+| 0 to 5 | learned | 0.05 | 0.10 | 0.06 | 0.07 |
+
+- **The rule of 30 holds for yes/no traits too, if the people are counted this way.** Above it both priors keep 0.95 or more of the effect.
+- **What the learned prior loses are the medium and weak SVs.** With 1,000 cases it holds 0.42 of the medium ones, and the true prior 0.73.
+- **What I had expected of the learned prior was partly wrong.** It was to stay below the calculation. With 5,000 and 1,000 cases it is 0.03 to 0.04 lower, about one standard error, and with 200 it is higher. The reason I gave,
+  that every effect is shrunk too much, isn't seen either: the slopes of the scores with SVs lie between 0.97 and 1.03.
+- **29 of the 288 fits didn't converge,** 16 of them fits of the measured trait with the learned prior. They stay in the averages. With 1,000 cases all of them converged, and the learned prior's loss is shown there as well.
 
 ## What is expected
 
@@ -163,6 +193,7 @@ All fits were made again at b69653a6, which doesn't have that stage. Everything 
 
 ## What this can't show
 
+- **How many cases a real trait needs.** A heritability of 0.2 from 5 Mb is far more than a region has in a real trait, so 200 cases say more here than they would there. What carries over is how the people are counted.
 - **Errors that follow the neighbours.** Callers and imputation use nearby reads and haplotypes, so real errors aren't independent of them. The genotypes can then add less than expected here.
 - **How good real calls are.** That has to come from people sequenced with long reads as well.
 - **Real neighbours.** A tag that says nothing abroad is the worst case. Most real ones still say something there.

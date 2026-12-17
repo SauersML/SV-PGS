@@ -24,14 +24,47 @@ common. Does the prior learn the relation of size and frequency that comes out, 
 | Harm | A mutation takes away a share of a unit's work, and pays that share of what losing the unit costs. An SV hits every unit it removes, so its harm grows with what it removes. A second copy of a whole unit does a quarter of the opposite. | |
 | Traits | Three in each region, which depend on .3%, 1% and 4% of the sequence (`few`, `some`, `many`). A unit's squared effect on a trait is proportional to the cost of losing it, and a mutation's effect is the share it takes away times that. | targets: Zeng et al. 2021, Simons et al. 2025 |
 | Selection | Direct, through the harm, and stabilizing on each trait around the group's own mean | |
-| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`) or 1 (`strong`) | |
+| Strength | The cost of losing a unit is multiplied by .05 (`weak`), .2 (`middle`), 1 (`strong`) or 5 (`harsh`) | |
 | Recombination | That of random stretches of the human genome, without its gaps | Beagle's maps for GRCh38 |
 
 **What decides the strengths.** Not a score. Effects per allele grow with rarity as (2p(1 - p))^alpha. Published: alpha -.38, with a standard
 deviation of .08 between 25 traits, and 8.9% of the variance of common and rare small variants below a frequency of 1% (Schoech et al. 2019); a
 median of -.58 over 44 traits, and -.74 in coding sequence (Zeng et al. 2021). A first set of regions had -.36 at a strength of .2, -.67 at 1 and
--.96 at 5, so .05, .2 and 1 were taken. For SVs: 7,439 in a genome, half of all seen
+-.96 at 5, so .05, .2 and 1 were taken. With larger effects, which bring the variance to that of a real trait, they came out closer together (next
+section), and `harsh` was added for the upper end, after the first fits of the other strengths. For SVs: 7,439 in a genome, half of all seen
 only once among 14,891 people, 92% rarer than 1% (Collins et al. 2020). `python -m benchmarks.evolve census` compares these with what evolved.
+
+## How large effects are at each frequency
+
+True effects, 24 regions at each strength, the three traits together, standard errors from leaving out one region at a time (`shape.tsv`).
+
+| | `weak` | `middle` | `strong` |
+|---|---|---|---|
+| Power of h = 2p(1 - p), small variants | -.36 (.04) | -.34 (.05) | -.48 (.04) |
+| The same for SVs | -.29 (.26) | -.72 (.10) | -.95 (.20) |
+| Curvature, small variants; 0 is a straight line | -.04 (.03) | -.09 (.03) | -.10 (.03) |
+| The h where it turns from flat to steep | .063 (.017) | .063 (.018) | .029 (.007) |
+
+So one power is too simple for small variants at `middle` and `strong`: up to a frequency of about 3% the variance per allele falls slowly, and
+beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
+187 causal SVs a strength; about their curvature it says nothing.
+
+### Predicted before it was measured
+
+`benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/d4add496`, calculates these numbers without the simulation, from the history, the
+selection on the traits and the direct harm. The h where it turns, with the predicted range, and the power for small variants:
+
+| Strength | Predicted, 17 December | Turn, predicted | Turn, measured | Power, predicted | Power, measured |
+|---|---|---|---|---|---|
+| `weak` | 01:27 | .10 (.07 to .13) | .063 (.017) | -.29 | -.36 (.04) |
+| `middle` | 01:27 | .047 | .063 (.018) | -.41 | -.34 (.05) |
+| `strong` | 01:27 | .013 (.008 to .022) | .029 (.007) | -.63 | -.48 (.04) |
+| `harsh` | 02:58 | .0035 (.002 to .008) | not yet | -.85 (-.95 to -.73) | not yet |
+
+If only the selection on the traits acted, the turn would be at .28, .20 and .13 for the first three and at .08 for `harsh`. The measured turns are far
+below that, so the direct harm of the variants makes most of the relation. At `weak` and `strong` the measured turn lies outside the predicted
+range, in opposite directions; why is open. For `harsh` the variance per allele is also predicted for each of eight classes of frequency, from the
+rarest: 1.9, 1.3, .9, .6, .24, .12, .03 and .015. Its regions had not been counted when this was written.
 
 ## The heritability
 
@@ -75,3 +108,20 @@ says otherwise.
 that trait, which is a choice that nobody could make in practice. SV-PGS passes if it loses in at most 1 of 10 traits at each strength, 24 regions
 with three traits each, and isn't behind on average. A fit that ends without a result or without having converged counts as it is; none is left
 out. Every loss is listed with its seed.
+
+**The bar was missed.** The first 42 traits with all scores, 25 at `middle` and 17 at `strong`, had 12 losses where 4 were allowed: 8 at `middle`,
+4 at `strong`. On average SV-PGS was ahead (r2 .466 against .415), and behind where many small effects act (`many` at `middle`: .350 against .383, 5 of
+7 lost). The other traits of the plan wait, and there will be no second bar.
+
+**Where it loses.** In 13 of the 42 the learned prior ended at "every variant has a small effect", close to ridge regression: the sum of the expected
+squared effects before the data was less than 1.5 times that after them, a line drawn after seeing the numbers. Nine of the 12 losses are there.
+
+| r2, means | Traits | Losses | SV-PGS | True relation given | MegaPRS, better run | Ridge |
+|---|---|---|---|---|---|---|
+| Prior ended near ridge | 13 | 9 | .284 | .362 | .317 | .265 |
+| All others | 29 | 3 | .547 | .543 | .459 | .210 |
+
+Ten of the 13 said that they had converged. Those at `middle` were fitted at commit 64ce801d and those at `strong` at 78ae7313.
+
+**The test set** for repairs is these 13 and 6 of the other 29, drawn at random (`random.Random(17).sample` from the list sorted by strength, seed and
+trait) before any result of a repair was seen: `middle` 13, 16 and 20 `few`, `middle` 21 `some`, `strong` 12 `some` and `strong` 13 `few`.
