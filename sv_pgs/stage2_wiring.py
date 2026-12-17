@@ -314,7 +314,7 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
 
 
 def _failed_group(covariates: F64Array, targets: F64Array, trait_type: TraitType, draw_count: int, reason: str) -> list[_ModelFit]:
-    """A group whose fit raised (no certified fixed point on any route): each model as its covariates alone (the null
+    """A group whose fit raised (no certified fixed point): each model as its covariates alone (the null
     genetic model's form, so the request still returns one fit per model), with ``reason`` among its refusals and its
     outer criterion unmet, which ``model_acceptance`` quarantines: it is saved, never scored or reported."""
     log(f"stage2 wiring: {reason}; each model is quarantined")

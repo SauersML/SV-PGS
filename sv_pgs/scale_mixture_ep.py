@@ -81,14 +81,9 @@ _FIRST_LOG_MASSES = log_ndtr(-np.append(_FIRST_STEPS[1:], 0.0))
 _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSES))
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 EB_STALL_TRIALS = 8
-"""The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
-of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
-loop's own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of
-EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
-was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
-take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
-stays within their errors of the place it last rose to."""
+"""The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise of V before it
+ends where it is, uncertified: twice the longest such run of a small fit that certified. The loop's own endings bound no walk outside
+every basin. A search may also plan from as many polished places in a row while V stays within their errors of its last rise."""
 
 
 @dataclass(frozen=True)
@@ -493,9 +488,8 @@ def log_normal_hyperparameters(prior: ScaleMixturePrior, centre: float, width: f
 
 
 def _log_sum_exp(values: F64Array, axis: int) -> F64Array:
-    """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp
-    computes the same, but its array-API dispatch costs ~0.2 ms a call, which the line integrals' ~10^5 evaluations
-    of the data value per hyper step turned into most of its time [sim-only: 131 of 192 s]."""
+    """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp gives the same, but its
+    dispatch would take most of a hyper step's time."""
     largest = np.max(values, axis=axis, keepdims=True)
     shift = np.where(np.isfinite(largest), largest, 0.0)
     shifted = values - shift
@@ -2692,8 +2686,7 @@ def _lines(
             products = exponentials[start:stop] @ scaled
             addends = [float(to_host(peak[start:stop].sum()))]
             if xp is np:
-                # One log per running product, not per variant and step: the logs were 55% of a pass, 22
-                # ns each on the host [real, ENSG00000204859.13 on an EPYC 7702].
+                # One log per running product, not per variant and step: the logs would be half of a pass.
                 logs = np.zeros(products.shape[1])
                 if not _column_log_sums(products, _LOST_BELOW, logs):
                     return [*addends, logs]
@@ -3086,8 +3079,7 @@ def _correction_slopes(
         share = accuracy / count
         step = max(float((3.0 * accuracy / scale[position]) ** (1.0 / 3.0)), limit)
         if not np.isfinite(step):
-            # A non-finite step never halves to the limit; its slope is unmeasured, as outside a basin.
-            # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
+            # A non-finite step never halves to the limit, and nothing outside ends this loop: its slope is unmeasured, as outside a basin.
             slopes[position], errors[position] = 0.0, np.inf
             continue
         centre = total(weights, evidence.coefficients, share)
@@ -3299,8 +3291,8 @@ def _evidence_once(
             # The maximizer resolves x no further (its own rounding stop): V is as accurate as double precision gives.
             break
         previous = coefficients
-        # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
-        # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
+        # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer would
+        # iterate for it until its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
     penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: A + S there plus the response held at the fixed point. Its relative residual e moves 1/2 log|B + S| by
