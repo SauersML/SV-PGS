@@ -10,8 +10,9 @@ many of the people are cases of a yes/no trait (``traits.SV_CASES``).
 ``summarize`` makes ``verdicts.tsv`` from the two by the rules in the README.
 
 ``predict`` writes ``predicted.tsv`` before any fit. ``rows`` writes ``fits.tsv`` in the common form with the SVs' share of the
-genetic variance (``sv_share``) and where the time went if the fit's ``log`` lies beside its result, and ``svs.tsv``: per fit with SVs, causal SV and scored group how much of the SV's part of the trait
-the score holds, of all of it (``held``) and of what the other records don't predict (``recovered``).
+genetic variance (``sv_share``) and where the time went if the fit's ``log`` lies beside its result. ``held.tsv`` has how much of
+the causal SVs' part of the trait the scores hold, by the SVs' strength (people times variance): of all of it (``held``) and of
+what the other records don't predict (``recovered``), pooled over traits and SVs.
 
 The expectation for misread SVs. Let the other records predict an SV with squared correlation T, and its calls have q. If the
 errors ignore the neighbours, the calls and the neighbours together leave (1 - q)(1 - T) / (1 - q T) of the SV's variance unknown,
@@ -47,7 +48,9 @@ TAGS = (0.0, 0.5, 0.8, 0.9, 0.95, 0.99, 1.0)
 HALF, STEEPNESS = 15.0, 1.5
 """``learned``: half of an SV's own part is learned at this people x variance share. Read off ``sv_gain``'s table by eye."""
 TRAIT = ("scenario", "heritability", "seed", "trained", "people")
-SV_COLUMNS = (*TRAIT, "variants", "method", "scored", "record", "strength", "share", "r2_trained", "recovered", "held")
+HELD = ("scenario", "heritability", "trained", "people", "variants", "method", "scored", "strength", "traits", "svs", "share", "recovered", "held")
+STRENGTHS = ((0.0, 5.0), (5.0, 30.0), (30.0, np.inf))
+"""Hardly to be found, around the rule's limit, and above it."""
 PREDICTED_COLUMNS = (*CELL, "measure", "what", "predicted", "commit")
 PER_SHARE = "r2 per sv_share"
 VERDICTS = ("question", "scenario", "heritability", "trained", "scored", "what", "traits", "converged", "measured", "se", "expected", "verdict")
@@ -132,8 +135,20 @@ def case_predictions(folders: Sequence[Path]) -> Iterator[dict[str, object]]:
             yield {**cell, "scored": ALL, "measure": "r2", "what": without, "predicted": float(values[ALL, "r2_without_svs"].mean())}
 
 
-def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[list[list], list[list]]:
-    """The fits' rows and the causal SVs' rows."""
+def pooled(svs: Sequence[dict[str, object]]) -> Iterator[dict[str, object]]:
+    """``held.tsv``: the SVs of all traits together, each with the weight of its part of the trait."""
+    for cell in dict.fromkeys(tuple(row[name] for name in HELD[:7]) for row in svs):
+        for low, high in STRENGTHS:
+            members = [row for row in svs if tuple(row[name] for name in HELD[:7]) == cell and low <= row["strength"] < high]
+            if not members:
+                continue
+            share = np.array([row["share"] for row in members])
+            yield {**dict(zip(HELD, cell)), "strength": f"{low:g} to {high:g}" if np.isfinite(high) else f"above {low:g}", "traits": len({row["seed"] for row in members}), "svs": len(members),
+                   "share": share.sum(), **{name: (share * [row[name] for row in members]).sum() / share.sum() for name in ("recovered", "held")}}
+
+
+def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[list[list], list[dict[str, object]]]:
+    """The fits' rows for the groups the questions are about, and the causal SVs' rows."""
     found: dict[tuple[str, int], list[tuple[dict, Path]]] = {}
     for path in sorted(results.glob("*/*/result.json")):
         record = json.loads(path.read_text())
@@ -147,12 +162,13 @@ def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[lis
             for record, folder in (member for member in members if member[0]["scenario"] == name):
                 variants = variants_of(record["measurement"])
                 spent = profile_log.row((folder / "log").read_text()) if (folder / "log").exists() else {}
-                fits += [[*values, *(spent.get(name) for name in profile_log.ROW)] for values in trait.fit_rows({**record, "measurement": "truth"}, folder, variants)]
+                fits += [[*values, *(spent.get(name) for name in profile_log.ROW)] for values in trait.fit_rows({**record, "measurement": "truth"}, folder, variants)
+                         if values[FIT_COLUMNS.index("scored")] in (ALL, "EUR", ABROAD)]
                 if record.get("failed") or variants == "without SVs" or "+" in trained:
                     continue
                 recovered, held = trait.recovered(folder), trait.recovered(folder, whole=True)
-                svs += [[*trait.key, variants, record["arm"], scored, row, strength, share, tagged, float(own), float(every)]
-                        for (scored, row, _kind, _frequency, strength, share, tagged, _tagged_all), own, every in zip(trait.svs, recovered, held) if scored in (home, ABROAD)]
+                svs += [{**dict(zip(TRAIT, trait.key)), "variants": variants, "method": record["arm"], "scored": scored, "strength": float(strength), "share": float(share), "recovered": float(own), "held": float(every)}
+                        for (scored, _row, _kind, _frequency, strength, share, _tagged, _tagged_all), own, every in zip(trait.svs, recovered, held) if scored in (home, ABROAD)]
     return fits, svs
 
 
@@ -160,6 +176,11 @@ def rows(root: Path, results: Path, tagging: dict[str, np.ndarray]) -> tuple[lis
 def share_gained(r2: Sequence[np.ndarray], share: Sequence[np.ndarray]) -> float:
     """The gain of the first fits over the second per share of the genetic variance in SVs."""
     return float((r2[0] - r2[1]).sum() / share[0].sum())
+
+
+def less(r2: Sequence[np.ndarray], share: Sequence[np.ndarray]) -> float:
+    """The gain per share of the first two fits less that of the next two."""
+    return share_gained(r2, share) - share_gained(r2[2:], share[2:])
 
 
 def verdicts(fits: Sequence[dict[str, str]], predicted: Sequence[dict[str, str]]) -> Iterator[dict[str, object]]:
@@ -170,9 +191,9 @@ def verdicts(fits: Sequence[dict[str, str]], predicted: Sequence[dict[str, str]]
     expected = {tuple(row[name] for name in (*WHERE, "measure", "what")): float(row["predicted"]) for row in predicted}
     measured_trait = "sv_10_often"
 
-    def found(cell: tuple[str, ...], compared: Sequence[tuple[str, str]], statistic: Callable[..., float]) -> dict[str, object] | None:
-        """``compared`` names each fit by its method and what was done to its variants."""
-        chosen = [members.get((*cell, method, variants_of(change)), {}) for method, change in compared]
+    def found(cell: tuple[str, ...], compared: Sequence[tuple[str, ...]], statistic: Callable[..., float]) -> dict[str, object] | None:
+        """``compared`` names each fit by its method, what was done to its variants and who trained, if not the cell's people."""
+        chosen = [members.get((*cell[:2], *(others or cell[2:3]), cell[3], method, variants_of(change)), {}) for method, change, *others in compared]
         seeds = sorted(set.intersection(*map(set, chosen)))
         if len(seeds) < 2:
             return None
@@ -206,6 +227,10 @@ def verdicts(fits: Sequence[dict[str, str]], predicted: Sequence[dict[str, str]]
             if row := found(cell, [(METHOD, "truth"), (METHOD, "without_svs")], share_gained):
                 value = expected[*cell, PER_SHARE, gain("truth")]
                 yield {**row, "question": 3, "what": "gain per share", "expected": value, "verdict": judge_gain(row["measured"] - value, row["se"]) if group == ABROAD else ""}
+            fits_compared = [(METHOD, "truth"), (METHOD, "without_svs"), (METHOD, "truth", "EUR"), (METHOD, "without_svs", "EUR")]
+            if trained != "EUR" and (row := found(cell, fits_compared, less)):
+                value = expected[*cell, PER_SHARE, gain("truth")] - expected[measured_trait, "0.05", "EUR", group, PER_SHARE, gain("truth")]
+                yield {**row, "question": 3, "what": "gain per share, less that without others in training", "expected": value}
     shortfall = {}
     for scenario in sorted({key[0] for key in members if key[4] == "oracle"}, key=lambda name: (name != measured_trait, -float(name.rpartition("_")[2]) if name != measured_trait else 0.0)):
         cell = (scenario, "0.2", ALL, ALL)
@@ -213,7 +238,7 @@ def verdicts(fits: Sequence[dict[str, str]], predicted: Sequence[dict[str, str]]
             if row := found(cell, [(method, "truth"), (method, "without_svs")], share_gained):
                 value = expected[*cell, PER_SHARE, gain("truth", method)]
                 yield {**row, "question": 4, "what": f"gain per share, {method}", "expected": value, "verdict": judge_gain(row["measured"] - value, row["se"]) if method == "oracle" else ""}
-        if row := found(cell, [(METHOD, "truth"), (METHOD, "without_svs"), ("oracle", "truth"), ("oracle", "without_svs")], lambda r2, share: share_gained(r2, share) - share_gained(r2[2:], share[2:])):
+        if row := found(cell, [(METHOD, "truth"), (METHOD, "without_svs"), ("oracle", "truth"), ("oracle", "without_svs")], less):
             shortfall[scenario] = row["measured"]
             shown = row["measured"] < -2.0 * row["se"] and row["measured"] < shortfall.get(measured_trait, -np.inf)
             yield {**row, "question": 4, "what": "gain per share, learned less true prior", "verdict": "" if scenario == measured_trait else "shown" if shown else "not shown"}
@@ -249,7 +274,7 @@ def main() -> None:
         return
     fits, svs = rows(args.cohort, args.results, dict(np.load(args.tagging)))
     (args.out / "fits.tsv").write_text(table((*FIT_COLUMNS, *profile_log.ROW), fits))
-    (args.out / "svs.tsv").write_text(table(SV_COLUMNS, svs))
+    (args.out / "held.tsv").write_text(table_text(HELD, pooled(svs)))
 
 
 if __name__ == "__main__":
