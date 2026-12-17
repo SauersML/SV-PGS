@@ -84,8 +84,10 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
-work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them; a
-stage's first solve, and the one that puts the oracle back at the state a fit returns, get them all."""
+work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them."""
+
+SOLVE_PASSES = EB_PASSES
+"""The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
 def stage0_lattice(
@@ -704,7 +706,7 @@ class _FullDataMeanField:
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
         # The count of passes at which a model's running solve is refused (``_solved``).
-        self._last_pass = np.full(model_count, EB_PASSES, dtype=np.int64)
+        self._last_pass = np.full(model_count, SOLVE_PASSES, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
         self.allowance_spent = np.zeros(model_count, dtype=bool)
         metered = gaussian.array_module is np or self._device_pool() is not None
@@ -1320,7 +1322,7 @@ class _FullDataMeanField:
             if pass_budget is not None and int(self.model_passes[model]) - passes_at_entry >= pass_budget:
                 raise _PassBudget()
             if int(self.model_passes[model]) >= int(self._last_pass[model]):
-                raise FloatingPointError(f"model {model}: no fixed point within the {EB_PASSES} sweeps of an empirical Bayes")
+                raise FloatingPointError(f"model {model}: no fixed point in {int(self.model_passes[model]) - passes_at_entry} sweeps, all that this solve had")
             if pending_noise is not None:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
@@ -1459,7 +1461,7 @@ class _FullDataMeanField:
         for model in solving:
             self._at[model] = None
             left = 0 if first or self.pass_allowance is None else int(self.pass_allowance[model]) - int(self.model_passes[model])
-            self._last_pass[model] = int(self.model_passes[model]) + (left if left > 0 else EB_PASSES)
+            self._last_pass[model] = int(self.model_passes[model]) + (left if left > 0 else SOLVE_PASSES)
         for cold in ((False,) if first else (False, True)):
             running: list[int] = []
             for model in solving:
