@@ -1512,36 +1512,6 @@ class _FullDataMeanField:
         ended = float(self.elbo[model]) - _penalty_value(self.prior, finite, fit.hyperparameters.coefficients)[0]
         return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
 
-    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
-        """Each model whose own search missed its criterion with sweeps left where ``other``'s ended, if that met the criterion and has as much evidence
-        (``ended_at``), or missed it too and has a nat more: less is "not worth more than a bare mention" (Kass and Raftery 1995). Returns the fits and which models
-        came from ``other``."""
-        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
-
-        def own(state: _ModelState) -> _ModelState:
-            # Under a number of this oracle's: the other's say what its own dual solver is factored at.
-            self.version += 1
-            return self._charged(replace(state, version=self.version))
-
-        for model, (fit, another) in enumerate(zip(fits, others)):
-            if fit.certified or self.allowance_spent[model]:
-                continue
-            there, here = other.ended_at(model, another, tolerance), self.ended_at(model, fit, tolerance)
-            taken[model] = there - here > (-tolerance if another.certified else 1.0)
-            log(
-                f"eb starts: model {model}: evidence {there:.6f} from the densities' own start, {here:.6f} from one variance ({there - here:+.4g} nats), certified "
-                f"{another.certified} against False: {'taken' if taken[model] else 'left'}"
-            )
-            if not taken[model]:
-                continue
-            self._restore_state(own(other._state(model)), model)
-            best = other.best[model]
-            self.best[model] = None if best is None else (own(best[0]), best[1])
-            self.start[model], self.kept_start[model] = None, other.kept_start[model]
-            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
-            kept[model] = another
-        return kept, taken
-
     def keep_start(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model that ended with less evidence than it started put back at its start, uncertified.
 
@@ -2137,35 +2107,12 @@ def fit_empirical_bayes(
         # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
-        own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
         if binary.any():
             # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
-            fixed_points, fits = solve(base, own, noise, None, model_sites)
+            fixed_points, fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
         else:
             fixed_points, starts = one_variance(base)
-            before = deepcopy(courses), allowance.copy(), allowance_spent.copy()
             fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
-            if any(not fit.certified and not spent for fit, spent in zip(fits, allowance_spent)):
-                # One variance is an edge of the densities, and their search can be refused its first step there. They are then learned from a start of
-                # their own as well, and a model whose first search missed its criterion keeps the end with more evidence.
-                fixed_points._panel_grams.clear()
-                from_edge = list(courses), allowance.copy(), allowance_spent.copy()
-                # Each search has the sweeps and the notes of its own.
-                courses[:], allowance[:], allowance_spent[:] = before
-                failed = ""
-                try:
-                    others, other_fits = solve(base, own, noise, None, model_sites)
-                except FloatingPointError as error:
-                    taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
-                    log(f"eb starts: the one from one variance stands alone{failed}")
-                else:
-                    fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
-                    others._panel_grams.clear()
-                courses[:] = [second if one else edge for second, edge, one in zip(courses, from_edge[0], taken)]
-                allowance[:], allowance_spent[:] = np.where(taken, allowance, from_edge[1]), np.where(taken, allowance_spent, from_edge[2])
-                for course, fit in zip(courses, fits):
-                    if failed and not fit.certified:
-                        course.open[-1] += failed
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
