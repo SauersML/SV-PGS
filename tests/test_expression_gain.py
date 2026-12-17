@@ -30,6 +30,27 @@ def test_the_false_discovery_rate_takes_every_test_up_to_the_last_that_passes():
     assert not expression_gain.discoveries(np.array([0.2, 0.9])).any()
 
 
+def test_the_genes_read_later_are_also_told_apart(tmp_path, monkeypatch):
+    """Five genes with 20 families each. The third has no gain because a fit failed; the last two are read later, and one of their fits did not converge."""
+    monkeypatch.setattr(expression_gain, "READ_FIRST", 3)
+    names, gains, whole = [f"ENSG{number}.1" for number in (4, 2, 5, 1, 3)], {"ENSG4.1": 0.0, "ENSG2.1": 0.02, "ENSG1.1": 0.1, "ENSG3.1": 0.04}, np.linspace(0.5, 1.5, 20)
+    fits = [{"scenario": name, "variants": arm, "converged": "no" if (name, arm) == ("ENSG1.1", "all") else "yes", "explained": 0.1 + gains.get(name, np.nan) * (arm == "all"), "r2": 0.1}
+            for name in names for arm in ("without SVs", "all")]
+    found = [{"gene": name, "fifth": 0, "center": place * 3_000_000, "predicted": 0.0, "unpredicted": gain, "unpredicted_sv_deletion": gain} for place, (name, gain) in enumerate(gains.items())]
+    errors = [{"gene": name, "quantity": quantity} | {f"family_{number}": value * scale for number, value in enumerate(whole)}
+              for name, gain in gains.items() for quantity, scale in (("covariates", 1.0), ("gain", gain))]
+    for name, rows in (("fits", fits), ("genes", found), ("errors", errors)):
+        pd.DataFrame(rows).to_csv(tmp_path / f"{name}.tsv", sep="\t", index=False)
+    (tmp_path / "predicted.tsv").write_text("quantity\texpected\tlow\thigh\nthe other 2 genes: gain from SVs, mean over genes\t0.05\t\t\n")
+    summary, by_gene = (pd.read_csv(io.StringIO(text), sep="\t") for text in expression_gain.tables(tmp_path).values())
+    value = summary.set_index("quantity")["value"]
+    assert np.isclose(value["gain from SVs, mean over genes"], 0.04) and value["genes left out because a fit failed or took more than its time"] == 1
+    assert np.isclose(value["gain from SVs, mean over the genes whose fits both converged"], 0.02)
+    assert np.isclose(value["the other 2 genes: gain from SVs, mean over genes"], 0.07) and np.isclose(value["the other 2 genes: gain from SVs, mean over the genes whose fits both converged"], 0.04)
+    assert value["the other 2 genes: genes whose SV part that the other records do not predict passes 0.01"] == 2 and value["the other 2 genes: genes with both fits"] == 2
+    assert summary["quantity"].is_unique and summary["predicted"].notna().sum() == 1 and len(by_gene) == 4
+
+
 def test_the_rows_of_a_gene(tmp_path):
     """Two SVs with an effect: one is a copy of another record, the other has no partner."""
     rng = np.random.default_rng(2)

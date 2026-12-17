@@ -24,7 +24,8 @@ One step, at 10,000 people, 10,000 records and two cores, and the power with whi
 - **Six of 84 fits had not ended after 40 minutes**, while 72 took less than five. The laws cannot say so, because they are made of the fits that ended.
 
 *What these numbers are not.* All fits here were forced onto the route over the LD band (`route`); by itself a fit chooses. They are from 2831ead6, and the ones by cores from b833ed38, before
-later repairs of the search. The largest size, 40,000 people and 40,000 records at once, has no finished fit.
+later repairs of the search. The factor of the LD and the steps with it are gone since 8367a624, so those two rows describe older fits only. The largest size, 40,000 people and 40,000 records at once, has no finished fit. Nothing here was checked
+beyond 40,000 records, so these laws give no time for a million.
 
 **Question.** A fit reads the genotypes, then goes round between the means of the effects, the curvature of the evidence and the prior,
 and at the end searches for other solutions. How do the seconds of each part grow with the people, the records, the width of the LD, the
@@ -112,8 +113,9 @@ fit of this size gave a path. Three assumptions carried it:
 
 ## Why the same factor takes 1 s one time and 70 s another
 
-**Our own threads wait for each other. When two of them share a processor, all the others compute in vain until those two are done. Since 0df02630 each
-thread stays on a processor of its own while a factor is made, and the slow factors are gone.** This is the second thing that was expected to fail.
+**Our own threads wait for each other. When two of them share a processor, all the others compute in vain until those two are done. With each
+thread on a processor of its own, the slow factors are gone.** This is the second thing that was expected to fail. The package no longer makes this factor
+(since 8367a624), so it needs no such rule for its threads.
 
 One band of three blocks of 3,333 records was factored again and again on 16 processors, one thing changed at a time (`factor.tsv`, summary in
 `factor_arms.tsv`). The determinant was the same every time, so the quick ones did the whole work. On a full machine (EPYC 7763, load 74 to 121),
@@ -121,8 +123,8 @@ the settings taking turns, 12 factors in each cell and 24 in the last column; me
 
 | | nothing beside it | beside one busy program | beside two | a second factor at the same time |
 |---|---|---|---|---|
-| 15 threads, moved by the system as it likes (before) | 4.0 (67) | 3.1 (72) | 14 (70) | 49 (70) |
-| 15 threads, each on a processor of its own (now) | 1.1 (1.5) | 1.3 (1.9) | 1.7 (2.0) | 12 (25) |
+| 15 threads, moved by the system as it likes | 4.0 (67) | 3.1 (72) | 14 (70) | 49 (70) |
+| 15 threads, each on a processor of its own | 1.1 (1.5) | 1.3 (1.9) | 1.7 (2.0) | 12 (25) |
 | 8 threads | 1.2 (1.7) | 1.2 (1.7) | 1.4 (3.0) | 2.1 (30) |
 
 - *Where the time goes:* into LAPACK's Cholesky step, `spotrf`. In it the threads wait for each other many times a call, and they compute while they wait.
@@ -133,9 +135,15 @@ the settings taking turns, 12 factors in each cell and 24 in the last column; me
 - *Quieter machines show less of it:* on an EPYC 7702 (first run, 8eabc60f, 25 factors in each setting) the median was 1.4 s, and still single factors took up to 11 s.
 - *What stays:* two fits that each take all processors of the same machine still hold each other up, less than before. Give each its own processors.
 
-**What a whole fit gains depends on the machine.** With 30,000 people and 100,000 records, two fits before and two after took 568 and 562 s against 563 and 576 s: no
-gain, because on that machine the factors had been even before (6.7 to 7.0 s). Both pairs ran at the same time on the same machine. The scores are the same to the last bit. Two older fits of that size on full machines lost up to
+**What a whole fit gained depended on the machine.** With 30,000 people and 100,000 records, two fits before and two after took 568 and 562 s against 563 and 576 s: no
+gain, because on that machine the factors had been even before (6.7 to 7.0 s). Both pairs ran at the same time on the same machine. The scores are the same to the last bit. With 2,500 people on two processors it was no
+gain either: one trait took 143 and 77 s without it, 144 and 74 s with it, taking turns on one machine. Two older fits of that size on full machines lost up to
 277 s, and up to 616 of 2,595 s, measured against as many of their own quickest factors. Those are upper limits, because other programs ran there as well.
 
-*Limits.* The band is made up. Its LD is so strong that the first attempt at each factor fails and a second one is made, so a factor here is two attempts; the fits needed one.
-Only one width was measured.
+*Limits.* The band is made up. Its LD is so strong that the first attempt at each factor fails and a second one is made, so a factor here is two
+attempts; the fits needed one. Only one width was measured.
+
+*Again.* The factor and its script have left main, since the curvature no longer factors a band. The last commit that can keep the threads in place is `0df02630`:
+
+    git checkout 0df02630
+    uv run python -m benchmarks.factor_spread --rounds 25 > factor.tsv
