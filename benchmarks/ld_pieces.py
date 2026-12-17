@@ -13,7 +13,8 @@ COHORT is a folder of ``benchmarks.simulate`` (codes.npy) or of ``benchmarks.pri
 and ``capped``, the engine's own rule: the least sum of C(k) with no piece wider than w (up to M w pairs).
 
 A row holds the share of the LD that lies between pieces and beyond neighbouring pieces, and the strongest correlation of two records across a
-cut (``across``: that of each cut, in rising order, and the share of the cuts with one above .5, .9 and .97). But with ``--only-cuts`` it also holds,
+cut (``across``: that of each cut, in rising order, and the share of the cuts with one above .5, .9 and .97), and the share of the records that have a
+partner in another piece with a correlation above .5, .7 and .9 (``partners``). But with ``--only-cuts`` it also holds,
 for each prior, the products with all the genotypes that conjugate gradients take when each piece's matrix (``alone``), or each piece's with its
 neighbours' (``linked``), prepares them; and how far the scores of the pieces solved alone are from the exact ones, as they are and after 1, 2 and 4
 steps of conjugate gradients, beside the bound that one more product gives. With ``--directions`` the products are counted for the package's own
@@ -171,6 +172,16 @@ class Pieces:
                 values[own] -= self.across[place + 1] @ values[self.spans[place + 1]]
             values[own] = blas.strsm(1.0, self.lower[place], values[own], lower=1, trans_a=1)
         return self.scale[:, None] * values.astype(np.float64)
+
+
+def partners(excess: np.ndarray, background: float, cuts: np.ndarray) -> dict:
+    """The share of the records with a partner in another piece, at most REACH apart, by the least |r|."""
+    best = np.zeros(excess.shape[0], dtype=np.float32)
+    for start, stop in zip(cuts[:-1], cuts[1:]):
+        for beside in (slice(max(0, start - REACH), start), slice(stop, stop + REACH)):
+            if excess[start:stop, beside].size:
+                best[start:stop] = np.maximum(best[start:stop], excess[start:stop, beside].max(axis=1))
+    return {f"over {limit:g}": round(float(np.mean(best > limit**2 - background)), 4) for limit in (0.5, 0.7, 0.9)}
 
 
 class Tile:
@@ -367,6 +378,7 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
                 "price": price, "ld_between": round(1 - inside / total, 4), "ld_beyond_neighbours": round(1 - (inside + beside) / total, 4),
                 "cuts_in_hotspots": round(float(np.mean(rate[cuts[1:-1] - 1] > 5.0)), 3) if widths.size > 1 else None,
                 "across": strongest(excess, background, cuts) if widths.size > 1 else None,
+                "partners": partners(excess, background, cuts) if widths.size > 1 else None,
             }
             for name, (system, shift, exact, sizes) in systems.items():
                 alone, linked = Pieces(system, cuts, False), Pieces(system, cuts, True)

@@ -21,10 +21,9 @@ def test_what_remainders_share_is_what_the_remainders_themselves_give():
         assert np.abs(np.linalg.eigvalsh(between - np.diag(np.diag(between)))).max() <= largest[directions] + 1e-2
 
 
-def test_the_share_a_fit_can_bear_is_the_agreed_one():
-    agreed = {(100_000, 0.3): 1.0e-3, (100_000, 1.0): 2.3e-3, (12_000, 0.3): 1.2e-4, (12_000, 1.0): 3.6e-4}
-    for (people, strength), limit in agreed.items():
-        np.testing.assert_allclose(bearable(people, strength), limit, rtol=0.05)
+def test_the_share_a_fit_can_bear_goes_with_the_people():
+    assert bearable(100_000, 1.0) == 1.1e-3
+    np.testing.assert_allclose(bearable(6_000, 0.3), 8.7e-5 / 2)
 
 
 def test_needed_is_the_smallest_number_from_which_on_the_limit_holds():

@@ -1,7 +1,7 @@
 """The strongest correlation across a cut, on a matrix with known ones; and the package's directions as a preparation."""
 import numpy as np
 
-from benchmarks.ld_pieces import System, cut_costs, directed, priced, products_needed, strongest
+from benchmarks.ld_pieces import System, cut_costs, directed, partners, priced, products_needed, strongest
 
 
 def test_strongest_correlation_across_each_cut():
@@ -16,6 +16,9 @@ def test_strongest_correlation_across_each_cut():
     found = strongest(squares - np.float32(background), background, np.array([0, 6, 12]))
     assert found == {"each": [0.6], "over 0.5": 1.0, "over 0.9": 0.0, "over 0.97": 0.0}
     assert strongest(squares - np.float32(background), background, np.array([0, 6, 9, 12]))["each"] == [0.6, 0.98]
+    # Records 5 and 7 are partners across 6, 8 and 9 across 9; the other pairs across 9 have r^2 = .7.
+    assert partners(squares - np.float32(background), background, np.array([0, 6, 12])) == {"over 0.5": round(2 / 12, 4), "over 0.7": 0.0, "over 0.9": 0.0}
+    assert partners(squares - np.float32(background), background, np.array([0, 6, 9, 12]))["over 0.9"] == round(2 / 12, 4)
     cuts, _price = priced(cut_costs(squares - np.float32(background)), 12 * 6.0)
     np.testing.assert_array_equal(cuts, [0, 6, 12])
 

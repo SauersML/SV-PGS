@@ -1,16 +1,19 @@
 """How many directions of the people do windows of the genome need, cut at equal distances or where LD ends? The rows of ``results/window_directions``.
 
-    uv run python -m benchmarks.window_directions COHORT [--people N ...] [--megabases W ...] [--spacings B ...] [--codes FILE]
+    uv run python -m benchmarks.window_directions COHORT [--people N ...] [--megabases W ...] [--spacings B ...] [--codes FILE] [--without COLUMN]
 
-COHORT is a folder of ``benchmarks.simulate``. FILE is another file of the same people there, such as their genotypes without the errors of imputation. A window's records are U L' + E: U holds the r leading directions of the people, E what each record
-keeps for itself. Were a log determinant part of the evidence, it would need what the remainders have in common. With R the products of the remainders
-of different records, omega the prior variance over the noise, f^2 = sum_{i != j} (omega R_ij)^2 and eta the largest eigenvalue of omega R, the evidence
-is off by at most f^2 / (4 (1 - eta)) nats once the first-order term is measured. r is the smallest number of directions from which on that stays below
-the window's share, by length, of what a fit can bear: its gain left at a state may be off by 1/128 nats in all. The part left out goes with the
-variance squared, so this is f^2 / 4 <= sqrt(H) / 16 over the genome, H the curvature of the evidence in the log variance (``curvature``).
+COHORT is a folder of ``benchmarks.simulate``, or one with codes [records, people] and the records' ``position`` in records.npz. FILE is another file
+of the same people there, such as their genotypes without the errors of imputation; COLUMN of records.npz marks records to leave out, such as those
+that were typed and not imputed. A window's records are U L' + E: U holds the r leading directions of the people, E what each record keeps for itself.
+Were a log determinant part of the evidence, it would need what the remainders have in common. With R the products of the remainders of different
+records, omega the prior variance over the noise, f^2 = sum_{i != j} (omega R_ij)^2 and eta the largest eigenvalue of omega R, the evidence is off by at
+most f^2 / (4 (1 - eta)) nats once the first-order term is measured. Of f^2, unrelated records share (omega tr R)^2 / N by chance among N people, in a
+window as between windows; that is known and can be added for all the genome at once, so it is taken out here and left in under ``with chance``. r is
+the smallest number of directions from which on the rest stays below the window's share, by length, of what a fit can bear: its gain left at a state
+may be off by 1/128 nats in all. The part left out goes with the variance squared, so this is f^2 / 4 <= sqrt(H) / 16 over the genome, H the curvature
+of the evidence in the log variance (``BEARABLE``).
 A prior of strength g spreads g times the noise evenly over the records of a genome of 3e9 bases: .3 is a yes/no trait with 10% cases and a heritability
-of 1/2 of its liability, 1 a quantitative trait with a heritability of 1/2, 10 is ten times that.
-``over chance`` counts only what f^2 has beyond (omega tr R)^2 / N, which unrelated records share by chance among N people and which can be added unseen.
+of 1/2 of its liability, 1 a quantitative trait with a heritability of 1/2.
 
 ``equal``    windows of W megabases;
 ``natural``  cut where the least LD lies between the windows, at the price at which the records hold as many partners in their windows as with equal
@@ -32,21 +35,17 @@ from benchmarks.ld_pieces import priced
 from benchmarks.quiet_pieces import separated
 
 GENOME, SOUNDED, PEOPLE_AT_ONCE = 3e9, 5000, 10_000
-STRENGTHS = (0.3, 1.0, 10.0)
-PIECES = 60_000
-"""Independent pieces of the genome, for ``curvature``: assumed, not measured."""
-
-
-def curvature(people: int, strength: float) -> float:
-    """The evidence's second derivative in the log variance: of N^2 / 2 PIECES h^4 while each piece says little, and PIECES / 2 (w / (1 + w))^2, w = g N / PIECES, where they say much."""
-    seen = 0.171 if strength == 0.3 else strength / (1 + strength)  # the yes/no trait's heritability on the scale of its labels
-    each = strength * people / PIECES
-    return min(people**2 / (2 * PIECES) * seen**2, PIECES / 2 * (each / (1 + each)) ** 2)
+STRENGTHS = (0.3, 1.0)
+BEARABLE = {12_000: (8.7e-5, 1.8e-4), 100_000: (6.0e-4, 1.1e-3)}
+"""Nats for each megabase that f^2 / 4 may have, by people and for each of STRENGTHS: sqrt(H) / 16 over the genome, H = sum_k (w_k / (T + w_k))^2 / 2 the
+curvature of the evidence in the log variance. w_k = g N l_k / P, l_k the eigenvalues of the LD of the P records from 1% on in 2,590 unrelated people of
+all ancestries (``independent_pieces``: 208,000 pieces); T = 1 + sum_k w_k / (1 + w_k / T) / N is the noise with what the other windows add to it."""
 
 
 def bearable(people: int, strength: float) -> float:
-    """Nats of f^2 / 4 for each megabase."""
-    return float(np.sqrt(curvature(people, strength)) / 16 / (GENOME / 1e6))
+    """The limit at the nearest number of people that was measured, in proportion to the people."""
+    nearest = min(BEARABLE, key=lambda size: abs(np.log(size / people)))
+    return BEARABLE[nearest][STRENGTHS.index(strength)] * people / nearest
 
 
 def products(codes: np.ndarray) -> np.ndarray:
@@ -98,18 +97,23 @@ def main() -> None:
     parser.add_argument("--spacings", type=int, nargs="+", default=[600, 0])
     parser.add_argument("--records", type=int)
     parser.add_argument("--codes", default="codes.npy")
+    parser.add_argument("--without")
     given = parser.parse_args()
-    stored, position = np.load(given.cohort / given.codes, mmap_mode="r"), np.load(given.cohort / "records.npz")["position"]
-    training = np.flatnonzero(np.load(given.cohort / "people.npz")["training"])
+    stored, records = np.load(given.cohort / given.codes, mmap_mode="r"), np.load(given.cohort / "records.npz")
+    rows = np.flatnonzero(~records[given.without].astype(bool)) if given.without else np.arange(stored.shape[0])
+    rows = rows[: given.records]
+    position = records["position"][rows]
+    listed = given.cohort / "people.npz"
+    training = np.flatnonzero(np.load(listed)["training"]) if listed.exists() else np.arange(stored.shape[1])
     for people in given.people:
         begun = time.time()
-        everything = np.empty((given.records or stored.shape[0], people), dtype=stored.dtype)
+        everything = np.empty((rows.size, people), dtype=stored.dtype)
         for record in range(everything.shape[0]):
-            everything[record] = stored[record][training[:people]]
+            everything[record] = stored[rows[record]][training[:people]]
         print(f"read {everything.shape} in {time.time() - begun:.0f} s", flush=True)
         varies = everything.min(axis=1) < everything.max(axis=1)
         for spacing in given.spacings:
-            places = position[: everything.shape[0]]
+            places = position
             length = float(places[-1] - places[0])
             chosen = np.flatnonzero(varies)
             if spacing:
@@ -130,8 +134,8 @@ def main() -> None:
                         for strength in STRENGTHS:
                             scale, most = strength * omega, bearable(people, strength) * bases
                             room = np.maximum(1 - scale * largest, 1e-9)
-                            counts.setdefault(f"g {strength:g}", []).append(needed(scale**2 * common / 4 / room, most))
-                            counts.setdefault(f"g {strength:g}, over chance", []).append(needed((scale**2 * common / room - (scale * trace) ** 2 / people) / 4, most))
+                            counts.setdefault(f"g {strength:g}", []).append(needed((scale**2 * common - (scale * trace) ** 2 / people) / 4 / room, most))
+                            counts.setdefault(f"g {strength:g}, with chance", []).append(needed(scale**2 * common / 4 / room, most))
                     row = {
                         "codes": given.codes, "people": people, "bases_a_record": round(length / chosen.size), "megabases": size, "cuts": kind, "windows": int(widths.size), "records": int(chosen.size),
                         "narrowest": int(widths.min()), "widest": int(widths.max()), "crossing": round(float(between[cuts[1:-1]].sum()), 1), "seconds": round(time.time() - begun),
