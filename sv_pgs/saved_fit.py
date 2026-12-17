@@ -24,9 +24,10 @@ FORM, ARRAYS = "model.json", "arrays.bin"
 
 @dataclass(frozen=True)
 class FittedPeople:
-    """What a yes/no trait's fit says about the people of its group, for ``related_traits``: the mean of each one's ``predictor``, its ``variance`` and the likelihood's ``weights``, these two 0 for a
-    person who doesn't count for the trait."""
+    """What a yes/no trait's fit says about the people of its group, for ``related_traits``: the mean of each one's ``genetic`` score, and for those who count for the trait that of
+    the whole ``predictor``, its ``variance`` and the likelihood's ``weights``, the last two 0 for the others."""
 
+    genetic: F64Array
     predictor: F64Array
     variance: F64Array
     weights: F64Array

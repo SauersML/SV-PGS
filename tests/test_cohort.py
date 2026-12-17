@@ -285,7 +285,7 @@ def test_a_duplicate_genome_across_halves_keeps_the_truth_row_but_twins_within_a
 @pytest.mark.parametrize(
     ("halves", "crosswalk", "pairs", "message"),
     [
-        ([_long_read("R1"), _long_read("R1")], {}, [], "truth halves list a research ID more than once"),
+        ([_long_read("R1"), _long_read("R1")], {}, [], "called halves list a research ID more than once"),
         ([_imputed("D2"), _imputed("D2")], {"D2": "R2"}, [], "two imputed halves list the same sequencing sample"),
         ([_imputed("D2", "D3")], {"D2": "R2"}, [], r"^1-20 \(suppressed\) store samples have no crosswalk row"),
         ([_imputed("D2"), _long_read("R1")], {"D2": "R2", "D9": "R9"}, [("D9", "R1")], "no store half lists"),

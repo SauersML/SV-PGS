@@ -342,5 +342,5 @@ def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(pattern,)), budget=cpu_budget())
     ((only,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
     assert only.source == str(places["own"])
-    shutil.rmtree(places["own"])
+    places["own"].rename(arms.root / "provenance_gone")  # its arrays are still mapped, and a network's file system deletes no open file
     assert _mode_seeds(run, cohort, arms.store, request, "with_sv") == ((),)

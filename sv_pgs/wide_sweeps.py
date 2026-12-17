@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import weakref
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
@@ -102,20 +103,21 @@ class CardCodes:
 
 
 _CODES: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
-"""Each source's codes by their pieces, for as long as an oracle that visits in them holds them."""
+"""Each source's codes by their pieces and covariates, for as long as an oracle that visits in them holds them."""
 
 
 def card_codes(
     source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, covariates: Any,
 ) -> CardCodes | None:
-    """The codes in ``pieces`` for the card that ``source`` is on, or None on the host and for a source on several cards."""
+    """The codes in ``pieces`` for models with these ``covariates`` on the card that ``source`` is on, or None on the host and for a source on several cards."""
     cupy = source.array_module
     if cupy is np or isinstance(source, ShardedDualSource):
         return None
     held = _CODES.setdefault(source, weakref.WeakValueDictionary())
-    codes = held.get(pieces.key)
+    key = pieces.key + hashlib.sha256(np.ascontiguousarray(to_host(covariates))).digest()
+    codes = held.get(key)
     if codes is None:
-        codes = held[pieces.key] = CardCodes(cupy, pieces, group, sign, covariates)
+        codes = held[key] = CardCodes(cupy, pieces, group, sign, covariates)
     return codes
 
 

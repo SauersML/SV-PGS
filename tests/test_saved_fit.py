@@ -54,13 +54,14 @@ def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
+    monkeypatch.setattr(stage2_wiring, "request_size", lambda *args: None)
     calls = []
     def engine(*args):
-        assert args[7] == 91
-        model = int(args[9][0])
+        assert args[8] == 91
+        model = int(args[10][0])
         calls.append(model)
         if len(calls) == 2:
-            (args[6] / "partial-scratch").write_text("incomplete")
+            (args[7] / "partial-scratch").write_text("incomplete")
             raise RuntimeError("preempted")
         return [_fit(model)]
     monkeypatch.setattr(stage2_wiring, "_fit_group", engine)
@@ -89,11 +90,12 @@ def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_
     # fixed point; its model comes back empty, with the failure as its refusal and its outer criterion unmet, and the
     # request still returns every model.
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
+    monkeypatch.setattr(stage2_wiring, "request_size", lambda *args: None)
 
     def engine(*args):
-        if int(args[9][0]) == 1:
+        if int(args[10][0]) == 1:
             raise FloatingPointError("a starting point has no certified fixed point")
-        fit = _fit(args[7])
+        fit = _fit(args[8])
         # A fit's state digest is its 32 bytes per model, as the null model's (the stub certificate's is per model).
         certificate = dataclasses.replace(fit.certificate, state_digest=np.zeros((1, 32), dtype=np.uint8))
         return [dataclasses.replace(fit, scoring=dataclasses.replace(fit.scoring, trait_type=TraitType.QUANTITATIVE), certificate=certificate)]

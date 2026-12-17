@@ -164,7 +164,10 @@ def with_relatives(fitted: FittedModels, covariates: F64Array, covariate_columns
     """The scoring models of ``fitted``, those of yes/no traits that share a group (``stage2_wiring.model_groups``) with what their relatives say. ``covariates`` [rows, 1 + k] and
     ``targets`` [rows, models] are the cohort's. No group trains on a person whom one of its models holds out, so a score of held-out people stays one.
 
-    The new effects are as long as the records for every trait, so they are a file in ``folder`` that has no name any more and goes with the models."""
+    The new effects are as long as the records for every trait, so they are a file in ``folder`` that has no name any more and goes with the models.
+
+    A trait keeps the records that it has. Another is the same for all of its people, or follows from their covariates, and so would be what a relative's effect there adds to
+    their scores: it is left out, and the intercept keeps that much, which is small, for such a record is rare."""
     scoring = list(fitted.scoring)
     for models, rows in fitted.groups:
         members = [int(model) for model in models if fitted.people[model] is not None]
@@ -172,7 +175,7 @@ def with_relatives(fitted: FittedModels, covariates: F64Array, covariate_columns
             folder.mkdir(parents=True, exist_ok=True)
             with threadpool_limits(1, user_api="blas"):  # the same sums with any number of threads
                 group = _Group.of(
-                    [scoring[model] for model in members], [fitted.people[model] for model in members], covariates[rows], np.asarray(covariate_columns[members[0]], dtype=bool),
+                    [scoring[model] for model in members], [fitted.people[model] for model in members], covariates[rows], np.asarray(covariate_columns, dtype=bool)[members].any(axis=0),
                     targets[np.ix_(rows, members)],
                 )
                 for model, better in zip(members, group.better(folder)):
@@ -182,7 +185,8 @@ def with_relatives(fitted: FittedModels, covariates: F64Array, covariate_columns
 
 @dataclass(frozen=True)
 class _Group:
-    """Traits of one group: their models, what each fit says about the people, the people's ``covariates`` with the intercept, who ``counts`` for which trait and the ``labels``, 0 for the others,
+    """Traits of one group: their models, what each fit says about the people, the people's ``covariates`` with the intercept, which of them any trait has ``adjusted`` for, who ``counts`` for
+    which trait and the ``labels``, 0 for the others,
     the ``genetic`` scores and the ``slope`` from the liability to the log odds."""
 
     scoring: Sequence[ScoringModel]
@@ -198,7 +202,7 @@ class _Group:
     def of(cls, scoring: Sequence[ScoringModel], people: Sequence[FittedPeople], covariates: F64Array, adjusted: BoolArray, targets: F64Array) -> _Group:
         counts = np.column_stack([one.weights > 0.0 for one in people])
         labels = np.where(counts, targets, 0.0)
-        genetic = np.column_stack([one.predictor - covariates @ np.asarray(model.alpha) for one, model in zip(people, scoring)])
+        genetic = np.column_stack([one.genetic for one in people])
         return cls(scoring, people, covariates, adjusted, counts, labels, genetic, odds_per_liability(labels.sum(axis=0) / counts.sum(axis=0)))
 
     def weights(self) -> F64Array:
@@ -222,15 +226,27 @@ class _Group:
         genetic, effects = self.genetic @ weights.T, self._effects(weights, folder)
         return [self._moved(trait, effects[trait], genetic[:, trait]) for trait in range(len(self.scoring))]
 
-    def _effects(self, weights: F64Array, folder: Path) -> np.ndarray:
-        """[traits, records]: the effects of standardized genotypes, whose means and scales all traits of a group share."""
-        records = self.scoring[0].store_rows.size
+    def _effects(self, weights: F64Array, folder: Path) -> list[np.ndarray]:
+        """Each trait's effects of standardized genotypes at its own records. The means and scales are the group's, so all traits share them; each has the records that say something
+        about it."""
+        rows = np.asarray(self.scoring[0].store_rows)
+        for model in self.scoring[1:]:
+            if not np.array_equal(rows, model.store_rows):
+                rows = np.union1d(rows, model.store_rows)
+        ends = np.cumsum([0, *(model.store_rows.size for model in self.scoring)])
         with tempfile.TemporaryFile(dir=folder) as file:
-            effects = np.memmap(file, dtype=np.float64, mode="w+", shape=(len(self.scoring), records))
-        for start in range(0, records, _ROWS):
-            part = slice(start, start + _ROWS)
-            effects[:, part] = weights @ np.stack([model.coefficients[part] for model in self.scoring])
-        return np.asarray(effects)
+            effects = np.memmap(file, dtype=np.float64, mode="w+", shape=(int(ends[-1]),))
+        found = [np.asarray(effects[first:last]) for first, last in zip(ends, ends[1:])]
+        for start in range(0, rows.size, _ROWS):
+            part = rows[start : start + _ROWS]
+            own = [slice(*np.searchsorted(model.store_rows, (part[0], part[-1] + 1))) for model in self.scoring]
+            places = [np.searchsorted(part, model.store_rows[held]) for model, held in zip(self.scoring, own)]
+            values = np.zeros((len(self.scoring), part.size))
+            for value, model, held, at in zip(values, self.scoring, own, places):
+                value[at] = model.coefficients[held]
+            for effect, value, held, at in zip(found, weights @ values, own, places):
+                effect[held] = value[at]
+        return found
 
     def _moved(self, trait: int, effects: F64Array, genetic: F64Array) -> ScoringModel:
         """The trait's model with these ``effects`` and ``genetic`` scores.
