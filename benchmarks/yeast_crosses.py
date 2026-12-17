@@ -3,7 +3,7 @@
     python -m benchmarks.yeast_crosses build DATA COHORTS
     python -m benchmarks.yeast_crosses ridge COHORTS FITS
     python -m benchmarks.contest fit --cohort COHORTS/* --methods svpgs --traits '*' --commit COMMIT --limit SECONDS --out FITS
-    python -m benchmarks.yeast_crosses read COHORTS FITS DATA
+    python -m benchmarks.yeast_crosses read COHORTS FITS
 
 The data are those of Bloom et al., eLife 2019;8:e49212. ``build`` fetches them into DATA. The offspring are haploid, so a
 record is there or not, 0 or 2 copies. The 16 crosses form a ring in which each of 16 parents has offspring with its two
@@ -15,8 +15,7 @@ it from ``CAUSAL`` records drawn at random: there the true genetic value is know
 
 ``ridge`` fits the contest's ridge regression to all traits of a cohort at once and prints, from the genotypes and the
 training outcomes alone, the r2 that it should reach in the held-out offspring if its own model were true. ``read`` turns
-the fits into ``fits.tsv`` and ``crosses.tsv`` of ``results/yeast_crosses``, beside what the authors' own model explains, and
-``benchmarks.summarize`` makes the rest from them. ``read`` needs xlrd.
+the fits into ``fits.tsv`` and ``crosses.tsv`` of ``results/yeast_crosses``, from which ``benchmarks.summarize`` makes the rest.
 """
 from __future__ import annotations
 
@@ -47,7 +46,6 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 UCSC = "http://hgdownload.soe.ucsc.edu/goldenPath/sacCer3/database"
 SOURCES = {
-    "authors": File("https://cdn.elifesciences.org/articles/49212/elife-49212-fig2-data1-v2.xls", "2019-11-08", 817_664, "ed791c009bf960dc6db6dea085fb28bdf5f4a2c6e4edad5e319b4f2c724eaa09"),
     "crosses": File("https://www.dropbox.com/sh/jqm7a11zz9laytd/AABaE0EfQxLH6ounPhJ7yYWya?dl=1", "2020-02-27", 841_495_961, "78ded0dbef051878f322b26c9fa6bc8f1768a5fdaf7ef83362260d8dde7c0a5d"),
     "genes": File(f"{UCSC}/sgdGene.txt.gz", "2011-10-06", 133_860, "52f8b74d483367dd835e3128e64631e8840f3eecfbe07504967953515d5e9f5f"),
     "repeats": File(f"{UCSC}/simpleRepeat.txt.gz", "2011-10-06", 55_104, "5c9b33ad87ea5da76f07b154a57a27277850e7cf37f501a6c599be26fccd3b80"),
@@ -212,19 +210,19 @@ def build(data: Path, out: Path, workers: int) -> None:
         np.save(out / folder / "cross.npy", cross[order])
 
 
-def ridge(cohort: Path, out: Path, group: np.ndarray) -> list[dict]:
-    """The scores of ``methods.ridge`` for all traits of a cohort, less their mean in each ``group`` of those held out, from
-    one decomposition of the relationship; and for each trait its heritability within these groups and the r2 expected there.
+def ridge(cohort: Path, out: Path) -> list[dict]:
+    """The scores of ``methods.ridge`` for all traits of a cohort, less their cross's mean, from one decomposition of the
+    offspring's relationship; and for each trait its heritability within the held-out crosses and the r2 expected there.
 
     Given the training genotypes G of rank-one parts d with eigenvectors u, and the held-out ones' relationship t = K u,
     a score's variance is h^2 sum t^2 / (h d + 1 - h) in units of the outcome's, whatever the effects' distribution."""
     started = time.perf_counter()
-    stored, people = np.load(cohort / "codes.npy", mmap_mode="r"), np.load(cohort / "people.npz")
+    stored, people, cross = np.load(cohort / "codes.npy", mmap_mode="r"), np.load(cohort / "people.npz"), np.load(cohort / "cross.npy")
     count = int(people["training"].sum())  # they come first
     basis = methods.covariate_basis(people["covariates"][:count]).astype(np.float32)
-    held_out = (group[:, None] == np.unique(group)).astype(np.float32)
+    held_out = (cross[count:, None] == np.unique(cross[count:])).astype(np.float32)
     held_out /= np.sqrt(held_out.sum(axis=0))
-    kernel, between, own = np.zeros((count, count), dtype=np.float32), np.zeros((group.size, count), dtype=np.float32), np.zeros(group.size)
+    kernel, between, own = np.zeros((count, count), dtype=np.float32), np.zeros((cross.size - count, count), dtype=np.float32), np.zeros(cross.size - count)
     for start in range(0, stored.shape[0], methods.CHUNK):
         dosages = np.asarray(stored[start : start + methods.CHUNK], dtype=np.float32) / np.float32(CODES_PER_DOSAGE)
         learned, scored = (part - (part @ mean) @ mean.T for part, mean in ((dosages[:, :count], basis), (dosages[:, count:], held_out)))
@@ -254,17 +252,9 @@ def cohorts_in(folder: Path) -> list[Path]:
     return sorted(path.parent for path in folder.glob("*/cross.npy"))
 
 
-def published(path: Path) -> pd.Series:
-    """The share of each cross's variance that the authors' loci explain in offspring left out, by trait and cross. They
-    choose the loci in all crosses together, estimate their effects in each, and leave out a tenth of a cross at a time."""
-    table = pd.read_excel(path, sheet_name="Additive QTL Model", dtype={"cross": str})
-    traits = table["trait"].str.replace("%", "").str.replace(r"[^A-Za-z0-9.]+", "_", regex=True)
-    return table.set_index([traits, "cross"])["joint_variance_explained_by_qtl (cross_validated)"].rename("authors")
-
-
-def read(cohorts: Path, fits: Path, data: Path, out: Path) -> None:
+def read(cohorts: Path, fits: Path, out: Path) -> None:
     """A row for each fit, with the r2 and slope within the held-out offspring's crosses, and the share of each cross's
-    variance that the fit's score explains; for ``strains`` also the authors' share."""
+    variance that the fit's score explains."""
     rows, shares = [], []
     for cohort in cohorts_in(cohorts):
         held_out = ~np.load(cohort / "people.npz")["training"]
@@ -282,9 +272,7 @@ def read(cohorts: Path, fits: Path, data: Path, out: Path) -> None:
                     shares.append({"cohort": cohort.name, "trait": trait, "cross": list(RING)[number], "method": method, "explained": 1 - np.sum((outcome[own] - score[own]) ** 2) / np.sum(outcome[own] ** 2)})
             rows.append(row)
     pd.concat(rows).to_csv(out / "fits.tsv", sep="\t", index=False)
-    explained = pd.DataFrame(shares).pivot(index=["cohort", "trait", "cross"], columns="method", values="explained")
-    authors = published(fetched(SOURCES["authors"], data))
-    explained.join(pd.concat({"strains": authors}, names=["cohort"])).to_csv(out / "crosses.tsv", sep="\t", float_format="%.5f")
+    pd.DataFrame(shares).pivot(index=["cohort", "trait", "cross"], columns="method", values="explained").to_csv(out / "crosses.tsv", sep="\t", float_format="%.5f")
 
 
 def tables(folder: Path) -> dict[str, str]:
@@ -298,7 +286,7 @@ def tables(folder: Path) -> dict[str, str]:
         for measure in ("r2", "slope"):
             traits[f"{method}_{measure}"] = by_method[measure, method]
     traits["svpgs_seconds"] = by_method["seconds", "svpgs"]
-    traits = traits.join(crosses.groupby(["cohort", "trait"])["authors"].mean().rename("authors_explained")).reset_index()
+    traits = traits.reset_index()
     lines = []
 
     def say(split: str, what: str, values: pd.Series | float) -> None:
@@ -310,7 +298,7 @@ def tables(folder: Path) -> dict[str, str]:
         lines.append(line)
 
     for split in ("strains", "crosses"):
-        own, parts = (table[table["cohort"].str.startswith(split) & (table["trait"] != SIMULATED)].dropna(subset=both) for table, both in ((traits, ["ridge_r2", "svpgs_r2"]), (crosses, ["ridge", "svpgs"])))
+        own, parts = (table[table["cohort"].str.startswith(split) & (table["trait"] != SIMULATED)].dropna() for table in (traits, crosses))
         gain = parts["svpgs"] - parts["ridge"]
         say(split, "traits with both fits", float(len(own)))
         say(split, "ridge's r2, mean over traits", float(own["ridge_r2"].mean()))
@@ -319,10 +307,6 @@ def tables(folder: Path) -> dict[str, str]:
         say(split, "SV-PGS less ridge, share explained", gain.groupby(parts["cross"]).mean())
         say(split, "traits for which SV-PGS explains more than ridge, of 38", float((gain.groupby(parts["trait"]).mean() > 0).sum()))
         say(split, "SV-PGS's seconds, median over traits", float(own["svpgs_seconds"].median()))
-        if split == "strains":
-            say(split, "the authors' loci, share explained", parts.groupby("cross")["authors"].mean())
-            for method, name in (("ridge", "ridge"), ("svpgs", "SV-PGS")):
-                say(split, f"{name} less the authors' loci, share explained", (parts[method] - parts["authors"]).groupby(parts["cross"]).mean())
     predicted = predicted.rename(columns={name: f"predicted{'' if name == 'expected' else '_' + name}" for name in ("expected", "low", "high")})
     summary = pd.DataFrame(lines).merge(predicted, on="quantity", how="outer", sort=False)
     return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("traits.tsv", traits))}
@@ -339,17 +323,15 @@ def main() -> None:
         step = steps.add_parser(name)
         step.add_argument("cohorts", type=Path)
         step.add_argument("fits", type=Path)
-    step.add_argument("data", type=Path)
     step.add_argument("--out", type=Path, default=RESULTS)
     args = parser.parse_args()
     if args.step == "build":
         build(args.data, args.cohorts, args.workers)
     elif args.step == "read":
-        read(args.cohorts, args.fits, args.data, args.out)
+        read(args.cohorts, args.fits, args.out)
     else:
         for number, folder in enumerate(cohorts_in(args.cohorts)):
-            held_out = ~np.load(folder / "people.npz")["training"]
-            print(pd.DataFrame(ridge(folder, args.fits, np.load(folder / "cross.npy")[held_out])).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
+            print(pd.DataFrame(ridge(folder, args.fits)).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
 
 
 if __name__ == "__main__":

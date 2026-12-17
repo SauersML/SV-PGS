@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, lattice_end, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
@@ -248,7 +248,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refreshes=0,
         passes=0,
         # There is no outer loop to stop and no fixed point to perturb: the covariate least squares is exact.
-        prior_settled=np.ones(1, dtype=bool),
         outer_criterion_met=np.ones(1, dtype=bool),
         restored_best=np.zeros(1, dtype=bool),
         budget_unresolved=np.zeros(1, dtype=np.int64),
@@ -261,6 +260,8 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         untried_weights=np.array([""]),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
+        closed_places=((),),
+        closed_gains=((),),
     )
     return _ModelFit(
         scoring=scoring,
@@ -308,7 +309,7 @@ def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, 
     empty = _null_genetic_model(_CovariateFit(alpha=nothing[0], noise=0.0, degrees=0, explained=False, gram_pseudo_inverse=nothing), draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
         empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
-        certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
+        certificate=dataclasses.replace(empty.certificate, outer_criterion_met=np.zeros(1, dtype=bool)),
     )
 
 
@@ -317,7 +318,6 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     unresolved trial."""
     return dataclasses.replace(
         certificate, refusals=(*certificate.refusals, reason),
-        prior_settled=np.zeros_like(certificate.prior_settled, dtype=bool),
         outer_criterion_met=np.zeros_like(certificate.outer_criterion_met, dtype=bool),
         unresolved=np.asarray(certificate.unresolved) + 1,
     )
@@ -349,15 +349,13 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def stage2_source(
-    codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, fits: int = 1,
-) -> StreamedDualSource | ShardedDualSource:
+def stage2_source(codes: TrainingCodes, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int) -> StreamedDualSource | ShardedDualSource:
     """The blocks of Stage 0's ``statistics`` on the fit's ``codes``: sharded by LD block over every CUDA device of the budget where it
     has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's images summed on the first), else
-    on the one device or the host. ``fits`` read it (``DualTileSource.fits``)."""
+    on the one device or the host."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
         return ShardedDualSource.from_statistics(codes, statistics, budget, workspace_bytes)
-    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes), fits)
+    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes))
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
@@ -369,7 +367,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 4}
+UNIT_VERSIONS = {"stage0": 3}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -391,12 +389,6 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         needed = beside + packed_bytes(store, sample, columns) * records // sample.shape[0]
     if needed > free:
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
-
-
-def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
-    """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
-    genotypes leave. Those are in the host's memory; a card's own copy of them gives way to what a fit needs there."""
-    return (budget.working_bytes - (codes.nbytes if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
@@ -514,7 +506,7 @@ def _fit_group(
     stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY))
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
-        return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
+        return without_genetic_column("every candidate record is monomorphic on these training rows")
     kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
     # The prior is over every active row: tie members keep their own class and offset (tie_members).
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
@@ -539,12 +531,12 @@ def _fit_group(
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
-    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
+    # A binary model's start is an equal-weight problem (``BernoulliSites.start``).
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    share = _share(budget, codes)
-    source = stage2_source(codes, statistics, budget, share, fits=count)
+    # Beside the genotypes, the block source's workspace and the fit's dense per-block jobs are live together: each gets half.
+    share = (budget.working_bytes - codes.nbytes) // 2
+    source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
@@ -616,7 +608,8 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, **start,
             )
 
-        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
+        end = lattice_end(float(start_noise[column]), offsets, own_sites)
+        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, end, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
             class_index=class_index.astype(np.int64), log_variance_offset=offsets, annotation_design=annotations.design, annotation_groups=annotations.groups,
             nodes=nodes, floor=floor, top=top,
@@ -630,7 +623,7 @@ def _fit_group(
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
             check = lattice_check(
-                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
+                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, end,
             )
             log(f"stage2 wiring: lattice check of {label} on {prior.grid_size} nodes: {check.record()}")
             if not check.refine and not check.extend:
@@ -643,7 +636,7 @@ def _fit_group(
             try:
                 # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                 # penalty weight is another weight: nothing has tried it yet.
-                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                courses = [dataclasses.replace(course, tried={}, refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": [start], "courses": courses}))
             except (ArithmeticError, np.linalg.LinAlgError) as error:
                 # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check

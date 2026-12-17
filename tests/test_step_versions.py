@@ -11,7 +11,7 @@ from all_of_us import direct_sv, pipeline, samples, store as store_step
 from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import _STEPS, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS, step_key, step_versions
-from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
+from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
 """What a config changes to have truth calls."""

@@ -17,7 +17,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import ARM_DONE, COMPLETE_FILE, FINISHERS, OFFSETS, STEP_NAMES
 from sv_pgs.dosage_store import DosageStore
 from tests.directory_remote import DirectoryRemote
-from tests.workspace import (  # noqa: F401 - before_the_fit and fitting are fixtures
+from tests.test_workspace_pipeline import (  # noqa: F401 - before_the_fit and fitting are fixtures
     BUDGET,
     _Recorder,
     _artifact_bindings,

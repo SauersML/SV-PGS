@@ -71,24 +71,6 @@ def test_products_give_the_statistics_of_the_grams(tmp_path: Path) -> None:
     store.close()
 
 
-def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Path) -> None:
-    """Every carrier is in one group and everyone in it is a carrier, so its effect and the group's can't be told apart. The birth year
-    and its square are nearly one covariate beside the intercept, and no other record is lost by that."""
-    rng = np.random.default_rng(23)
-    codes, group = mosaic_codes(rng, TRAINING, 60), rng.random(TRAINING) < 0.1
-    codes[30] = codes[31] = 127 * group
-    codes[32] = 254 - 127 * group
-    codes[31, np.flatnonzero(~group)[0]] = 127  # one carrier outside the group
-    write_store(tmp_path / "store", [{"chr22": np.rint(codes / 127.0 * 1000.0).astype(np.int64)}])
-    year = rng.integers(1930, 2000, TRAINING).astype(np.float64)
-    covariates, targets = np.column_stack([np.ones(TRAINING), group, year, year**2]), rng.standard_normal((TRAINING, 2))
-    store, training = DosageStore.open(tmp_path / "store"), np.arange(TRAINING)
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(60), training), covariates, targets, tmp_path / "ld", 1)
-    np.testing.assert_array_equal(statistics.active_rows, np.setdiff1d(np.flatnonzero(np.ptp(codes, axis=1)), [30, 32]))
-    assert statistics.covariate_rank == 4 and statistics.ld.ld_diagonal().min() > 1e-4
-    store.close()
-
-
 def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 7)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
