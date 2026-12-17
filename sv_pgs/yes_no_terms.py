@@ -11,7 +11,7 @@ that aren't linked, for perfect copies, and wherever K is a parabola. Here
 
     K(u) = omega / (c^2 q (1 - q)) (log(1 + q (e^(c u) - 1)) - q c u),
 
-whose third and fourth derivative at 0 are K's own (``_shaped``). That is K itself for a rare allele, q the chance of its carriers, for a rare disease, q the allele's share, and for a
+whose third and fourth derivative at 0 are K's own (``_shaped``), and whose slope far out is never less than s: where all carriers are cases the likelihood gets flat and doesn't rise for ever. That is K itself for a rare allele, q the chance of its carriers, for a rare disease, q the allele's share, and for a
 parabola, c = 0. Where the dosages of a rare allele differ so much that no q has both derivatives, the third counts and q is 0.
 
 The curve changes its shape within 1 / |c|, one log odd per allele for called genotypes. Where hardly a case is expected among a record's carriers that is far less than its standard error 1 / omega^1/2, and
@@ -117,9 +117,11 @@ class Terms(NamedTuple):
         return Terms(self.square[record], self.pull[record] * sign, self.bend[record] * sign, self.share[record])
 
 
-def _shaped(powers: F64Array, square: F64Array, scales: F64Array) -> tuple[F64Array, F64Array]:
+def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array) -> tuple[F64Array, F64Array]:
     """``bend`` and ``share`` from ``powers`` [5, records, 3], the sums over the people of a record's code to the power 0 to 4, counted from any origin, times w, w (1 - 2 p) and
-    w (1 - 6 p (1 - p)). The constant is fitted anew at every effect. What the other covariates take of K is taken to be the same share of it at every effect."""
+    w (1 - 6 p (1 - p)). The constant is fitted anew at every effect. With the share r of the ``square`` that all covariates leave, K(u) is K0(r u) / r, K0 that of the constant alone: its curvature is
+    the ``square``, and far out its slope is K0's, since the score isn't shared with them. Where people's chances differ much, the curve with both derivatives can still end in a slope below the score, which
+    the exact one never does. Then the score takes the place of the fourth derivative."""
     none, first, second, third, fourth = powers
     middle = (first[:, 0] / none[:, 0])[:, None]
     squares = second - 2.0 * middle * first + middle**2 * none
@@ -127,10 +129,17 @@ def _shaped(powers: F64Array, square: F64Array, scales: F64Array) -> tuple[F64Ar
     fourths = fourth - 4.0 * middle * third + 6.0 * middle**2 * second - 4.0 * middle**3 * first + middle**4 * none
     there = (square > 0.0) & (squares[:, 0] > 0.0)
     whole, unit = np.where(there, squares[:, 0], 1.0), scales * np.sqrt(np.where(there, square, 1.0))
-    lean, peak = cubes[:, 1] / whole, (fourths[:, 2] - 3.0 * np.square(squares[:, 1]) / none[:, 0]) / whole
-    steep = np.sqrt(np.maximum(np.maximum(3.0 * lean**2 - 2.0 * peak, lean**2), np.square(_FLATTEST * unit)))
-    bend, share = np.where(lean < 0.0, -steep, steep) / unit, np.clip(0.5 * (1.0 - np.abs(lean) / steep), _RAREST, 0.5)
-    return np.where(there, bend, _FLATTEST), np.where(there, share, 0.5)
+    # From here on per standard error: r / unit is unit / whole.
+    lean, peak = cubes[:, 1] / whole * unit / whole, (fourths[:, 2] - 3.0 * np.square(squares[:, 1]) / none[:, 0]) / whole * np.square(unit / whole)
+    size = np.abs(lean)
+    steep = np.sqrt(np.maximum(np.maximum(3.0 * lean**2 - 2.0 * peak, lean**2), _FLATTEST**2))
+    share = 0.5 * (1.0 - size / steep)
+    # The slope's ends are 1 / (steep share) towards the bend and 1 / (steep (1 - share)) away from it.
+    most, towards = 1.0 / np.maximum(np.abs(pull), np.finfo(np.float64).tiny), (pull < 0.0) == (lean < 0.0)
+    short = steep * np.where(towards, share, 1.0 - share) > most
+    steep = np.where(short, np.where(towards, size + 2.0 * most, np.maximum(2.0 * most - size, most)), steep)
+    share = np.where(short, np.where(towards, most / steep, 1.0 - most / steep), share)
+    return np.where(there, np.where(lean < 0.0, -steep, steep), _FLATTEST), np.where(there, np.clip(share, _RAREST, 0.5), 0.5)
 
 
 class Asked(NamedTuple):
@@ -160,7 +169,7 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)
     square[square <= codes.samples * np.finfo(np.float64).eps * plain] = 0.0
     pull = np.divide(products[:, 0], np.sqrt(square), out=np.zeros(square.size), where=square > 0.0)
-    return Terms(square, pull, *_shaped(powers, square, codes.scales))
+    return Terms(square, pull, *_shaped(powers, square, pull, codes.scales))
 
 
 CURVE = ("pull", "bend", "share", "square")
