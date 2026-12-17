@@ -231,37 +231,74 @@ class Posterior:
     """Each column's chance to matter."""
 
 
+@compiled(nogil=True, error_model="numpy")
+def _over_widths(matrix, pull, precision, learned, widths, matters, rng, burn, total, chosen_often, draws):
+    """``burn`` sweeps and one more for each of the ``draws`` [draws, numbers] over the widths of the ``learned`` columns, each drawn with all numbers integrated out. ``precision`` [numbers]:
+    1 / variance of each number's prior, in place; ``total`` gets the sum of the numbers' means and ``chosen_often`` [columns] how often a column mattered."""
+    size, columns, choices = pull.size, chosen_often.size, widths.size
+    share, at, log = 0.5, np.full(columns, choices // 2), np.empty(choices)
+    square = widths**2
+    for turn in range(-burn, draws.shape[0]):
+        within = matrix.copy()
+        for number in range(size):
+            within[number, number] += precision[number]
+        covariance = np.linalg.inv(within)
+        mean = covariance @ pull
+        for column in learned:
+            i, j = 4 + column, 4 + (size - 4) // 2 + column
+            a, b, c = covariance[i, i], 0.5 * (covariance[i, j] + covariance[j, i]), covariance[j, j]
+            det = a * c - b * b
+            own = 1.0 / square[at[column]]
+            # The pair's evidence without its prior: E = inside - own, as eigenvalues and the pull along each eigenvector.
+            p, q, r = c / det, -b / det, a / det
+            first, second = p * mean[i] + q * mean[j], q * mean[i] + r * mean[j]
+            half, apart = 0.5 * (p + r), np.hypot(0.5 * (p - r), q)
+            angle = 0.5 * np.arctan2(q, 0.5 * (p - r))
+            cos, sin = np.cos(angle), np.sin(angle)
+            high, low = max(half + apart - own, 0.0), max(half - apart - own, 0.0)
+            along_high, along_low = (cos * first + sin * second) ** 2, (cos * second - sin * first) ** 2
+            for choice in range(choices):
+                of_high, of_low = 1.0 + square[choice] * high, 1.0 + square[choice] * low
+                log[choice] = 0.5 * (along_high * square[choice] / of_high - np.log(of_high) + along_low * square[choice] / of_low - np.log(of_low))
+                log[choice] += np.log(1.0 - share) if choice == 0 else np.log(share * matters[choice - 1])
+            chances = np.cumsum(np.exp(log - log.max()))
+            chosen = min(int(np.searchsorted(chances, rng.random() * chances[-1])), choices - 1)
+            if chosen != at[column]:
+                # The change of the pair's own precision as a step of rank two.
+                change = 1.0 / square[chosen] - own
+                e, f, g = 1.0 / change + a, b, 1.0 / change + c
+                det = e * g - f * f
+                left_i, left_j = covariance[:, i].copy(), covariance[:, j].copy()
+                to_i, to_j = (g * mean[i] - f * mean[j]) / det, (e * mean[j] - f * mean[i]) / det
+                for row in range(size):
+                    by_i, by_j = (g * left_i[row] - f * left_j[row]) / det, (e * left_j[row] - f * left_i[row]) / det
+                    for other in range(size):
+                        covariance[row, other] -= by_i * left_i[other] + by_j * left_j[other]
+                    mean[row] -= left_i[row] * to_i + left_j[row] * to_j
+                precision[i] = precision[j] = 1.0 / square[chosen]
+                at[column] = chosen
+        mattering = 0
+        for column in learned:
+            mattering += at[column] > 0
+        share = min(max(rng.beta(1.0 + mattering, 1.0 + learned.size - mattering), 1e-9), 1.0 - 1e-9)
+        if turn >= 0:
+            total += mean
+            for column in range(columns):
+                chosen_often[column] += at[column] > 0
+            draws[turn] = mean + np.linalg.cholesky(0.5 * (covariance + covariance.T)) @ rng.standard_normal(size)
+
+
 def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count: int, seed: int, spread: np.ndarray | None = None) -> Posterior:
     """The numbers where the log evidence is -1/2 x'Mx + b'x, averaged over each column's width and over the share of columns that matter, uniform beforehand. ``count`` Gibbs sweeps over the
     widths, each drawn with all numbers integrated out. ``spread``, by number: the standard deviation of its prior around ``centre`` where that is known, NaN for ``PRIOR_SPREAD``
     or, in a column, a width that is learned. A column whose spread is known counts as one that matters, and not in the share."""
-    rng, columns, pull = np.random.default_rng(seed), (centre.size - 4) // 2, linear - matrix @ centre
-    at, share, total, matters, draws = np.full(columns, WIDTHS.size // 2), 0.5, np.zeros(centre.size), np.zeros(columns), np.empty((count, centre.size))
-    burn = max(count // 10, 10)
+    rng, columns = np.random.default_rng(seed), (centre.size - 4) // 2
     known = np.full(centre.size, np.nan) if spread is None else spread
     learned = np.flatnonzero(np.isnan(known[4 : 4 + columns]))
-    for turn in range(-burn, count):
-        covariance = np.linalg.inv(matrix + np.diag(np.where(np.isnan(known), np.concatenate([PRIOR_SPREAD, np.tile(WIDTHS[at], 2)]), known) ** -2.0))
-        for column in learned:
-            own = np.array([4 + column, 4 + columns + column])
-            inside = np.linalg.inv(covariance[np.ix_(own, own)])
-            values, vectors = np.linalg.eigh(inside - WIDTHS[at[column]] ** -2.0 * np.eye(2))
-            along = np.square(vectors.T @ (inside @ (covariance[own] @ pull)))
-            wider = 1.0 + np.square(WIDTHS)[:, None] * np.maximum(values, 0.0)
-            log = np.log(np.concatenate([[1.0 - share], share * MATTERS])) + 0.5 * (along * np.square(WIDTHS)[:, None] / wider - np.log(wider)).sum(axis=1)
-            chances = np.cumsum(np.exp(log - log.max()))
-            chosen = min(int(np.searchsorted(chances, rng.random() * chances[-1])), WIDTHS.size - 1)
-            if chosen != at[column]:
-                change = WIDTHS[chosen] ** -2.0 - WIDTHS[at[column]] ** -2.0
-                covariance = covariance - covariance[:, own] @ np.linalg.solve(np.eye(2) / change + covariance[np.ix_(own, own)], covariance[own])
-                at[column] = chosen
-        share = float(np.clip(rng.beta(1 + (at[learned] > 0).sum(), 1 + (at[learned] == 0).sum()), 1e-9, 1.0 - 1e-9))
-        if turn >= 0:
-            mean = covariance @ pull
-            total += mean
-            matters += at > 0
-            draws[turn] = centre + mean + np.linalg.cholesky(0.5 * (covariance + covariance.T)) @ rng.standard_normal(centre.size)
-    return Posterior(centre + total / count, draws, matters / count)
+    precision = np.where(np.isnan(known), np.concatenate([PRIOR_SPREAD, np.full(2 * columns, WIDTHS[WIDTHS.size // 2])]), known) ** -2.0
+    total, matters, draws = np.zeros(centre.size), np.zeros(columns), np.empty((count, centre.size))
+    _over_widths(np.ascontiguousarray(matrix), linear - matrix @ centre, precision, learned, WIDTHS, MATTERS, rng, max(count // 10, 10), total, matters, draws)
+    return Posterior(centre + total / count, centre + draws, matters / count)
 
 
 def level_of(above: float, squares: float, per_variance: float) -> float:
