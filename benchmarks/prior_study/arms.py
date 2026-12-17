@@ -8,7 +8,8 @@ and scoring):
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
   likelihood (``exact_reml``). Its difference from ``one_gaussian`` is what the engine's inference costs.
-- ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
+- ``oracle``: the prior the effects were drawn from, given; nothing about it is learned. A yes/no trait's is brought from the
+  liability it was drawn on into the log odds the engine fits (``truth_of``).
 - ``exact_oracle``: that prior without the engine: its exact posterior by Gibbs sampling (``gibbs``), the noise given too.
 - ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
   tells only SVs from other records (``traits.SV_SCENARIOS``).
@@ -45,6 +46,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.optimize import brentq
+from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import gibbs
@@ -346,6 +349,55 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
         yield
 
 
+def log_odds_per_liability(known: np.ndarray, residual: float, cases: float) -> float:
+    """What one unit of liability is worth in log odds: the best slope of a logistic model, its intercept free, of every
+    person's risk on ``known``, the liability that genotypes and covariates give. The rest is normal with standard deviation
+    ``residual``, and a share ``cases`` of the people lies above the threshold. The two models aren't the same one, so this is the
+    best single factor and not an exact translation."""
+    reach = 9.0 * residual
+    threshold = brentq(lambda t: norm.sf((t - known) / residual).mean() - cases, known.min() - reach, known.max() + reach)
+    risk, level, slope = norm.sf((threshold - known) / residual), logit(cases), 0.0
+
+    def loss(level: float, slope: float) -> float:
+        return np.mean(np.logaddexp(0.0, level + slope * known) - risk * (level + slope * known))
+
+    for _step in range(100):
+        fitted = expit(level + slope * known)
+        weight, missed = fitted * (1.0 - fitted), risk - fitted
+        centre = weight @ known / weight.sum()
+        change = missed @ (known - centre) / (weight @ np.square(known - centre))
+        shift, part, now = missed.sum() / weight.sum() - change * centre, 1.0, loss(level, slope)
+        while part > 1e-9 and loss(level + part * shift, slope + part * change) > now + 1e-12:
+            part *= 0.5  # with few cases and a few people far out, whole steps can run away
+        level, slope = level + part * shift, slope + part * change
+        if abs(change) < 1e-9 * abs(slope):
+            return float(slope)
+    raise FloatingPointError("the logistic model of the risk found no slope")
+
+
+def cases_of(scenario: str) -> float | None:
+    """The share of cases of a yes/no trait, and None for a quantitative one."""
+    return genes.SCENARIOS[scenario][2] if scenario in genes.SCENARIOS else traits.PREVALENCE.get(scenario)
+
+
+def truth_of(folder: Path, measurement: str = "truth") -> dict[str, np.ndarray]:
+    """A trait's truth in the units of its fit: for a yes/no trait the effects, the genetic value and the prior's variances are
+    those of the log odds, not of the liability they were drawn on, and ``unit`` is what one of the liability is worth in them (1 for
+    a quantitative trait). Where ``measurement`` hides a part of a cohort of ``genes``, the prior is that of what is left."""
+    truth = {**np.load(folder / "truth.npz"), "unit": 1.0}
+    if measurement in HIDDEN_PART:
+        truth |= dict(np.load(folder / f"prior_{measurement}.npz"))
+    scenario, heritability = folder.name.rsplit("_s", 1)[0].rsplit("_h", 1)
+    cases = cases_of(scenario)
+    if cases:
+        # A trait of ``genes`` is another one with its noise, and more effects on top.
+        noise = 1.0 - (genes.BASE_HERITABILITY if scenario in genes.SCENARIOS else float(heritability))
+        known = truth["genetic_value"] + traits.covariate_part(dict(np.load(folder.parents[1] / "samples.npz")))
+        unit = log_odds_per_liability(known, np.sqrt(noise), cases)
+        truth |= {"unit": unit, "per_allele": unit * truth["per_allele"], "genetic_value": unit * truth["genetic_value"], "log_scale": truth["log_scale"] + 2.0 * np.log(unit)}
+    return truth
+
+
 def scenario_folders(cohort: Path, scenarios: list[str], heritabilities: list[float], seeds: list[int]) -> list[Path]:
     return [cohort / "study" / f"{scenario}_h{heritability}_s{seed}" for scenario in scenarios for heritability in heritabilities for seed in seeds]
 
@@ -505,9 +557,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     pins the route over the summary band, which the engine otherwise takes where it times it the faster one."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
-    truth = dict(np.load(folders[0] / "truth.npz"))
-    if cohort.measurement in HIDDEN_PART:
-        truth |= dict(np.load(folders[0] / f"prior_{cohort.measurement}.npz"))
+    truth = truth_of(folders[0], cohort.measurement)
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
         annotations |= cohort.annotations
@@ -726,7 +776,7 @@ def assess(cohort: Cohort, result: dict) -> dict:
     }
     if result["scores"] is None:
         return {**record, "r2": 0.0, "failed": True}
-    truth, covariates = dict(np.load(folder / "truth.npz")), cohort.covariates[cohort.test]
+    truth, covariates = truth_of(folder), cohort.covariates[cohort.test]
     values, (means, lower, upper) = class_genetic_values(cohort, truth), result["scores"]
     outcome = truth["phenotype"][cohort.test]
 
@@ -841,7 +891,7 @@ def main() -> None:
     if args.command == "table":
         table(args.out)
         return
-    if args.arm.startswith("exact") and any(name.startswith("binary") or "cases" in name for name in args.scenarios):
+    if args.arm.startswith("exact") and any(cases_of(name) for name in args.scenarios):
         parser.error(f"{args.arm} is a linear model: it takes no binary scenario")
     if args.arm == "exact_oracle" and args.measurement in HIDDEN_PART:
         parser.error("exact_oracle takes the trait's own noise, to which a hidden part would add")
@@ -849,7 +899,7 @@ def main() -> None:
         parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
     # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
-    binary = [name for name in args.scenarios if name.startswith("binary") or "cases" in name]
+    binary = [name for name in args.scenarios if cases_of(name)]
     linear = [name for name in args.scenarios if name not in binary]
     together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given") else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]

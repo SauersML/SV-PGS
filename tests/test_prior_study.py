@@ -5,6 +5,9 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq, minimize
+from scipy.special import expit, logit
+from scipy.stats import norm
 
 from benchmarks.prior_study import arms, sv_gain, traits
 
@@ -53,6 +56,30 @@ def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them(
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
     for name, (behind, _share) in traits.BEHIND.items():
         np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
+
+
+@pytest.mark.parametrize("residual", [1.0, 0.7])
+@pytest.mark.parametrize("cases", [0.5, 0.2, 0.05, 0.02])
+def test_a_unit_of_liability_is_worth_what_one_variant_of_known_effect_shows(cases, residual):
+    """The exact log odds ratios of one variant, everything else normal: 51, 38 and 11 of 100 people carry 0, 1 and 2 copies."""
+    known = 0.05 * np.repeat([0, 1, 2], [51, 38, 11])
+    threshold = brentq(lambda t: norm.sf((t - known) / residual).mean() - cases, -5.0, 5.0)
+    ratios = np.diff(logit(norm.sf((threshold - 0.05 * np.arange(3)) / residual)))
+    np.testing.assert_allclose(ratios, 0.05 * arms.log_odds_per_liability(known, residual, cases), rtol=0.03)
+
+
+def test_what_a_unit_of_liability_is_worth_is_found_with_a_few_people_far_out():
+    """Of such populations one in fourteen made whole Newton steps run away."""
+    for seed in range(60):
+        rng = np.random.default_rng([5, seed])
+        known = 0.29 * rng.standard_normal(1_500)
+        for carriers in rng.integers(1, 16, 12):  # rare variants, each with a large effect
+            known[rng.choice(1_500, carriers, replace=False)] += rng.standard_normal() * np.sqrt(0.3 / 12 * 1_500 / carriers)
+        slope = arms.log_odds_per_liability(known, np.sqrt(0.95), 0.02)
+        threshold = brentq(lambda place, known=known: norm.sf((place - known) / np.sqrt(0.95)).mean() - 0.02, -20.0, 60.0)
+        risk = norm.sf((threshold - known) / np.sqrt(0.95))
+        level = brentq(lambda level, known=known, slope=slope: np.mean(expit(level + slope * known)) - 0.02, -300.0, 300.0)
+        assert slope > 0.0 and np.mean((risk - expit(level + slope * known)) * known) == pytest.approx(0.0, abs=1e-9)
 
 
 def test_tail_nodes_give_a_t_distribution():
@@ -501,6 +528,43 @@ def test_the_shares_of_the_gap_are_those_of_the_same_traits_and_svs():
     held = found["held of an SV", "3 to 10", "the true prior instead of the learned one"]
     assert held["svs"] == 2 and held["share"] == pytest.approx(3 * 0.6 / (4 * 0.6))
     assert ("held of an SV", "10 to 30", "the true prior instead of the learned one") not in found
+
+
+def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liability(small_cohort, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
+    traits.main()
+    cohort, name = arms.Cohort.open(small_cohort, "truth", 600), "cases_10_h0.5_s0"
+    drawn = dict(np.load(small_cohort / "study" / name / "truth.npz"))
+    trait = sv_gain.Trait(cohort, drawn["causal"][:1], None, None, "all", name)
+    unit = arms.log_odds_per_liability(drawn["genetic_value"] + traits.covariate_part(dict(np.load(small_cohort / "samples.npz"))), np.sqrt(0.5), 0.1)
+    assert unit > 1.5
+    np.save(tmp_path / "scores.npy", unit * drawn["genetic_value"][cohort.test])
+    np.testing.assert_allclose(trait.error(tmp_path), 0.0, atol=1e-12)
+    assert trait.recovered(tmp_path, whole=True)[0] == pytest.approx(1.0)
+    held = trait.groups["all"][0]
+    on_liability = trait.beyond(drawn["genetic_value"][cohort.test][held], held).var()
+    assert trait.strength_per_causal == pytest.approx(600 * traits.information(0.1) * on_liability / drawn["causal"].size)
+
+
+def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
+    traits.main()
+    options = ["--train", "600", "--scenarios", "cases_10", "--heritabilities", "0.5", "--seeds", "0"]
+    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", "oracle", "--out", str(tmp_path), *options])
+    arms.main()
+    folder = tmp_path / "oracle_truth_all_n600" / "cases_10_h0.5_s0"
+    record, prior = json.loads((folder / "result.json").read_text()), dict(np.load(folder / "prior.npz"))
+    drawn = dict(np.load(small_cohort / "study" / "cases_10_h0.5_s0" / "truth.npz"))
+    given = np.exp(prior["log_scale"]) * (np.exp(prior["log_density"]) @ np.exp(prior["nodes"]))[prior["class_index"]]
+    on_liability = np.exp(drawn["log_scale"]) * (drawn["weights"] @ np.exp(drawn["nodes"]))[drawn["class_index"]]
+    samples = dict(np.load(small_cohort / "samples.npz"))
+    known = drawn["genetic_value"] + traits.covariate_part(samples)
+    unit = arms.log_odds_per_liability(known, np.sqrt(0.5), 0.1)
+    lost = minimize(lambda line: np.mean(np.logaddexp(0.0, line[0] + line[1] * known) - drawn["risk"] * (line[0] + line[1] * known)), [0.0, 1.0])
+    assert np.isclose(unit, lost.x[1], rtol=0.05)  # the drawn threshold is that of 900 people's own liabilities
+    expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * unit)
+    np.testing.assert_allclose(given, expected, rtol=1e-6)
+    assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
 
 
 def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
