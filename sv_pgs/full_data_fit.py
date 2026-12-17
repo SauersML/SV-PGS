@@ -54,7 +54,7 @@ from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
-from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
+from sv_pgs.prior_average import ACTING_SHARES, VALUE_SPACINGS, acting_law, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
@@ -2175,6 +2175,19 @@ def fit_empirical_bayes(
                 without = [f"model {model}: the average over its priors is without one variance for every effect: {error}" for model in averaged]
             else:
                 peaks.append(_Peak("one variance", places, [_Held(_Component.of(place, fixed_points, model), 1) for model in range(gaussian.model_count)], place.sites))
+            for acting in ACTING_SHARES:
+                # A share of less than one effect is a law of no effect, which every other one's average holds already.
+                if acting * prior.variant_count < 1.0:
+                    continue
+                allowance[:], allowance_spent[:] = EB_PASSES, False
+                law, oracle = acting_law(prior, acting, float(np.log(LOGISTIC_VARIANCE))), oracle_on(prior, noise, None, model_sites)
+                solved = oracle._solved([replace(law) for _model in range(gaussian.model_count)], averaged)
+                oracle._panel_grams.clear()
+                peaks.append(_Peak(
+                    f"{acting:.3g} acting", [law] * gaussian.model_count,
+                    [_Held(_Component.of(oracle, fixed_points, model), 1) if model in solved else None for model in range(gaussian.model_count)], oracle.sites, highest=False,
+                ))
+                without += [f"model {model}: no fixed point with {acting:.3g} of its effects acting, and the average over its priors is without that" for model in averaged if model not in solved]
             mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks)
             timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
         return _searched_fit(
@@ -2680,12 +2693,14 @@ def _over_variances(
 
 
 class _Peak(NamedTuple):
-    """A place where the evidence for the prior is highest among those near it: per model the hyperparameters, the solutions held there, and the sites they start from."""
+    """A prior to average over: per model the hyperparameters, the solutions held there (None: it has none), and the sites they start from. ``highest``: the evidence is highest
+    here among the priors near it."""
 
     name: str
     given: Sequence[MixtureHyperparameters]
-    held: Sequence[_Held]
+    held: Sequence[_Held | None]
     sites: Sequence[BernoulliSites | None]
+    highest: bool = True
 
 
 def _average_priors(
@@ -2696,7 +2711,8 @@ def _average_priors(
     The prior on the class densities can have several such peaks. One is where their search ended, ``peaks[0]``, whose solutions ``mixture`` holds. Another
     is its edge with one variance for every effect (``fit_place``: a log-normal one lattice step wide, every penalty weight at infinity). With few cases
     they are often within a nat of each other while their scores differ several times in size or one of them is nothing, and neither is the better one
-    in general. Each has the same share beforehand, and its evidence is its ELBO less its smoothness penalty, averaged over the factor
+    in general. The others are laws no search chose, under which only a share of the effects acts (``acting_law``): how many act is what
+    few cases tell least, and what the scores depend on most. Each has the same share beforehand, and its evidence is its ELBO less its smoothness penalty, averaged over the factor
     (``_over_variances``). Under each prior the solutions have their weights by place. A model whose priors' scores lie further from their average than
     that is from nothing says so (``model_acceptance.SIZE_OPEN``)."""
     tolerance = 0.5 / main.draw_count
@@ -2706,10 +2722,13 @@ def _average_priors(
         owner: list[int] = []
         for index, peak in enumerate(peaks):
             # A peak's average can't be above its highest value: one far below what is there already isn't asked for.
-            best = max(point.elbo for point in peak.held[model].components)
-            if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
+            held = peak.held[model]
+            if held is None:
                 continue
-            averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], peak.held[model], peak.sites)
+            best = max(point.elbo for point in held.components)
+            if peak.highest and parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
+                continue
+            averaged, refused = _over_variances(main, statistics, seed, model, peak.given[model], held, peak.sites)
             unresolved[model] += len(refused)
             refusals.extend(refused)
             parts += averaged
@@ -2719,7 +2738,7 @@ def _average_priors(
         # The least are left out while they hold at most the tolerance together.
         order = np.argsort(shares, kind="stable")
         chosen = np.sort(order[np.cumsum(shares[order]) > tolerance])
-        held = np.bincount(owner, weights=shares, minlength=len(peaks))
+        by_peak = np.bincount(owner, weights=shares, minlength=len(peaks))
         shares = shares[chosen] / shares[chosen].sum()
         averages[model], scores = _average(
             main, model, peaks[0].given[model].coefficients, [parts[index]._replace(share=float(share)) for index, share in zip(chosen, shares)], 4.0 / main.draw_count,
@@ -2729,7 +2748,7 @@ def _average_priors(
         spreads, whole = np.sqrt(scale * np.sum(np.square(scores), axis=0)), float(np.sqrt(scale * (centre @ centre)))
         apart = float(np.sqrt(scale * (shares @ np.sum(np.square(scores - centre[:, None]), axis=0))))
         log(
-            f"prior average: model {model}: " + " and ".join(f"{share:.3g} of the posterior on {peak.name}" for share, peak in zip(held, peaks))
+            f"prior average: model {model}: " + " and ".join(f"{share:.3g} of the posterior on {peak.name}" for share, peak in zip(by_peak, peaks))
             + f"; the average score has spread {whole:.3g} and its priors' lie {apart:.3g} from it; "
             + ", ".join(
                 f"{peaks[owner[index]].name} times {np.exp(parts[index].log_factor):.3g}: {share:.3g}, {len(parts[index].held.components)} solutions, spread {spread:.3g}"

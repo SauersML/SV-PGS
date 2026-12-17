@@ -9,10 +9,11 @@ from __future__ import annotations
 from typing import Callable, Generator
 
 import numpy as np
+from scipy.optimize import brentq
 from scipy.special import ndtr
 
 from sv_pgs._typing import F64Array
-from sv_pgs.scale_mixture import ScaleMixturePrior, class_log_density, log_scale
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, class_log_density, log_scale
 
 _EPSILON = float(np.finfo(np.float64).eps)
 VALUE_SPACINGS = 2
@@ -23,6 +24,11 @@ the integral is of the order exp(-pi^2 / step), and sharing a record between two
 HERITABILITY_MEDIAN_ODDS = 0.1
 """The median of h / (1 - h) under the prior on a trait's heritability h (``heritability_prior``). An even prior on h has nine tenths of its mass
 above .1 and lost more in simulated yes/no traits with few cases."""
+
+ACTING_SHARES = tuple(5.0**-power for power in range(1, 6))
+"""The shares of the effects that act in the laws a fit is averaged over beside the one under which all do. In published fits from one in a thousand
+to one in twenty of about a million common variants act (Zeng et al. 2021, Nat Commun 12:1164; Prive et al. 2023, Am J Hum Genet 110:2042). A store
+of fewer records in stronger LD has other shares, so these go further on both sides."""
 
 
 def heritability_prior(log_odds: float) -> float:
@@ -59,6 +65,28 @@ def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array) -> C
         return float(np.log(-(weights @ np.expm1(logs))) - np.log(weights @ np.exp(logs)))
 
     return log_odds
+
+
+def acting_law(prior: ScaleMixturePrior, acting: float, log_noise: float) -> MixtureHyperparameters:
+    """The law under which the share ``acting`` of the effects has one variance, a log-normal one lattice spacing wide as in ``fit_place``, and the others
+    lie at the lattice's lower end, where there is no effect. Its variance is where it expects the median of ``heritability_prior``, or the
+    lattice's upper end below that. Every penalty weight is at infinity, where nothing is penalized."""
+    lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
+    spacing = float(lattice[1] - lattice[0])
+
+    def at(centre: float) -> MixtureHyperparameters:
+        logs = -0.5 * np.square((lattice - centre) / spacing)
+        logs += np.log(acting) - _log_sum_exp(logs[None, :], axis=1)[0]
+        logs[0] = np.logaddexp(logs[0], np.log1p(-acting))
+        coefficients = np.zeros(prior.coefficient_size)
+        coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (logs - logs.mean())
+        return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+
+    def above(centre: float) -> float:
+        return expected_heritability(prior, at(centre).coefficients)(-log_noise) - float(np.log(HERITABILITY_MEDIAN_ODDS))
+
+    lowest, highest = float(lattice[0]), float(lattice[-1])
+    return at(highest if above(highest) <= 0.0 else brentq(above, lowest, highest, xtol=0.5 * spacing))
 
 
 def _prior_masses(log_odds: F64Array, step: float) -> F64Array:
