@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import resource
 import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -537,6 +538,7 @@ def schedule(asked: str) -> tuple[int, int]:
 
 def main() -> None:
     from benchmarks.averages.yes_no import YesNo
+    from benchmarks.contest import processor
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
@@ -616,7 +618,8 @@ def main() -> None:
                 averaged, score = judged(drawn[::2], drawn[1::2])
                 lasted = round(time.perf_counter() - middle, 1)
                 (given.out / "scores").mkdir(parents=True, exist_ok=True)
-                np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted)
+                np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted,
+                         peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
                 write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
                 print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
                                                           **told(found, names), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
