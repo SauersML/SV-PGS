@@ -75,7 +75,7 @@ jobs:
           print("Both have a score.")
           TWO_FITS
 
-      # After a red run too: compiling them is most of the time a check takes.
+      # After a red run too, or the next one compiles them again.
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() }}
         with:
