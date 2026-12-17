@@ -66,6 +66,22 @@ def dense(problem, model, order, state, residual):
     return state, residual
 
 
+def dense_visits(problem, model, pieces, order, state, residual):
+    """A dense sweep that goes over each piece as often as it pays, in ``state`` and ``residual``: (its totals, each visit's passes)."""
+    totals, passes = np.zeros(3), []
+    for first, last in zip(pieces.bounds, pieces.bounds[1:]):
+        own, gains = {name: values[first:last] for name, values in state.items()}, [np.inf]
+        while True:
+            before = own["mean"].copy()
+            divergence, weighted_variance, _residual_square, sizes = host_reference(problem, model, order[first:last], own, residual)
+            gains.append(float(np.sum((own["mean"] - before) ** 2 / own["variance"])) / 2.0)
+            if gains[-1] <= sum(gains[1:]) / (piece_sweeps._PRODUCTS + len(gains) - 1) or gains[-1] >= gains[-2]:
+                break
+        totals += divergence, weighted_variance, sizes
+        passes.append(len(gains) - 1)
+    return totals, passes
+
+
 def assert_nothing_left_to_gain(problem, model, moments, residual, within: float) -> None:
     """A dense sweep from here moves no mean by more than ``within`` of its law's standard deviation."""
     order = np.concatenate(problem["member_blocks"])
@@ -88,16 +104,18 @@ def test_pieces_hold_their_members_in_one_order_whatever_the_visits() -> None:
 @pytest.mark.parametrize("samples", [300, 2_500])
 @pytest.mark.parametrize("collinear", [0.0, 1e-6])
 def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, collinear: float) -> None:
-    """There the table is the model's own, but for the 16 bits of its entries."""
+    """There the table is the model's own, but for the 16 bits of its entries. Each model ends its passes over a piece by its own gains."""
     problem = made(3, samples=samples, collinear=collinear, everybody=True)
     order, pieces = np.concatenate(problem["member_blocks"]), Pieces(problem["member_blocks"])
     sweeps = sweeps_of(problem, [part_of(problem, model, pieces) for model in (0, 1)])
     states = [{name: np.zeros(order.size) for name in MOMENTS} for _model in range(2)]
     dense_residuals = [problem["residuals"][model].copy() for model in range(2)]
+    passes: list[list[int]] = [[], []]
     for _sweep in range(3):
         residuals, totals = swept(sweeps, problem, (0, 1))
         for model in range(2):
-            divergence, weighted_variance, residual_square, sizes = host_reference(problem, model, order, states[model], dense_residuals[model])
+            expected_totals, made_here = dense_visits(problem, model, pieces, order, states[model], dense_residuals[model])
+            passes[model] += made_here
             moments = sweeps.moments(slice(model, model + 1))
             for name in MOMENTS if collinear == 0.0 else ():  # how two records that are nearly the same share an effect goes by the table's last bit
                 expected = states[model][name]
@@ -105,7 +123,8 @@ def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, coll
                 within = 1e-2 if name in MOMENTS[3:] else 1e-4
                 np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=within * np.max(np.abs(expected)), err_msg=name)
             np.testing.assert_allclose(residuals[model], dense_residuals[model], atol=1e-4 * np.linalg.norm(dense_residuals[model]))
-            assert totals[model] == pytest.approx([divergence, weighted_variance, sizes], rel=1e-4)
+            assert totals[model] == pytest.approx(expected_totals, rel=1e-4)
+    assert passes[0] != passes[1] and max(passes[0]) > 1
 
 
 TABLES = {
@@ -158,10 +177,36 @@ def test_a_first_sweep_makes_no_model_worse_than_its_start(monkeypatch: pytest.M
     assert min(length.min() for length in lengths) < 1.0  # going all the way would have made one worse
 
 
+def one_pass(products, record, signs, table, turns, begins, ends, models, classes, squares, log_scale, log_density, grid, node_counts, noise, held, steps, laws, sums):
+    """``_walk`` for steps that end anywhere: here after one pass, whatever another would gain."""
+    kl, size, mean_at, variance_at, shift_at = (getattr(piece_sweeps, name) for name in ("_KL", "_SIZE", "_MEAN", "_VARIANCE", "_SHIFT"))
+    for k, model in enumerate(models):
+        s, moved, scratch = noise[model], np.zeros(table.shape[0]), np.empty((5, node_counts[model]))
+        order = turns[k, begins[k] : ends[k]]
+        for j in order:
+            own, before = squares[model, j], held[model, mean_at, j]
+            omega, product = own / s, signs[j] * products[record[j], k]
+            h = (product - signs[j] * np.sqrt(own) * moved[j] + own * before) / s
+            piece_sweeps._nodes(omega, log_scale[model, j], log_density[model, classes[j]], grid[model, classes[j]], scratch)
+            normalizer, m, v, third, fourth = piece_sweeps._law(h, omega, scratch)
+            steps[k, j] = m - before
+            moved += signs[j] * np.sqrt(own) * steps[k, j] * piece_sweeps._UNIT * table[j]
+            pull, shrink = h * m, 0.5 * omega * (m * m + v)
+            laws[k, :, j] = 0.0
+            laws[k, kl, j], laws[k, size, j] = pull - shrink - normalizer, abs(pull) + shrink + abs(normalizer)
+            laws[k, mean_at, j], laws[k, variance_at, j], laws[k, shift_at, j], laws[k, piece_sweeps._THIRD, j], laws[k, piece_sweeps._FOURTH, j] = m, v, h, third, fourth
+            sums[k, 0] = (0.0 if j == order[0] else sums[k, 0]) + laws[k, kl, j] - held[model, kl, j] + 0.5 * omega * (v - held[model, variance_at, j]) - steps[k, j] * product / s
+        d, omegas = steps[k, order], squares[model, order] / s
+        sums[k, 1], sums[k, 2] = omegas @ d**2, (signs[order] * np.sqrt(squares[model, order]) * d) @ moved[order] / s
+        sums[k, 3] = np.sum(laws[k, size, order]) + np.sum(np.abs(d * signs[order] * products[record[order], k] / s))
+
+
 @pytest.mark.parametrize("correlation", [0.5, -0.5])
 def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding(monkeypatch: pytest.MonkeyPatch, correlation: float) -> None:
     """Two records at the edge between a narrow node and a wide one of hardly any weight, in models that start with both in the narrow one. The table foresees
-    that both cross, and is off from the models' own correlation by nearly as much as the rounding of 1,024 entries may come to."""
+    that both cross, and is off from the models' own correlation by nearly as much as the rounding of 1,024 entries may come to. More passes would find that by
+    this table only one of them stays or both go far; the bound holds for the steps of one pass as for any others."""
+    monkeypatch.setattr(piece_sweeps, "_walk", one_pass)
     monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
     rng, samples, rare, wide = np.random.default_rng(21), 2_000, -400.0, 1_000.0  # the wide node's log weight and variance
     codes = rng.integers(-60, 61, (2, samples))

@@ -342,6 +342,57 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     return oracle, starts, statistics, prior
 
 
+def law_at(prior, hyperparameters, omega, shift) -> tuple[float, np.ndarray, np.ndarray]:
+    """sum_j log Z_j and every effect's mean and variance in the cavities (``omega``, ``shift``), summed over the nodes one by one."""
+    from sv_pgs.scale_mixture_ep import class_log_density, log_scale
+
+    variances = np.exp(log_scale(prior, hyperparameters.coefficients)[:, None] + prior.log_variance_grid)
+    conditional = 1.0 / (1.0 / variances + omega[:, None])
+    logs = class_log_density(prior, hyperparameters.coefficients)[prior.class_index] + 0.5 * np.log(conditional / variances) + 0.5 * shift[:, None] ** 2 * conditional
+    normalizer = np.logaddexp.reduce(logs, axis=1)
+    share = np.exp(logs - normalizer[:, None])
+    mean = shift * np.sum(share * conditional, axis=1)
+    return float(np.sum(normalizer)), mean, np.sum(share * (conditional + (shift[:, None] * conditional) ** 2), axis=1) - mean**2
+
+
+def _expected(prior, old, new, omega, shift, precision) -> float:
+    """What ``FixedPoint.rise`` says of a quantitative trait, from dense arrays: ``precision`` is Xp'Xp / sigma^2."""
+    (before, mean, _), (after, target, variance) = (law_at(prior, hyperparameters, omega, shift) for hyperparameters in (old, new))
+    move = target - mean
+    together = float(move @ (precision - np.diag(np.diag(precision))) @ move)
+    alone = float(np.sum(move**2 / variance))
+    return after - before - 0.5 * together * (alone / (alone + together) if together > 0.0 else 1.0)
+
+
+def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_path: Path) -> None:
+    """``FixedPoint.rise`` for moves of the prior of many lengths, against the dense formula, and against the solved evidence: they have the
+    same slope, so a tenth of a short step leaves about a hundredth of what parts them. Over a long one the evidence falls where that is expected."""
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    oracle, generator = oracle_of([0]), np.random.default_rng(11)
+    oracle.draw_count = 1 << 30  # solved to the last digits, so that the differences are of the evidence
+    (point,) = oracle(starts[:1])
+    evidence = float(oracle.elbo[0])
+    members = np.eye(prior.variant_count)
+    image = oracle._image(members, 0)
+    precision, falls = image.T @ image / float(oracle.noise[0]), 0
+    for _ in range(6):
+        way = generator.standard_normal(prior.coefficient_size)
+        parted = []
+        for length in (0.03, 0.3, 30.0):
+            moved = replace(starts[0], coefficients=starts[0].coefficients + length * way / np.linalg.norm(way))
+            expected = point.rise(moved)
+            np.testing.assert_allclose(expected, _expected(prior, starts[0], moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-6, atol=1e-6)
+            point.restore()
+            assert None not in oracle([moved])
+            parted.append(abs(float(oracle.elbo[0]) - evidence - expected))
+            if length == 30.0 and expected < -0.1:
+                falls += 1
+                assert float(oracle.elbo[0]) < evidence
+            point.restore()
+        assert parted[0] <= 0.03 * parted[1] + 1e-6
+    assert falls > 0
+
+
 def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
     """``fit_place``, two traits in one oracle, against the ELBO at places all over the lattice, each solved by an oracle of its own: no place
     has more evidence than the one returned, wherever the search starts, and the oracle is left at the fixed points returned."""
@@ -1006,39 +1057,27 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
         fit(starts=ended.hyperparameters, start_noise=np.asarray(ended.noise_variance), start_mean=ended.member_mean)
 
 
-@pytest.mark.parametrize("columns", [[0], [0, 1]])
-def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, columns: list[int]) -> None:
-    """The outer loop counts a trial whose curvature finds no room as one without a fixed point, and every model goes on and ends as
-    certified as in a fit where there is room. The model fitted beside it has no trial refused. The oracle's first points, with
-    nothing to fall back to, raise."""
+@pytest.mark.parametrize("place", [1, 2])
+def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: int) -> None:
+    """At the search's first place as at a later one, which a fit could go on without: its result would then hang on the memory that was free."""
+    from sv_pgs.memory_broker import TooLittleMemory
     from sv_pgs.scale_mixture_ep import fit_hyperparameters
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    oracle, places = oracle_of([0, 1]), []
+    form = oracle._inverse_form
 
-    def fitted(refused: int):
-        """The fits where the last model's ``refused``-th place (0: none) has no room."""
-        oracle, places = oracle_of(columns), []
-        form = oracle._inverse_form
+    def formed(right, split, omega, noise, model, metric, tolerance):
+        if model == 1 and not any(np.array_equal(split.group_precision, seen) for seen in places):
+            places.append(split.group_precision.copy())
+        if len(places) == place:
+            raise MemoryError("the curvature solve's blocks needs 90.000 GB")
+        return form(right, split, omega, noise, model, metric, tolerance)
 
-        def formed(right, split, omega, noise, model, metric, tolerance):
-            if model == columns[-1]:
-                if not any(np.array_equal(split.group_precision, place) for place in places):
-                    places.append(split.group_precision.copy())
-                if refused and len(places) >= refused and np.array_equal(split.group_precision, places[refused - 1]):
-                    raise MemoryError("the curvature solve's blocks needs 90.000 GB")
-            return form(right, split, omega, noise, model, metric, tolerance)
-
-        monkeypatch.setattr(oracle, "_inverse_form", formed)
-        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 26, 0.5 / DRAWS), oracle.refusals
-
-    whole, none = fitted(0)
-    fits, refusals = fitted(2)
-    assert not none and refusals and {refusal.split(":")[0] for refusal in refusals} == {"the curvature has no room at q's sites"}
-    assert sum(fit.unresolved for fit in whole) == 0
-    assert [fit.unresolved for fit in fits] == [0] * (len(columns) - 1) + [len(refusals)]
-    assert [fit.certified for fit in fits] == [fit.certified for fit in whole]
-    with pytest.raises(MemoryError):
-        fitted(1)
+    monkeypatch.setattr(oracle, "_inverse_form", formed)
+    with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
+        fit_hyperparameters(prior, starts[:2], oracle, 1 << 26, 0.5 / DRAWS)
+    assert len(places) == place and not oracle.refusals
 
 
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

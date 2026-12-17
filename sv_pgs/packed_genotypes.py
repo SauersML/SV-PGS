@@ -14,10 +14,11 @@ from numpy.typing import NDArray
 
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import HOST, MemoryBroker, device_pool
+from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import WARP, WORD, Places, SharedCodes
 
-PIECE = 1_024
-"""The most records of a piece, as many as a block of the card's sweeps has."""
+GROUP = WARP * WORD
+"""The people whose words a warp takes. A record's arrays end with a whole group."""
 
 _THREADS = 256
 
@@ -62,7 +63,7 @@ class PackedGenotypes:
         self._cupy, self._broker, self._codes, self._records = cupy, broker, codes, records
         self.fractions = codes.fractions[records]
         self.starts = np.array([*(first for start, stop in zip(borders[:-1], borders[1:]) for first in range(start, stop, PIECE)), records.size], dtype=np.int64)
-        spans, groups = list(zip(self.starts[:-1].tolist(), self.starts[1:].tolist())), -(-codes.people // (WARP * WORD))
+        spans, groups = list(zip(self.starts[:-1].tolist(), self.starts[1:].tolist())), -(-codes.people // GROUP)
         self._pieces = [_piece(start, stop, groups, int(self.fractions[start:stop].sum())) for start, stop in spans]
         self.nbytes = sum(piece.size for piece in self._pieces)
         self._pool = device_pool(int(cupy.cuda.runtime.getDevice()))
