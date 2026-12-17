@@ -830,6 +830,8 @@ def _fit_group(
                 gaussian=gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_genotype_variance, start_noise=start_noise[columns],
                 highest=highest, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1), sites=fit_sites, band=fit_band,
             )
+            from sv_pgs import full_data_fit as watching
+            watching._watched[:] = [(log_genotype_variance, slopes)] if any(group.name == FREQUENCY for group in annotations.groups) else []
             fit_priors = [begun(column, float(slope)) for column, slope in zip(columns, slopes)]
             fit = solve(fit_priors, on_band, **modes)
             pending = list(range(len(columns)))
