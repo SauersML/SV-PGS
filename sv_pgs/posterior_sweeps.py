@@ -57,6 +57,8 @@ SWEEPS = 4
 WIDTH = 512
 """The most records of a piece. Its matrix takes WIDTH / 2 products of a column and a residual for each of its records, as many as
 WIDTH / 2 / (2 CHAINS) reads do."""
+ALIKE = 0.5
+"""The squared correlation from which two records propose to trade places."""
 TOTAL_RATIO, TOTAL_SPREAD = 0.1, 2.0
 """The prior of the ratio of the genetic variance to the noise: its median, and the standard deviation of its logarithm, so that
 95% of it lies between .002 and 5."""
@@ -67,7 +69,7 @@ SETTLING, APART = 20, 5
 """The reads before a chain's first draw and between two of its draws."""
 ROUNDS = 4
 """The rounds of moves between two reads. They cost next to nothing."""
-_GRAM_SAMPLES = 2048
+_PEOPLE_AT_ONCE = 2048
 """The samples whose standardized genotypes a worker holds at once for a piece's matrix, in single precision: 4 MB."""
 
 
@@ -77,10 +79,10 @@ def _gram(codes, place, means, scales, root, parts, out):
     samples, members, tasks = root.shape[0], place.shape[0], parts.shape[0]
     for task in numba.prange(tasks):
         parts[task] = 0.0
-        held = np.empty((members, _GRAM_SAMPLES), dtype=np.float32)
-        for start in range(task * samples // tasks, (task + 1) * samples // tasks, _GRAM_SAMPLES):
-            stop = min(start + _GRAM_SAMPLES, (task + 1) * samples // tasks)
-            values = held if stop - start == _GRAM_SAMPLES else np.empty((members, stop - start), dtype=np.float32)
+        held = np.empty((members, _PEOPLE_AT_ONCE), dtype=np.float32)
+        for start in range(task * samples // tasks, (task + 1) * samples // tasks, _PEOPLE_AT_ONCE):
+            stop = min(start + _PEOPLE_AT_ONCE, (task + 1) * samples // tasks)
+            values = held if stop - start == _PEOPLE_AT_ONCE else np.empty((members, stop - start), dtype=np.float32)
             for member in range(members):
                 row, mean, scale = place[member], means[member], 1.0 / scales[member]
                 for sample in range(start, stop):
@@ -341,7 +343,7 @@ class Sweeps:
     def _matrix(self, codes: HostCodes, metric: int) -> tuple[F64Array, F64Array]:
         """X'P X and C'W X of a piece in one trait's metric."""
         trait, members = self.traits[self.metrics[metric]], codes.means.shape[0]
-        parts, gram = np.empty((min(4 * numba.get_num_threads(), -(-self.people // _GRAM_SAMPLES)), members, members)), np.empty((members, members))
+        parts, gram = np.empty((min(4 * numba.get_num_threads(), -(-self.people // _PEOPLE_AT_ONCE)), members, members)), np.empty((members, members))
         _launch_blas(_gram, codes.codes, codes.place, codes.means, codes.scales, np.sqrt(trait.weights), parts, gram)
         cross = codes.back(trait.weights[:, None] * trait.covariates).T
         return gram - cross.T @ trait.inverse @ cross, cross
@@ -361,7 +363,7 @@ class Sweeps:
             ends = np.arange(WIDTH // 2, 3 * WIDTH // 4)
             stop = start + int(ends[np.argmin(across[ends - 1, ends])])
         inside = slice(0, stop - start)
-        alike = square[inside, inside] > 0.5
+        alike = square[inside, inside] > ALIKE
         np.fill_diagonal(alike, False)
         linked, places = np.flatnonzero(alike.any(axis=1)), np.arange(start, stop)
         kind = self.kind[start:stop]
@@ -389,7 +391,7 @@ class Sweeps:
                 cross = piece.crosses[metric]
                 score = np.ascontiguousarray((scores[:, own] - cross.T @ (trait.inverse @ sums[t])).T)
                 before, node = self.effect[t][:, records], np.ascontiguousarray(self.node[t][:, records])
-                after = np.ascontiguousarray(before)
+                after = before.copy()
                 launch(
                     _sweep_piece, piece.grams[metric], piece.linked, piece.partners, piece.starts, trait.log_density[records], trait.variance[records],
                     self.kind[records], self.level[t], self.noise[t], self._seeds(self.reads, number, t), after, node, score,
