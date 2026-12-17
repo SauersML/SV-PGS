@@ -900,8 +900,8 @@ def table(arguments: argparse.Namespace) -> None:
 
 
 def compare(arguments: argparse.Namespace) -> None:
-    """The learned prior's r2 at two commits, trait by trait, beside the true prior's that ``results/evolved_traits/fits.tsv`` has. A fit that failed has 0."""
-    with open(Path(__file__).parent / "results" / "evolved_traits" / "fits.tsv") as handle:
+    """The learned prior's r2 at two commits, trait by trait, beside the true prior's that ``results/evolved_traits/scores.tsv`` has. A fit that failed has 0."""
+    with open(Path(__file__).parent / "results" / "evolved_traits" / "scores.tsv") as handle:
         true = {(f"{row['strength']}_{row['seed']}", row["trait"]): float(row["r2"]) for row in csv.DictReader(handle, delimiter="\t") if (row["plan"], row["method"], row["prior"], row["variants"]) == ("main", "svpgs", "true", "all") and row["r2"]}
     lines = [json.loads(text) for path in arguments.fits for text in path.read_text().splitlines()]
     found = {(arguments.commits[0] if line["commit"].startswith(arguments.commits[0]) else arguments.commits[1], line["region"], line["trait"]): line for line in lines if line["method"] == "svpgs" and line["commit"].startswith(tuple(arguments.commits))}
