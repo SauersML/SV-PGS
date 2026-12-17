@@ -66,6 +66,7 @@ from all_of_us.held_out import (
     write_baseline_scores,
 )
 from all_of_us.measurement import _group_code_moments, group_moments
+from all_of_us.mirror import adopt, push, restore
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
@@ -73,10 +74,10 @@ from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
+from benchmarks.bench_real import aou_compare, aou_ldpred2
 from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables, stage2_wiring
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, chromosome_number, encode_dosage_milli
 from sv_pgs.draw_laws import ProductMixtureDraws
@@ -85,9 +86,11 @@ from sv_pgs.fit_model import FitRequest
 from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from sv_pgs.output_tables import check_exportable
+from sv_pgs.output_tables import check_exportable, read_table
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
+from tests.budgets import cpu_budget
+from tests.directory_remote import DirectoryRemote
 from tests.oracles import fit_at_exponent, normal_law
 
 CHROMOSOMES = ("chr21", "chr22")
@@ -131,9 +134,7 @@ GATKSV_RECORDS = (
 # People the call set does not carry: their store columns are no-calls, filled like any other.
 GATKSV_ABSENT = ("5001", "5045")
 GATKSV_QUALITY = 30
-BUDGET = ComputeBudget(
-    device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 29, cpu_threads=1
-)
+BUDGET = cpu_budget(1 << 29, 1)
 
 
 def _identifier(chromosome: str, record: int) -> str:
@@ -1035,9 +1036,6 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
     """A fan-out store job's tasks (store_shard) start on new disks from one mirror, each converts its chromosome and
     pushes it without completing the step; the next job, restored from the mirror, writes the store a single run writes
     and converts nothing again."""
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run = config.run_directory
@@ -1074,7 +1072,6 @@ def test_a_run_restored_from_a_base_mirror_makes_none_of_its_steps_again_and_pus
     driver finds the samples and store steps under its own keys and skips them, and its pushes send neither to its own
     mirror, which names the base instead."""
     from all_of_us.mirror import Base, push, restore
-    from tests.directory_remote import DirectoryRemote
 
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
@@ -1220,7 +1217,7 @@ def test_a_row_that_does_not_fill_its_table_is_refused_before_anything_is_writte
             output_tables.write_table(tmp_path / table.name, [whole, row])
         assert not (tmp_path / table.name).exists()
     output_tables.write_table(tmp_path / table.name, [whole])
-    assert output_tables.read_table(tmp_path / table.name)
+    assert read_table(tmp_path / table.name)
 
 
 def test_export_refuses_a_count_of_one_to_twenty(tmp_path: Path) -> None:
@@ -1477,8 +1474,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     observed = np.isfinite(cohort["targets"])
     np.testing.assert_array_equal(cohort["held_out"], observed & (cohort["folds"] == 0)[:, None])
     assert not np.any(cohort["training"] & (cohort["folds"] == 0)[:, None])
-    with (run / "report" / "accuracy.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(run / "report" / "accuracy.tsv")
     assert {row["level"] for row in rows if row["cell"] == "fold"} == {"0"}
     assert all(row["value"] != "nan" for row in rows if row["cell"] == "all" and row["value"])
     # A baseline's held-out scores placed in the run make the report again with the baseline beside both arms, on the
@@ -1744,14 +1740,29 @@ def test_a_fit_region_keeps_the_records_in_its_window_of_every_class(workspace, 
             WorkspaceConfig.from_mapping({**synthetic.raw, "fit_region": region})
 
 
+def _drawn_ldpred2(monkeypatch: pytest.MonkeyPatch, bindings: WorkspaceBindings) -> list[np.ndarray]:
+    """LDpred2 and the comparison on ``bindings``, each fit's effects drawn; the list holds the records every fit read."""
+    for module in (aou_ldpred2, aou_compare):
+        monkeypatch.setattr(module, "workspace_bindings", lambda: bindings)
+        monkeypatch.setattr(module, "detect_compute_budget", lambda: BUDGET)
+    read: list[np.ndarray] = []
+
+    def posterior_effects(train, rows):
+        read.append(train.records.copy())
+        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
+
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
+    # A synthetic disease's held-out cases can be too few to show, which would leave LDpred2 unfitted: fit it anyway here.
+    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
+    return read
+
+
 def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_compares_ldpred2_on_its_people(
     fitting, monkeypatch, tmp_path: Path
 ) -> None:
     """The APOE run's shape: one disease with few cases (Alzheimer's: cases by their codes, controls 65 and over), a
     single split, both arms fitted on one window's records alone, every report table exportable, then LDpred2 on exactly
     the snv_indel arm's records and the arms and LDpred2 compared on the same held-out people."""
-    from benchmarks.bench_real import aou_compare, aou_ldpred2
-
     synthetic, client = fitting
     region = (22, 1500, 6500)
     raw = {
@@ -1782,19 +1793,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
         check_exportable(run / "export" / name)
 
     # LDpred2 reads exactly the snv_indel arm's records and scores exactly the model's held-out people.
-    monkeypatch.setattr(aou_ldpred2, "workspace_bindings", lambda: bindings)
-    monkeypatch.setattr(aou_compare, "workspace_bindings", lambda: bindings)
-    monkeypatch.setattr(aou_ldpred2, "detect_compute_budget", lambda: BUDGET)
-    monkeypatch.setattr(aou_compare, "detect_compute_budget", lambda: BUDGET)
-    read: list[np.ndarray] = []
-
-    def posterior_effects(train, rows):
-        read.append(train.records.copy())
-        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
-
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
-    # The synthetic disease's held-out cases are too few to show, which would leave LDpred2 unfitted: fit it anyway here.
-    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
+    read = _drawn_ldpred2(monkeypatch, bindings)
     scores_path = tmp_path / "ldpred2_held_out.npz"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(tmp_path / "ldpred2.jsonl"), "--scores", str(scores_path)]) == 0
     [records] = read
@@ -1809,8 +1808,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
     assert json.loads(line)["variants"] == records.shape[0]
     compared = tmp_path / "compare.tsv"
     assert aou_compare.main(["--config", str(config_path), "--scores", str(scores_path), "--out", str(compared)]) == 0
-    with compared.open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(compared)
     assert {row["region"] for row in rows} == {""} and [(row["score"], row["metric"]) for row in rows] == [
         (score, metric) for metric in ("pgs_partial_r2", "pgs_auc") for score in ("snv_indel", "with_sv", "ldpred2", "with_sv - snv_indel", "snv_indel - ldpred2", "with_sv - ldpred2")
     ]
@@ -1822,7 +1820,6 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
 def test_report_cells_hide_the_levels_from_which_a_small_count_would_follow() -> None:
     """Each family of cells partitions the held-out rows, so a level's small count is hidden with the smallest others
     until the hidden ones hold at least MINIMUM_REPORTED_PARTICIPANTS rows, cases and controls."""
-
     # (ancestry, rows, cases) and (half, rows): every level's rows and cases are its first ones.
     ancestry = (("eur", 300, 40), ("afr", 100, 25), ("amr", 30, 10), ("eas", 25, 0))
     total = sum(rows for _level, rows, _cases in ancestry)
@@ -1881,10 +1878,6 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     """Two named windows on one store: the steps before the fit made once, each region's fit and later steps in its own
     directory on its window alone; the mirror carries each region's own steps and the shared ones once, and a fresh disk
     restored from it fits nothing again; LDpred2 and the comparison run region by region."""
-    from benchmarks.bench_real import aou_compare, aou_ldpred2
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = fitting
     windows = {"left": (21, 1, 4500), "right": (22, 2500, 9500)}
     raw = {**synthetic.raw, "fit_regions": [{"name": name, **dict(zip(("chromosome", "start", "end"), window))} for name, window in windows.items()]}
@@ -1934,17 +1927,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         assert (restored.run_directory / relative).read_bytes() == (run / relative).read_bytes()
 
     # LDpred2 region by region, each on its region's snv_indel records, then the comparison of each region's arms with it.
-    for module in (aou_ldpred2, aou_compare):
-        monkeypatch.setattr(module, "workspace_bindings", lambda: bindings)
-        monkeypatch.setattr(module, "detect_compute_budget", lambda: BUDGET)
-    read: list[np.ndarray] = []
-
-    def posterior_effects(train, rows):
-        read.append(train.records.copy())
-        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
-
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
-    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
+    read = _drawn_ldpred2(monkeypatch, bindings)
     scores_path, ldpred2_path = tmp_path / "ldpred2_held_out.npz", tmp_path / "ldpred2.jsonl"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(ldpred2_path), "--scores", str(scores_path)]) == 0
     short = [np.flatnonzero(np.isfinite(recorder.fit_calls[len(ARMS) * position].log_variance_offset)) for position in range(len(windows))]
@@ -1969,8 +1952,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         aou_ldpred2.main(["--config", str(config_path), "--from-scores", str(tmp_path / "other.npz"), "--baselines", str(rebuilt)])
     compared = tmp_path / "compare.tsv"
     assert aou_compare.main(["--config", str(config_path), "--scores", str(scores_path), "--out", str(compared)]) == 0
-    with compared.open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(compared)
     assert list(dict.fromkeys(row["region"] for row in rows)) == list(windows)
     check_exportable(compared)
 
@@ -2032,9 +2014,6 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     """The expensive handoff: independent arm runs with one fit key, their mirrors merged by copying a whole arm,
     then restored to a fresh disk. Real artifact loading and prediction take the result through effects and report,
     including a reordered saved fold axis, a binary and a quantitative trait, and an uncertified or refused arm."""
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
                                            "calibration_fraction": 0.25 if likelihood == "bernoulli" else 0.0})
@@ -2089,14 +2068,13 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
                 else:
                     np.testing.assert_array_equal(scores["held_out_genetic"][:, held, trait_index], scores["genetic_mean"][:, held, model])
             assert set(cohort.evaluated_folds(trait_index, config.fold_count)) == (set(range(config.fold_count)) if cross_fit else {0})
-    with (config.run_directory / "report" / "accuracy.tsv").open() as handle:
-        accuracy = list(csv.DictReader(handle, delimiter="\t"))
+    accuracy = read_table(config.run_directory / "report" / "accuracy.tsv")
     assert any(row["trait"] == trait and row["metric"] == "pgs_partial_r2" and row["value"] for row in accuracy)
     assert (disease in {row["trait"] for row in accuracy}) == (flagged == "uncertified")
     assert (config.run_directory / "effects" / f"{trait}.{ARMS[1]}.tsv.gz").is_file()
     assert bool(list((config.run_directory / "effects").glob(f"{disease}.*.tsv.gz"))) == (flagged == "uncertified")
     for path in (config.run_directory / "effects").glob("*.tsv"):
-        assert flagged == "uncertified" or disease not in {row.get("trait") for row in output_tables.read_table(path)}, path.name
+        assert flagged == "uncertified" or disease not in {row.get("trait") for row in read_table(path)}, path.name
     # Repeating the complete handoff is also a no-fit operation, including a mirror restore of the finalized run.
     push(config.run_directory, DirectoryRemote(mirror_a))
     shutil.rmtree(config.run_directory)
@@ -2184,9 +2162,6 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     steps from the fit on with no store, no fitter, no prediction and no measurement model, on a disk restored without
     the store or any restart unit. Every report, effects, score and export file is bitwise the one a run holding both arms' models makes
     today (both arms scored in one job), and the arms' parts survive a new disk without being made again."""
-    from all_of_us.mirror import adopt, push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
                                            "calibration_fraction": 0.25 if likelihood == "bernoulli" else 0.0})
@@ -2366,8 +2341,7 @@ def test_nonfinite_predictions_quarantine_both_arms_and_finish_the_remaining_tab
     expected = set((*config.diseases, *config.traits) if all_traits else config.diseases)
     assert set(summary["score"]["quarantined"]) == expected and not summary["score"]["uncertified"]
     assert len(calls) > 1 and (config.run_directory / "report" / COMPLETE_FILE).is_file()
-    with (config.run_directory / "report" / "accuracy.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(config.run_directory / "report" / "accuracy.tsv")
     assert not ({row["trait"] for row in rows} & expected)
     with np.load(config.run_directory / "score" / "predictions.npz") as scores:
         assert np.all(np.isnan(scores["held_out_genetic"][:, :, 0]))
@@ -2392,8 +2366,7 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     with patch.object(report, "read_cohort", return_value=cohort):
         summary = report.report_step(run, directory)
     assert summary["panel"]["left_out"] == list(cohort.trait_names)
-    with (directory / "accuracy.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(directory / "accuracy.tsv")
     assert rows and all(row["n"] == "0" and row["metric"] and not row["value"] for row in rows)
     assert all(cell.count == 0 for _, _, cell in evaluation_cells(cohort, 0, config.fold_count))
 

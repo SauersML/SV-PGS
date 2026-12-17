@@ -39,39 +39,39 @@ def launch(kernel, *arguments):
         return kernel(*arguments)
 
 
-def _one_worker(kernel, workers, arguments):
+def _one_worker(start, kernel, workers, arguments):
     numba.set_num_threads(1)
     try:
-        return launch(kernel, *arguments)
+        return start(kernel, *arguments)
     finally:
         numba.set_num_threads(workers)
 
 
-def row_kernel(kernel, node_visits: int, *arguments):
+def row_kernel(kernel, node_visits: int, *arguments, blas: bool = False):
     """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work.
 
     The first call of a shape warms up, then times both schedules and remembers the faster one. A shape is the kernel,
     the worker count, and the octave of ``node_visits`` and of every array extent: exact sizes would be timed again at
     nearly every call of a kernel whose step count changes. A kernel must overwrite its outputs completely, since a
-    timing runs it three times. The arithmetic is the same in either schedule.
+    timing runs it three times. The arithmetic is the same in either schedule. ``blas``: its workers call BLAS.
     """
-    workers = numba.get_num_threads()
+    start, workers = _launch_blas if blas else launch, numba.get_num_threads()
     if workers == 1:
-        return launch(kernel, *arguments)
+        return start(kernel, *arguments)
     shapes = tuple((tuple(int(extent).bit_length() for extent in argument.shape), argument.dtype.str) for argument in arguments if hasattr(argument, "shape"))
     key = (kernel, workers, int(node_visits).bit_length(), shapes)
     single = _schedules.choices.get(key)
     if single is None:
-        launch(kernel, *arguments)  # compilation and pool initialization are not timed
+        start(kernel, *arguments)  # compilation and pool initialization are not timed
         started = time.perf_counter()
-        _one_worker(kernel, workers, arguments)
+        _one_worker(start, kernel, workers, arguments)
         single_seconds = time.perf_counter() - started
         started = time.perf_counter()
-        result = launch(kernel, *arguments)
+        result = start(kernel, *arguments)
         parallel_seconds = time.perf_counter() - started
         _schedules.choices[key] = single_seconds < parallel_seconds
         return result
-    return _one_worker(kernel, workers, arguments) if single else launch(kernel, *arguments)
+    return _one_worker(start, kernel, workers, arguments) if single else start(kernel, *arguments)
 
 
 @cache
@@ -610,25 +610,40 @@ def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
             magnitude[first:last] = absolute
 
 
+@numba.njit(nogil=True, cache=True)
+def _by_place(place, count):
+    """The rows by their places, those of one place in their own order, and where each place's begin."""
+    starts = np.zeros(count + 1, dtype=np.int64)
+    for row in range(place.shape[0]):
+        starts[place[row] + 1] += 1
+    for index in range(count):
+        starts[index + 1] += starts[index]
+    order, free = np.empty(place.shape[0], dtype=np.int64), starts.copy()
+    for row in range(place.shape[0]):
+        order[free[place[row]]] = row
+        free[place[row]] += 1
+    return order, starts
+
+
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _row_sums(place, weight, values, span, out):
-    for task in numba.prange(-(-values.shape[1] // span)):
+def _row_sums(order, starts, weight, values, span, out):
+    for task in numba.prange(-(-out.shape[0] // span)):
         first = np.int64(task) * span
-        last = min(first + span, values.shape[1])
-        for row in range(values.shape[0]):
-            for column in range(first, last):
-                out[place[row], column] += weight[row] * values[row, column]
+        for index in range(first, min(first + span, out.shape[0])):
+            out[index] = 0.0
+            for row in order[starts[index] : starts[index + 1]]:
+                for column in range(values.shape[1]):
+                    out[index, column] += weight[row] * values[row, column]
 
 
 def row_sums(place: NDArray[np.int64], weight: NDArray[np.float64], values: NDArray[np.float64], count: int) -> NDArray[np.float64]:
-    """The ``count`` sums [count, K] of weight_j values_j over the rows j of values [n, K] with one ``place``, added in the rows' order."""
+    """The ``count`` sums [count, K] of weight_j values_j over the rows j of values [n, K] with one ``place``, added in the rows' order.
+    Each worker makes whole rows: by strips of columns, every worker would meet the others at every page of the result."""
     if place.shape != weight.shape or values.shape[0] != place.shape[0] or np.any((place < 0) | (place >= count)):
         raise ValueError(f"{values.shape[0]} rows need a weight and a place below {count} each")
-    out = np.zeros((count, values.shape[1]))
+    out = np.empty((count, values.shape[1]))
     with workers_for(values.size):
-        # Whole cache lines of a row to a task.
-        span = -(-_task_rows(values.shape[1], max(values.shape[1], 1)) // _LINE) * _LINE
-        launch(_row_sums, place, weight, np.ascontiguousarray(values), span, out)
+        launch(_row_sums, *_by_place(place, count), weight, np.ascontiguousarray(values), _task_rows(count, max(count, 1)), out)
     return out
 
 
