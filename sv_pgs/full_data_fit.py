@@ -2132,7 +2132,7 @@ def fit_empirical_bayes(
             plain = without_annotations(priors[0])
             bases = [on_lattice(plain, prior.log_variance_grid, prior.kernel_floor, prior.kernel_top) for prior in priors]
         own = [initial_hyperparameters(base, moment.mean_variance) for base, moment in zip(bases, moments, strict=True)]
-        if binary.any():
+        if True:
             # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
             fixed_points, fits = solve(bases, own, noise, None, model_sites)
         else:
