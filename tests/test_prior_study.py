@@ -530,6 +530,33 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
 
 
+def test_the_true_start_is_the_average_of_the_true_densities():
+    from benchmarks.prior_study.arms import true_start
+    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+
+    nodes, offset = np.arange(-30.0, 5.0, 0.5), np.linspace(-1.0, 0.0, 300)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(300, dtype=np.int64), log_variance_offset=offset, annotation_design=np.zeros((300, 0)), annotation_groups=(), nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    strong = np.arange(300) < 30
+    place, causal = np.where(strong, -5.0, -12.0), np.where(strong, 0.1, 0.02)
+    (density,) = np.exp(class_log_density(prior, true_start(prior, place + offset, causal).coefficients))
+    assert np.isclose(density[nodes > -8.5].sum(), 0.01, rtol=0.01) and np.isclose(density[(nodes > -15.5) & (nodes < -8.5)].sum(), 0.018, rtol=0.01)
+    assert np.isclose(density[nodes < -15.5].sum(), 0.972, rtol=0.001)
+
+
+def test_the_starts_of_one_density_lead_to_one_criterion(small_cohort, tmp_path, monkeypatch):
+    ended = {}
+    for arm in ("one_density", "one_density_true_start", "one_density_sparse_start"):
+        options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        arms.main()
+        ended[arm] = json.loads((tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "result.json").read_text())
+    values = [record["criterion"][-1] for record in ended.values()]
+    assert all(value is not None for value in values) and all(record["r2"] > 0.3 for record in ended.values())
+    assert np.ptp(values) < 0.5 or not all(record["converged"] for record in ended.values()), values
+
+
 @pytest.mark.parametrize(("chosen", "refused"), [
     (["--seeds", "10"], False), (["--seeds", "11"], True), (["--first", "20", "--seeds", "10"], False), (["--first", "30", "--seeds", "1"], True),
     (["--seeds", "32", "--scenarios", "null"], False), (["--seeds", "32", "--scenarios", "null", "sparse"], True),

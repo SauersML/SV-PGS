@@ -41,7 +41,8 @@ A first table of these traits was seen before this reading. It was made without 
   here too: they are those of this set of records, not of real people.
 - **With a weak signal every formula promises too much for a strong SV without near copies.** At heritability .005 the best score holds .55 of the 14 SVs of
   `sv_30` where the formulas say .70 (off by about -.155, .051), and .43 of the 5 SVs of `sv_10` where they say .65 (about -.22, .12). At .05 it is .93
-  where they say .96. Why isn't known.
+  where they say .96. Why isn't known: the formulas already count that the score has to find out which record is causal. The two shortfalls aren't
+  independent either, because a seed has the same causal records and the same noise in `sv_10` and `sv_30`.
 
 ## Written down before the fresh traits were seen
 

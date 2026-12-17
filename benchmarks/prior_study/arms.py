@@ -12,6 +12,8 @@ and scoring):
   liability it was drawn on into the log odds the engine fits (``truth_of``).
 - ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
   tells only SVs from other records (``traits.SV_SCENARIOS``).
+- ``one_density_true_start`` and ``one_density_sparse_start``: ``one_density`` begun at the average of the records' true densities,
+  and at a density of a few large effects.
 - ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
 
@@ -72,7 +74,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.store_converter import overlap_group_first
 
-ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "svs_given", "full_sparse_start")
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "svs_given", "one_density_true_start", "one_density_sparse_start", "full_sparse_start")
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 INTERVAL = 0.9
@@ -183,6 +185,17 @@ def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyper
     return density_hyperparameters(prior, np.tile(np.maximum(weights, 1e-15), (prior.class_count, 1)))
 
 
+def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.ndarray) -> MixtureHyperparameters:
+    """The density nearest to the average of the records' true ones that is made of bells of width 1: one for each record's
+    ``log_variance`` with an effect, less its offset, by its probability ``causal`` of having one, and one at the lattice's low end."""
+    nodes = np.asarray(prior.log_variance_grid)
+    places, share = np.unique(np.round(log_variance - prior.log_variance_offset, 2), return_inverse=True)
+    bells = np.exp(-0.5 * np.square(nodes - np.append(places, nodes[0])[:, None]))
+    weights = np.append(np.bincount(share, weights=causal), np.sum(1.0 - causal)) / causal.size
+    density = weights @ (bells / np.maximum(bells.sum(axis=1, keepdims=True), 1e-300))
+    return density_hyperparameters(prior, np.tile(np.maximum(density, 1e-15), (prior.class_count, 1)))
+
+
 @contextlib.contextmanager
 def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[None]:
     """The engine with the density of its class 1, the SVs, held at the true one: a share ``causal`` has an effect, whose log
@@ -238,8 +251,9 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         with replaced(full_data_fit, initial_hyperparameters=sparse_start):
             yield
         return
-    if arm == "one_density":
-        with replaced(stage2_wiring, frequency_annotation=lambda _values: {}):
+    if arm in ("one_density", "one_density_sparse_start"):
+        begun = contextlib.nullcontext() if arm == "one_density" else replaced(full_data_fit, initial_hyperparameters=sparse_start)
+        with replaced(stage2_wiring, frequency_annotation=lambda _values: {}), begun:
             yield
         return
     members: dict[str, np.ndarray] = {}
@@ -253,10 +267,18 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         members["rows"] = np.asarray(annotations[RECORD]).astype(np.int64)
         return AnnotationDesign(design=np.zeros((class_index.shape[0], 0)), groups=(), names=())
 
-    if arm == "svs_given":
-        def log_effect() -> np.ndarray:
-            return members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]] + truth["nodes"][-1]
+    def log_effect() -> np.ndarray:
+        """The log variance of each record with an effect, on the engine's scale."""
+        return members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]] + truth["nodes"][-1]
 
+    if arm == "one_density_true_start":
+        def start(prior: ScaleMixturePrior, _mean_variance: float | None = None) -> MixtureHyperparameters:
+            return true_start(prior, log_effect(), truth["weights"][truth["class_index"][members["rows"]], -1])
+
+        with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), replaced(full_data_fit, initial_hyperparameters=start):
+            yield
+        return
+    if arm == "svs_given":
         with replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations), svs_given(log_effect, float(truth["weights"][1, -1])):
             yield
         return
@@ -419,6 +441,8 @@ class Stage:
     """The penalty weights no plan of this stage or an earlier one was free to move."""
     bounds: list[float]
     """The bound on the log evidence (the ELBO) at the stage's prior."""
+    criterion: list[float | None]
+    """What the search climbs, where it ended: the bound with everything the learning adds to it."""
 
 
 @contextlib.contextmanager
@@ -443,7 +467,8 @@ def learning_watched() -> Iterator[list[Stage]]:
         fits = learn(prior, starts, oracle, *arguments)
         untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
-        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo]))
+        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo],
+                            [float(fit.step.evidence) if np.isfinite(fit.step.evidence) else None for fit in fits]))
         return fits
 
     def begun(**arguments):
@@ -468,11 +493,11 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
         annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
-    elif arm != "one_density":
+    elif arm not in ("one_density", "one_density_sparse_start"):
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     classes = np.array([codes[name] for name in cohort.table["class_names"]], dtype=np.uint8)
-    if arm in ("one_density", "one_gaussian", "svs_given"):
+    if arm in ("one_gaussian", "svs_given") or arm.startswith("one_density"):
         classes[:] = codes[VariantClass.SNV.value]
     if arm == "svs_given":
         classes[truth["class_index"] == 1] = codes[VariantClass.DELETION.value]  # any other class: they are the only ones in it
@@ -525,7 +550,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },
-                "bounds": [stage.bounds[index] for stage in stages],
+                "bounds": [stage.bounds[index] for stage in stages], "criterion": [stage.criterion[index] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
@@ -753,7 +778,7 @@ def main() -> None:
     # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
     binary = [name for name in args.scenarios if name in traits.PREVALENCE]
     linear = [name for name in args.scenarios if name not in binary]
-    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given") else [(linear, args.heritabilities)] if linear else []
+    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given", "one_density_true_start") else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]
     each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
     for folders in each:
