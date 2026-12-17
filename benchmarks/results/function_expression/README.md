@@ -26,9 +26,21 @@ The annotations come from the public tables that `sv-pgs annotate --help` lists.
 - **The measure itself is unsteady.** We expected a gain of 40 and got sums in the thousands, and the shuffled annotations are at -2,597. An effect that a normal distribution
   of this width practically rules out costs hundreds, so a few pairs can decide the sum.
 
-**A second analysis, made after this answer had been seen.** `again` measures the same gain where the effects may have any spread around the annotations' line, as in the package's own prior,
-and counts how much of the first gain comes from ten pairs. Our guesses before that run: these ten pairs hold more than half of the first gain; with any spread the
-annotations gain 40 (5 to 150) and the shuffled ones -3 (-10 to 0). Whatever comes out, it has been chosen after a look at these very pairs, so it can explain the answer above but not replace it.
+**A second analysis, made after this answer had been seen.** It was chosen after a look at these very pairs, so it can explain the answer above but not replace it.
+`again` measures the same gain where the effects may have any spread around the annotations' line, as in the package's own prior, and counts how much of the first
+gain comes from ten pairs. `afterwards.tsv` has all numbers.
+
+| Gain on genes left out | expected | found (95% interval) | beside the best SNV |
+|---|---|---|---|
+| annotations, effects of any spread | 40 (5 to 150) | 300 (29 to 570) | 175 (42 to 308) |
+| shuffled annotations, effects of any spread | -3 (-10 to 0) | -1 (-8 to 6) | -9 (-15 to -2) |
+| share of the first gain in ten pairs | more than half | a quarter (650 of 2,552) | 85% (2,889 of 3,404 lost) |
+
+- **With effects of any spread the annotations do help,** near seven times as much as expected, and the shuffled ones don't. So the normal distribution was the wrong yardstick,
+  most of all beside the best SNV, where ten pairs made nearly the whole loss.
+- **It isn't mostly the broken gene.** Without the change of the gene and its coding share only 14 (-9 to 37) of the 300 are lost, beside the best SNV 33 (0 to 65) of 175. The
+  rest comes from the other columns together; we didn't take them apart.
+- **What would settle it:** the same measure, fixed beforehand, in other people or on the genes that stay set aside.
 
 ## How it will be judged
 

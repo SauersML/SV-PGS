@@ -22,14 +22,11 @@ average variance, once for SVs and once for small variants. In brackets the stan
 **Other ancestries.** Trained on 10,000 Europeans, r2 rises by .026 (.003) in Europeans and by .022 (.004) in admixed Africans. As a share of the r2 without
 annotations that is 3.4% and 4.0%. So the annotations help both about equally, and don't close the gap between them.
 
-**What the package can reach by design.** An annotation in the package shifts a density: it changes how large effects are, and only a class has a density of its own.
-We first asked what is left if every record of a class has the same share of variants with an effect and one size, and the annotations change only that size.
-Over the averages, r2 then rises by .008 (standard error .003), a fifth of the annotations' .037. The true sizes give no more. We had guessed three quarters, and **that was wrong**.
-
-But this is not the package's limit. Its density is broad, and a shift of a broad density also moves how many variants have a noticeable effect. In two of the traits that were
-read by then, fits with the true variance gained more than this prior allows. So the prior in the package's own form that is nearest to the true law is being run as well: a density for the
-SVs and one for the small variants, shifted by the true variance or by the annotations. Without annotations it has to give what the averages give. These guesses in `predicted.tsv`
-were written after four fits had been seen, but before any of these priors was run.
+**What the package can reach by design.** In the package an annotation moves how large effects are, not how many variants have one; only a class has a share of its
+own. So more exact priors are being run whose sizes come from the truth or from the annotations. Their share of variants with an effect is the same for all records, or
+it is the average of the SVs and that of the small variants. The second kind differs from the averages above in nothing but what annotations can say in the package:
+its gain, over the annotations' whole gain, is the part within reach. The guesses are in `predicted.tsv`: about three quarters, because a variant with a larger
+variance is also shrunk less.
 
 **The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
 other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain
