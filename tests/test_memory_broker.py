@@ -328,14 +328,14 @@ import numpy as np
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.fit_memory import PROCESS_BYTES
 from sv_pgs.model_acceptance import failures
 from sv_pgs.stage2_wiring import fit_models
 from tests.stores import SAMPLES, trait_store, write_store
 
-root, budget_bytes = Path(sys.argv[1]), int(sys.argv[2])
+root, cap = Path(sys.argv[1]), int(sys.argv[2])
 store, covariate, targets, _genetic = trait_store(root / "store", 7)
-budget = ComputeBudget("cpu", (), (), (), (), budget_bytes, 1)
-warm = ComputeBudget("cpu", (), (), (), (), 1 << 30, 1)
+budget = ComputeBudget("cpu", (), (), (), (), PROCESS_BYTES + (1 << 30), 1)
 
 
 def run(work, budget):
@@ -349,11 +349,11 @@ def run(work, budget):
     return failed, None if failed else score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 
-_failed, free = run(root / "warm", warm)  # every kernel compiled and every library loaded before the cap
+_failed, free = run(root / "warm", budget)  # every kernel compiled and every library loaded before the cap
 with open("/proc/self/status") as status:
     held = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-resource.setrlimit(resource.RLIMIT_AS, (held + budget_bytes, hard))
+resource.setrlimit(resource.RLIMIT_AS, (held + cap, hard))
 try:
     failed, scores = run(root / "capped", budget)
 except MemoryError:
@@ -368,17 +368,17 @@ print("fitted-and-scored", held)
 """
 
 
-def _capped_fit(tmp_path: Path, budget_bytes: int) -> str:
+def _capped_fit(tmp_path: Path, cap: int) -> str:
     environment = dict(os.environ)
     environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", NUMBA_NUM_THREADS="1", MALLOC_ARENA_MAX="1")
     environment["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).resolve().parents[1]), environment.get("PYTHONPATH", "")])
-    completed = subprocess.run([sys.executable, "-c", _CHILD, str(tmp_path), str(budget_bytes)], env=environment, capture_output=True, text=True)
+    completed = subprocess.run([sys.executable, "-c", _CHILD, str(tmp_path), str(cap)], env=environment, capture_output=True, text=True)
     assert completed.returncode == 0, f"the capped fit ended with status {completed.returncode}:\n{completed.stderr[-4000:]}"
     return completed.stdout
 
 
 def test_a_streamed_fit_and_its_scoring_stay_under_an_address_space_cap_of_their_budget(tmp_path: Path):
-    """``ulimit -v`` in effect: the child's address space may grow by the fit's budget beyond what it holds after an
+    """``ulimit -v`` in effect: the child's address space may grow by what the fit's budget has beside a process, beyond what it holds after an
     identical warm-up fit, and the kernel refuses any mapping past that. The capped fit completes and scores."""
     assert "fitted-and-scored" in _capped_fit(tmp_path, 1 << 30)
 
@@ -442,12 +442,45 @@ def test_a_fit_scope_keeps_a_freed_block_above_the_mmap_cap_for_its_next_allocat
     assert outside > 0 and inside == 0
 
 
+_GIVEN_BACK = """
+import sys
+import threading
+import numpy as np
+from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.memory_broker import HOST, memory_scope
+from sv_pgs.progress import process_bytes
+
+block, before = 2**28, process_bytes()
+
+def freed() -> None:
+    np.empty(block // 8).fill(1.0)
+
+with memory_scope(ComputeBudget("cpu", (), (), (), (), int(sys.argv[1]) * block, 1)) as broker:
+    freed()
+    thread = threading.Thread(target=freed)
+    thread.start()
+    thread.join()
+    kept = process_bytes() - before
+    with broker.reserve(HOST, block, "the next array"):
+        print(kept / block, (process_bytes() - before) / block)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the host allocator setting is Linux/glibc only")
+def test_freed_blocks_go_back_where_the_next_lease_has_no_room_beside_them():
+    """Two threads have each freed a block. A host of eight blocks keeps what they left through the next lease of one; one of a block and no more gives it back."""
+    for blocks, left in ((8, True), (1, False)):
+        ran = subprocess.run([sys.executable, "-c", _GIVEN_BACK, str(blocks)], capture_output=True, text=True, check=True, cwd=Path(__file__).resolve().parents[1])
+        kept, after = map(float, ran.stdout.split())
+        assert kept > 0.9 and (after > 0.9) == left and (left or after < 0.2), (blocks, kept, after)
+
+
 def test_the_host_allocator_setting_does_nothing_off_glibc(monkeypatch):
     from sv_pgs import memory_broker
 
     monkeypatch.setattr(memory_broker.sys, "platform", "darwin")
-    with memory_broker._retain_freed_host_memory() as set_:
-        assert set_ is False
+    with memory_broker._retain_freed_host_memory(1) as freed:
+        assert freed is None
 
 
 def test_a_main_thread_settle_first_runs_every_devices_queued_work():

@@ -40,7 +40,7 @@ from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 from sv_pgs.shared_codes import SharedCodes, stretch
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.tie_map import tie_map_from_representatives
+from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192
@@ -56,12 +56,13 @@ _EXACT, _ESTIMATE = float(np.finfo(np.float64).eps) / 2.0, float(np.finfo(np.flo
 
 
 @compiled(nogil=True)
-def _product(codes, first, second, people):
-    """The sum over the people of the products of two records' signed codes."""
+def _product(codes, first, second, counted):
+    """The sum over the people who are ``counted`` of the products of two records' signed codes."""
+    people = counted.shape[0]
     mine, other = stretch(codes, first, 0, people, np.empty(people, np.int8)), stretch(codes, second, 0, people, np.empty(people, np.int8))
     total = np.int64(0)
     for i in range(people):
-        total += np.int64(np.int32(mine[i]) * np.int32(other[i]))
+        total += np.int64(np.int32(mine[i]) * np.int32(other[i])) * np.int64(counted[i])
     return total
 
 
@@ -85,6 +86,7 @@ def block_borders(store: DosageStore, candidates: NDArray[np.int64]) -> list[NDA
 
 def _copies(
     codes: SharedCodes, active: NDArray[np.int64], sums: NDArray[np.int64], variances: NDArray[np.int64], projection: NDArray[np.float64], tolerance: NDArray[np.float64],
+    counted: NDArray[np.bool_],
 ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
     """The representative of each of the records ``active`` of ``codes``, the first one it is a copy of, and its sign to it: +1, or -1
     for a negated copy.
@@ -92,6 +94,7 @@ def _copies(
     Two standardized records are equal or opposite exactly if N_jk^2 = N_jj N_kk for N = n S - u u', with their ``sums`` u and N's
     diagonal ``variances``, decided in Python's integers. Only records whose products with one random column, ``projection``, agree
     in size to within their rounding, ``tolerance``, can be, so only those are compared."""
+    count = int(np.count_nonzero(counted))
     representative, sign = np.arange(active.shape[0], dtype=np.int64), np.ones(active.shape[0], dtype=np.float32)
     size = np.abs(projection)
     order = np.argsort(size, kind="stable")
@@ -100,13 +103,20 @@ def _copies(
         firsts: list[int] = []
         for record in np.sort(run).tolist() if run.shape[0] > 1 else ():
             for first in firsts:
-                product = codes.people * int(_product(codes.arrays, active[record], active[first], codes.people)) - int(sums[record]) * int(sums[first])
+                product = count * int(_product(codes.arrays, active[record], active[first], counted)) - int(sums[record]) * int(sums[first])
                 if product * product == int(variances[record]) * int(variances[first]):
                     representative[record], sign[record] = first, 1.0 if product > 0 else -1.0
                     break
             else:
                 firsts.append(record)
     return representative, sign
+
+
+def _counted_sums(codes: TrainingCodes, counted: NDArray[np.bool_]) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """Each record's sum of the signed codes of the people who are ``counted``, and of their squares: whole numbers, which double precision adds exactly."""
+    plain = CodeBlockTile.from_rows(codes, np.arange(codes.records), np.zeros(codes.records), np.ones(codes.records))
+    ones = counted[:, None].astype(np.float64)
+    return np.rint(plain.rmatmat(ones)[:, 0]).astype(np.int64), np.rint(plain.weighted_column_squares(ones)[:, 0]).astype(np.int64)
 
 
 def _tiles(source: StoreGenotypeBlockSource, blocks: list[NDArray[np.int64]]) -> Iterator[CodeBlockTile | None]:
@@ -118,31 +128,46 @@ def _tiles(source: StoreGenotypeBlockSource, blocks: list[NDArray[np.int64]]) ->
     next(tiles, None)
 
 
+def _by_target(matrix: NDArray[np.float64], targets: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``matrix`` @ ``targets``, a target at a time. A library's product has other last digits when other columns stand beside it, and a target's statistics
+    are the same whichever targets are made with it."""
+    product = np.empty((matrix.shape[0], targets.shape[1]))
+    for target in range(targets.shape[1]):
+        product[:, target] = matrix @ np.ascontiguousarray(targets[:, target])
+    return product
+
+
 def compute_product_statistics(
     store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], seed: int, budget: ComputeBudget,
-    workspace_bytes: int,
+    workspace_bytes: int, counted: NDArray[np.bool_] | None = None,
 ) -> GenotypeSufficientStatistics:
-    """Stage 0 for one training set whose fit reads the samples: the people and records of ``codes``, whose sites ``store`` has.
-    ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people. The random columns are those of
-    ``seed``. The products are made on the current device of ``budget``, in ``workspace_bytes`` there beside the codes."""
+    """Stage 0 for one training set whose fit reads the samples: the people of ``codes`` who are ``counted`` (None: all) and its records,
+    whose sites ``store`` has. ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people of ``codes``; nobody
+    else's are read, so the statistics are those of the counted people alone. The random columns are those of ``seed``. Without targets
+    no fit starts from the sizes of the Gram's columns: they are 0, and the second pass is left out.
+    The products are made on the current device of ``budget``, in ``workspace_bytes`` there beside the codes."""
     started = time.perf_counter()
     covariates, targets = np.asarray(covariates, dtype=np.float64), np.asarray(targets, dtype=np.float64)
-    if not covariates.shape[0] == targets.shape[0] == codes.people:
+    counted = np.ones(codes.people, dtype=bool) if counted is None else np.asarray(counted, dtype=bool)
+    if not covariates.shape[0] == targets.shape[0] == counted.shape[0] == codes.people:
         raise ValueError("covariates and targets must have one row per training sample")
-    count = codes.people
-    covariate_target = covariates.T @ targets
-    basis, singular, directions = column_space(covariates)
-    rank, basis_target = singular.shape[0], basis.T @ targets
+    covariates, targets = covariates[counted], targets[counted]
+    count, target_count = covariates.shape[0], targets.shape[1]
+    basis, singular, _directions = column_space(covariates)
+    rank, basis_target = singular.shape[0], _by_target(basis.T, targets)
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
-    operand = np.column_stack([basis, targets, probe])
+    # Whoever isn't counted has 0 in every column that multiplies the codes.
+    operand = np.zeros((codes.people, rank + target_count + 1))
+    operand[counted] = np.column_stack([basis, targets, probe])
     # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |v| for a column v, less half
     # of that times v's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |v| roundings of eps / 2; this is over twice as much.
     rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * np.abs(operand).sum(axis=0)
     borders = block_borders(store, codes.candidates)
     spans = [span for cuts in borders for span in zip(cuts[:-1].tolist(), cuts[1:].tolist())]
-    variances = count * codes.squares - codes.sums * codes.sums
-    means, scales = codes.sums / count, np.sqrt(variances.astype(np.float64)) / count
+    sums, squares = (codes.sums, codes.squares) if count == codes.people else _counted_sums(codes, counted)
+    variances = count * squares - sums * sums
+    means, scales = sums / count, np.sqrt(variances.astype(np.float64)) / count
 
     def source_of(blocks: list[NDArray[np.int64]]) -> StoreGenotypeBlockSource:
         records, rows = np.concatenate(blocks), [block for block in blocks if block.size]
@@ -164,40 +189,40 @@ def compute_product_statistics(
         inside = products[:, :rank]
         seen = count - np.square(inside).sum(axis=1) > 2.0 * np.abs(inside) @ rounding[:rank] / scales[rows]
         rows, products = rows[seen], products[seen]
-        representative, sign = _copies(codes, rows, codes.sums[rows], variances[rows], products[:, -1], rounding[-1] / scales[rows])
+        representative, sign = _copies(codes, rows, sums[rows], variances[rows], products[:, -1], rounding[-1] / scales[rows], counted)
         own = np.flatnonzero(representative == np.arange(rows.shape[0]))
         active.append(rows)
         chosen.append(rows[own])
         loading, score = products[own, :rank], products[own, rank:-1]
         for name, values in dict(
-            representatives=count_before + representative, signs=sign, score=score - loading @ basis_target,
-            covariate_cross=loading @ (singular[:, None] * directions.T), diagonal=1.0 - np.square(loading).sum(axis=1) / count,
+            representatives=count_before + representative, signs=sign, score=score - _by_target(loading, basis_target),
+            diagonal=1.0 - np.square(loading).sum(axis=1) / count,
         ).items():
             found[name].append(values)
         count_before += rows.shape[0]
     first_pass = time.perf_counter() - started
-    source, left = source_of(chosen), None
-    total = source.array_module.zeros((count, PROBES))
-    for tile in _tiles(source, chosen):
-        if tile is not None:
-            tile.accumulate_matmat(source.array_module.asarray(random_rows(rng, tile, PROBES)), total, _ESTIMATE)
-    image = to_host(total)
-    image -= host_kernels.product(basis, host_kernels.cross(basis, image))
-    for tile in _tiles(source, chosen):
-        sizes = np.zeros(0)
-        if tile is not None:
-            left = tile.sample_operand(image, _ESTIMATE) if left is None else left
-            sizes = np.mean(np.square(to_host(tile.rmatmat(left))), axis=1)
-        found["square_columns"].append(sizes)
+    found["square_columns"] = [np.zeros(rows.size) for rows in chosen]
+    if target_count:
+        source, left = source_of(chosen), None
+        total = source.array_module.zeros((codes.people, PROBES))
+        for tile in _tiles(source, chosen):
+            if tile is not None:
+                tile.accumulate_matmat(source.array_module.asarray(random_rows(rng, tile, PROBES)), total, _ESTIMATE)
+        own_image = to_host(total)[counted]
+        image = np.zeros((codes.people, PROBES))
+        image[counted] = own_image - host_kernels.product(basis, host_kernels.cross(basis, own_image))
+        for block, tile in enumerate(_tiles(source, chosen)):
+            if tile is not None:
+                left = tile.sample_operand(image, _ESTIMATE) if left is None else left
+                found["square_columns"][block] = np.mean(np.square(to_host(tile.rmatmat(left))), axis=1)
     records = np.concatenate(active)
     whole = {name: np.ascontiguousarray(np.concatenate(found.pop(name))) for name in list(found)}  # never all of it twice
     boundaries = np.cumsum([0, *(rows.shape[0] for rows in chosen)])
     statistics = GenotypeSufficientStatistics(
         sample_count=count, active_rows=codes.candidates[records], means=means[records], scales=scales[records],
-        tie_map=tie_map_from_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
+        ties=TieGroups.of_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
         chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]],
-        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T, covariate_rank=rank, covariate_target=covariate_target,
-        target_gram=targets.T @ targets, **whole,
+        covariate_rank=rank, target_square=np.array([np.square(target).sum() - np.square(own).sum() for target, own in zip(targets.T, basis_target.T)]), **whole,
     )
     seconds = time.perf_counter() - started
     log(f"stage0: {records.shape[0]:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(chosen):,} blocks in {seconds:.1f}s")

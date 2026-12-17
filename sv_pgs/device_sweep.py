@@ -21,7 +21,7 @@ its launches.
 
 The panel Grams depend on neither the prior nor the noise, so each is formed once per fit, and for a binary model once for each move of
 its weights (``PanelGrams``). Every quantity is float64 and the arithmetic is the host kernel's: the node terms with their overflow limits
-(``scale_mixture_ep._kernel_terms``), Var = E_w[c] + Var_w(h c), the third and fourth central moments, and the KL pieces
+(``tilted_laws._kernel_terms``), Var = E_w[c] + Var_w(h c), the third and fourth central moments, and the KL pieces
 the ELBO needs.
 """
 
@@ -47,8 +47,8 @@ GRAM_COLUMNS = 16 * PANEL
 it, or a fit's last digits would depend on what else the device holds."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
-MOMENTS = ("mean", "variance", "shift", "third", "fourth")
-"""A member's state a sweep moves."""
+MOMENTS = ("mean", "variance", "shift")
+"""A member's state that a sweep moves and hands back."""
 MAX_THREADS = 1024
 """CUDA's maximum threads per block."""
 

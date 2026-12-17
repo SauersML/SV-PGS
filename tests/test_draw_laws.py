@@ -4,13 +4,16 @@ The mixture law's own moments are checked on its draws [own-sim: math only]; the
 published known-answer vectors."""
 from __future__ import annotations
 
+from dataclasses import replace
 
 import numpy as np
+import pytest
 from scipy import stats
 from scipy.special import ndtr
 
 from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms, tile_rows
-from sv_pgs.scale_mixture_ep import _components
+from sv_pgs.tilted_laws import _components
+from sv_pgs.warm_seeds import component_shares
 
 
 def _philox4x32(counter, key):
@@ -122,3 +125,36 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
     np.testing.assert_allclose(negative, 1. - positive)
+
+
+def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
+    """Each draw is, to the bit, that of the law under its prior alone, with the prior's own places and weights; how often follows the shares."""
+    law = _law(np.random.default_rng(4), rows=60, draws=400)
+    scales = np.stack([law.log_scale, law.log_scale - 1.3])
+    densities = np.stack([law.log_density, law.log_density[:, ::-1]])
+    # The first prior has the law's two components at two places, the second one of its own everywhere.
+    shift, omega = np.vstack([law.shift, law.shift[:1] + 1.0]), np.vstack([law.omega, law.omega[:1]])
+    weights = np.zeros((3, 3))
+    weights[:2, :2], weights[2, 2] = law.weights, 1.0
+    both = replace(
+        law, shift=shift, omega=omega, weights=weights, log_scale=scales, log_density=densities, place=np.stack([law.place, np.full(60, 2)]),
+        prior=np.array([0, 0, 1]), shares=np.array([0.6, 0.4]),
+    )
+    first = replace(law, shift=shift, omega=omega, weights=weights)
+    second = replace(first, log_scale=scales[1], log_density=densities[1], place=np.full(60, 2))
+    chosen = both.priors_of_draws()
+    assert stats.binomtest(int(np.sum(chosen == 0)), 400, 0.6).pvalue > 1e-3
+    tile = both.tile(0, 60)
+    np.testing.assert_array_equal(tile, np.where(chosen == 0, first.tile(0, 60), second.tile(0, 60)))
+    np.testing.assert_array_equal(first.tile(0, 60), law.tile(0, 60))
+    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(both.arrays()).tile(0, 60), tile)
+    np.testing.assert_array_equal(both.subset(np.array([5, 17])).tile(0, 2), tile[[5, 17]])
+    center = np.linspace(-0.2, 0.2, 60)
+    for mixed, one, other in zip(both.marginal_summary(0, 60, center), first.marginal_summary(0, 60, center), second.marginal_summary(0, 60, center)):
+        np.testing.assert_allclose(mixed, 0.6 * one + 0.4 * other, rtol=1e-12)
+    np.testing.assert_allclose(both.over_priors(lambda scale, density: scale + density.sum()), 0.6 * (scales[0] + densities[0].sum()) + 0.4 * (scales[1] + densities[1].sum()), rtol=1e-12)
+    np.testing.assert_array_equal(law.over_priors(lambda scale, _density: scale), law.log_scale)
+    np.testing.assert_allclose(component_shares(both), np.append(0.6 * component_shares(law), 0.4), rtol=1e-12)
+    for wrong in ({"prior": np.array([0, 0, 2])}, {"prior": np.array([0])}, {"prior": np.array([0, 1, 1])}, {"log_scale": law.log_scale}, {"shares": np.array([0.6, 0.6])}, {"shares": None}):
+        with pytest.raises(ValueError):
+            replace(both, **wrong)

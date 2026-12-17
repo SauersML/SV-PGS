@@ -12,7 +12,6 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-import llvmlite.binding
 import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
@@ -75,14 +74,15 @@ def _launch_blas(kernel, *arguments):
 
 
 @contextmanager
-def workers_for(products: int) -> Iterator[None]:
+def workers_for(products: int, tasks: int | None = None) -> Iterator[None]:
     """One worker for a kernel with no more multiplications than a core's second-level cache has bytes: that takes about as long
-    as starting the others, and a launch lasts until the last of them has come."""
+    as starting the others, and a launch lasts until the last of them has come. For the same reason no more than it has ``tasks``."""
     workers = numba.get_num_threads()
-    if workers == 1 or products > np.dtype(np.float64).itemsize * _block_side() ** 2:
+    needed = 1 if products <= np.dtype(np.float64).itemsize * _block_side() ** 2 else min(workers, tasks or workers)
+    if needed == workers:
         yield
         return
-    numba.set_num_threads(1)
+    numba.set_num_threads(needed)
     try:
         yield
     finally:
@@ -117,32 +117,9 @@ def _block_side() -> int:
 _LINE = 8
 """The bytes of a word, and the float64 values of a cache line."""
 
-_FOUR = 4
-"""The variants ``_add4`` adds in one pass over the samples."""
-
-
-@cache
-def _calls_of_eight() -> bool:
-    """Whether the processor has AVX-512. There the library chooses its instructions by a call's whole shape, so a column is the same to the bit
-    whichever stand beside it only in calls of one shape. Elsewhere it is in any call of whole fours."""
-    return bool(llvmlite.binding.get_host_cpu_features().get("avx512f"))
-
-
-def _call_columns(columns: int) -> int:
-    """The columns of each BLAS call that ``columns`` are multiplied in, those past the last with whatever the operand held."""
-    return 2 * _FOUR if _calls_of_eight() else max(1, -(-columns // _FOUR)) * _FOUR
-
-
 _ROWS = 64
 """The fewest rows a task of the BLAS products takes. No cut goes by the number of threads: the library chooses its instructions by a call's shape,
 and so a product would end in other digits where a restarted fit, or one beside others, has other threads."""
-
-
-@compiled(nogil=True, fastmath={"reassoc", "contract"})
-def _add4(out, p, q, r, s, a, b, c, d, shift):
-    """out += a p + b q + c r + d s + shift."""
-    for i in range(out.shape[0]):
-        out[i] += a * np.float64(p[i]) + b * np.float64(q[i]) + c * np.float64(r[i]) + d * np.float64(s[i]) + shift
 
 
 @compiled(parallel=True, nogil=True)
@@ -216,15 +193,14 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
 
 
 @compiled(parallel=True, nogil=True)
-def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
-    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time; ``magnitude`` without rows is not formed."""
+def _promoted(matrix, values, transposed, rows, span, out):
+    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time."""
     depth, columns = values.shape
     for task in numba.prange(-(-out.shape[0] // rows)):
         first = np.int64(task) * rows
         last = min(out.shape[0], first + rows)
         height = last - first
         total, part, held = np.zeros((height, columns)), np.empty((height, columns)), np.empty(height * span)
-        absolute = np.zeros((height if magnitude.shape[0] else 0, columns))
         for start in range(0, depth, span):
             stop = min(depth, start + span)
             if transposed:
@@ -240,17 +216,7 @@ def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
                         along[i, j] = matrix[first + i, start + j]
                 np.dot(along, values[start:stop], part)
             total += part
-            if absolute.shape[0]:
-                for t in range(height * (stop - start)):
-                    held[t] = abs(held[t])
-                if transposed:
-                    np.dot(across.T, sizes[start:stop], part)
-                else:
-                    np.dot(along, sizes[start:stop], part)
-                absolute += part
         out[first:last] = total
-        if absolute.shape[0]:
-            magnitude[first:last] = absolute
 
 
 @compiled(nogil=True)
@@ -346,15 +312,13 @@ def complement(
     return out
 
 
-def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False, absolute: bool = False) -> Any:
-    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``; with ``absolute``
-    also |matrix| |values|."""
+def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False) -> NDArray[np.float64]:
+    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``."""
     matrix, values = np.asarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
     depth, height = matrix.shape if transposed else matrix.shape[::-1]
     if values.ndim != 2 or values.shape[0] != depth:
         raise ValueError(f"the operand must be [{depth}, K]")
     out, side = np.empty((height, values.shape[1])), _block_side()
-    magnitude = np.empty((height if absolute else 0, values.shape[1]))
     with workers_for(matrix.size * values.shape[1]):
-        _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _ROWS, side, out, magnitude)
-    return (out, magnitude) if absolute else out
+        _launch_blas(_promoted, matrix, values, transposed, _ROWS, side, out)
+    return out

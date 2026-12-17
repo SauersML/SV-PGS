@@ -54,17 +54,10 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.scale_mixture_ep import (
-    FREQUENCY_SLOPE,
-    STRUCTURAL_SPREAD,
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    class_log_density,
-    log_normal_hyperparameters,
-    log_scale,
-    prior_second_moment,
-    scale_mixture_prior,
-    transfer_hyperparameters,
+from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+from sv_pgs.scale_mixture import (
+    MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_normal_hyperparameters, log_scale,
+    prior_second_moment, scale_mixture_prior, transfer_hyperparameters,
 )
 from sv_pgs.store_rows import StoreRowReader
 
@@ -247,10 +240,10 @@ def number_of(spread: float) -> str:
 
 
 def whole_prior(problem: Problem, seed: int) -> Whole:
-    build, kept = stage2_wiring.scale_mixture_prior, {}
+    build, kept = stage2_wiring.prior_over, {}
 
-    def built(**arguments):
-        kept["prior"] = build(**arguments)
+    def built(records, **arguments):
+        kept["prior"] = build(records, **arguments)
         raise Seen
 
     columns = {}
@@ -260,7 +253,7 @@ def whole_prior(problem: Problem, seed: int) -> Whole:
         return 0.0
 
     with (
-        rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, learned_shift=unmoved, fitted_directions=lambda *_arguments: None), contextlib.suppress(Seen),
+        rows_seen() as seen, replaced(stage2_wiring, prior_over=built, learned_shift=unmoved), contextlib.suppress(Seen),
     ):
         problem.fitted(seed)
     empty = np.zeros(seen["rows"].size)
@@ -361,7 +354,7 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
     """The prior learned on the store rows ``rows``, and what that took."""
     candidates, search, held = stage2_wiring.stage0_candidates, full_data_fit._mode_mixture, whole
 
-    def built(*, nodes, floor, top, **_arguments) -> ScaleMixturePrior:
+    def built(_records, *, nodes, floor, top, **_arguments) -> ScaleMixturePrior:
         nonlocal held
         held = whole.with_numbers(kept, seen["rows"], nodes, floor, top)
         return held.part(seen["rows"])
@@ -371,7 +364,7 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
         rows_seen() as seen, numbers_kept(whole, seen) as kept, seconds_kept() as seconds, learning_watched() as watched, begun_open() if form == "open" else contextlib.nullcontext(),
         replaced(
             stage2_wiring, stage0_candidates=lambda *arguments: np.intersect1d(candidates(*arguments), rows), lattice_check=lambda *_arguments: UNMOVED,
-            scale_mixture_prior=built,
+            prior_over=built,
         ),
         replaced(full_data_fit, _mode_mixture=lambda *arguments, **options: search(*arguments, **(options | {"models": ()}))),
     ):
@@ -400,7 +393,7 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     the training people; ``mean`` (first solution) and ``mean_averaged`` are the effects in the same unit."""
     begin, search, lattice_of, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, stage2_wiring.stage0_lattice, {}
 
-    def built(*, nodes, **_arguments) -> ScaleMixturePrior:
+    def built(_records, *, nodes, **_arguments) -> ScaleMixturePrior:
         nonlocal whole, hyperparameters
         lattice = whole.prior.log_variance_grid
         beyond_it = int(np.ceil((nodes[-1] - lattice[-1]) / (lattice[1] - lattice[0]) - 1e-6))
@@ -419,11 +412,11 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     with (
         rows_seen() as seen,
         replaced(
-            stage2_wiring, scale_mixture_prior=built, lattice_check=lambda *_arguments: UNMOVED, fitted_directions=lambda *_arguments: None,
+            stage2_wiring, prior_over=built, lattice_check=lambda *_arguments: UNMOVED,
             fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})), learned_shift=lambda **_arguments: 0.0,
             stage0_lattice=lambda statistics, column, noise, _offsets, *rest: lattice_of(statistics, column, noise, whole.prior.log_variance_offset, *rest),
         ),
-        replaced(full_data_fit, _timed_hyperparameters=given_prior, fitted_directions=lambda *_arguments: None, _mode_mixture=searched),
+        replaced(full_data_fit, _timed_hyperparameters=given_prior, _mode_mixture=searched),
     ):
         fit = problem.fitted(seed, orders)
     seconds = time.perf_counter() - begun

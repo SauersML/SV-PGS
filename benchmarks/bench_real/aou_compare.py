@@ -18,7 +18,7 @@ import numpy as np
 from scipy import stats
 
 from all_of_us import held_out_comparison
-from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.held_out import HeldOutCell, evaluated_counts, scored_folds
 from all_of_us.mirror import mirrors
 from all_of_us.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
@@ -26,7 +26,7 @@ from all_of_us.people import read_cohort
 from all_of_us.phenotypes import reportable_count
 from all_of_us.pipeline import region_run
 from all_of_us.report import fold_combined
-from all_of_us.run import Run
+from all_of_us.run import Run, read_config
 from all_of_us.score import read_scores
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import detect_compute_budget
@@ -104,10 +104,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="The aggregate table to write (COLUMNS, tab-separated).")
     parser.add_argument("--mirror", help="The run's mirror, gs://<bucket>/<prefix>, from which its finished steps come here where they are read.")
     args = parser.parse_args(argv)
-    config = WorkspaceConfig.read(args.config)
+    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
+    config = read_config(args.config, remote)
     budget, bindings = detect_compute_budget(), workspace_bindings()
     regions = config.region_runs() or (("", config),)
-    remote, bases = (None, []) if args.mirror is None else mirrors(args.mirror)
     whole = Run(config, bindings, budget, {}, mirror=remote, bases=tuple(bases))
     scored = [(index, name, region_run(whole, region) if name else whole) for index, (name, region) in enumerate(regions)]
     scored = [(index, name, run) for index, name, run in scored if run.record("score") is not None]

@@ -79,15 +79,18 @@ class VariantEffects:
 
 def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
     """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draw law a tile of rows
-    at a time within ``working_bytes``."""
-    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.asarray(scoring.coefficients, dtype=np.float64)
+    at a time within ``working_bytes``. They are what the trait's own data say, without what related traits add to its score (``sv_pgs.related_traits``)."""
+    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.array(scoring.coefficients, dtype=np.float64)
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
     law, count = scoring.posterior_draws, rows.shape[0]
     variance, positive, negative = np.empty(count), np.empty(count), np.empty(count)
     step = tile_rows(law, working_bytes)
     for start in range(0, count, step):
         stop = min(start + step, count)
-        tile, mean = slice(start, stop), coefficients[start:stop]
+        tile = slice(start, stop)
+        if scoring.draw_spread is not None:
+            coefficients[tile] = law.means(start, stop)
+        mean = coefficients[tile]
         variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean)
     return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
 
@@ -225,7 +228,7 @@ def effect_summaries(
     trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, log_scale: F64Array, frequency: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECTS_BY_CLASS, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file
-    name, from its records in store order, ``log_scale`` the log of the learned prior's scale u_j of each."""
+    name, from its records in store order, ``log_scale`` the log of the learned prior's scale u_j of each, averaged over the priors where the fit has several."""
     parts, second = _RecordParts.of(classes, lengths), effects.second_moment
 
     def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
@@ -512,7 +515,8 @@ def _effects_batch(
         )
         classes, bins = records.classes[rows], records.bins[rows]
         frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, np.asarray(scoring.posterior_draws.log_scale), frequency)
+        learned = np.log(scoring.posterior_draws.over_priors(lambda scales, _density: np.exp(scales)))
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, learned, frequency)
         if loci:
             trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
             tables[LOCUS_VARIANCE.name] = locus_variance(

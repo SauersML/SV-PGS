@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.host_kernels import _FOUR, _LINE, launch, workers_for
+from sv_pgs.host_kernels import _LINE, launch, workers_for
 from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
 from sv_pgs.shared_numbers import add, give_way, load
@@ -112,7 +112,7 @@ def _put(target, t, value, source, s, lanes):
             g, h = target[t, k + 6] + value * source[s, k + 6], target[t, k + 7] + value * source[s, k + 7]
             target[t, k], target[t, k + 1], target[t, k + 2], target[t, k + 3] = a, b, c, d
             target[t, k + 4], target[t, k + 5], target[t, k + 6], target[t, k + 7] = e, f, g, h
-    elif len(lanes) == _FOUR:
+    elif len(lanes) == _LINE // 2:
         a, b, c, d = target[t, 0] + value * source[s, 0], target[t, 1] + value * source[s, 1], target[t, 2] + value * source[s, 2], target[t, 3] + value * source[s, 3]
         target[t, 0], target[t, 1], target[t, 2], target[t, 3] = a, b, c, d
     else:
@@ -549,7 +549,8 @@ class SharedRows:
         """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K], whose columns' sums
         are ``whole``."""
         out, turns = np.empty((self.means.shape[0], left.shape[1])), list(self._turns(left.shape[1]))
-        with workers_for(self.size * left.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
+        tasks = max((part.groups.size * (stretches.size - 1) * wide.shape[0] for part, stretches, wide, _at in turns), default=1)
+        with workers_for(self.size * left.shape[1], tasks), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
             whole = column_sums(left) if whole is None else whole
             for part, stretches, wide, at in turns:
                 launch(_back, self._form, part, squared, left, shift, factor, stretches, wide, at, scratch, whole, out, numba.get_num_threads())
@@ -558,7 +559,8 @@ class SharedRows:
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
         """image += ((c + shift) * factor) right, for the codes c counted from each variant's base, or their squares."""
         turns = list(self._turns(right.shape[1]))
-        with workers_for(self.size * right.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
+        tasks = self._form.counts.shape[1] * max((wide.shape[0] for _part, _stretches, wide, _at in turns), default=1)
+        with workers_for(self.size * right.shape[1], tasks), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
             for part, _stretches, wide, at in turns:
                 launch(_forward, self._form, part, squared, right, shift, factor, wide, at, values, image, numba.get_num_threads())
 

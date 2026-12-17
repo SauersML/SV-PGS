@@ -5,7 +5,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import looked_up_records, scale_mixture_ep as engine
+from sv_pgs import line_integrals, looked_up_records, prior_curvature, scale_mixture, tilted_laws
 from sv_pgs.looked_up_records import LookedUpRecords
 from tests.test_condensed_records import _densities, _log_normalizers
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
@@ -16,7 +16,7 @@ _EPSILON = float(np.finfo(np.float64).eps)
 def _table(prior, cavity, coefficients, tolerance):
     theta = (prior.coefficient_map @ coefficients)[prior.density_size :]
     return LookedUpRecords(
-        prior.class_rows, engine.log_scale(prior, coefficients), prior.scale_design, theta, prior.log_variance_grid, cavity.precision, cavity.shift, tolerance,
+        prior.class_rows, scale_mixture.log_scale(prior, coefficients), prior.scale_design, theta, prior.log_variance_grid, cavity.precision, cavity.shift, tolerance,
     )
 
 
@@ -26,7 +26,7 @@ def _value(table, log_density, theta):
 
 
 def _place(prior, coefficients):
-    return engine.class_log_density(prior, coefficients), (prior.coefficient_map @ coefficients)[prior.density_size :]
+    return scale_mixture.class_log_density(prior, coefficients), (prior.coefficient_map @ coefficients)[prior.density_size :]
 
 
 def _moved(prior, coefficients, size, seed):
@@ -73,12 +73,12 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
     start = _hyperparameters(prior, 5).coefficients
     table = _table(prior, cavity, start, 1e-10)
     for coefficients in (start, _moved(prior, start, 0.2, 1), _moved(prior, start, 3.0, 2)):
-        every = engine._data_objective(prior, coefficients, cavity, _WORKING_BYTES, np)
+        every = tilted_laws._data_objective(prior, coefficients, cavity, _WORKING_BYTES, np)
         value, error, magnitude, gradient, hessian = table.objective(*_place(prior, coefficients))
         assert abs(value - every.value) <= error + every.rounding
         assert magnitude >= abs(value)
-        found = engine._Objective(value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=0.0)
-        engine._balance(prior, coefficients, found)
+        found = tilted_laws._Objective(value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=0.0)
+        tilted_laws._balance(prior, coefficients, found)
         # each derivative in s multiplies a cell's error by up to its points squared over its width
         np.testing.assert_allclose(gradient, every.gradient, atol=1e-8 * np.abs(every.gradient).max(), rtol=0.0)
         np.testing.assert_allclose(hessian, every.hessian, atol=1e-6 * np.abs(every.hessian).max(), rtol=0.0)
@@ -107,14 +107,14 @@ def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
 def test_the_trace_gradient_is_the_records_own(annotated):
     prior, cavity = _problem(variant_count=2000, seed=4)
     if not annotated:
-        prior = engine.without_annotations(prior)
+        prior = scale_mixture.without_annotations(prior)
     start = _hyperparameters(prior, 6).coefficients
     table = _table(prior, cavity, start, 1e-11)
     root = np.random.default_rng(9).standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
     weight = root @ root.T
     covariance = prior.coefficient_map @ weight @ prior.coefficient_map.T
     for coefficients in (start, _moved(prior, start, 0.5, 1)) if annotated else (start,):
-        every = engine._curvature_trace_gradient(prior, coefficients, cavity, weight, _WORKING_BYTES)
+        every = prior_curvature._curvature_trace_gradient(prior, coefficients, cavity, weight, _WORKING_BYTES)
         ours = -prior.coefficient_map.T @ table.trace_gradient(*_place(prior, coefficients), covariance)
         np.testing.assert_allclose(ours, every, atol=1e-5 * np.abs(every).max(), rtol=0.0)
 
@@ -145,32 +145,32 @@ def test_a_plan_gets_the_same_from_the_table_as_from_every_record(monkeypatch, a
     whatever the number of its points; and no table where it has as many points as there are records."""
     prior, cavity = _problem(variant_count=2000, seed=4)
     informed = np.arange(2000) % 7 > 0
-    cavity = engine.Cavity(np.where(informed, cavity.precision, 0.0), np.where(informed, cavity.shift, 0.0))
+    cavity = tilted_laws.Cavity(np.where(informed, cavity.precision, 0.0), np.where(informed, cavity.shift, 0.0))
     if not annotated:
-        prior = engine.without_annotations(prior)
+        prior = scale_mixture.without_annotations(prior)
     start = _hyperparameters(prior, 6)
     generator = np.random.default_rng(9)
     root = generator.standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
     directions, steps = 0.1 * generator.standard_normal((prior.coefficient_size, 2)), {0: np.array([-1.0, 0.0, 0.5]), 1: np.array([0.3])}
 
     def sums():
-        objective = engine._data_objective(prior, start.coefficients, cavity, _WORKING_BYTES)
-        value = engine._data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
-        trace = engine._curvature_trace_gradient(prior, start.coefficients, cavity, root @ root.T, _WORKING_BYTES)
-        along = engine._lines(prior, start.log_smoothing, start.coefficients, directions, cavity, _WORKING_BYTES)(steps)
+        objective = tilted_laws._data_objective(prior, start.coefficients, cavity, _WORKING_BYTES)
+        value = line_integrals._data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
+        trace = prior_curvature._curvature_trace_gradient(prior, start.coefficients, cavity, root @ root.T, _WORKING_BYTES)
+        along = line_integrals._lines(prior, start.log_smoothing, start.coefficients, directions, cavity, _WORKING_BYTES)(steps)
         return objective, value, trace, along
 
     every, value, trace, along = sums()
-    token = engine._STEP_CACHE.set({})
+    token = tilted_laws._STEP_CACHE.set({})
     try:
         monkeypatch.setattr(LookedUpRecords, "points", lambda table, theta: prior.variant_count)
-        assert engine._looked_up(prior, start.coefficients, cavity) is None
-        engine._STEP_CACHE.get().clear()
+        assert tilted_laws._looked_up(prior, start.coefficients, cavity) is None
+        tilted_laws._STEP_CACHE.get().clear()
         monkeypatch.setattr(LookedUpRecords, "points", lambda table, theta: 0)
-        assert engine._looked_up(prior, start.coefficients, cavity) is engine._looked_up(prior, start.coefficients, cavity) is not None
+        assert tilted_laws._looked_up(prior, start.coefficients, cavity) is tilted_laws._looked_up(prior, start.coefficients, cavity) is not None
         ours, our_value, our_trace, our_along = sums()
     finally:
-        engine._STEP_CACHE.reset(token)
+        tilted_laws._STEP_CACHE.reset(token)
     within = ours.looked_up + ours.rounding + every.rounding
     assert abs(ours.value - every.value) <= within and abs(our_value - value) <= within
     np.testing.assert_allclose(ours.gradient, every.gradient, atol=1e-8 * np.abs(every.gradient).max(), rtol=0.0)

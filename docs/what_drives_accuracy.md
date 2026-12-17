@@ -109,7 +109,8 @@ best. Four reasons are known so far, the largest first.
   prior is shown on 28 traits with an earlier version. The yes/no part is a hint, from five traits of each kind, and so
   is the SVs' missing prior until [`medium_svs`](../benchmarks/results/medium_svs) is done.
 - **What follows:** a fit now learns two numbers before anything else, the size of effects over frequency and the SVs'
-  own size. Both have a prior of their own from published traits: -0.5 ± 0.15 for the first, and for the second a size
+  own size. Both have a prior of their own from published traits: -0.5 ± 0.15 for the first, where it flattens below a
+  frequency of about 1%, and for the second a size
   that may differ from other variants' by a factor of 4.5 either way. Neither is measured in whole fits yet. In traits
   whose effects don't depend on frequency the first costs a little; no such trait is among the 69 published ones. An
   earlier version changed r2 by -0.003 (95% interval -0.009 to 0.003) on 68 traits outside strong LD

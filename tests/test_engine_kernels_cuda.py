@@ -16,18 +16,12 @@ import numpy as np
 import pytest
 from scipy.special import log_softmax
 
-from sv_pgs import engine_kernels, memory_broker
+from sv_pgs import engine_kernels, memory_broker, prior_curvature, scale_mixture, tilted_laws
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.scale_mixture_ep import (
-    Cavity,
-    _components,
-    _data_objective,
-    _data_value,
-    _kernel_terms,
-    class_log_density,
-    log_scale,
-    tilted_moments,
-)
+from sv_pgs.line_integrals import _data_value
+from sv_pgs.scale_mixture import class_log_density, log_scale
+from sv_pgs.tilted_laws import Cavity, _components, _data_objective, _kernel_terms, tilted_moments
+from tests.engine_support import patch_engine
 from tests.budgets import cuda_budget
 from tests.test_scale_mixture_ep import (
     _WORKING_BYTES,
@@ -58,7 +52,7 @@ def _class_bounds(log_density, scales, grid, class_rows, precision, shift):
     rounding amplified by exp, or the product of two exponentials, or a subnormal's spacing), of q, of 1 + q
     (u (1 + |q|) |r| from the sum, which a negative P amplifies, and q's), and of each product or reciprocal form.
     A node whose v overflowed at a finite log v takes both sides' limit, log sqrt(r) = -1/2 (log v + log P), c = 1/P
-    and q r = 1 (``scale_mixture_ep._kernel_terms``, the audit's M18): its q and r are the limits 0 and 1 in the
+    and q r = 1 (``tilted_laws._kernel_terms``, the audit's M18): its q and r are the limits 0 and 1 in the
     error terms below (no inf * 0), and its log(1 + q) error is the log-domain sum's. Every node takes its own
     variance v = u e^t (no flat kernel below the floor).
     """
@@ -192,7 +186,7 @@ def _assert_tilted_moments_match(prior, hyperparameters, cavity, working_bytes=_
 
 
 def _balance_bounds(density, host, gradient_bound, hessian_bound, scale_span) -> None:
-    """The bounds after ``scale_mixture_ep._balance``, in place. It replaces each diagonal entry, and the heaviest node's gradient and scale
+    """The bounds after ``tilted_laws._balance``, in place. It replaces each diagonal entry, and the heaviest node's gradient and scale
     entries, by minus the sum of the class's other entries: such an entry carries their errors and that sum's rounding, not its own. Where
     the heaviest node of the density has nearly no weight in the rows, its own error would be far below theirs."""
     node_count = density.shape[1]
@@ -405,7 +399,7 @@ def test_the_line_values_stay_inside_a_tight_device_ledger(monkeypatch):
     """``_line`` on the device under a ledger whose device pool leaves room for two pieces, with a host budget of 16 GiB: no allocation is
     refused, and the values are the host's (bench-sim chr22: chunks sized from the host's budget were refused)."""
     from sv_pgs.memory_broker import memory_scope
-    from sv_pgs.scale_mixture_ep import device_scope
+    from sv_pgs.tilted_laws import device_scope
     from tests.oracles import _line
 
     prior, cavity = _problem(variant_count=20000, seed=51, node_count=40)
@@ -431,7 +425,8 @@ def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger
     """``_variant_derivatives`` on the device (``engine_kernels.variant_derivatives``), chunked from a ledger that leaves
     32 MiB on the device with a 16 GiB host budget, against its host twin."""
     from sv_pgs.memory_broker import memory_scope
-    from sv_pgs.scale_mixture_ep import _variant_derivatives, device_scope
+    from sv_pgs.prior_curvature import _variant_derivatives
+    from sv_pgs.tilted_laws import device_scope
 
     prior, cavity = _problem(variant_count=20000, seed=51, node_count=40)
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
@@ -454,7 +449,6 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
     """Small chunks exercise direct downloads and the scattered-class fallback against one unchunked device
     launch per class, bit for bit. Repeating the pass with an open step cache retains only its shared inputs;
     every pass logs its chunk count once and reuses one uploaded lattice exponential across all its chunks."""
-    import sv_pgs.scale_mixture_ep as engine
     from sv_pgs.memory_broker import memory_scope
 
     count = 2000
@@ -462,14 +456,14 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
         np.arange(count) // (count // 2) if layout == "contiguous" else np.arange(count) % 2
     )
     nodes = np.linspace(-8.0, -1.0, 17)
-    prior = engine.scale_mixture_prior(
+    prior = scale_mixture.scale_mixture_prior(
         class_index=classes, log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)),
         annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
     )
-    coefficients = engine.initial_hyperparameters(prior).coefficients
+    coefficients = scale_mixture.initial_hyperparameters(prior).coefficients
     cavity = Cavity(precision=np.full(count, 100.0), shift=np.linspace(-20.0, 20.0, count))
     density, scales = class_log_density(prior, coefficients), log_scale(prior, coefficients)
-    expected_fields = np.empty((count, len(engine._DERIVATIVE_FIELDS)))
+    expected_fields = np.empty((count, len(prior_curvature._DERIVATIVE_FIELDS)))
     expected_mean, expected_second = np.empty((count, nodes.size)), np.empty((count, nodes.size))
     for position, rows in enumerate(prior.class_rows):
         fields, mean, second, improper = engine_kernels.variant_derivatives(
@@ -487,23 +481,23 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(engine_kernels, "variant_derivatives", tracked)
-    monkeypatch.setattr(engine, "log", messages.append)
+    patch_engine(monkeypatch, "log", messages.append)
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
     budget = cuda_budget(int(pool.total_bytes()) + (2 << 20), host_bytes=1 << 26)
-    token = engine._STEP_CACHE.set({})
+    token = tilted_laws._STEP_CACHE.set({})
     try:
-        with memory_scope(budget), engine.device_scope(cupy):
+        with memory_scope(budget), tilted_laws.device_scope(cupy):
             held = None
             for _ in range(3):
                 calls.clear()
-                got = engine._variant_derivatives(prior, coefficients, cavity, 1 << 16)
+                got = prior_curvature._variant_derivatives(prior, coefficients, cavity, 1 << 16)
                 assert len(calls) > prior.class_count
                 assert sum(rows for rows, _ in calls) == count
                 assert len({pointer for _, pointer in calls}) == 1
                 np.testing.assert_array_equal(got.mean_by_density, expected_mean)
                 np.testing.assert_array_equal(got.second_by_density, expected_second)
-                for position, name in enumerate(engine._DERIVATIVE_FIELDS):
+                for position, name in enumerate(prior_curvature._DERIVATIVE_FIELDS):
                     np.testing.assert_array_equal(getattr(got, name), expected_fields[:, position])
                 used = int(pool.used_bytes())
                 if held is not None:
@@ -514,6 +508,6 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
             precision = cavity.precision.copy()
             precision[-1] = -np.exp(-nodes[-1]) * 2.0
             with pytest.raises(FloatingPointError, match="improper"):
-                engine._variant_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
+                prior_curvature._variant_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
     finally:
-        engine._STEP_CACHE.reset(token)
+        tilted_laws._STEP_CACHE.reset(token)

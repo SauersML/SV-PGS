@@ -1,12 +1,12 @@
 name: compare
 run-name: "${{ inputs.new || github.sha }} against ${{ inputs.base || 'the base' }}"
 
-# Has main become worse or slower than it was? Every half hour, if the engine has moved, against BASE; and by hand for any two versions:
+# Has main become worse or slower than it was? Every hour, if the engine has moved, against BASE; and by hand for any two versions:
 #   gh workflow run compare.yml -f base=COMMIT -f new=COMMIT -f level=minutes
 # A red run says at its end which step did it. BASE moves only by a commit that says why.
 on:
   schedule:
-    - cron: "7,37 * * * *"
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       base:
@@ -68,7 +68,7 @@ jobs:
             last=$(cat store/last 2>/dev/null || echo "$BASE")
             if git diff --quiet "$last" "$new" -- sv_pgs; then echo "The engine hasn't moved since $last."; exit 0; fi
             before=$last between=("$last")
-            for after in $(gh api "repos/$GITHUB_REPOSITORY/activity?ref=refs/heads/main&per_page=100" --jq 'reverse | .[].after'); do
+            for after in $(gh api --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs/heads/main&per_page=100&time_period=week" --jq '.[].after' | tac); do
               if ! git merge-base --is-ancestor "$last" "$after"; then continue; fi
               if ! git diff --quiet "$before" "$after" -- sv_pgs; then between+=("$after"); fi
               before=$after

@@ -56,7 +56,7 @@ class _Case:
     def __init__(self, design: np.ndarray, effects: np.ndarray, shift: np.ndarray, seed: int, ties: TieGroups | None = None) -> None:
         generator = np.random.default_rng(seed)
         self.design, self.shift = design, shift
-        self.ties = TieGroups(np.arange(design.shape[1]), np.ones(design.shape[1]), design.shape[1]) if ties is None else ties
+        self.ties = TieGroups(np.arange(design.shape[1]), np.arange(design.shape[1]), np.ones(design.shape[1])) if ties is None else ties
         columns = design[:, self.ties.group] * self.ties.sign
         covariates = np.column_stack([np.ones(SAMPLES), generator.normal(size=SAMPLES)])
         self.basis = np.linalg.qr(covariates)[0]
@@ -96,12 +96,13 @@ class _Case:
     def weighed(self, resolution: float = 0.0) -> PlaceWeights:
         source = DenseDualSource(self.design, [(0, self.design.shape[1])])
         members = self.ties.member_count
-        return source.together(weigh_places, Solutions(
+        found, = source.together(weigh_places, [Solutions(
             ties=self.ties, class_index=np.zeros(members, dtype=np.int64), log_scale=np.zeros(members), log_density=np.log(SHARES)[None, :], grid=GRID,
             shift=self.shift, omega=self.omega, root=np.ones(SAMPLES), basis=self.basis,
             residual=self.outcome - self.projected @ self.means[0], squares=self.squares, noise=NOISE, resolution=resolution,
             bounds=self.gains(np.arange(members), np.zeros(SAMPLES)), moves=self.projected @ (self.means - self.means[0]).T,
-        ))
+        )])
+        return found
 
 
 def _apart(seed: int, records: int = 8) -> _Case:
@@ -136,7 +137,7 @@ def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPat
     record 1, one of them negated, and copies lie in one place."""
     monkeypatch.setattr(place_weights, "STRETCH", 4)
     generator = np.random.default_rng(5)
-    ties = TieGroups(np.array([0, 1, 2, 3, 4, 1, 5, 6]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0]), 7)
+    ties = TieGroups.of_representatives(np.array([0, 1, 2, 3, 4, 1, 6, 7]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0]))
     case = _Case(generator.normal(size=(SAMPLES, 7)), generator.normal(scale=0.2, size=8), generator.normal(scale=6.0, size=(3, 8)), 5, ties)
     found = case.weighed()
     assert found.place[1] == found.place[5] and np.all(np.diff(found.place[np.argsort(ties.group, kind="stable")]) >= 0)
@@ -156,11 +157,11 @@ def test_laws_in_single_precision_give_the_average_of_those_in_double(monkeypatc
     """A search holds its solutions' laws in single precision (``full_data_fit._Component``): no mean moves by a ten-thousandth of its standard deviation,
     also of effects ten standard deviations from zero."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
-    case, only = _linked(3, 12, 4), np.zeros((4, 0), dtype=bool)
+    case = _linked(3, 12, 4)
     assert np.max(np.abs(case.shift) * np.sqrt(np.exp(GRID[-1]) / (1.0 + np.exp(GRID[-1]) * case.omega))) > 3.0
-    double = case.weighed(only)
+    double = case.weighed()
     case.shift, case.omega = case.shift.astype(np.float32), case.omega.astype(np.float32)
-    single = case.weighed(only)
+    single = case.weighed()
     assert not np.array_equal(single.step, double.step)
     np.testing.assert_array_equal(single.place, double.place)
     np.testing.assert_allclose(single.weights, double.weights, atol=1e-4)

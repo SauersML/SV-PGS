@@ -3,8 +3,7 @@
 import numpy as np
 import pytest
 
-from sv_pgs.band_solve import ThinPreparation, inverse_form
-from sv_pgs.thin_factors import cohort_directions, direction_count, with_strong_records
+from sv_pgs.thin_factors import cohort_directions, direction_count
 from tests.oracles import DenseDualSource
 
 
@@ -44,10 +43,6 @@ def test_the_directions_of_a_block_with_nothing_off_the_covariates_hold_nothing(
     design[:, 20:24] = 0.0
     directions = cohort_directions(DenseDualSource(design, bounds), covariates, [0], 3)
     assert not np.any(directions.loadings[1]) and np.all(np.any(directions.loadings[2], axis=1))
-    omega, right = np.sum(np.square(design), axis=0), np.eye(50)
-    solved = ThinPreparation([(part,) for part in directions.loadings], directions.middles, np.full(50, 100.0), omega).solve(right)
-    np.testing.assert_allclose(solved[20:24], right[20:24] / 100.0, rtol=1e-12)
-    assert np.linalg.eigvalsh(0.5 * (solved + solved.T))[0] > 0.0
 
 
 def test_copies_of_records_take_nothing_from_the_directions() -> None:
@@ -80,83 +75,3 @@ def test_there_are_as_many_directions_as_their_small_matrix_is_worth(samples: in
     count = direction_count(samples, variants)
     assert 1 <= count <= min(samples, variants) and count**3 <= samples * variants
     assert count == min(samples, variants) or (count + 1) ** 3 > samples * variants * (1.0 - 1e-9)
-
-
-class _CountedSource(DenseDualSource):
-    """How often its genotypes are read."""
-
-    reads = 0
-
-    def read(self, works):
-        self.reads += 1
-        return super().read(works)
-
-
-def _strong_problem(noise: float) -> tuple[_CountedSource, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Two blocks, every tenth record with a wide prior, one of them twice over: the source, covariates, R = diag(t) + G'G / noise, t and the strong."""
-    bounds = [(0, 120), (120, 260)]
-    design, covariates = _cohort(500, bounds, 21)
-    strong = np.arange(5, 260, 10)
-    design[:, 16] = design[:, 15]
-    strong = np.sort(np.append(strong, 16))
-    basis = np.linalg.qr(covariates[:, :3])[0]
-    off = design - basis @ (basis.T @ design)
-    precision = np.full(260, 5_000.0 / noise)
-    precision[strong] = 1.0 / noise
-    precision[25] = -1.0 / noise
-    return _CountedSource(design, bounds), covariates, np.diag(precision) + off.T @ off / noise, precision, strong
-
-
-def test_the_preparation_is_exact_in_a_strong_record_s_block() -> None:
-    """M e_j = R e_j over j's block for each strong record j, with |t_j| in t_j's place, so the preparation takes R's own columns back to the records."""
-    source, covariates, total, precision, strong = _strong_problem(0.8)
-    directions = cohort_directions(source, covariates, [0, 120], 3)
-    omega = np.diagonal(total) - precision
-    loadings, middles, count = with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)
-    assert count == strong.size and [parts[1].shape[1] for parts in loadings] == [int(np.sum(strong < 120)), int(np.sum(strong >= 120))]
-    assert all(parts[0] is part for parts, part in zip(loadings, directions.loadings))
-    inverse = ThinPreparation(loadings, middles, precision, omega).solve
-    positive = total + np.diag(np.abs(precision) - precision)
-    for start, stop in source.block_bounds:
-        own = strong[(strong >= start) & (strong < stop)]
-        columns = np.zeros((260, own.size))
-        columns[start:stop] = positive[start:stop][:, own]
-        # In units of the posterior deviations, where the preparation's own rounding is even.
-        size = np.sqrt(np.diagonal(np.linalg.inv(positive)))
-        np.testing.assert_allclose(inverse(columns) / size[:, None] * size[own], np.eye(260)[:, own], atol=2e-3)
-
-
-def test_strong_records_as_directions_save_products_and_leave_the_form_alone() -> None:
-    source, covariates, total, precision, _strong = _strong_problem(0.8)
-    directions = cohort_directions(source, covariates, [0, 120], 3)
-    omega = np.diagonal(total) - precision
-    right = np.sqrt(omega + np.abs(precision))[:, None] * np.random.default_rng(2).standard_normal((260, 4))
-    dense = right.T @ np.linalg.solve(total, right)
-    products = []
-    for loadings, middles in (
-        ([(part,) for part in directions.loadings], [(blocks, middle / 0.8) for blocks, middle in directions.middles]),
-        with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)[:2],
-    ):
-        found = inverse_form(lambda values: total @ values, ThinPreparation(loadings, middles, precision, omega).solve, right, 1e-6)
-        assert np.linalg.norm(found.form - dense) <= 1e-5 * np.linalg.norm(dense)
-        products.append(found.products)
-    assert products[1] <= products[0] - 2
-
-
-def test_a_strong_record_s_products_are_read_once_for_every_trait() -> None:
-    source, covariates, total, precision, strong = _strong_problem(0.8)
-    directions = cohort_directions(source, covariates, [0, 120], 3)
-    omega, source.reads = np.diagonal(total) - precision, 0
-    first = with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)
-    assert source.reads == 1 and sorted(directions.remainders) == strong.tolist()
-    again = with_strong_records(directions, source, covariates, 1.0 / 0.8, precision, omega)
-    fewer = np.where(np.arange(260) < 100, precision, 5_000.0 / 0.8)  # another trait, its strong records among them
-    with_strong_records(directions, source, covariates, 0.5 / 0.8, 0.5 * fewer, 0.5 * omega)
-    assert source.reads == 1
-    for one, two in zip(first[0], again[0]):
-        np.testing.assert_array_equal(one[1], two[1])
-    loadings, middles, count = with_strong_records(directions, source, covariates, 1.0 / 0.8, np.full(260, 1e6), omega)
-    assert source.reads == 1 and count == 0 and all(len(parts) == 1 for parts in loadings)
-    for (blocks, middle), (own, plain) in zip(middles, directions.middles):
-        assert blocks == own
-        np.testing.assert_allclose(middle, plain / 0.8, rtol=1e-14)
