@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from sv_pgs.held_out_comparison import PairedComparison, cluster_bootstrap_counts, meta_analysis, weighted_partial_r2
+from all_of_us.held_out_comparison import PairedComparison, cluster_bootstrap_counts, meta_analysis, weighted_partial_r2
 
 GROUPS = ("eur", "afr", "amr")
 """The ancestry groups pooled across traits (the three largest in the held-out sets)."""
@@ -471,13 +471,13 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     the research id, family, ancestry, outcome, covariates and the two scores compared (both arms, or for the ablation
     the with_sv model's score and the same score less its SV terms), with its validity (``validity``; ``partners`` are
     the runs that fitted its arms, by default ``partners_of``)."""
-    from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import TraitType
     from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
     from all_of_us.held_out import held_out_rows
     from all_of_us.people import read_cohort
     from all_of_us.run import Run
     from all_of_us.score import read_scores
+    from sv_pgs.compute_budget import detect_compute_budget
+    from sv_pgs.config import TraitType
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)

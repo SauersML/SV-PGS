@@ -9,13 +9,13 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from all_of_us import probability_calibration
+from all_of_us.cohort import AncestryPcs, TraitTable, build_cohort, pipeline_half_levels
 from all_of_us.config import ALL_ROWS_MODEL, WorkspaceConfig
+from all_of_us.output_tables import read_table
 from all_of_us.run import Run, write_json
-from sv_pgs import probability_calibration
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.cohort import AncestryPcs, TraitTable, build_cohort, pipeline_half_levels
 from sv_pgs.config import TraitType
-from sv_pgs.output_tables import read_table
 from sv_pgs.sample_ids import ResearchId
 
 SEX_COLUMN = "sex_at_birth_concept_id"

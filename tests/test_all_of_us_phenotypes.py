@@ -21,7 +21,9 @@ import numpy as np
 import pytest
 from google.cloud import bigquery
 
-from sv_pgs.all_of_us import (
+from all_of_us.output_tables import read_table
+from all_of_us.phenotype_measurement import Occasions, box_cox, marginal_transform
+from all_of_us.phenotypes import (
     CKD_EPI_2021_SEX_COEFFICIENTS,
     DISEASE_COVARIATES,
     DISEASE_DEFINITIONS,
@@ -59,8 +61,6 @@ from sv_pgs.all_of_us import (
     trait_named,
     workspace_client,
 )
-from sv_pgs.output_tables import read_table
-from sv_pgs.phenotype_measurement import Occasions, box_cox, marginal_transform
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import (
     rounding_gamma,
@@ -224,7 +224,7 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
             "level_mean": np.arange(persons, dtype=np.float64), "reliability": np.full(persons, 0.5),
         })()
 
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
     training_rows, summary = measurement_targets(definition, rows, 1 << 28)
     return captured["occasions"], training_rows, summary
 
@@ -333,7 +333,7 @@ def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path
     rows += [_disease_row(person_id, occurrence_count=0) for person_id in range(40, 140)]
     rows += [_disease_row(person_id, occurrence_count=0, condition_dates=1) for person_id in range(140, 165)]
     rows += [_disease_row(person_id, occurrence_count=1) for person_id in range(165, 168)]
-    with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
+    with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
         prepare_sample_table(disease_named("afib"), tmp_path / "afib.tsv", _FakeBigQueryClient(rows))
     metadata = _metadata(tmp_path / "afib.tsv")
     assert (metadata["raw_row_count"], metadata["row_count"], metadata["n_cases"], metadata["n_controls"]) == ("168", "140", "40", "100")
@@ -343,7 +343,7 @@ def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path
 
     # Five cases: they and the controls, which would give them back, are suppressed, in the log as well.
     caplog.clear()
-    with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
+    with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
         prepare_sample_table(disease_named("afib"), tmp_path / "few.tsv", _FakeBigQueryClient(rows[35:]))
     metadata = _metadata(tmp_path / "few.tsv")
     assert metadata["row_count"] == "105" and metadata["n_cases"] == metadata["n_controls"] == "suppressed"
@@ -825,7 +825,7 @@ def test_single_readings_give_the_transformed_reading_with_reliability_one(caplo
     # Without replicates only tau^2 + E[s] is identified: the target is the transformed reading.
     rows = _replicate_rows(120, 0, seed=8)
     definition = trait_named("mean_corpuscular_volume")
-    with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
+    with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
         training_rows, summary = measurement_targets(definition, rows, 1 << 28)
     assert summary["measurement_model"] == "transformed reading: no person has a repeated occasion"
     assert "no person has a repeated occasion" in caplog.text
@@ -847,7 +847,7 @@ def test_sparse_replicates_give_a_certified_split_or_the_logged_fallback(caplog,
     definition = trait_named("mean_corpuscular_volume")
     for repeated in (3, 60):
         caplog.clear()
-        with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
+        with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
             training_rows, summary = measurement_targets(definition, _replicate_rows(120, repeated, seed=9), 1 << 28)
         reliabilities = np.array([row["target_reliability"] for row in training_rows])
         if summary["measurement_model"] == "per-occasion model":
@@ -902,7 +902,7 @@ def _identity_transform_fit(monkeypatch) -> None:
     """The occasion model at the identity transform in a 256 MiB budget, for tests of the plumbing around it (the
     exponent's search is tested in test_the_model_target_tracks_the_true_level_better_than_the_raw_mean)."""
     monkeypatch.setattr(
-        "sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
+        "all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
     )
 
 
@@ -944,7 +944,7 @@ def test_trait_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, 
     # with it the 120 kept, which 123 less it would give back; so are the rows of theirs.
     for person_id in (900, 901, 902):
         rows += _person_rows(person_id, excluded={"censored": 2, "unrecognized_unit": 1}, unrecognized_unit_labels=["percent"])
-    with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
+    with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
         prepare_sample_table(trait_named("total_bilirubin"), tmp_path / "bilirubin.tsv", _FakeBigQueryClient(rows))
     metadata = _metadata(tmp_path / "bilirubin.tsv")
     assert metadata["n_persons_with_analyte_rows"] == "123"
@@ -971,7 +971,7 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     kidney = phenotype_fingerprint(disease_named("chronic_kidney_disease"))
     egfr = trait_named("egfr")
     changed = [dataclasses.replace(egfr, loinc_codes=egfr.loinc_codes[:1]) if trait is egfr else trait for trait in MEASUREMENT_DEFINITIONS]
-    monkeypatch.setattr("sv_pgs.all_of_us.MEASUREMENT_DEFINITIONS", tuple(changed))
+    monkeypatch.setattr("all_of_us.phenotypes.MEASUREMENT_DEFINITIONS", tuple(changed))
     assert kidney != phenotype_fingerprint(disease_named("chronic_kidney_disease"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
@@ -982,7 +982,7 @@ def test_phenotype_fingerprint_reads_the_statement_not_its_comments_or_layout(mo
     gout = disease_named("gout")
 
     def fingerprint(sql: str) -> str:
-        monkeypatch.setattr("sv_pgs.all_of_us.disease_sql", lambda: sql)
+        monkeypatch.setattr("all_of_us.phenotypes.disease_sql", lambda: sql)
         return phenotype_fingerprint(gout)
 
     statement = fingerprint("SELECT a\nFROM `t`\nWHERE b = 'Consent -- PII'")

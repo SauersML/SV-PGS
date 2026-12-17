@@ -11,14 +11,14 @@ from typing import Any, Mapping, Sequence
 from cyvcf2 import VCF
 import numpy as np
 
+from all_of_us.cohort import kinship_components, kinship_folds, read_kinship_pairs, read_predicted_ancestry, resolve_cohort_rows
 from all_of_us.config import WorkspaceConfig
+from all_of_us.phenotypes import reportable_count
 from all_of_us.run import Run, each, genotype_file_fingerprint, write_json
+from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids
 from sv_pgs._typing import I64Array
-from sv_pgs.all_of_us import reportable_count
-from sv_pgs.cohort import kinship_components, kinship_folds, read_kinship_pairs, read_predicted_ancestry, resolve_cohort_rows
 from sv_pgs.content_identity import bytes_digest
 from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_crosswalk import SampleCrosswalk, store_research_ids
 
 def header_samples(path: Path) -> tuple[str, ...]:
     reader = VCF(str(path))
