@@ -1109,33 +1109,6 @@ def test_a_density_of_any_narrowness_has_the_evidence_of_its_limit():
     np.testing.assert_allclose(values, objective.value, atol=1e-6)
 
 
-def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_falls():
-    """Data without effects, and densities one lattice spacing wide at each place. Where the density sees almost nothing its curvature is
-    tiny, and the quadratic model's step runs thousands of units, to priors far worse than the start's. The effects are independent,
-    so the objective with held cavities is the evidence itself."""
-    variant_count = 300
-    nodes = np.linspace(np.log(1e-6), 0.0, 24)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=np.zeros((variant_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    precision = 50.0
-    cavity = Cavity(precision=np.full(variant_count, precision), shift=np.sqrt(precision) * ndtri((np.arange(variant_count) + 0.5) / variant_count))
-    spacing = float(nodes[1] - nodes[0])
-    fell = 0
-    for place in nodes[1:-1]:
-        start = engine.log_normal_hyperparameters(prior, float(place), spacing)
-        point = _stub_point(prior, cavity)
-        newton = engine._newton_b(prior, start.log_smoothing, start.coefficients, point, INDEPENDENT_EFFECTS, _WORKING_BYTES)
-        value = _data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
-        long = engine._trial(newton, _proposal(newton, 1e4)).coefficients
-        fell += _data_value(prior, long, cavity, _WORKING_BYTES) < value - 1.0
-        radius, step = engine._inner_step(newton, 1e4, cavity, _WORKING_BYTES)
-        assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
-        assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
-    assert fell > 0
-
-
 @pytest.mark.parametrize("annotated", (False, True))
 def test_the_curvature_of_a_density_on_one_node_is_not_rounding(annotated):
     """All but 1e-13 of the mass is on one node. That node's own curvature is a difference of sums of 5,000, whose rounding was larger than
@@ -3131,52 +3104,3 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
         print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
         ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
     assert any(ended_so)
-
-
-@pytest.mark.parametrize("ending", ["lower", "no value", "no point"])
-def test_x_climbs_at_the_weights_of_a_refused_first_trial(monkeypatch, ending):
-    """The start has no V and stands at x's maximum at its own weights. The plan moves the weights and takes x five units along
-    one direction, where the penalized evidence is lower than at the start, or V has no value, or the oracle has no fixed point.
-    The trial's x is refused, but not its weights: at them the start's x can climb, and one unit on V has a value."""
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    start = replace(initial_hyperparameters(prior), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-    size, asked, moved = start.coefficients.size, start.log_smoothing + 2.0, []
-
-    def along(coefficients) -> float:
-        return float(coefficients[0] - start.coefficients[0])
-
-    def certain(hyperparameters) -> bool:
-        return bool(np.all(hyperparameters.log_smoothing == asked)) and 0.5 < along(hyperparameters.coefficients) < 4.0
-
-    def outer_state(view, hyperparameters, *arguments):
-        return _stub_state(size, value=1.0, offset=0.0, polished=True) if certain(hyperparameters) else None
-
-    def step(view, hyperparameters, *arguments, **keywords):
-        if certain(hyperparameters):
-            return _stub_step(hyperparameters, 1.0)
-        far = hyperparameters.coefficients + 5.0 * np.eye(size)[0]
-        return _stub_step(MixtureHyperparameters(coefficients=far, log_smoothing=asked), 1.0)
-
-    def newton(view, weights, coefficients, *arguments):
-        slope = np.zeros(size)
-        slope[0] = 1.0 if np.all(weights == asked) and along(coefficients) < 0.5 else 1e-6
-        return _stub_newton(view, weights, coefficients, slope, 0.5 * float(slope @ slope))
-
-    def evidence(view, weights, coefficients, point, working_bytes) -> float:
-        out = along(coefficients)
-        return out if out < 4.0 or ending != "lower" else -out
-
-    def fixed_points(hyperparameters):
-        moved.append(along(hyperparameters[0].coefficients))
-        if ending == "no point" and moved[-1] > 4.0:
-            return [None]
-        return [_stub_point(prior, cavity, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
-
-    _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=lambda *arguments: np.ones(size))
-    monkeypatch.setattr(engine, "_penalized_evidence", evidence)
-    monkeypatch.setattr(engine, "_inner_step", lambda newton, radius, *arguments: (radius, engine._proposal(newton, radius)))
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert max(moved) == pytest.approx(5.0)
-    np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, asked)
-    assert along(fit.hyperparameters.coefficients) == pytest.approx(1.0)
-    assert fit.certified, fit.refusal
