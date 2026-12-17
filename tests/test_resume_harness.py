@@ -199,7 +199,7 @@ def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_mad
             if path.is_file() and path.name != KEY_FILE:
                 path.write_bytes(b"interrupted assembly")
         if damaged:
-            batch = next(path for record in sorted(directory.glob(f"batches/*/{RECORD}")) for path in sorted(record.parent.glob(payload)))
+            batch = next(path for record in sorted(directory.glob(f"batches/*/*/{RECORD}")) for path in sorted(record.parent.glob(payload)))
             batch.write_bytes(batch.read_bytes()[:-1])
         whole.through(step)
         assert whole.calls.made[where] == damaged and bool(whole.calls.made["bindings.load_model"]) == damaged
