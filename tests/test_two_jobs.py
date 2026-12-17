@@ -1,6 +1,6 @@
 """The two jobs of a run, one an arm, each on a disk of its own and with one mirror between them (``pipeline._arms_now``), on the
 synthetic workspace: whichever way they end, the run is finished once, no model is fitted twice, and an arm that is missing is named
-and never waited for. launcher/workspace/run_step.sh.template's side of it is in tests/test_study_budget.py."""
+and never waited for. launcher/workspace/run_step.sh's side of it is in tests/test_study_budget.py."""
 from __future__ import annotations
 
 from collections import Counter

@@ -25,6 +25,8 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import _STEPS
 from all_of_us.run import STEP_NAMES, STEP_VERSIONS
 from launcher.workspace import budget_guard, round as planner
+from launcher.workspace.cloud import COMPLETE, STEPS, UPSTREAM, step_versions
+from launcher.workspace.submit import JOB, WORKSPACE
 from tests.fake_gcloud import install
 from tests.test_study_budget import _UV, _fake_cloud, _refused, _staged, _submitted, _task_run
 
@@ -33,11 +35,12 @@ TRAITS = [("ldl_cholesterol", "l"), ("egfr_ckd_epi_2021", "e"), ("hypertension",
           ("gout", "g"), ("copd", "o"), ("coronary_artery_disease", "c"), ("hypothyroidism", "y"), ("psoriasis", "s"), ("cataract", "k")]
 BUCKET = "ops-bucket"
 
-FAKE_SUBMIT = """#!/bin/bash
-python3 -c 'import json, os, sys; print(json.dumps({name: os.environ.get(name, "") for name in sys.argv[1:]}))' \
-  RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL \
-  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS MAX_RUN_HOURS PROJECT_ID >> "$FAKE_CLOUD/submitted.jsonl"
-echo "$1" >> "$FAKE_CLOUD/commands.log"
+FAKE_SUBMIT = """import json, os, sys
+names = '''RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL
+  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME MAX_RUN_HOURS PROJECT_ID'''.split()
+for file, line in (("submitted.jsonl", json.dumps({name: os.environ.get(name, "") for name in names})), ("commands.log", sys.argv[1])):
+    with open(os.environ["FAKE_CLOUD"] + "/" + file, "a") as log:
+        log.write(line + "\\n")
 """
 VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes of traits": 4, "cohort": 3, "measurement": 1, "direct_sv": 1, "fit": 1}
 """The versions of what each step writes by the commit's source."""
@@ -49,7 +52,7 @@ def _repository(root: Path) -> tuple[Path, str]:
         "all_of_us/run.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
         "all_of_us/config.py": "class WorkspaceConfig:\n    " + "\n    ".join(
             f"{field.name}: object" for field in dataclasses.fields(WorkspaceConfig)) + "\n",
-        "launcher/workspace/submit.sh": "exit 1\n",
+        "launcher/workspace/submit.py": "raise SystemExit(1)\n",
         "uv.lock": "version = 1\n",
         "pyproject.toml": "[project]\nname = 'sv-pgs'\n",
     }
@@ -105,7 +108,7 @@ def _bucket(tmp_path: Path, repository: Path, codes: str, **versions) -> Path:
         for step in planner.PREPARED:
             (run / "run" / step / "part").mkdir(parents=True)
             (run / "run" / step / "part/data.bin").write_bytes(step.encode() * 10)
-            (run / "run" / step / planner.COMPLETE).write_text(json.dumps({
+            (run / "run" / step / COMPLETE).write_text(json.dumps({
                 "key": f"{step}-key", **({} if versions.get(step, 0) is None else {"versions": {"phenotypes of diseases" if step == "phenotypes" else step: versions.get(step, VERSIONS.get(step, 1))}}),
             }))
     return tmp_path / "fake"
@@ -117,11 +120,11 @@ def cloud(tmp_path, monkeypatch):
     tools = tmp_path / "tools"
     tools.mkdir()
     install(tools)
-    (tools / "submit.sh").write_text(FAKE_SUBMIT)
+    (tools / "submit.py").write_text(FAKE_SUBMIT)
     (tmp_path / "fake").mkdir()
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_CLOUD", str(tmp_path / "fake"))
-    for name in planner.WORKSPACE_ENVIRONMENT:
+    for name in WORKSPACE:
         monkeypatch.setenv(name, BUCKET if name == "OPS_BUCKET" else "x")
     return tools
 
@@ -133,21 +136,21 @@ def _calls(fake: Path) -> list[str]:
 def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() -> None:
     """Standard library and Python 3.8 syntax (the workspace app's python3), and the steps, arms and upstream links of
     the pipeline it plans."""
-    source = (LAUNCHER / "round.py").read_text(encoding="utf-8")
-    ast.parse(source, feature_version=(3, 8))
-    imported = {alias.name.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
-    imported |= {node.module.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= set(sys.stdlib_module_names) | {"launcher", "budget_guard", "spend", "__future__"}
+    own = ("budget_guard", "cloud", "mirror_sizes", "round", "spend", "submit")
+    for script in own:
+        source = (LAUNCHER / f"{script}.py").read_text(encoding="utf-8")
+        parsed = ast.parse(source, feature_version=(3, 8))
+        imported = {alias.name.split(".")[0] for node in ast.walk(parsed) if isinstance(node, ast.Import) for alias in node.names}
+        imported |= {node.module.split(".")[0] for node in ast.walk(parsed) if isinstance(node, ast.ImportFrom) and node.module}
+        assert imported <= set(sys.stdlib_module_names) | {"launcher", "__future__", *own}, script
+        assert "removeprefix" not in source and "removesuffix" not in source, f"{script}: Python 3.9"
     assert planner.ARMS == ARMS
     upstream = {step.name: step.upstream for step in _STEPS}
-    assert {step: tuple(upstream[step]) for step in planner.STEPS} == planner.UPSTREAM and planner.STEPS == STEP_NAMES
+    assert {step: tuple(upstream[step]) for step in STEPS} == UPSTREAM and STEPS == STEP_NAMES
     assert planner.PREPARED == STEP_NAMES[:STEP_NAMES.index("fit")]
     keys = planner.config_keys(Path(study_config.__file__).read_text(encoding="utf-8"))
     assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(WorkspaceConfig)} - {"popped"} | {
         "strata_directory", "bubble_split"}
-    assert {"BASE_RUN", "STAGED_SOURCE", "SHARED_RUNTIME", "RUN_DISK_TYPE", "FIT_ARMS"} <= {
-        word for line in (LAUNCHER / "submit.sh").read_text().splitlines() for word in line.split() if word.isupper()
-    }
 
 
 def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_misplace_a_job(tmp_path) -> None:
@@ -182,6 +185,7 @@ def test_the_eleven_trait_round_and_the_most_it_can_cost(tmp_path, capsys) -> No
     assert [run["run_id"] for run in plan.runs] == [f"aou-r7-{code}" for _name, code in TRAITS] and len(plan.jobs) == 22
     for entry, (run_id, trait, arm) in zip(plan.jobs, planner.jobs_of(planner.read_spec(_spec(commit)))):
         assert entry["environment"]["RUN_ID"] == run_id == f"aou-r7-{trait['code']}" and entry["name"] == f"svpgs-{run_id}-{planner.SLOTS[arm]}"
+        assert set(entry["environment"]) <= set(JOB)
         assert {key: entry["environment"][key] for key in ("SHARED_RUNTIME", "RUN_DISK_TYPE", "RUN_DISK_GB", "MAX_RETRIES", "PROVISIONING_MODEL",
                                                            "STAGED_SOURCE", "FIT_ARMS", "BUDGET_SLOT", "MAX_RUN_HOURS")} == {
             "SHARED_RUNTIME": "1", "RUN_DISK_TYPE": "local-ssd", "RUN_DISK_GB": "1500", "MAX_RETRIES": "1", "PROVISIONING_MODEL": "SPOT",
@@ -306,7 +310,7 @@ def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_mak
     """A base whose cohort is of another version, and two whose store the job would convert again, which fails the plan: one of
     another version, and one whose records name none."""
     repository, commit = _repository(tmp_path / "repo")
-    assert planner.step_versions(Path(study_run.__file__).read_text(encoding="utf-8")) == STEP_VERSIONS
+    assert step_versions(Path(study_run.__file__).read_text(encoding="utf-8")) == STEP_VERSIONS
 
     def planned(where: str, **versions):
         _bucket(tmp_path / where, repository, "l", **versions)
@@ -390,11 +394,11 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("sha256sum") is None, reason="run_step.sh runs on Linux")
 def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not_the_staged_one(tmp_path) -> None:
-    """The rendered task script with STAGED_SOURCE, uv and sv-pgs stubbed as in test_study_budget: the run has no source
+    """The task script with STAGED_SOURCE, uv and sv-pgs stubbed as in test_study_budget: the run has no source
     of its own, the job copies and checks the round's, and a staged file changed since is refused before anything runs."""
     environment = _fake_cloud(tmp_path)
-    _refused(environment, "STAGED_SOURCE", UV_EXTRAS="", STAGED_SOURCE="_rounds/r7/../x")
-    _spec, script = _submitted(environment, UV_EXTRAS="", STAGED_SOURCE="_rounds/r7")
+    _refused(environment, "STAGED_SOURCE", STAGED_SOURCE="_rounds/r7/../x")
+    _spec, script = _submitted(environment, STAGED_SOURCE="_rounds/r7")
     ops, staging = tmp_path / "ops/svpgs/study", tmp_path / "ops/svpgs/_rounds/r7"
     ops.mkdir(parents=True)
     _staged(tmp_path, staging, _UV)
@@ -420,6 +424,6 @@ def test_all_steps_records_are_read_by_one_call_and_one_that_is_gone_is_not_take
     before = len(_calls(fake))
     assert {step: record["key"] for step, record in planner.records(gcloud, held).items()} == {step: f"{step}-key" for step in planner.PREPARED}
     assert len(_calls(fake)) == before + 1
-    (fake / "gcs" / BUCKET / "svpgs/aou-wl5/run/store" / planner.COMPLETE).unlink()
+    (fake / "gcs" / BUCKET / "svpgs/aou-wl5/run/store" / COMPLETE).unlink()
     with pytest.raises(planner.Unavailable, match="0 of the .* store"):
         planner.records(gcloud, held)

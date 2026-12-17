@@ -1,4 +1,4 @@
-"""The study's one money ledger (launcher/workspace/budget_guard.py) and the jobs submit.sh builds, against a fake gcloud
+"""The study's one money ledger (launcher/workspace/budget_guard.py) and the jobs submit.py builds, against a fake gcloud
 over local files, never a cloud account."""
 import json
 import os
@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from launcher.workspace import budget_guard as guard
+from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
 LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
@@ -22,16 +22,17 @@ HOURLY = 2.20401 + 0.10 * 2000 / 730
 """An a2-highgpu-1g on Spot with 2000 GB of pd-balanced, the fake cloud's job: spend.py's prices, added by hand."""
 
 
-def test_render_preserves_runtime_variables_and_refuses_shell_injection(tmp_path, monkeypatch):
-    template = tmp_path / "in"
-    output = tmp_path / "out"
-    template.write_text('${RUN_ID}: $RUN ${status} $(date) $!')
-    monkeypatch.setenv("RUN_ID", "study-1")
-    guard.render(template, output, ["RUN_ID"])
-    assert output.read_text() == 'study-1: $RUN ${status} $(date) $!'
-    monkeypatch.setenv("RUN_ID", "$(cat /private)")
-    with pytest.raises(ValueError, match="unsafe"):
-        guard.render(template, output, ["RUN_ID"])
+def test_a_setting_that_is_not_of_its_form_stops_the_job_and_every_other_reaches_the_task_as_it_is(tmp_path):
+    environment = _fake_cloud(tmp_path)
+    environment.update(AFTER_SCRIPT="benchmarks/after.sh", FIT_ARMS="with_sv", STAGED_SOURCE="_rounds/r7", BASE_RUN="aou-base")
+    settings = submit.settings_of("fit", environment)
+    for name in submit.SETTINGS:
+        for wrong in ("$(cat /private)", "a\nb", "'; id; '", '"', "`id`"):
+            with pytest.raises(cloud.RoundError, match=f"^{name} is "):
+                submit.settings_of("fit", {**environment, name: wrong})
+    shown = submit.task_script("fit", settings).split("# The task of a Batch job")[0] + f"\nfor name in {' '.join(submit.TASK)}; do echo \"$name=${{!name}}\"; done"
+    said = subprocess.run(["bash", "-uc", shown], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert said == [f"{name}={settings[name]}" for name in submit.TASK]
 
 
 def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
@@ -40,7 +41,7 @@ def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
     install(tmp_path)
     ledger = {"cap_usd": cap_usd, "before_usd": before_usd, "opened_at": time.time() - 86400, "jobs": {}}
     source = (LAUNCHER.parents[1] / "all_of_us/run.py").read_text(encoding="utf-8")
-    # Each run's staged source, as far as submit.sh reads it: the versions of what the steps write.
+    # Each run's staged source, as far as submit.py reads it: the versions of what the steps write.
     versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
     for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7"):
         put(tmp_path, f"gs://workspace/svpgs/{run}/source/all_of_us/run.py", versions)
@@ -50,7 +51,7 @@ def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
     environment.update(
         PROJECT_ID="test-project", REGION="us-central1", OPS_BUCKET="workspace",
         RUN_ID="study", RUN_DISK_GB="2000", THROUGH="fit", BUDGET_SLOT="pilot",
-        WORKSPACE_CDR="cdr", GOOGLE_PROJECT="test-project", UV_EXTRAS="--extra gpu", CDR_STORAGE_PATH="gs://cdr-bucket/v8",
+        WORKSPACE_CDR="cdr", GOOGLE_PROJECT="test-project", CDR_STORAGE_PATH="gs://cdr-bucket/v8",
         IMPUTED_BUCKET="imputed-bucket", PANEL_BUCKET="panel-bucket",
         MACHINE_TYPE="a2-highgpu-1g", PROVISIONING_MODEL="SPOT", GPU_TYPE="nvidia-tesla-a100",
         GPU_COUNT="1", NETWORK="network", SUBNETWORK="subnetwork", SERVICE_ACCOUNT="account@example.test",
@@ -77,7 +78,7 @@ def _run(command: list, environment: dict, answers=None) -> subprocess.Completed
 
 
 def _submit(environment: dict, answers=None, job="fit", **changes: str) -> subprocess.CompletedProcess:
-    return _run(["bash", str(LAUNCHER / "submit.sh"), job], {**environment, **changes}, answers)
+    return _run([sys.executable, str(LAUNCHER / "submit.py"), job], {**environment, **changes}, answers)
 
 
 def _refused(environment: dict, because: str, **changes: str) -> None:
@@ -166,7 +167,7 @@ def test_an_ended_job_counts_at_what_its_vms_ran_and_every_other_at_the_most_it_
 def test_two_runs_started_at_once_never_count_on_the_same_dollars(tmp_path):
     """Room for one job: of two launchers running at once, one submits and the other is told what is missing."""
     environment = _fake_cloud(tmp_path, cap_usd=750 + 10 * HOURLY)
-    started = [subprocess.Popen(["bash", str(LAUNCHER / "submit.sh"), "fit"], env={**environment, "RUN_ID": run}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    started = [subprocess.Popen([sys.executable, str(LAUNCHER / "submit.py"), "fit"], env={**environment, "RUN_ID": run}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                for run in ("one", "two")]
     ended = [(process.communicate()[1], process.returncode) for process in started]
     (refused,) = [stderr for stderr, status in ended if status != 0]
@@ -271,13 +272,12 @@ def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
     spec, script = _submitted(environment)
     _refused(environment, "a job's name is used once")
     assert len((tmp_path / "submitted.jsonl").read_text().splitlines()) == 1
-    assert "$RUN/venv/bin/all-of-us" in script and "${status}" in script and "${RUN_ID}" not in script
+    assert "$RUN/venv/bin/all-of-us" in script and script.startswith("RUN_ID=study\n") and "\nUV_EXTRAS='--extra gpu'\n" in script
     # The sync with the GPU extras runs on every start, outside the one-time staging copy, and a GPU the job cannot
     # reach stops it before the pipeline starts.
     staging_end = script.index("\n  fi\n", script.index('if [ ! -f "$RUN/tools/staged" ]'))
-    assert script.index("sync --project") > staging_end and "sync --project" in script and "--extra gpu" in script
+    assert script.index("sync --project") > staging_end and "--python 3.12 $UV_EXTRAS" in script
     assert script.index("exit-no-gpu") < script.index("workspace-run")
-    assert 'export MIRROR="gs://workspace/svpgs/study/run"' in script
     # Input files on the bucket mounts are keyed by their objects' generations, not a pass over their bytes.
     assert (
         """SVPGS_GCS_MOUNTS='{"/mnt/disks/ops": "gs://workspace", "/mnt/disks/cdr": "gs://cdr-bucket/v8", """
@@ -299,27 +299,27 @@ def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
 
 def test_a_store_fan_out_gives_each_task_its_chromosome_and_the_fit_job_has_one_task(tmp_path):
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="store", BUDGET_SLOT="train-1", TASK_COUNT="22", MAX_RETRIES="1", UV_EXTRAS="")
+    environment.update(THROUGH="store", BUDGET_SLOT="train-1", TASK_COUNT="22", MAX_RETRIES="1")
     spec, script = _submitted(environment, job="store")
     group = spec["taskGroups"][0]
     assert group["taskCount"] == 22 and group["parallelism"] == 22 and group["taskCountPerNode"] == 1
     assert _ledger(tmp_path)["jobs"]["svpgs-study-train-1"]["most_usd"] == pytest.approx(22 * 2 * 9 * HOURLY)
-    assert 'shard=(--store-shard "$index")' in script and '--through "store" ${shard[@]+"${shard[@]}"}' in script
-    assert '_task_${tag}$1' in script and 'if [ "22" != 1 ] || [ "${#shards[@]}" != 0 ]' in script and "shards=()" in script
-    environment.update(THROUGH="report", BUDGET_SLOT="train-2", UV_EXTRAS="--extra gpu")
+    assert {"TASK_COUNT=22", "STORE_SHARDS=''", "THROUGH=store", "UV_EXTRAS=''"} <= set(script.splitlines())
+    environment.update(THROUGH="report", BUDGET_SLOT="train-2")
     _refused(environment, "TASK_COUNT")
+    _refused(environment, "THROUGH is a step before the fit", job="store")
+    _refused(environment, "THROUGH is the fit or a step after it", TASK_COUNT="1", THROUGH="cohort")
+    _refused(environment, "converts single chromosomes", job="store", THROUGH="direct_sv")
     # A rerun of the chromosomes a fan-out did not finish names their indices, one per task.
-    environment.update(THROUGH="store", BUDGET_SLOT="train-3", UV_EXTRAS="", TASK_COUNT="2", STORE_SHARDS="1 16 3")
+    environment.update(THROUGH="store", BUDGET_SLOT="train-3", TASK_COUNT="1", STORE_SHARDS="1 chr16")
     _refused(environment, "STORE_SHARDS", job="store")
     environment["STORE_SHARDS"] = "1 16"
-    _spec, script = _submitted(environment, job="store")
-    assert 'shards=(1 16)' in script and 'index="${shards[$BATCH_TASK_INDEX]:-$BATCH_TASK_INDEX}"' in script
-    for task, expected in ((0, "1"), (1, "16")):
-        chosen = subprocess.run(
-            ["bash", "-c", 'shards=(1 16); BATCH_TASK_INDEX=%d; echo "${shards[$BATCH_TASK_INDEX]:-$BATCH_TASK_INDEX}"' % task],
-            capture_output=True, text=True,
-        )
-        assert chosen.stdout.strip() == expected
+    spec, script = _submitted(environment, job="store")
+    assert spec["taskGroups"][0]["taskCount"] == 2
+    chosen = script[script.index("shard=()\n"):script.index("# An arm's job keeps its markers")] + 'echo "${shard[*]-} $tag"'
+    for shards, tasks, task, expected in (("1 16", 2, 0, "--store-shard 1 1-"), ("1 16", 2, 1, "--store-shard 16 16-"), ("7", 1, 0, "--store-shard 7 7-"), ("", 22, 5, "--store-shard 5 5-"), ("", 1, 0, " ")):
+        ran = subprocess.run(["bash", "-c", chosen], env={**os.environ, "STORE_SHARDS": shards, "TASK_COUNT": str(tasks), "BATCH_TASK_INDEX": str(task)}, capture_output=True, text=True)
+        assert ran.stdout == f"{expected}\n", ran.stderr
 
 
 def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
@@ -355,7 +355,7 @@ def test_an_after_script_is_one_of_the_source_tree(tmp_path):
 def test_a_job_given_a_base_run_names_its_mirror_to_its_driver_and_pushes(tmp_path):
     """BASE_RUN is another run of the ops bucket, whose mirror carries this run's steps before the fit."""
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", UV_EXTRAS="")
+    environment.update(THROUGH="report")
     for refused_base in ("study", "Base", "../other"):
         _refused(environment, "BASE_RUN", BASE_RUN=refused_base)
     for base, slot in (("aou-base", "pilot"), ("", "train-1")):
@@ -383,7 +383,7 @@ def test_submit_refuses_a_disk_size_that_is_not_a_whole_number_of_gb(tmp_path):
 def test_a_job_s_run_disk_can_be_local_ssd_in_whole_devices(tmp_path, job, slot):
     """pd-balanced unless RUN_DISK_TYPE names another type; local SSD comes in 375 GB devices, so its size is a multiple."""
     environment = _fake_cloud(tmp_path)
-    environment.update(BUDGET_SLOT=slot, RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="2000")
+    environment.update(BUDGET_SLOT=slot, THROUGH={"store": "direct_sv", "fit": "fit"}[job], RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="2000")
     _refused(environment, "multiple of 375", job=job)
     assert not (tmp_path / "submitted.jsonl").exists()
     environment.update(RUN_DISK_TYPE="hyperdisk-extreme")
@@ -412,7 +412,7 @@ def test_a_task_is_retried_only_when_its_vm_went_away(tmp_path, job, slot):
     task script's own SIGTERM exit are retried; the task's failures, a VM that stopped reporting or answering, and an
     attempt over its runtime are not, however many retries the job has."""
     environment = _fake_cloud(tmp_path)
-    environment.update(BUDGET_SLOT=slot, MAX_RETRIES="3")
+    environment.update(BUDGET_SLOT=slot, THROUGH={"store": "direct_sv", "fit": "fit"}[job], MAX_RETRIES="3")
     spec, script = _submitted(environment, job=job)
     task = spec["taskGroups"][0]["taskSpec"]
     assert task["maxRetryCount"] == 3
@@ -457,12 +457,15 @@ def _staged(folder: Path, staging: Path, uv: str) -> None:
 
 
 def _task_run(script: str, ops: Path, run: Path, edit: bool = False, **environment: str) -> tuple[subprocess.CompletedProcess, set[str]]:
-    """The rendered task script run on the new disk ``run`` against ``ops``, and the markers it left there. ``edit``: its
+    """The task script run on the new disk ``run`` against ``ops``, without the GPU's packages, and the markers it left there. ``edit``: its
     driver rewrites the script as it runs."""
     run.mkdir(parents=True)
     task = run.parent / f"{run.name}-launcher/run_step.sh"
     task.parent.mkdir()
-    task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
+    for line, changed in (("OPS=/mnt/disks/ops/svpgs/${RUN_ID}\n", f"OPS={ops}\n"), ("RUN=/mnt/disks/run\n", f"RUN={run}\n"), ("UV_EXTRAS='--extra gpu'\n", "UV_EXTRAS=''\n")):
+        assert line in script or changed in script
+        script = script.replace(line, changed)
+    task.write_text(script)
     if edit:
         environment["EDIT_TASK"] = str(task)
     # A linked interpreter does not find this one's packages by itself.
@@ -473,14 +476,13 @@ def _task_run(script: str, ops: Path, run: Path, edit: bool = False, **environme
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
 def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_synced(tmp_path):
-    """The rendered task script, run twice on new run disks against one ops directory, with uv and sv-pgs stubbed: the
+    """The task script, run twice on new run disks against one ops directory, with uv and sv-pgs stubbed: the
     first job extracts env.tar, syncs and publishes its environment; the second unpacks that one and never syncs."""
     environment = _fake_cloud(tmp_path)
-    environment.update(UV_EXTRAS="", SHARED_RUNTIME="yes")
+    environment.update(SHARED_RUNTIME="yes")
     _refused(environment, "SHARED_RUNTIME")
     environment["SHARED_RUNTIME"] = "1"
     _spec, script = _submitted(environment)
-    assert 'if [ "1" = 1 ]; then' in script
     ops = tmp_path / "ops/svpgs/study"
     _staged(tmp_path, ops, _UV)
     shutil.copy(LAUNCHER / "runtime_pack.py", ops / "source/launcher/workspace")
@@ -527,7 +529,7 @@ chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
 
 
 def _ran_task(tmp_path: Path, script: str, name: str, drives: str, edit: bool = False, push_fails: int = 0) -> tuple[list[str], set[str], int]:
-    """The rendered task script run once on a new run disk against its own ops directory, with uv and all-of-us stubbed
+    """The task script run once on a new run disk against its own ops directory, with uv and all-of-us stubbed
     (_UV_DRIVING): all-of-us's calls, the task's markers and its exit status."""
     folder = tmp_path / name
     ops, run = folder / "ops", folder / "run"
@@ -542,7 +544,7 @@ def test_an_arm_s_job_sends_its_part_and_then_looks_once_whether_the_run_is_its_
     """The driver's status 4 says that this job made its part. An arm's job then pushes and drives once more. It ends well where the
     rest is the other arm's, without its AFTER_SCRIPT, and fails where its own part could not be sent, or its driver failed."""
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", UV_EXTRAS="", AFTER_SCRIPT="after.sh")
+    environment.update(THROUGH="report", AFTER_SCRIPT="after.sh")
     script = _submitted(environment, FIT_ARMS="with_sv", BUDGET_SLOT="train-2")[1]
     for name, drives, push_fails, shown, status, marked in (
         ("later", "4 0", 0, "drive push drive after push", 0, {"after-done", "exit-0"}),
@@ -590,12 +592,12 @@ chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
 @pytest.mark.parametrize("failures, drive, status", [(100, 120, 3), (2, 6, 0)])
 def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_path, failures, drive, status):
-    """The rendered fit task with the pusher's minute at 1 s and its give-up at 4 failures over 2 s. Pushes that keep
+    """The fit task with the pusher's minute at 1 s and its give-up at 4 failures over 2 s. Pushes that keep
     failing are marked at the 1st, 2nd and 4th failure, not each one; then the pusher gives up, the driver is stopped long
     before its end, and the job fails with status 3, which Batch does not retry. Two failures then a push that goes
     through are marked as recovered, and the job ends as its driver does."""
     environment = _fake_cloud(tmp_path)
-    environment.update(UV_EXTRAS="", BUDGET_SLOT="train-1", THROUGH="report")
+    environment.update(BUDGET_SLOT="train-1", THROUGH="report")
     _spec, script = _submitted(environment)
     for constant, value in (("PUSH_EVERY=60", "PUSH_EVERY=1"), ("PUSH_BACKOFF_CAP=900", "PUSH_BACKOFF_CAP=1"), ("PUSH_GIVE_UP_SECONDS=2400", "PUSH_GIVE_UP_SECONDS=2")):
         assert script.count(constant) == 1

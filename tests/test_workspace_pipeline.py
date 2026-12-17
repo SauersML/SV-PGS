@@ -1263,9 +1263,6 @@ def test_the_launcher_templates_parse_and_name_the_preregistered_panel() -> None
     # after it are not part of it.
     assert config.diseases == tuple(definition.canonical_name for definition in DISEASE_DEFINITIONS[:15])
     assert DISEASE_DEFINITIONS[15].canonical_name == "alzheimers_disease"
-    for job in ("job_store.json.template", "job_fit.json.template"):
-        network = json.loads(_filled((LAUNCHER / job).read_text()))["allocationPolicy"]["network"]["networkInterfaces"][0]
-        assert network["noExternalIpAddress"] is True
 
 
 def test_the_launcher_sends_nothing_outside_the_workspace() -> None:

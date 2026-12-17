@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from launcher.workspace import budget_guard
+from launcher.workspace.cloud import Contended
 from launcher.workspace import round as planner
 from tests.test_round import BUCKET, LAUNCHER, _arrays, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
 
@@ -309,7 +310,7 @@ def test_two_followers_submit_one_job_for_one_failure(tmp_path, cloud, monkeypat
         return free_slot(self, run)
 
     monkeypatch.setattr(planner.Follower, "free_slot", interrupted)
-    with pytest.raises(planner.Contended):
+    with pytest.raises(Contended):
         first.resubmit()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
     # On its next pass it reads the second's record, and submits nothing more for that failure.
@@ -329,7 +330,7 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
 
     def failed(entry, launcher):
         _ledger(fake, held)
-        raise planner.RoundError(f"{entry['name']}: submit.sh failed")
+        raise planner.RoundError(f"{entry['name']}: submit.py failed")
 
     def passes() -> None:
         follower.forget()
@@ -338,7 +339,7 @@ def test_a_submission_that_failed_is_tried_again_only_where_the_ledger_never_hel
     # gcloud failed after Batch had the job: the ledger holds it, so its record stays, and the next pass finds it running.
     held.append(("svpgs-aou-r7-l-train-3", 80, 0))
     monkeypatch.setattr(planner, "submit", failed)
-    with pytest.raises(planner.RoundError, match="submit.sh failed"):
+    with pytest.raises(planner.RoundError, match="submit.py failed"):
         passes()
     monkeypatch.setattr(planner, "submit", submit)
     passes()
@@ -390,7 +391,7 @@ def test_a_record_gcloud_sent_twice_is_the_follower_s_own(tmp_path, cloud, monke
 def test_a_submission_cut_short_leaves_nothing_that_submits_later(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
     plan, _fake = _round(tmp_path)
     late = tmp_path / "late"
-    (cloud / "submit.sh").write_text(f"(sleep 2; touch '{late}') &\nwait\n")
+    (cloud / "submit.py").write_text(f"import subprocess\nsubprocess.run(['sh', '-c', \"sleep 2; touch '{late}'\"])\n")
     monkeypatch.setattr(planner, "SUBMIT_SECONDS", 0.5)
     with pytest.raises(planner.RoundError, match="did not finish"):
         planner.submit(plan.jobs[0], cloud)
@@ -542,8 +543,6 @@ def test_every_job_s_attempt_is_capped(tmp_path) -> None:
 FAKE_ROUND = """import os, signal, sys, time
 from pathlib import Path
 
-WORKSPACE_ENVIRONMENT = ("OPS_BUCKET",)
-
 if __name__ == "__main__":
     state = Path(sys.argv[sys.argv.index("--state") + 1])
     stopped = []
@@ -561,6 +560,7 @@ def test_follow_sh_starts_one_detached_follower_stops_it_and_starts_recorded_rou
     launcher.mkdir()
     shutil.copy(LAUNCHER / "follow.sh", launcher)
     (launcher / "round.py").write_text(FAKE_ROUND)
+    (launcher / "submit.py").write_text('WORKSPACE = ("OPS_BUCKET",)\n')
     spec = tmp_path / "r7.json"
     spec.write_text(json.dumps({"round": "r7"}))
     state = tmp_path / "state"

@@ -18,18 +18,17 @@ import json
 from pathlib import Path
 import subprocess
 
-STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
-"""all_of_us.run.STEP_NAMES, in its order; the app's python3 that runs this script has no sv_pgs."""
-COMPLETE_FILE = "_COMPLETE.json"
+try:
+    from launcher.workspace.cloud import BASES, COMPLETE, PREPARED, STEPS
+except ImportError:  # run as a script, from its own directory
+    from cloud import BASES, COMPLETE, PREPARED, STEPS
+
 STORE = "store"
-BASES = ".bases"
-CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
-"""all_of_us.run.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
 ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
-PARTS = ("finished", "replaced stores", "partial", "staged", "logs")
-"""A run's parts: its completed steps; those of their stores that a later completed step's replaces, so that no job reads them;
-what its other steps have finished; the staged environment; and the launcher's logs and markers."""
+PARTS = ("finished", "replaced", "partial", "staged", "logs")
+"""A run's parts: its completed steps; what no job reads any more, the stores that a later completed step's replaces and the steps that
+were set aside (<step>.superseded-<key>); what its other steps have finished; the staged environment; and the launcher's logs and markers."""
 
 
 def listed(bucket: str) -> list[dict]:
@@ -56,23 +55,25 @@ def runs_of(objects: list[dict]) -> dict[str, list[tuple[str, int, str, str]]]:
 def parts_of(entries: list[tuple[str, int, str, str]]) -> tuple[dict[str, str], dict[str, list[tuple[str, int, str]]]]:
     """Each object's part (PARTS), and each completed step's store payload as (name below store/, bytes, CRC32C)."""
     names = {inside for inside, _size, _crc, _date in entries}
-    complete = [step for step in STEP_NAMES if f"run/{step}/{COMPLETE_FILE}" in names]
+    complete = [step for step in STEPS if f"run/{step}/{COMPLETE}" in names]
     payloads: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
     for inside, size, crc, _date in entries:
         parts = inside.split("/")
         if parts[0] == "run" and len(parts) >= 4 and parts[1] in complete and parts[2] == STORE:
             payloads[parts[1]].append(("/".join(parts[3:]), size, crc))
     # Every completed step's store but the last one's.
-    replaced = [step for step in STEP_NAMES if step in payloads][:-1]
+    replaced = [step for step in STEPS if step in payloads][:-1]
     part = {}
     for inside, _size, _crc, _date in entries:
         parts = inside.split("/")
         if parts[0] != "run":
             part[inside] = "staged" if parts[0] in STAGED else "logs"
-        elif parts[1] in STEP_NAMES and parts[1] not in complete:
+        elif ".superseded-" in inside:
+            part[inside] = "replaced"
+        elif parts[1] in STEPS and parts[1] not in complete:
             part[inside] = "partial"
         elif len(parts) >= 4 and parts[1] in replaced and parts[2] == STORE:
-            part[inside] = "replaced stores"
+            part[inside] = "replaced"
         else:
             part[inside] = "finished"
     return part, payloads
@@ -93,7 +94,7 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
         newest = max((date for *_rest, date in entries if date), default="")
         idle = str((today - datetime.date.fromisoformat(newest)).days) if newest else "?"
         held = sum(sizes.values())
-        complete = [step for step in STEP_NAMES if f"run/{step}/{COMPLETE_FILE}" in part]
+        complete = [step for step in STEPS if f"run/{step}/{COMPLETE}" in part]
         lines.append(
             f"{run:<28}{idle:>10}{held / 1e12:>9.3f}{held / 2**30 * usd_per_gib_month:>10.2f}"
             + "".join(f"{sizes[name] / 1e12:>18.3f}" for name in PARTS) + "  " + (",".join(complete) or "-")
@@ -129,7 +130,7 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
         lines.append("base mirrors that carry other runs' completed steps (keep each while those runs are kept):")
         for base in sorted(carried):
             kept = {inside for inside, _size, _crc, _date in runs.get(base, ())}
-            gone = not base.startswith("gs://") and not any(f"run/{step}/{COMPLETE_FILE}" in kept for step in CARRIED)
+            gone = not base.startswith("gs://") and not any(f"run/{step}/{COMPLETE}" in kept for step in PREPARED)
             lines.append(
                 f"  {base}: carries {', '.join(sorted(carried[base]))}"
                 + ("  HOLDS NO COMPLETED STEP: their next jobs make those steps again" if gone else "")

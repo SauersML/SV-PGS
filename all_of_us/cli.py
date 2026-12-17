@@ -1,4 +1,4 @@
-"""The study's commands, which its jobs start (launcher/workspace/run_step.sh.template)."""
+"""The study's commands, which its jobs start (launcher/workspace/run_step.sh)."""
 
 from __future__ import annotations
 

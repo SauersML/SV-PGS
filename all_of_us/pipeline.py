@@ -96,7 +96,7 @@ def _refit_cost(config: WorkspaceConfig) -> str:
     traits, regions = len(config.diseases) + len(config.traits), config.fit_regions or ()
     others = ", and as many in each other region whose fit is not of this version, config and input" if config.run_directory.parent.name == REGIONS_DIRECTORY else ""
     return (
-        "It must not be compared with a fit of this run. --refit (launcher/workspace/submit.sh: REFIT=1) sets it aside and fits "
+        "It must not be compared with a fit of this run. --refit (launcher/workspace/submit.py: REFIT=1) sets it aside and fits "
         f"{len(ARMS)} arms of {traits} traits again{f' in each of {len(regions)} regions' if regions else ''}, "
         f"{len(ARMS) * traits * len(config.model_folds()) * max(len(regions), 1)} models, hours on a GPU{others}. Without it nothing here is changed."
     )

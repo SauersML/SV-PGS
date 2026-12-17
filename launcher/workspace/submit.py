@@ -1,0 +1,216 @@
+"""Submit one of the study's jobs to Google Batch, from a terminal inside the workspace (its Workbench app or a VM in its project, as the
+workspace's identity). Never launched by an agent: launching is the user's decision.
+
+    python3 launcher/workspace/submit.py store      # the steps samples to direct_sv, on CPUs
+    python3 launcher/workspace/submit.py fit        # the steps fit to export, on GPUs
+
+A job's settings are environment variables (SETTINGS). It first says which steps the job will keep and which it will run, and the most
+that can cost, and asks a person where a finished fit would have to be run again. Then it reserves that cost in the study's ledger and
+submits the job (budget_guard.submit) with a task script of its own, run_step.sh behind the job's settings, so another submission
+cannot change it underneath a running job."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+import tempfile
+
+try:
+    from launcher.workspace import budget_guard
+    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, steps_of
+except ImportError:  # run as a script, from its own directory
+    import budget_guard
+    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, steps_of
+
+HERE = Path(__file__).resolve().parent
+LOCAL_SSD_GB = 375
+_WORD, _BUCKET, _COUNT, _RUN = r"[a-zA-Z0-9_./:@+-]+", r"[a-z0-9][a-z0-9._-]*", r"[1-9][0-9]*", r"[a-z][a-z0-9-]{0,25}"
+WORKSPACE = {
+    "PROJECT_ID": (_WORD, None, "the project the job runs in"),
+    "REGION": (_WORD, None, "the region the job runs in, in any zone with capacity"),
+    "NETWORK": (_WORD, None, "the workspace's network"),
+    "SUBNETWORK": (_WORD, None, "its subnetwork in REGION"),
+    "SERVICE_ACCOUNT": (_WORD, None, "the account the job runs as"),
+    "OPS_BUCKET": (_BUCKET, None, "the bucket of the runs, without gs://"),
+    "GOOGLE_PROJECT": (_WORD, None, "the project that pays for reads of the CDR's bucket"),
+    "WORKSPACE_CDR": (_WORD, None, "the CDR's BigQuery dataset"),
+    "CDR_STORAGE_PATH": (r"gs://[a-z0-9._-]+(/[A-Za-z0-9._-]+)*/?", None, "the CDR's gs:// path, which holds its GATK-SV calls"),
+    "IMPUTED_BUCKET": (_BUCKET, None, "the bucket of the imputed batches and their strata sidecar, without gs://"),
+    "PANEL_BUCKET": (_BUCKET, None, "the bucket of the panel's bubble.split sites, without gs://"),
+}
+"""The settings that are the workspace's, the same for every job: each one's form, its value where the environment has none (None: it has
+to be there), and what it is."""
+JOB = {
+    "RUN_ID": (_RUN, None, "the run's name, a lower-case one of at most 26 characters; a run keeps it in all its jobs"),
+    "BUDGET_SLOT": (r"[a-z][a-z0-9-]{0,20}", None, "the job's own short lower-case name in its run, such as train-1, used once"),
+    "THROUGH": ("|".join(STEPS), None, f"the job's last step, one of {' '.join(STEPS)}"),
+    "MACHINE_TYPE": (_WORD, None, "the job's machine type"),
+    "GPU_TYPE": (f"|{_WORD}", "", "a fit job's type of GPU"),
+    "GPU_COUNT": (_COUNT, "1", "a fit job's number of GPUs"),
+    "RUN_DISK_GB": (_COUNT, None, "the size in GB of the new disk the job works on: the run's stores, with room to write the next"),
+    # pd-balanced moves 140 MiB/s plus 0.28 MiB/s per GiB, 700 at 2000 GiB: it took the 547 GB whole-genome store in 17 minutes. Four or more
+    # local SSDs read 2,650 MiB/s and write 1,400 on a 24-vCPU A2, for less per GiB. No job's disk outlives its VM.
+    "RUN_DISK_TYPE": ("pd-balanced|pd-ssd|local-ssd", "pd-balanced", f"pd-balanced, pd-ssd, or local-ssd, whose RUN_DISK_GB is a multiple of {LOCAL_SSD_GB}"),
+    "PROVISIONING_MODEL": ("SPOT|STANDARD", None, "SPOT or STANDARD; Batch has no fallback from one to the other"),
+    "MAX_RUN_HOURS": ("[1-9][0-9]?", None, "each attempt's cap in whole hours, 1 to 99, which the job's reservation pays for in full"),
+    "MAX_RETRIES": ("[0-9]|10", "0", "0 to 10: how often a task whose VM went away is started again (RETRIED)"),
+    "BASE_RUN": (f"|{_RUN}", "", "another run of this bucket, whose finished steps before the fit serve this one; it is only read, and kept as long as this run is"),
+    "STAGED_SOURCE": (r"|[a-z_][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*", "", "the directory under svpgs/ whose source/ and env.tar the job builds from, such as _rounds/r7; the run's own when empty"),
+    "SHARED_RUNTIME": ("|1", "", "1 to take the environment that another job of the same uv.lock has published, and to publish it where none has"),
+    "TASK_COUNT": (_COUNT, "1", "a store job's number of tasks, each converting the chromosome at its place in the run config on a VM of its own"),
+    "STORE_SHARDS": (r"|[0-9]+( [0-9]+)*", "", "a store job's chromosomes by their places in the run config, one a task, such as those an earlier job did not finish"),
+    "FIT_ARMS": (f"|({'|'.join(ARMS)})( ({'|'.join(ARMS)}))?", "", f"a fit job's arms, {' and/or '.join(ARMS)}; without it the job makes whatever the run still lacks"),
+    "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
+    "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_ldpred2.sh"),
+}
+"""The settings that are a job's own."""
+SETTINGS = {**WORKSPACE, **JOB}
+GPU_EXTRAS = "--extra gpu"
+"""The extras of a job on GPUs, which key its shared runtime; one on CPUs has none."""
+TASK = ("RUN_ID", "THROUGH", "WORKSPACE_CDR", "GOOGLE_PROJECT", "OPS_BUCKET", "TASK_COUNT", "STORE_SHARDS", "FIT_ARMS", "AFTER_SCRIPT", "SHARED_RUNTIME",
+        "BASE_RUN", "STAGED_SOURCE", "REFIT")
+"""The settings run_step.sh reads."""
+RETRIED = [50001, 50003, 50006, 75]
+"""A task's exits after which Batch starts it again, up to MAX_RETRIES times: its Spot VM was preempted (50001), its VM was rebooted or
+recreated under it (50003, 50006: what host maintenance does to a VM with GPUs), or a VM shutting down sent it SIGTERM (run_step.sh's
+75). Every other exit fails it at once: its own failures, a VM that stopped reporting or answering (50002, 50004, which a task out of
+memory can cause) and an attempt over its cap (50005). A task started again goes on from the mirror, so each preemption costs the job's
+start and what was not yet pushed."""
+
+
+def settings_of(job: str, environment) -> dict:
+    """The ``job``'s settings from ``environment``, each checked."""
+    settings = {name: environment.get(name, default) for name, (_form, default, _meaning) in SETTINGS.items()}
+    if settings["STORE_SHARDS"]:
+        settings["TASK_COUNT"] = str(len(settings["STORE_SHARDS"].split()))
+    for name, (form, _default, meaning) in SETTINGS.items():
+        if settings[name] is None or not re.fullmatch(form, settings[name]):
+            raise RoundError(f"{name} is {meaning}; " + ("it is not set" if settings[name] is None else f"got {settings[name]!r}"))
+    prepares, parted = settings["THROUGH"] in PREPARED, settings["TASK_COUNT"] != "1" or settings["STORE_SHARDS"] != ""
+    for wrong, why in (
+        (job == "store" and not prepares, f"a store job's THROUGH is a step before the fit, one of {' '.join(PREPARED)}"),
+        (job == "fit" and prepares, "a fit job's THROUGH is the fit or a step after it"),
+        (job == "fit" and parted, "TASK_COUNT and STORE_SHARDS are a store job's: a fit job has one task"),
+        (parted and settings["THROUGH"] != "store", "the THROUGH of a job that converts single chromosomes (TASK_COUNT, STORE_SHARDS) is store"),
+        (job == "store" and settings["FIT_ARMS"], "FIT_ARMS is a fit job's"),
+        (job == "fit" and not settings["GPU_TYPE"], f"GPU_TYPE is {SETTINGS['GPU_TYPE'][2]}; it is not set"),
+        (settings["BASE_RUN"] == settings["RUN_ID"], "BASE_RUN is another run than RUN_ID"),
+        (settings["RUN_DISK_TYPE"] == "local-ssd" and int(settings["RUN_DISK_GB"]) % LOCAL_SSD_GB, f"a local-ssd RUN_DISK_GB is a multiple of {LOCAL_SSD_GB}, one local SSD each"),
+    ):
+        if wrong:
+            raise RoundError(why)
+    return settings
+
+
+def mounts(settings: dict) -> dict:
+    """The buckets, or folders of one, that a job sees, by the directory each is mounted at."""
+    return {
+        "/mnt/disks/ops": settings["OPS_BUCKET"], "/mnt/disks/cdr": settings["CDR_STORAGE_PATH"][len("gs://"):].rstrip("/"),
+        "/mnt/disks/imputed": settings["IMPUTED_BUCKET"], "/mnt/disks/panel": settings["PANEL_BUCKET"],
+    }
+
+
+def launcher_of(settings: dict) -> str:
+    """The folder of the job's task script and logs in the ops bucket."""
+    return f"svpgs/{settings['RUN_ID']}/launcher/{settings['BUDGET_SLOT']}"
+
+
+def task_script(job: str, settings: dict) -> str:
+    """run_step.sh behind the settings it reads. The mounts let it key an input file by its object's generation
+    (sv_pgs/content_identity.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
+    values = {
+        **{name: settings[name] for name in TASK}, "UV_EXTRAS": GPU_EXTRAS if job == "fit" else "",
+        "SVPGS_GCS_MOUNTS": json.dumps({folder: f"gs://{bucket}" for folder, bucket in mounts(settings).items()}),
+    }
+    return "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + (HERE / "run_step.sh").read_text(encoding="utf-8")
+
+
+def job_spec(job: str, settings: dict) -> dict:
+    """The job as Batch takes it. Only the ops bucket can be written to; the job's VM has no external address."""
+    folder, project, tasks = f"/mnt/disks/ops/{launcher_of(settings)}", f"projects/{settings['PROJECT_ID']}", int(settings["TASK_COUNT"])
+    options = {"/mnt/disks/ops": ["--implicit-dirs"], "/mnt/disks/cdr": ["-o ro", "--implicit-dirs", f"--billing-project={settings['GOOGLE_PROJECT']}"]}
+    policy = {
+        "machineType": settings["MACHINE_TYPE"], "provisioningModel": settings["PROVISIONING_MODEL"],
+        "disks": [{"deviceName": "run", "newDisk": {"type": settings["RUN_DISK_TYPE"], "sizeGb": int(settings["RUN_DISK_GB"])}}],
+    }
+    if job == "fit":
+        policy["accelerators"] = [{"type": settings["GPU_TYPE"], "count": int(settings["GPU_COUNT"])}]
+    return {
+        "taskGroups": [{
+            "taskCount": tasks, "parallelism": tasks, "taskCountPerNode": 1,
+            "taskSpec": {
+                "runnables": [{"script": {"text": f"bash {folder}/run_step.sh"}}],
+                "maxRetryCount": int(settings["MAX_RETRIES"]), "maxRunDuration": f"{int(settings['MAX_RUN_HOURS']) * 3600}s",
+                "lifecyclePolicies": [{"action": "RETRY_TASK", "actionCondition": {"exitCodes": RETRIED}}],
+                "volumes": [
+                    *({"gcs": {"remotePath": bucket}, "mountPath": path, "mountOptions": options.get(path, ["-o ro", "--implicit-dirs"])}
+                      for path, bucket in mounts(settings).items()),
+                    {"deviceName": "run", "mountPath": "/mnt/disks/run", "mountOptions": "rw,async"},
+                ],
+            },
+        }],
+        "allocationPolicy": {
+            "instances": [{"policy": policy, **({"installGpuDrivers": True} if job == "fit" else {})}],
+            "location": {"allowedLocations": [f"regions/{settings['REGION']}"]},
+            "network": {"networkInterfaces": [{
+                "network": f"{project}/global/networks/{settings['NETWORK']}",
+                "subnetwork": f"{project}/regions/{settings['REGION']}/subnetworks/{settings['SUBNETWORK']}",
+                "noExternalIpAddress": True,
+            }]},
+            "serviceAccount": {"email": settings["SERVICE_ACCOUNT"]},
+        },
+        "logsPolicy": {"destination": "PATH", "logsPath": f"{folder}/batch.log"},
+    }
+
+
+def agreed(settings: dict, most_usd: float) -> bool:
+    """Say what the job will keep and what it will run, and whether a person says yes to a finished fit being run again, where it would
+    be. A changed config or input also makes a step again, which only the job can see: it stops before a finished store or fit, and
+    submitted again with REFIT=1 the question is asked whatever this list says."""
+    run, steps = settings["RUN_ID"], STEPS[: STEPS.index(settings["THROUGH"]) + 1]
+    held, why = steps_of(Gcloud(settings["OPS_BUCKET"], False), run, settings["BASE_RUN"], settings["STAGED_SOURCE"] or run)
+    shown = [name for name in why if name.rpartition("/")[2] in steps]
+    for name in shown:
+        print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else f"kept, finished in {held[name]}"))
+    again = [name for name in why if why[name] and name in held]
+    if "store" in again:
+        raise RoundError(f"svpgs/{held['store']}/run/store is not kept ({why['store']}): the job would stop at it. Submit the source it was made by, or "
+                         "a run without that store to convert it again.")
+    print(f"This job can cost at most ${most_usd:.2f}.")
+    # A step made again before the fit also ends the finished fit that read it, in a job that goes no further than that step.
+    fits = [name for name in again if name.rpartition("/")[2] == "fit"]
+    if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
+        return False
+    print(f"A finished fit of {run} would have to be run again, and every step after it.", flush=True)
+    if not sys.stdin.isatty():
+        raise RoundError("Only a person at a terminal says yes to that; nothing is submitted.")
+    if input("Type yes to go on: ").strip() != "yes":
+        raise RoundError("Nothing is submitted.")
+    return True
+
+
+def main() -> None:
+    if sys.argv[1:] not in (["store"], ["fit"]):
+        sys.exit("usage: submit.py store|fit, with its settings in the environment:\n" + "\n".join(f"  {name:<20}{meaning}" for name, (_form, _default, meaning) in SETTINGS.items()))
+    job = sys.argv[1]
+    try:
+        settings = settings_of(job, os.environ)
+        spec = job_spec(job, settings)
+        budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
+        print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
+              f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
+        settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec)) else ""
+        with tempfile.TemporaryDirectory() as folder:
+            script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
+            script.write_text(task_script(job, settings), encoding="utf-8")
+            described.write_text(json.dumps(spec), encoding="utf-8")
+            budget_guard.submit(f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}", described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"))
+    except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
+        sys.exit(f"submit: {error}")
+
+
+if __name__ == "__main__":
+    main()

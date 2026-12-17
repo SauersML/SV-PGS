@@ -36,7 +36,7 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
 
 
 def test_the_script_s_layout_is_the_pipeline_s_and_the_mirror_s() -> None:
-    assert mirror_sizes.STEP_NAMES == STEP_NAMES and mirror_sizes.COMPLETE_FILE == COMPLETE_FILE
+    assert mirror_sizes.STEPS == STEP_NAMES and mirror_sizes.COMPLETE == COMPLETE_FILE and mirror_sizes.PREPARED == run.CARRIED
     assert mirror_sizes.STORE == mirror.STORE and mirror_sizes.BASES == run.BASES
     assert run.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
     assert run.base_reference("gs://ops/svpgs/base/run") == f"{run.BASES}/ops/svpgs/base/run"
@@ -47,14 +47,16 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
     # A run whose direct_sv store differs, and one with only a store step partway: neither shares a payload.
     objects += _whole_genome_run("gout", "2026-10-19", final_crc="other==")
     objects += [_object("ldl/run/store/_KEY", 1, "k==", "2026-10-18"), _object("ldl/run/store/store/dosage/half0/chr1/c/0", 7 * 10**9, "l==", "2026-10-18")]
+    # A store that its run made again: the copy set aside is no job's to read.
+    objects.append(_object("ldl/run/store.superseded-0123456789abcdef/store/dosage/half0/chr1/c/0", 3 * 10**9, "s==", "2026-10-17"))
     text = mirror_sizes.report(objects, 0.02, datetime.date(2026, 10, 20))
     rows = {line.split()[0]: line.split() for line in text.splitlines()[1:5]}
-    # idle days, TB, $/month, then finished, replaced stores, partial, staged, logs, and the completed steps
+    # idle days, TB, $/month, then finished, replaced, partial, staged, logs, and the completed steps
     assert rows["hypertension"][1] == "1" and rows["asthma"][1] == "30"
     assert rows["hypertension"][2] == "0.907" and rows["hypertension"][4:9] == ["0.500", "0.400", "0.002", "0.005", "0.000"]
     assert rows["hypertension"][9] == "store,direct_sv"
     assert float(rows["hypertension"][3]) == round(sum(entry["size"] for entry in objects if entry["name"].startswith("svpgs/hypertension/")) / 2**30 * 0.02, 2)
-    assert rows["ldl"][4:9] == ["0.000", "0.000", "0.007", "0.000", "0.000"] and rows["ldl"][9] == "-"
+    assert rows["ldl"][4:9] == ["0.000", "0.003", "0.007", "0.000", "0.000"] and rows["ldl"][9] == "-"
     assert "all runs" in text
     shared = [line for line in text.splitlines() if "held" in line]
     # The store step's payload is alike in all three runs, the direct_sv one in two of them.

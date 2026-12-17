@@ -3,9 +3,8 @@
     python3 launcher/workspace/budget_guard.py show                 # spent, reserved and left
     python3 launcher/workspace/budget_guard.py cap                  # type the cap (first, what the study has cost so far)
     python3 launcher/workspace/budget_guard.py settle --job NAME    # type what a job cost that Batch no longer shows
-    python3 launcher/workspace/budget_guard.py submit --job NAME --spec job.json [--upload FILE gs://...]
 
-``submit`` is the only way this repository starts a job. An ended job counts at what its VMs cost, any other, also one that Batch
+``submit``, which submit.py calls, is the only way this repository starts a job. An ended job counts at what its VMs cost, any other, also one that Batch
 does not show, at the most it can (``most``). A ledger that is absent or cannot be read stops everything: nothing is taken as zero.
 The provider enforces none of this; what jobs don't cover (storage, queries, late bills) is paid from NON_JOB_USD of the cap.
 PROJECT_ID, REGION and OPS_BUCKET come from the environment."""
@@ -256,42 +255,18 @@ def settle(name: str) -> dict:
     return update(change)
 
 
-def render(template, output, variables):
-    """Expand only the named deployment placeholders, preserving the task's shell variables."""
-    content = template.read_text()
-    for name in variables:
-        if name not in os.environ:
-            raise ValueError(f"missing deployment variable {name}")
-        value = os.environ[name]
-        # Values are embedded in shell double quotes or JSON: refuse shell syntax, quotes and controls.
-        if not re.fullmatch(r"[a-zA-Z0-9_./:@+ -]*", value):
-            raise ValueError(f"unsafe deployment variable {name}")
-        content = content.replace("${" + name + "}", value)
-    output.write_text(content)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("show", "cap", "settle", "submit", "render"))
-    parser.add_argument("--job", help="The job's name in Batch.")
-    parser.add_argument("--spec", type=Path, help="submit: the job's JSON.")
-    parser.add_argument("--upload", nargs=2, metavar=("FILE", "URL"), help="submit: a file copied once the job is reserved.")
-    parser.add_argument("--template", type=Path)
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--variables", nargs="+")
+    parser.add_argument("action", choices=("show", "cap", "settle"))
+    parser.add_argument("--job", help="settle: the job's name in Batch.")
     args = parser.parse_args()
     try:
-        if args.action == "render":
-            render(args.template, args.output, args.variables)
-        elif args.action == "submit":
-            submit(args.job, args.spec, args.upload)
+        if args.action == "show":
+            _generation, ledger = read()
+            bring_up_to_date(ledger)
         else:
-            if args.action == "show":
-                _generation, ledger = read()
-                bring_up_to_date(ledger)
-            else:
-                ledger = set_cap() if args.action == "cap" else settle(args.job)
-            print(left(ledger)[1])
+            ledger = set_cap() if args.action == "cap" else settle(args.job)
+        print(left(ledger)[1])
     except (ValueError, KeyError, GcloudError) as error:
         sys.exit(f"budget_guard: {error}")
 

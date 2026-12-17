@@ -161,11 +161,11 @@ def test_without_nvidia_smi_the_sampler_writes_gpu_n_a_and_exits_cleanly(tmp_pat
     assert len(lines) == 2 and all(" resources: gpu n/a; cpu " in line and "; disk r 0.0 w 0.0 MiB/s;" in line for line in lines)
 
 
-TEMPLATE = Path(__file__).parents[1] / "launcher/workspace/run_step.sh.template"
+TASK = Path(__file__).parents[1] / "launcher/workspace/run_step.sh"
 
 
 def test_the_task_samples_from_before_the_driver_to_its_end_into_the_driver_s_log() -> None:
-    script = TEMPLATE.read_text()
+    script = TASK.read_text()
     driver = script.index('wait "$driver"')
     assert script.index("sample_resources.py") < script.index("workspace-run")
     # every writer appends, and the whole log goes beside the task log for benchmarks/profile_log.py
@@ -174,10 +174,10 @@ def test_the_task_samples_from_before_the_driver_to_its_end_into_the_driver_s_lo
 
 
 def test_the_sampler_stops_with_the_task_and_never_changes_its_exit_status(tmp_path: Path) -> None:
-    """The template's own sampler lines, run with a stand-in run directory: a task that succeeds, fails, or is
-    terminated (the template's TERM trap exits 75) leaves no sampler behind and keeps its status."""
-    script = TEMPLATE.read_text()
-    lines = script[script.index(': > "$RUN/driver.log"') : script.index("# The job's bucket mounts")]
+    """The task's own sampler lines, run with a stand-in run directory: a task that succeeds, fails, or is
+    terminated (the task's TERM trap exits 75) leaves no sampler behind and keeps its status."""
+    script = TASK.read_text()
+    lines = script[script.index(': > "$RUN/driver.log"') : script.index("# Batch cannot write to an existing disk")]
     run = tmp_path / "run"
     (run / "venv" / "bin").mkdir(parents=True)
     (run / "venv" / "bin" / "python").symlink_to(sys.executable)

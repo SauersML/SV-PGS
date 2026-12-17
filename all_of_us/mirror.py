@@ -190,7 +190,7 @@ def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Ma
 
 class PushIncomplete(RuntimeError):
     """A push that sent all it could but ``failures``' (each restart unit's prefix or step, with its error): the job's
-    pusher (launcher/workspace/run_step.sh.template) counts it a failed push, and the next push sends them again."""
+    pusher (launcher/workspace/run_step.sh) counts it a failed push, and the next push sends them again."""
 
     def __init__(self, failures: list[tuple[str, BaseException]]) -> None:
         shown = "; ".join(f"{name} ({type(error).__name__}: {error})" for name, error in failures[:3])

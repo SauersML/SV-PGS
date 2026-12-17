@@ -6,14 +6,14 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
-| `submit.sh` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs); its settings are explained where it reads them |
+| `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
 | `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
 | `budget_guard.py` | the study's ledger: no job starts that could take the study over its cap |
 | `spend.py` | what each job has cost, estimated from list prices |
 | `mirror_sizes.py` | the runs in the ops bucket and their sizes |
-| `run_steps.py` | which steps a job will keep and which it will run, shown before it is submitted |
-| `run_step.sh.template`, `job_*.json.template` | the task that a job runs, and the jobs' settings |
+| `cloud.py` | what these scripts read of the runs and the jobs, and which finished steps a commit keeps |
+| `run_step.sh` | the task that a job runs |
 | `runtime_pack.py`, `sample_resources.py` | used by the task: a built environment for later jobs, and a line of the machine's use each minute |
 
 ## A round
@@ -44,7 +44,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 | `run_prefix` | the start of the runs' names | `aou-<round>` |
 | `env_from` | the run whose environment is copied; its `uv.lock` and `pyproject.toml` must be the commit's | the first trait's base run |
 
-The workspace's own settings come from the environment (`WORKSPACE_ENVIRONMENT`).
+The workspace's own settings come from the environment (`WORKSPACE` in `submit.py`).
 
 **One source.** A round is staged once, under `svpgs/_rounds/<round>/` in the ops bucket, with the digest of every file. Each job
 checks its copy against them before it runs anything.

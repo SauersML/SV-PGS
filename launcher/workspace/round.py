@@ -34,24 +34,21 @@ from pathlib import Path
 
 try:
     from launcher.workspace import budget_guard, spend
+    from launcher.workspace.cloud import (
+        ARMS, COMMAND_SECONDS, PREPARED, REGIONS, Gcloud, RoundError, Unavailable, holders, records, reusable, same_versions, step_versions,
+    )
+    from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
+    from cloud import (
+        ARMS, COMMAND_SECONDS, PREPARED, REGIONS, Gcloud, RoundError, Unavailable, holders, records, reusable, same_versions, step_versions,
+    )
+    from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
 
 HERE = Path(__file__).resolve().parent
-ARMS = ("snv_indel", "with_sv")
-"""all_of_us.config.ARMS."""
 SLOTS = {"snv_indel": "train-1", "with_sv": "train-2"}
-"""The name of each arm's planned job in its run (submit.sh's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
-UPSTREAM = {
-    "samples": (), "store": (), "phenotypes": (), "cohort": ("samples", "phenotypes"), "measurement": ("samples", "cohort", "store"),
-    "direct_sv": ("samples", "cohort", "store", "measurement"), "fit": ("cohort", "measurement", "direct_sv"), "score": ("cohort", "fit"),
-    "report": ("cohort", "score"), "effects": ("cohort", "fit", "score"), "export": ("report", "effects"),
-}
-"""The pipeline's steps in order, each with the steps whose keys its key holds (all_of_us.pipeline._STEPS; tests/test_round.py
-checks they agree)."""
-STEPS = tuple(UPSTREAM)
-PREPARED = STEPS[: STEPS.index("fit")]
+"""The name of each arm's planned job in its run (submit.py's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_variant_sites", "disease_likelihood", "annotated_prior",
     "fit_region", "fit_regions", "export", "mode_seed_models", "mode_orders", "fit_memory_gb",
@@ -68,23 +65,10 @@ is no SV test, and its report is no gain."""
 READ_AHEAD = 1 << 16
 """The least a byte-range read of a model's arrays.npz fetches (``_Ranged``): the zip's end records and central
 directory in one read, a member's local header in another."""
-WORKSPACE_ENVIRONMENT = (
-    "PROJECT_ID", "REGION", "OPS_BUCKET", "NETWORK", "SUBNETWORK", "SERVICE_ACCOUNT", "CDR_STORAGE_PATH", "GOOGLE_PROJECT",
-    "WORKSPACE_CDR", "IMPUTED_BUCKET", "PANEL_BUCKET",
-)
-"""submit.sh's settings that are the workspace's, the same for every job of every round: read from the environment."""
-REGIONS = "regions"
-"""A run's regional fits under run/ (all_of_us.config.REGIONS_DIRECTORY), each with its own restart units and partials."""
 ROUNDS = "_rounds"
 """The ops bucket's directory under svpgs/ of each round's one staging (STAGED_SOURCE) and its record (round.json)."""
 OPS_MOUNT = "/mnt/disks/ops/svpgs"
-"""The ops bucket's svpgs/ as a job's mount shows it (run_step.sh.template)."""
-COMPLETE = "_COMPLETE.json"
-BASES = ".bases"
-"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base mirror it reads (all_of_us.mirror.BASES)."""
-LOCAL_SSD_GB = 375
-UV_EXTRAS = "--extra gpu"
-"""A fit job's extras, which key its shared runtime (run_step.sh.template); a CPU job has none."""
+"""The ops bucket's svpgs/ as a job's mount shows it (run_step.sh)."""
 GPU_TYPES = {"a2-highgpu": "nvidia-tesla-a100", "a2-ultragpu": "nvidia-a100-80gb"}
 """The GPU of each family of A2 machines."""
 ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gpu_count": 1, "run_disk_type": "local-ssd", "run_disk_gb": 4 * LOCAL_SSD_GB}
@@ -92,19 +76,6 @@ ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gp
 serial chain that a second device only shards. Four local SSDs hold an arm of the whole 547 GB store (~830-880 GB)."""
 TWO_GPU = dict(ONE_GPU, machine_type="a2-highgpu-2g", gpu_count=2)
 """Every arm's shape but the canaries' while canaries are named, on the same disks."""
-
-class RoundError(ValueError):
-    """A spec, a check or a cloud state that stops the round before anything is submitted."""
-
-
-class Unavailable(RoundError):
-    """A read of the cloud that failed, not one that found nothing: nothing is decided on it, and a follower's next pass
-    reads again."""
-
-
-class Contended(RoundError):
-    """An object that changed since it was read, so it was not written: another follower acted first."""
-
 
 # ---------------------------------------------------------------------------
 # The spec
@@ -151,7 +122,7 @@ SPEC_KEYS = {
     "through": ("report or export: a round ends with every trait's report", ("report", "export").__contains__),
     "max_retries": ("0 to 10 (Batch's limit)", _whole(0, 10)),
     "max_resubmissions": ("0 to 8: the jobs --follow submits for one planned job after it", _whole(0, 8)),
-    "max_run_hours": ("1 to 72 whole hours, the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)", _whole(1, 72)),
+    "max_run_hours": ("1 to 72 whole hours, the cap of each job's attempt (submit.py's MAX_RUN_HOURS)", _whole(1, 72)),
     **SHAPE_KEYS,
 }
 
@@ -212,136 +183,6 @@ def shape_of(spec: dict, trait: dict, arm: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# The cloud
-# ---------------------------------------------------------------------------
-class Gcloud:
-    """The workspace's gcloud, round.py's one way to the cloud. Reads in any mode; a change (a copy, a write, a
-    submission) only with --execute."""
-
-    def __init__(self, bucket: str, execute: bool) -> None:
-        self.bucket, self.execute = bucket, execute
-
-    def url(self, path: str) -> str:
-        return f"gs://{self.bucket}/svpgs/{path}"
-
-    def _run(self, arguments: list, change: bool = False, text: bool = True) -> subprocess.CompletedProcess:
-        if change and not self.execute:
-            raise RuntimeError("a change to the cloud outside --execute")
-        try:
-            done = subprocess.run(["gcloud", *arguments], capture_output=True, text=text, check=False, timeout=COMMAND_SECONDS)
-        except subprocess.TimeoutExpired:
-            raise (RoundError if change else Unavailable)(f"gcloud {' '.join(arguments[:3])} did not finish in {COMMAND_SECONDS} s") from None
-        if change and done.returncode != 0:
-            if budget_guard.PRECONDITION.search(done.stderr):
-                raise Contended(f"gcloud {' '.join(arguments[:2])}: the object changed since it was read")
-            raise RoundError(f"gcloud {' '.join(arguments[:2])} failed: {done.stderr.strip()[-500:]}")
-        return done
-
-    def _read(self, arguments: list, text: bool = True):
-        """A read's output (bytes where not ``text``), or None where what it reads is absent; Unavailable where it failed
-        otherwise."""
-        done = self._run(arguments, text=text)
-        if done.returncode == 0:
-            return done.stdout
-        error = done.stderr if text else done.stderr.decode("utf-8", "replace")
-        if budget_guard.ABSENT.search(error):
-            return None
-        raise Unavailable(f"gcloud {' '.join(arguments[:3])} failed: {error.strip()[-300:]}")
-
-    def read(self, *paths: str):
-        """The objects' text, one after the other as named, or None where one is absent."""
-        return self._read(["storage", "cat", *map(self.url, paths)])
-
-    def read_range(self, path: str, start: int, end: int):
-        """An object's bytes ``start`` to ``end``, both included, or None where there is none."""
-        return self._read(["storage", "cat", "-r", f"{start}-{end}", self.url(path)], text=False)
-
-    def _json(self, arguments: list):
-        """A read's JSON, or None where what it reads is absent."""
-        shown = self._read([*arguments, "--format=json"])
-        try:
-            return None if shown is None else json.loads(shown)
-        except ValueError:
-            raise Unavailable(f"gcloud {' '.join(arguments[:4])}: not JSON") from None
-
-    def number(self, path: str, field: str) -> int:
-        """An object's ``field`` (its size or its generation), or 0 where there is no object."""
-        shown = self._json(["storage", "objects", "describe", self.url(path)])
-        return int(shown[field]) if shown else 0
-
-    def listing(self, path: str) -> dict:
-        """Every object under the directory ``path``: by its name relative to it, its size and when it was written
-        (seconds since the epoch)."""
-        root = self.url(path.rstrip("/") + "/")
-        lines = (self._read(["storage", "ls", "-l", "-r", root]) or "").splitlines()
-        rows = [re.fullmatch(r"\s*(\d+)\s+(\S+)\s+" + re.escape(root) + "(.*[^/])", line) for line in lines]
-        return {row[3]: (int(row[1]), spend.moment(row[2]).timestamp()) for row in rows if row}
-
-    def sizes(self, path: str) -> dict:
-        return {name: size for name, (size, _written) in self.listing(path).items()}
-
-    def children(self, path: str) -> set:
-        """The names directly under the directory ``path`` (one listing, not recursive)."""
-        root = self.url(path.rstrip("/") + "/") if path else self.url("")
-        lines = (self._read(["storage", "ls", root]) or "").splitlines()
-        return {line[len(root):].strip("/") for line in lines if line.startswith(root) and line[len(root):].strip("/")}
-
-    def matching(self, pattern: str) -> list:
-        """The path under svpgs/ of every object that ``pattern`` names (a * is any one name), from one listing."""
-        root = self.url("")
-        return [line[len(root):].strip() for line in (self._read(["storage", "ls", self.url(pattern)]) or "").splitlines() if line.startswith(root)]
-
-    def completed(self, run: str, within: str = "") -> set:
-        """The steps a run's mirror holds completed, by their directory under its run/: its own, or those ``within`` its
-        regions (REGIONS/*/)."""
-        return {path.removeprefix(f"{run}/run/").removesuffix(f"/{COMPLETE}") for path in self.matching(f"{run}/run/{within}*/{COMPLETE}")}
-
-    def models(self, run: str) -> dict:
-        """The directory under svpgs/ of each model that a run's fit holds on the mirror, by (arm, trait), from one listing of their
-        model.json."""
-        folders = [path.removesuffix("/model.json") for path in self.matching(f"{run}/run/fit/models/*/*/model.json")]
-        return {tuple(folder.split("/")[-2:]): folder for folder in folders}
-
-    def copy(self, source: str, target: str) -> None:
-        """One object, server-side."""
-        self._run(["storage", "cp", self.url(source), self.url(target)], change=True)
-
-    def upload(self, local: Path, parent: str) -> None:
-        """A local directory into the directory ``parent``, under its own name."""
-        self._run(["storage", "cp", "-r", str(local), self.url(parent) + "/"], change=True)
-
-    def write(self, target: str, text: str, generation=None) -> None:
-        """An object's text; where ``generation`` is given, only over that generation of it (0: where there is none),
-        else Contended, unless the object holds ``text``: gcloud sent the write twice, and its second was refused."""
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "object"
-            path.write_text(text, encoding="utf-8")
-            match = [] if generation is None else [f"--if-generation-match={int(generation)}"]
-            try:
-                self._run(["storage", "cp", str(path), self.url(target), *match], change=True)
-            except Contended:
-                if self.read(target) != text:
-                    raise
-
-    def job(self, name: str, project: str, region: str):
-        """A job's record (gcloud batch jobs describe), or None where there is no such job."""
-        return self._json(["batch", "jobs", "describe", name, f"--project={project}", f"--location={region}"])
-
-    def exits(self, name: str, project: str, region: str) -> list:
-        """Each task's exit codes, attempt by attempt (its status events'), or [] where the job has no tasks."""
-        tasks = self._json(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}"]) or []
-        return [[event["taskExecution"]["exitCode"] for event in task.get("status", {}).get("statusEvents", [])
-                 if isinstance(event.get("taskExecution", {}).get("exitCode"), int)] for task in tasks]
-
-    def reserved(self) -> dict:
-        """The study's ledger's jobs, by name (budget_guard.py)."""
-        text = self.read(budget_guard.LEDGER)
-        if text is None:
-            raise Unavailable(f"the study has no ledger at {self.url(budget_guard.LEDGER)} (budget_guard.py)")
-        return json.loads(text)["jobs"]
-
-
-# ---------------------------------------------------------------------------
 # The source, the base runs and their steps
 # ---------------------------------------------------------------------------
 def git(repository: Path, *arguments: str) -> bytes:
@@ -365,42 +206,14 @@ def commit_tree(repository: Path, commit: str, into: Path) -> dict:
 
 
 def manifest(files: dict) -> str:
-    """source.sha256: sha256sum's check form, one line a file (run_step.sh.template checks a job's copy with it)."""
+    """source.sha256: sha256sum's check form, one line a file (run_step.sh checks a job's copy with it)."""
     return "".join(f"{digest}  {name}\n" for name, (_size, digest) in sorted(files.items()))
 
 
-def runtime_key(tree: Path, extras: str = UV_EXTRAS) -> str:
-    """The shared runtime's key for a staged tree (run_step.sh.template: uv.lock, pyproject.toml and the extras)."""
-    content = (tree / "uv.lock").read_bytes() + (tree / "pyproject.toml").read_bytes() + (extras + "\n").encode()
+def runtime_key(tree: Path) -> str:
+    """The shared runtime's key for a staged tree (run_step.sh: a fit job's, from uv.lock, pyproject.toml and the extras)."""
+    content = (tree / "uv.lock").read_bytes() + (tree / "pyproject.toml").read_bytes() + (GPU_EXTRAS + "\n").encode()
     return hashlib.sha256(content).hexdigest()[:16]
-
-
-def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
-    """For each of ``steps``, the run whose mirror holds it completed: ``base``'s own, or a base it names (BASES), and
-    those the bases name in turn, as a job reads them (all_of_us.mirror.bases_of). And the bases named in another
-    bucket, which this does not follow."""
-    held, elsewhere, seen, pending = {}, [], set(), [base]
-    while pending and len(held) < len(steps):
-        run = pending.pop(0)
-        if run in seen:
-            continue
-        seen.add(run)
-        complete = cloud.completed(run)
-        for step in steps:
-            if step not in held and step in complete:
-                held[step] = run
-        for name in sorted(cloud.listing(f"{run}/run/{BASES}")):
-            named = re.fullmatch(r"([^/]+)/svpgs/([a-z][a-z0-9-]{0,25})/run", name)
-            if named and named.group(1) == cloud.bucket:
-                pending.append(named.group(2))
-            else:
-                elsewhere.append(name)
-    return held, elsewhere
-
-
-def step_versions(source: str) -> dict:
-    """The version of what each step writes, from the text of all_of_us/run.py (its STEP_VERSIONS)."""
-    return ast.literal_eval(re.search(r"^STEP_VERSIONS = (\{.*?^\})", source, re.M | re.S)[1])
 
 
 def config_keys(source: str) -> set:
@@ -408,46 +221,6 @@ def config_keys(source: str) -> set:
     batch's two files as keys of their own."""
     config = next(entry for entry in ast.parse(source).body if isinstance(entry, ast.ClassDef) and entry.name == "WorkspaceConfig")
     return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped"} | {"strata_directory", "bubble_split"}
-
-
-def reusable(complete: set, same: dict, steps: tuple = PREPARED) -> tuple:
-    """Which of ``steps`` a run keeps, and why its job makes each other one: a step's key holds its version and its
-    upstream steps' keys, so it is kept only where it is finished, its version is the commit's (``same``, by
-    ``same_versions``) and every step it reads is kept too."""
-    taken, made = [], {}
-    for step in steps:
-        blocked = [up for up in UPSTREAM[step] if up not in taken]
-        if step not in complete:
-            made[step] = "not finished"
-        elif not same[step]:
-            made[step] = "finished by another version of the code" if same[step] is False else "finished, but its record names no version"
-            if step == "store" and same[step] is None:
-                made[step] += "; restamp_steps.py, kept outside this repository, checks such a store and gives it today's"
-        elif blocked:
-            made[step] = f"reads {', '.join(blocked)}, made again"
-        else:
-            taken.append(step)
-    return taken, made
-
-
-def records(cloud: Gcloud, held: dict) -> dict:
-    """The record (_COMPLETE.json) of each step of ``held``, from the mirror of the run that holds it, all in one read."""
-    text = cloud.read(*(f"{run}/run/{step}/{COMPLETE}" for step, run in held.items())) if held else ""
-    found, decoder = [], json.JSONDecoder()
-    while text:
-        record, end = decoder.raw_decode(text)
-        found.append(record)
-        text = text[end:].lstrip()
-    if len(found) != len(held):
-        raise Unavailable(f"{len(found)} of the {len(held)} records of {', '.join(held)} were read")
-    return dict(zip(held, found))
-
-
-def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool | None:
-    """Whether a finished step's ``record`` names the versions a commit writes (``wanted``, its ``step_versions``) of what the
-    run's ``config`` lists; None for a record that names none."""
-    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
-    return record["versions"] == {name: wanted[name] for name in names} if record.get("versions") else None
 
 
 class _Ranged(io.RawIOBase):
@@ -558,17 +331,17 @@ class Plan:
 
 
 def job_environment(spec: dict, run_id: str, arm: str, shape: dict, staging: str, base: str) -> dict:
-    """submit.sh's variables for an arm's job, but the workspace's (WORKSPACE_ENVIRONMENT)."""
+    """submit.py's variables for an arm's job, but the workspace's (WORKSPACE)."""
     return {
         "RUN_ID": run_id, "BUDGET_SLOT": SLOTS[arm], "FIT_ARMS": arm, "THROUGH": spec["through"], "STAGED_SOURCE": staging, "BASE_RUN": base,
         "MACHINE_TYPE": shape["machine_type"], "GPU_TYPE": shape["gpu_type"], "GPU_COUNT": str(shape["gpu_count"]),
         "PROVISIONING_MODEL": spec["provisioning_model"], "MAX_RETRIES": str(spec["max_retries"]), "MAX_RUN_HOURS": str(spec["max_run_hours"]),
-        "RUN_DISK_TYPE": shape["run_disk_type"], "RUN_DISK_GB": str(shape["run_disk_gb"]), "SHARED_RUNTIME": "1", "UV_EXTRAS": UV_EXTRAS,
+        "RUN_DISK_TYPE": shape["run_disk_type"], "RUN_DISK_GB": str(shape["run_disk_gb"]), "SHARED_RUNTIME": "1",
     }
 
 
 def _job(trait: str, arm: str, environment: dict) -> dict:
-    """One job: submit.sh fit with ``environment``, its rate and the most it can cost."""
+    """One job: submit.py fit with ``environment``, its rate and the most it can cost."""
     rate = budget_guard.hourly(environment["MACHINE_TYPE"], environment["PROVISIONING_MODEL"], [{"type": environment["RUN_DISK_TYPE"], "sizeGb": environment["RUN_DISK_GB"]}])
     most = budget_guard.most_usd(rate, int(environment["MAX_RUN_HOURS"]), int(environment["MAX_RETRIES"]))
     return {"name": f"svpgs-{environment['RUN_ID']}-{environment['BUDGET_SLOT']}", "run_id": environment["RUN_ID"], "trait": trait, "arm": arm,
@@ -588,7 +361,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     plan.notes.append(f"source: {spec['source_commit']}, {len(plan.files)} files, {size / 1e6:.1f} MB, staged once at svpgs/{plan.staging}/")
     launcher = sorted(name for name in plan.files if name.startswith("launcher/workspace/") and name != "launcher/workspace/round.py")
     differs = [name for name in launcher if not (repository / name).is_file() or hashlib.sha256((repository / name).read_bytes()).hexdigest() != plan.files[name][1]]
-    plan.check(not differs, "launcher: this checkout's launcher/workspace " + (f"differs from the commit's: {', '.join(differs)}" if differs else "is the commit's (submit.sh renders each job's task from it)"))
+    plan.check(not differs, "launcher: this checkout's launcher/workspace " + (f"differs from the commit's: {', '.join(differs)}" if differs else "is the commit's (submit.py makes each job from it)"))
     listed = jobs_of(spec)
     if spec["canaries"]:
         plan.notes.append(f"canaries: {len(spec['canaries'])} of {len(listed)} arms on {spec['machine_type']} ({', '.join(spec['canaries'])}), the others on "
@@ -699,7 +472,7 @@ def render(plan: Plan) -> str:
         lines.append(f"  {run['run_id']:<14} {run['base']:<12} kept: {' '.join(run['reuse']) or '-'}; remade: {made}")
     environments = [entry["environment"] for entry in plan.jobs]
     common = {name: value for name, value in environments[0].items() if all(environment[name] == value for environment in environments)}
-    lines += ["", f"jobs ({len(plan.jobs)}), each by submit.sh fit with the workspace's settings (" + " ".join(WORKSPACE_ENVIRONMENT) + ") from the environment and these:",
+    lines += ["", f"jobs ({len(plan.jobs)}), each by submit.py fit with the workspace's settings (" + " ".join(WORKSPACE) + ") from the environment and these:",
               f"  every job: {_shown(common)}"]
     for entry in plan.jobs:
         own = {name: value for name, value in entry["environment"].items() if name not in common}
@@ -741,23 +514,17 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
             raise RoundError(f"svpgs/{plan.env_home}/env.tar did not copy whole")
 
 
-JOB_ENVIRONMENT = (
-    "RUN_ID", "BUDGET_SLOT", "THROUGH", "STAGED_SOURCE", "BASE_RUN", "FIT_ARMS", "MACHINE_TYPE", "GPU_TYPE",
-    "GPU_COUNT", "PROVISIONING_MODEL", "MAX_RETRIES", "MAX_RUN_HOURS", "MAX_RUN_SECONDS", "RUN_DISK_TYPE", "RUN_DISK_GB", "SHARED_RUNTIME",
-    "UV_EXTRAS", "TASK_COUNT", "STORE_SHARDS", "AFTER_SCRIPT", "REFIT",
-)
-"""submit.sh's settings that are each job's: a job gets the plan's, or submit.sh's default, never the shell's."""
 SUBMIT_SECONDS = 1800
 
 
 def submit(entry: dict, launcher: Path) -> None:
-    """submit.sh fit with the job's environment over the workspace's, in a process group of its own:
-    one cut short is ended whole, so nothing it started submits the job later."""
-    missing = [name for name in WORKSPACE_ENVIRONMENT if not os.environ.get(name)]
+    """submit.py fit with the job's settings over the workspace's, and its own defaults, never the shell's, for those the plan leaves out. It
+    has a process group of its own: one cut short is ended whole, so nothing it started submits the job later."""
+    missing = [name for name in WORKSPACE if not os.environ.get(name)]
     if missing:
         raise RoundError(f"the environment lacks the workspace's {missing}")
-    environment = {name: value for name, value in os.environ.items() if name not in JOB_ENVIRONMENT}
-    with subprocess.Popen(["bash", str(launcher / "submit.sh"), "fit"], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
+    environment = {name: value for name, value in os.environ.items() if name not in JOB}
+    with subprocess.Popen([sys.executable, str(launcher / "submit.py"), "fit"], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
         try:
             _output, errors = process.communicate(timeout=SUBMIT_SECONDS)
@@ -765,7 +532,7 @@ def submit(entry: dict, launcher: Path) -> None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             if isinstance(error, subprocess.TimeoutExpired):
-                raise RoundError(f"{entry['name']}: submit.sh did not finish in {SUBMIT_SECONDS} s") from None
+                raise RoundError(f"{entry['name']}: submit.py did not finish in {SUBMIT_SECONDS} s") from None
             raise
     if process.returncode != 0:
         raise RoundError(f"{entry['name']} was not submitted: {errors.strip()[-500:]}")
@@ -815,8 +582,6 @@ match, an unknown exit) is this round's code or data failing the same way again:
 round's next staging is the fix."""
 ACTIVE = ("QUEUED", "SCHEDULED", "SCHEDULED_PENDING_QUEUED", "RUNNING", "SUBMITTED", "CANCELLATION_IN_PROGRESS", "DELETION_IN_PROGRESS")
 MARKER_TIME = re.compile(r"^(\d{8}T\d{6}Z)_(.+)$")
-COMMAND_SECONDS = 600
-"""The longest one gcloud command may take; a read cut there is Unavailable, and the pass is tried again."""
 SUBMITTING_SECONDS = COMMAND_SECONDS + SUBMIT_SECONDS
 """A recorded job Batch does not show is taken as still being submitted for this long: its record's write and its
 submission may take no longer."""
