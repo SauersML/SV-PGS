@@ -15,10 +15,7 @@ variant can stand for an SV here, as an SV that arose once is a mutation like an
 Not in it: South Asians and admixed Americans (the published history has neither), SVs that arose more than once, errors
 in the SV's genotype, causal neighbours, and everything a fit loses against the exact posterior.
 
-It writes the gains to ``predicted.tsv`` too, which ``theory_score`` reads. With ``--measured`` it puts the study's own R2 of its SVs (``prior_study/tagging.py``) beside the first step's.
-
     uv run --with stdpopsim python -m benchmarks.sv_study_prediction --out <folder> --workers 16
-    ... --measured <tagging>/tagging.tsv
 """
 from __future__ import annotations
 
@@ -61,7 +58,6 @@ SETTINGS = (
     *((16_000, heritability, 0.01, (10.0, 30.0)) for heritability in (0.05, 0.005, 0.0008)),
 )
 """People, heritability, the share of SVs that are causal, and how many times another record's variance a causal SV has."""
-PREDICTED = {"share": "sv_share", "without": "r2_without_svs", "per_share": "gain_per_share", "over_guess": "gain_per_share_over_guess"}
 EDGES = (0.0, 0.01, 0.05, 0.5001)
 TAGGED = (-1.0, 0.2, 0.5, 0.8, 1.0)
 
@@ -164,25 +160,23 @@ def summary(parts: dict[str, np.ndarray], group: str, weight: float, chosen: np.
     return {"share": of_svs / total, "without": without, "gain": with_svs - without, "per_share": (with_svs - without) * total / of_svs, "over_guess": (with_svs - guessed) * total / of_svs, "absent": unlearned}
 
 
-def standard_error(parts: dict[str, np.ndarray], group: str, weight: float, chosen: np.ndarray, name: str) -> float:
-    """From leaving out one simulated region at a time."""
+def with_error(parts: dict[str, np.ndarray], group: str, weight: float, chosen: np.ndarray, name: str) -> str:
+    """The number and its standard error from leaving out one simulated region at a time."""
     seeds = np.unique(parts["seed"])
+    if chosen.size < 10:
+        return "-"
     values = []
     for seed in seeds:
         stays = parts["seed"] != seed
         reduced = {key: column[stays] for key, column in parts.items()}
         positions = np.flatnonzero(np.isin(np.flatnonzero(stays), chosen))
         values.append(summary(reduced, group, weight, positions)[name])
-    return float(np.sqrt((len(seeds) - 1) * np.var(values)))
+    error = np.sqrt((len(seeds) - 1) * np.var(values))
+    return f"{summary(parts, group, weight, chosen)[name]:.2f} ({error:.2f})"
 
 
-def with_error(parts: dict[str, np.ndarray], group: str, weight: float, chosen: np.ndarray, name: str) -> str:
-    return f"{summary(parts, group, weight, chosen)[name]:.2f} ({standard_error(parts, group, weight, chosen, name):.2f})" if chosen.size >= 10 else "-"
-
-
-def report(rows: list[dict]) -> tuple[str, list[dict]]:
-    """The tables to read, and each prediction as a row."""
-    lines, predictions = [], []
+def report(rows: list[dict]) -> str:
+    lines = []
     for people, heritability, often, ratios in SETTINGS:
         lines += ["", f"{people:,} Europeans teach the score, h2 {heritability:g}, {100 * often:g}% of the SVs are causal. Gain in r2 with the true genetic value per share of the genetic variance in SVs.", "",
                   "| a causal SV's variance | scored in | SVs' share | r2 without SVs | gain | gain per share | beyond a guess from SNPs | SVs' variance absent in the training people |", "|---|---|---|---|---|---|---|---|"]
@@ -191,8 +185,6 @@ def report(rows: list[dict]) -> tuple[str, list[dict]]:
             everyone = np.arange(len(rows))
             for group in SCORED:
                 one = found[group]
-                setting = {"people": people, "heritability": heritability, "svs_causal": often, "times": ratio, "scored": group}
-                predictions += [{**setting, "quantity": quantity, "value": f"{one[name]:.5g}", "error": f"{standard_error(parts, group, often * ratio, everyone, name):.5g}"} for name, quantity in PREDICTED.items()]
                 lines.append(f"| {ratio:g} times | {group} | {one['share']:.3f} | {one['without']:.3f} | {one['gain']:.4f} | {with_error(parts, group, often * ratio, everyone, 'per_share')} | {with_error(parts, group, often * ratio, everyone, 'over_guess')} | {100 * one['absent']:.0f}% |")
             if ratio == 10.0 and heritability == 0.05:
                 minor = np.minimum(parts["frequency_taught"], 1.0 - parts["frequency_taught"])
@@ -209,63 +201,7 @@ def report(rows: list[dict]) -> tuple[str, list[dict]]:
     for group in SCORED[1:]:
         there = strong & (np.minimum(table[f"frequency_{group}"], 1 - table[f"frequency_{group}"]) > 0.005)
         lines.append(f"{group}: {np.average(table[f'slope_{group}'][there] / table['slope_EUR'][there], weights=table['r2_EUR'][there]):.2f}, of {there.sum()} SVs")
-    return "\n".join(lines), predictions
-
-
-def average(values: np.ndarray) -> str:
-    """The mean and its standard error over variants, as if they were unlinked, and their number."""
-    return f"{values.mean():.2f} ({values.std(ddof=1) / np.sqrt(values.size):.2f}), {values.size}" if values.size > 2 else f"-, {values.size}"
-
-
-def beside(rows: list[dict], measured: Path) -> str:
-    """The calculated R2 of the stand-ins and the measured R2 of the study's SVs, both with weights learned in Europeans."""
-    with open(measured) as handle:
-        lines = list(csv.DictReader(handle, delimiter="\t"))
-    kinds = np.array([line["svtype"] or "none" for line in lines])
-    real = {group: (np.array([float(line[f"frequency_{group}"]) for line in lines]), np.array([float(line[f"cohort_european_{group}"]) for line in lines])) for group in (*SCORED, "SAS", "AMR_admixed")}
-    drawn = {group: (np.array([row[f"frequency_{group}"] for row in rows]), np.array([row[f"r2_{group}"] for row in rows])) for group in SCORED}
-    total = np.array([float(line["frequency"]) for line in lines])
-    everywhere = {"measured": total, "calculated": sum(weight * drawn[group][0] for group, weight in COHORT_WEIGHTS.items())}
-    sides = {"calculated": drawn, "measured": real}
-
-    def common(side: str, group: str, least: float) -> np.ndarray:
-        frequency, fit = sides[side][group]
-        return (np.minimum(frequency, 1.0 - frequency) >= least) & np.isfinite(fit)
-
-    out = ["", "R2 at home, in Europeans, by frequency there: mean (standard error), number of variants; share above 0.8; share below 0.5", "", "| | calculated | measured |", "|---|---|---|"]
-    for low, high in ((0.0025, 0.01), (0.01, 0.05), (0.05, 0.5001)):
-        cells = []
-        for side in sides:
-            frequency, fit = sides[side]["EUR"]
-            values = fit[common(side, "EUR", low) & (np.minimum(frequency, 1.0 - frequency) < high)]
-            cells.append(f"{average(values)}; {(values > 0.8).mean():.2f}; {(values < 0.5).mean():.2f}")
-        out.append(f"| {100 * low:g} to {100 * min(high, 0.5):g}% | " + " | ".join(cells) + " |")
-    out += ["", "The same for measured SVs of at least 5% by kind:", ""]
-    for kind in np.unique(kinds):
-        out.append(f"{kind}: {average(real['EUR'][1][common('measured', 'EUR', 0.05) & (kinds == kind)])}")
-    out += ["", "What the same weights leave open, 1 - R2, by R2 at home, for variants of at least 1% in both groups: mean with R2 cut at -1 (standard error), number; median", "",
-            "| R2 at home | group | calculated | measured |", "|---|---|---|---|"]
-    for low, high in zip(TAGGED, TAGGED[1:]):
-        for group in ("EUR", *(name for name in real if name != "EUR")):
-            cells = []
-            for side in sides:
-                if group not in sides[side]:
-                    cells.append("not calculated")
-                    continue
-                home = sides[side]["EUR"][1]
-                values = 1.0 - np.maximum(sides[side][group][1][common(side, "EUR", 0.01) & common(side, group, 0.01) & (home > low) & (home <= high)], -1.0)
-                cells.append(f"{average(values)}; {np.median(values):.2f}" if values.size else "none")
-            out.append(f"| {max(low, 0):g} to {high:g} | {group} | " + " | ".join(cells) + " |")
-    out += ["", "Share of the SVs' genetic variance in a group that belongs to SVs the Europeans don't carry:", ""]
-    for group in real:
-        cells = []
-        for side in sides:
-            if group in sides[side]:
-                frequency, home = sides[side][group][0], sides[side]["EUR"][0]
-                variance = np.maximum(2.0 * everywhere[side] * (1.0 - everywhere[side]), 1e-6) ** ALPHA * 2.0 * frequency * (1.0 - frequency)
-                cells.append(f"{side} {variance[home * (1.0 - home) == 0.0].sum() / variance.sum():.2f}")
-        out.append(f"{group}: " + ", ".join(cells))
-    return "\n".join(out)
+    return "\n".join(lines)
 
 
 def main() -> None:
@@ -275,22 +211,15 @@ def main() -> None:
     parser.add_argument("--people", type=int, default=10_000)
     parser.add_argument("--average", type=float, default=2e-8, help="mean recombination per base pair; chromosome 22 has about 2 cM per Mb")
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--measured", type=Path, help="the study's tagging.tsv: print only the comparison of R2")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(args.workers) as pool:
         rows = [row for part in pool.map(one_draw, [(1000 + draw, args.people, args.average) for draw in range(args.draws)]) for row in part]
-    tables = {"sv_study_prediction.csv": (rows, ",")}
-    if args.measured:
-        text = beside(rows, args.measured)
-    else:
-        text, predictions = report(rows)
-        tables["predicted.tsv"] = predictions, "\t"
-    for name, (lines, delimiter) in tables.items():
-        with open(args.out / name, "w", newline="") as handle:
-            writer = csv.DictWriter(handle, lines[0], delimiter=delimiter, lineterminator="\n")
-            writer.writeheader()
-            writer.writerows(lines)
+    with open(args.out / "sv_study_prediction.csv", "w", newline="") as handle:
+        writer = csv.DictWriter(handle, rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    text = report(rows)
     (args.out / "sv_study_prediction.md").write_text(text + "\n")
     print(text)
 

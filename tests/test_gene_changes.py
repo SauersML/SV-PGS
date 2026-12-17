@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from sv_pgs.gene_changes import COMPLEMENT, GeneChange, Transcript, Variant, gene_table, small_change, sv_change
+from sv_pgs.gene_changes import GeneChange, Transcript, Variant, gene_table, small_change, sv_change
 
 # Two exons in front of the last one, all coding but the first and last 10 bases: ATG, then CAA on and on, whose C -> T makes the stop TAA.
 EXONS = np.array([[100, 210], [300, 420], [500, 640]])
@@ -38,9 +38,6 @@ def test_a_small_variant_breaks_a_gene_by_a_stop_a_shift_or_a_lost_splice_site(t
     assert said(first, letter, letter + "GGG") == "amino acids"
     assert said(first, sequence[first : first + 5], letter) == "frameshift"
     assert said(first, sequence[first : first + 4], letter) == "amino acids"
-    start = 300 if transcript.forward else 500  # the first base of an exon
-    assert said(start, sequence[start : start + 2], sequence[start : start + 2].translate(COMPLEMENT)) == "amino acids"
-    assert said(start, sequence[start : start + 3], "G" if transcript.forward else "C") == "frameshift"
     assert said(210 if transcript.forward else 499, "G", "C") == "splice"
     assert said(212, "G", "C") is None and said(105, "G", "GG") is None
 

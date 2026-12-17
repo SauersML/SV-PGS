@@ -33,7 +33,7 @@ from sv_pgs.cli import main
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
-from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
+from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
@@ -363,10 +363,9 @@ def _rewrite(root: Path, **columns: list[int]) -> None:
     """Give the store's first records these values, and its manifest the checksum of the sites they make."""
     directory = root / "variants" / "chr22"
     for name, values in columns.items():
-        stored, attributes = open_column(directory / name)
-        column = np.array(stored)
+        column, _attributes = open_column(directory / name, writable=True)
         column[: len(values)] = values
-        write_column(directory / name, column, attributes)
+        column.flush()
     manifest = json.loads((root / MANIFEST_FILE).read_text())
     manifest["sites_md5"]["chr22"] = sites_md5(*(open_column(directory / name)[0] for name in ("pos", "ref_len", "alt_len")))
     (root / MANIFEST_FILE).write_text(json.dumps(manifest))

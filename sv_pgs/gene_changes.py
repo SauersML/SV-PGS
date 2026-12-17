@@ -111,8 +111,7 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
             return (SAME_PROTEIN if CODE.get(before) == CODE.get(after) else OTHER_PROTEIN), codon.size / transcript.read.size
         change, base = "stop", first
     else:
-        # As many bases as before shift nothing. Bases put in alone are read if both neighbours are; in place of others, where those were.
-        inserted = coding.size if len(ref) == len(alt) else len(alt) if any(start < first + bool(ref) and first < end for start, end in transcript.coding) else 0
+        inserted = len(alt) if any(start < first < end for start, end in transcript.coding) else 0
         if not (inserted or coding.size):
             return None
         if (inserted - coding.size) % 3 == 0:

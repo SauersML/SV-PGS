@@ -15,25 +15,29 @@ import numpy as np
 import pytest
 
 from sv_pgs import memory_broker
-from sv_pgs.memory_broker import HOST, MemoryBroker, broker_for, current_broker, grantable, memory_scope
+from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, grantable, memory_scope
 from tests.budgets import cpu_budget
 
 
 def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_releases():
     generator = np.random.default_rng(0)
-    broker = MemoryBroker({HOST: 1000, "device0": 700})
+    broker = MemoryBroker({HOST: 1000, PINNED: 1000, "device0": 700})
     live: list = []
     evicted: list[int] = []
     for step in range(3000):
         action = generator.integers(0, 4)
-        pool = [HOST, "device0"][int(generator.integers(0, 2))]
+        pool = [HOST, PINNED, "device0"][int(generator.integers(0, 3))]
         size = int(generator.integers(0, 400))
         if action == 0:
             try:
                 live.append(broker.reserve(pool, size, f"mandatory {step}"))
             except MemoryError:
                 # Refused only where the mandatory leases alone leave no room (every idle cache was evicted first).
-                assert sum(lease.nbytes for lease in broker.leases if lease.pool == pool and not lease.cache) + size > broker.capacities[pool]
+                charged = (PINNED, HOST) if pool == PINNED else (pool,)
+                assert any(
+                    sum(lease.nbytes for lease in broker.leases if charged_pool in lease.pools and not lease.cache) + size > broker.capacities[charged_pool]
+                    for charged_pool in charged
+                )
         elif action == 1:
             lease = broker.admit(pool, size, f"cache {step}", lambda step=step: evicted.append(step))
             if lease is not None:
@@ -42,6 +46,8 @@ def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_
             live.pop(int(generator.integers(0, len(live)))).release()
         for name, capacity in broker.capacities.items():
             assert broker.held(name) <= capacity
+        # A pinned lease is a host lease too.
+        assert broker.held(PINNED) <= broker.held(HOST)
     assert evicted, "the random sequence should have evicted caches for mandatory leases"
 
 

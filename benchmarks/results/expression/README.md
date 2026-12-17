@@ -14,9 +14,6 @@ Repeats and small indels are in both.
 out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample. For half an hour this page
 said that only the first 192 would be fitted, because an older version of SV-PGS was slower. Nobody had looked at a score when either was written.
 
-**In two steps.** The first 192 genes of that order are read first. What they lead to expect of the other 177 is then added to `predicted.tsv`, before anyone
-looks at those. The answer is the one on all 369, by the rules below. This too was written before anyone had looked at a score.
-
 **Answer.** Not known yet.
 
 ## How it will be judged

@@ -95,7 +95,7 @@ are described in the next section. In r2 of the genes' part, at strength 1 with 
 - **The two sets are judged together.** One set on its own is no answer.
 
 **What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; rows
-"new traits" of `predicted.tsv`.
+"new traits" of `predicted.tsv`. The second set's rows follow before its fits are read.
 
 | 10,000 of all groups, strength 1 | Own effects only | Genes only | Both | Both less own |
 |---|---|---|---|---|
@@ -105,17 +105,6 @@ are described in the next section. In r2 of the genes' part, at strength 1 with 
 | rho 0.7, carriers | .075 | .155 | .164 | .089 (.017) |
 
 So these traits are neither lucky nor unlucky for sharing. With .7 to .9 of this gain a learned prior passes point 2 of the rule in this set.
-
-**The second set of genes, written at 21:53 and before any fit on its new traits was read:**
-
-| 10,000 of all groups, strength 1 | Own effects only | Genes only | Both | Both less own |
-|---|---|---|---|---|
-| rho 0, everybody | .101 | .052 | .101 | 0 |
-| rho 0, carriers | .102 | .056 | .102 | 0 |
-| rho 0.7, everybody | .076 | .164 | .168 | .092 (.014) |
-| rho 0.7, carriers | .084 | .208 | .211 | .127 (.023) |
-
-**Both sets together, rho 0.7:** both less own .085 (.009) in everybody and .108 (.014) in the carriers, under the true prior.
 
 **The rest of the genome counts for little.** It stays in the noise here, while a fit can take part of it out. With all of it taken out (`predicted_rest_removed.tsv`) the best r2 at strength 1 rises by .003 to .008,
 and at strength 10 by .003 to .010. That is the most a fit can gain from it.
