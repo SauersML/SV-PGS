@@ -92,6 +92,15 @@ Pieces are counted as in [`independent_pieces`](../independent_pieces), over the
 - **Right: SVs without a share cost nothing** beyond .002.
 - **No rule for readers.** With SV-PGS the simple rule is right in 49 of 70 decided cells and the neighbour's rule in 46 of 70. The bar was 80%. For the exact posterior they are right in 37 of 96 and 42 of 96,
   the calculation in 49 of 96. Both rules expect too little from weak SVs, and the calculation too much where neighbours tell nearly everything. So use the tables, not a formula.
+- **The neighbour's rule wins against the simple one,** as its author expected. Its mean squared error per share is smaller by .011 (.002) for the exact posterior (.038 against .048) and by .006 (.002) for SV-PGS (.043 against .049),
+  nearly all of it where the largest r2 is below .8. It is still far off for weak SVs. The calculation comes closest to the exact posterior (.018), but over .8 it expects about twice what is gained.
+  Gain per share of the exact posterior in all 72 studies, measured / neighbour's rule / calculation (means over the rows of `summary.tsv`):
+
+  | Largest r2 with a neighbour | As strong as a small variant | 3 times | 10 times | 30 times |
+  |---|---|---|---|---|
+  | under .3 | .67 (.02) / .32 / .61 | .79 (.02) / .58 / .76 | .93 (.02) / .83 / .88 | .92 (.02) / .89 / .86 |
+  | .3 to .8 | .36 (.04) / .23 / .40 | .45 (.04) / .36 / .48 | .47 (.03) / .45 / .50 | .45 (.03) / .46 / .49 |
+  | over .8 | .12 (.02) / .03 / .17 | .08 (.01) / .04 / .15 | .07 (.01) / .04 / .15 | .07 (.01) / .04 / .14 |
 
 ### The fits
 
