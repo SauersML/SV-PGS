@@ -51,7 +51,7 @@ def test_the_uniforms_are_philoxs_words_at_their_counters():
     assert _uniforms(ids[:0], draws, 0, (0, 0))[0].shape == (0, draws.size) and _uniforms(ids, draws[:0], 0, (0, 0))[0].shape == (ids.size, 0)
 
 
-def _law(generator: np.random.Generator, rows: int = 300, draws: int = 4000, weights=(0.6, 0.4)) -> ProductMixtureDraws:
+def _law(generator: np.random.Generator, rows: int = 300, draws: int = 4000, weights=((0.6, 0.2), (0.4, 0.8))) -> ProductMixtureDraws:
     grid = np.linspace(-7.0, 1.0, 9)
     density = generator.normal(size=(2, grid.shape[0]))
     density -= np.log(np.sum(np.exp(density), axis=1, keepdims=True))
@@ -59,7 +59,7 @@ def _law(generator: np.random.Generator, rows: int = 300, draws: int = 4000, wei
         class_index=generator.integers(0, 2, rows), log_scale=generator.normal(-1.0, 0.3, rows),
         omega=generator.uniform(20.0, 200.0, rows)[None, :] / generator.uniform(0.5, 1.5, len(weights))[:, None],
         log_density=density, log_variance_grid=grid, shift=generator.normal(0.0, 3.0, size=(len(weights), rows)),
-        weights=np.asarray(weights), key=(17, 29), draw_count=draws,
+        weights=np.asarray(weights), place=np.arange(rows) * 2 // rows, key=(17, 29), draw_count=draws,
     )
 
 
@@ -75,17 +75,20 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
 
 
 def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
-    """Each draw is a mixture sample: its component ~ Categorical(w), then every member from that component's q_cj. Per
-    component, each member's draws have q_cj's mean and variance within Monte Carlo error."""
+    """Each draw is a mixture sample: at each place its component ~ Categorical(w), the places on their own, then every member from that component's
+    q_cj. Per component, each member's draws have q_cj's mean and variance within Monte Carlo error."""
     law = _law(np.random.default_rng(2))
-    draws = law.tile(0, law.shape[0])
-    components = law.components_of_draws()
-    counts = np.bincount(components, minlength=2)
-    assert stats.binomtest(int(counts[0]), law.draw_count, 0.6).pvalue > 1e-3
+    whole = law.tile(0, law.shape[0])
+    chosen = law.components_of_draws(np.arange(2))
+    for components, share in zip(chosen, law.weights[0]):
+        assert stats.binomtest(int(np.sum(components == 0)), law.draw_count, share).pvalue > 1e-3
+    assert stats.binomtest(int(np.sum((chosen == 0).all(axis=0))), law.draw_count, 0.6 * 0.2).pvalue > 1e-3
     classes = np.asarray(law.class_index)
     for component in range(2):
-        columns = np.flatnonzero(components == component)
-        values = draws[:, columns]
+        # The members of the first place in the draws that take this component there, and those of the second in theirs.
+        own = [np.flatnonzero(components == component) for components in chosen]
+        count = min(columns.size for columns in own)
+        values = np.concatenate([whole[law.place == place][:, columns[:count]] for place, columns in enumerate(own)])
         omega = law.omega[component]
         mean, variance, fourth = (np.empty(law.shape[0]) for _ in range(3))
         for class_position in range(2):
@@ -97,7 +100,6 @@ def test_the_mixture_draws_have_each_components_moments_and_components_follow_th
             offset = node_means - mean[members][:, None]
             variance[members] = np.sum(weight * (conditional + offset**2), axis=1)
             fourth[members] = np.sum(weight * (offset**4 + 6.0 * offset**2 * conditional + 3.0 * conditional**2), axis=1)
-        count = columns.shape[0]
         # Five standard errors of the sample mean and of the sample variance (whose variance is (mu_4 - v^2) / N).
         assert np.all(np.abs(values.mean(axis=1) - mean) <= 5.0 * np.sqrt(variance / count))
         assert np.all(np.abs(values.var(axis=1) - variance) <= 5.0 * np.sqrt((fourth - variance**2) / count) + variance / count)
@@ -106,15 +108,15 @@ def test_the_mixture_draws_have_each_components_moments_and_components_follow_th
 def test_the_component_counter_stream_is_its_own():
     # The component uniforms use counter (0, 0, k, COMPONENT_STREAM): never a member's (row, draw, MEMBER_STREAM).
     assert COMPONENT_STREAM != 0
-    law = _law(np.random.default_rng(3), rows=5, draws=64, weights=(1.0,))
-    assert np.all(law.components_of_draws() == 0)
+    law = _law(np.random.default_rng(3), rows=5, draws=64, weights=((1.0, 1.0),))
+    assert np.all(law.components_of_draws(np.arange(2)) == 0)
 
 
 def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     # One node, two tilted normal components with known mean/variance.
     law = ProductMixtureDraws(class_index=np.array([0]), log_scale=np.array([0.]), log_density=np.array([[0.]]),
                              log_variance_grid=np.array([0.]), shift=np.array([[0.], [2.]]), omega=np.array([[1.], [1.]]),
-                             weights=np.array([.999, .001]), key=(1, 2), draw_count=1)
+                             weights=np.array([[.999], [.001]]), place=np.array([0]), key=(1, 2), draw_count=1)
     center = np.array([.001])
     variance, positive, negative = law.marginal_summary(0, 1, center)
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
