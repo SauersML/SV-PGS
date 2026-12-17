@@ -236,7 +236,7 @@ def report(timeline: Timeline, baseline: dict | None = None) -> str:
 
 def run_fixture(directory: Path) -> str:
     """The pipeline from samples to export, run twice in ``directory``, the second time reusing every step; its progress log. The
-    measurement model, engine and scorer are the real ones and the inputs tests/test_workspace_pipeline.py's, with one model per trait
+    measurement model, engine and scorer are the real ones and the inputs tests/workspace.py's, with one model per trait
     and arm. It repeats exactly: one thread and fixed seeds."""
     import dataclasses
     import os
@@ -245,7 +245,7 @@ def run_fixture(directory: Path) -> str:
     from all_of_us.config import WorkspaceConfig, workspace_bindings
     from all_of_us.pipeline import run_pipeline
     from tests.oracles import fit_at_exponent
-    from tests.test_workspace_pipeline import (
+    from tests.workspace import (
         BUDGET,
         _FakeBigQuery,
         _omop_rows,
@@ -266,7 +266,7 @@ def run_fixture(directory: Path) -> str:
     saved = phenotypes.fit_occasion_model
     log = io.StringIO()
     os.environ.update(patched)
-    # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
+    # The occasion model at the identity transform (as tests/workspace.py's dry run).
     phenotypes.fit_occasion_model = lambda occasions: fit_at_exponent(occasions, 1.0)
     try:
         with contextlib.redirect_stderr(log):
