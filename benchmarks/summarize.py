@@ -29,9 +29,11 @@ PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "median_seconds", "converged", "left_out", "why", "commits")
 REPEATED = ", repeated"
 OWN_TABLES = {
-    "batched_factors": "benchmarks.batched_factors", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest", "expression": "benchmarks.expression_gain", "speed_100k": "benchmarks.speed",
-    "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
-    "sv_gain_all_records": "benchmarks.prior_study.sv_gain",
+    "batched_factors": "benchmarks.batched_factors", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
+    "convergence": "benchmarks.prior_study.convergence", "drivers": "benchmarks.drivers_map", "expression": "benchmarks.expression_gain",
+    "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
+    "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "theory": "benchmarks.theory_score", "weak_signal": "benchmarks.prior_study.convergence",
+    "yeast_crosses": "benchmarks.yeast_crosses",
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
