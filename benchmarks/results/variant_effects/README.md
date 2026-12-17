@@ -48,8 +48,9 @@ correct for this, because a fit doesn't give $t$; the studies show how much it m
 
 ## The estimate and its interval
 
-Every quantity is a function of the effects. It's worked out in many draws of all effects from the fit's posterior. The estimate is the median over the draws,
-and the 90% interval goes from their 5% to their 95% point. For a source quantity, each variant also gets a random weight in each draw (exponential, a Bayesian bootstrap).
+Every quantity is a function of the effects. It's worked out in many draws of all effects from the fit's posterior. For variances and shares the estimate is the mean over the draws:
+then the shares of all types add up to 1, and none is low only because its draws are lopsided. A ratio, a slope or a count keeps the median, because a few extreme draws would decide its mean.
+The 90% interval goes from the draws' 5% to their 95% point. For a source quantity, each variant also gets a random weight in each draw (exponential, a Bayesian bootstrap).
 This needs no second fit.
 
 The learned prior itself isn't used, because its variance can be far off in both directions. `docs/model.md` has it up to 3.4 times too large. In [`correctness`](../correctness), with
@@ -105,6 +106,9 @@ came from doesn't depend on that (`drivers --methods reference --keep`). It show
 
 I expect the intervals to hold the truth in 87 to 93% for all SVs and for the small variants, and the share of all SVs to be within 10% in every bin of $r^2$. For single classes of SVs, of which few act, I expect
 the median to be 10 to 30% too low, so the second case.
+
+*Later on 17 December, still before these runs:* what the second case asks for is done already. On [traits that evolved](#traits-that-evolved) the median gave deletions .37 (.11) of their true variance with the true prior,
+so variances and shares have the mean as their estimate now.
 
 **Known before the first fit here:** for traits that few variants carry, the intervals are too narrow. In blocks of 10 variants in LD, where the exact answer can be worked out,
 the posterior that the draws come from states .39 to .81 of the real squared error of single effects. Averaging over the fit's solutions doesn't repair it.
