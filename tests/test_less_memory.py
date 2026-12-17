@@ -16,7 +16,7 @@ CUT_BY_MEMORY = pytest.mark.xfail(strict=True, raises=AssertionError, reason="LD
 
 @pytest.mark.parametrize("kind", [pytest.param(TraitType.QUANTITATIVE, marks=CUT_BY_MEMORY), TraitType.BINARY])
 def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: TraitType) -> None:
-    """To the bit, with a gigabyte and with a sixteenth of it, which holds an LD block of 768 records and no whole chromosome."""
+    """To the bit, with a gigabyte and with a sixteenth of it, which holds an LD block of 768 records but not the longer chromosome as one."""
     pin_route(monkeypatch, "samples")
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7, counts=(1_100, 300))
     target = trait if kind == TraitType.QUANTITATIVE else (trait > np.quantile(trait, 0.7)).astype(float)
