@@ -2190,8 +2190,8 @@ def scoring_models(
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
-    loading = np.concatenate([statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)], axis=0).T
-    conditional_loading = statistics.covariate_gram_pseudo_inverse @ loading
+    crosses = [statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)]
+    conditional_loading = statistics.covariate_gram_pseudo_inverse @ np.concatenate(crosses, axis=0).T
     broker = current_broker()
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
@@ -2210,22 +2210,22 @@ def scoring_models(
         binary = [part[model] for part in fit.binary_components] if fit.binary_components else []
         binary = binary if binary and binary[0] is not None else []
         chosen = law.components_of_draws()
-        # Each (quantitative) or each component's (binary) loading over the members, signed: k x members.
-        loadings = [component.loading[:, ties.group] * ties.sign[None, :] for component in binary] or [conditional_loading[:, ties.group] * ties.sign[None, :]]
+        # The one (quantitative) or each component's (binary) loading, k x reduced columns; a tile's members take theirs with their signs.
+        loadings = [component.loading for component in binary] or [conditional_loading]
         loaded = np.zeros((alpha.shape[0], draw_count))
         row_bytes = law.tile_row_bytes() + _FLOAT_BYTES * draw_count
         step = piece_rows(np, row_bytes, ties.member_count, fit.working_bytes)
         with (broker.reserve(HOST, min(step, ties.member_count) * row_bytes, "a tile of posterior draws") if broker is not None else contextlib.nullcontext()):
             for first in range(0, ties.member_count, step):
                 last = min(first + step, ties.member_count)
-                tile = law.tile(first, last)
+                tile, group, sign = law.tile(first, last), ties.group[first:last], ties.sign[None, first:last]
                 if binary:
-                    for index, member_loading in enumerate(loadings):
+                    for index, component_loading in enumerate(loadings):
                         columns = np.flatnonzero(chosen == index)
                         if columns.size:
-                            loaded[:, columns] += member_loading[:, first:last] @ tile[:, columns]
+                            loaded[:, columns] += (component_loading[:, group] * sign) @ tile[:, columns]
                 else:
-                    loaded += loadings[0][:, first:last] @ (tile - mean[first:last, model, None])
+                    loaded += (loadings[0][:, group] * sign) @ (tile - mean[first:last, model, None])
         if binary:
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
         else:

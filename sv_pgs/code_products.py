@@ -8,7 +8,7 @@ product folds the centering into a rank-one correction, so ``X_b`` is never form
     (X_b * X_b)^T W = ((S * S) W - 2 mean (S W) + mean^2 (1^T W)) / scale^2  W [n, K]
     (X_b * X_b) v   = (S * S)^T u - 2 S^T (mean u) + 1 (mean^2)^T u          v [p_b], u = v / scale^2
 
-On the host ``host_kernels.HostCodes`` multiplies the codes, exact but for fp64 rounding. On CUDA the float operand is
+On the host ``host_kernels.HostCodes`` multiplies the packed codes, exact but for fp64 rounding. On CUDA the float operand is
 split into ``m`` balanced base-128 int8 digits per entry with a power-of-two scale per column. int8 GEMMs compute every digit
 product exactly, over at most ``INT32_EXACT_DIGIT_ROWS`` rows a chunk, so only the split's error is left: 2^-(7m - 2) of the
 column's maximum. ``m`` is the least that keeps the caller's error budget, which is relative to the operand's column norms.
@@ -27,6 +27,7 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
+from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.memory_broker import grantable
 
 DIGIT_BITS = 7
@@ -314,13 +315,13 @@ class CodeBlockTile:
         return tile
 
     @classmethod
-    def from_rows(cls, codes: np.ndarray, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
-        """A host tile whose variant j is row ``rows[j]`` of the signed codes ``codes`` [records, samples], which its products read
-        where they lie: the caller keeps them while the tile lives. It has no ``aligned_codes`` of its own (``host_codes``)."""
+    def from_rows(cls, codes: PackedCodes, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
+        """A host tile whose variant j is record ``rows[j]`` of ``codes``, which its products read where they lie. It has no
+        ``aligned_codes`` of its own (``host_codes``)."""
         tile = cls.__new__(cls)
-        tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), int(codes.shape[1])
+        tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), codes.people
         tile._means, tile._scales = means, scales
-        tile._host = HostCodes(codes, codes.shape[1], means, scales, rows)
+        tile._host = HostCodes(codes, rows, means, scales)
         return tile
 
     def _hold(
@@ -336,7 +337,10 @@ class CodeBlockTile:
         if self._means.shape != (variant_count,) or self._scales.shape != (variant_count,):
             raise ValueError("means and scales need one entry per variant")
         self._workspace_bytes = int(workspace_bytes)
-        self._host = HostCodes(self._codes, sample_count, self._means, self._scales) if array_module is np else None
+        self._host = None
+        if array_module is np:
+            packed = PackedCodes.of(aligned_codes[:variant_count, :sample_count])
+            self._host = HostCodes(packed, np.arange(variant_count), self._means, self._scales)
 
     @property
     def variant_count(self) -> int:
@@ -358,8 +362,7 @@ class CodeBlockTile:
 
     def codes_of(self, local: Any) -> Any:
         """The int8 codes of the variants ``local``, a row each [len(local), n]."""
-        codes, rows = (self._codes, local) if self._host is None else (self._host.codes, self._host.place[local])
-        return codes[rows, : self._sample_count]
+        return self._codes[local, : self._sample_count] if self._host is None else self._host.packed.signed(self._host.place[local])
 
     @property
     def means(self) -> Any:

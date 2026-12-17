@@ -58,7 +58,7 @@ Row = dict[str, object]
 
 
 def written_down(seed: int, version: str) -> Row:
-    """When a version's numbers for this trait were written down, the commit whose code gives them, and what had been seen
+    """When on 16 December 2026 a version's numbers for this trait were written down, the commit whose code gives them, and what had been seen
     by then. The first set's fits were known to every version, the second set's only to ``BACKGROUND``."""
     known = seed <= SETS[1 if version == BACKGROUND else 0][1]
     if seed > SETS[-1][1]:
@@ -69,7 +69,7 @@ def written_down(seed: int, version: str) -> Row:
         when, commit = "15:21", "f5e6ccee"
     else:
         when, commit = "16:27", "008bbbd0"
-    return {"written": f"2026-12-16 {when}", "commit": commit, "seen": THESE if known else NO_FIT}
+    return {"written": when, "commit": commit, "seen": THESE if known else NO_FIT}
 
 
 def gain_of(method: str) -> str:
@@ -102,8 +102,8 @@ def scenario_of(row: dict[str, str]) -> str:
 def hand_rows() -> list[Row]:
     """Written in a note outside the repository, so no commit shows that they came first."""
     same = {**FIRST_RUNS, "what": gain_of("full"), "prediction": HAND, "seen": NO_FIT}
-    return [{**same, "scored": ABROAD, "measure": RATIO, "predicted": 1.2, "low": 0.9, "high": 1.6, "written": "2026-12-16 12:06"},
-            *({**same, "scored": group, "measure": PER_SHARE, "predicted": 0.3, "written": "2026-12-16 13:48"} for group in ("SAS", "AMR_admixed"))]
+    return [{**same, "scored": ABROAD, "measure": RATIO, "predicted": 1.2, "low": 0.9, "high": 1.6, "written": "12:06"},
+            *({**same, "scored": group, "measure": PER_SHARE, "predicted": 0.3, "written": "13:48"} for group in ("SAS", "AMR_admixed"))]
 
 
 def tree_rows(folder: Path) -> list[Row]:
@@ -113,7 +113,7 @@ def tree_rows(folder: Path) -> list[Row]:
     for row in read_table(folder / "predicted.tsv", ("people", "quantity", "value")):
         # The weaker signals at 10,000 people were calculated later than the rest.
         late = row["people"] == "10000" and float(row["heritability"]) < 0.05
-        when = {"written": "2026-12-16 14:27", "commit": "773abc8b"} if late else {"written": "2026-12-16 13:48", "commit": "0ef3d85e"}
+        when = {"written": "14:27", "commit": "773abc8b"} if late else {"written": "13:48", "commit": "0ef3d85e"}
         measure, what = named[row["quantity"]]
         rows.append({"scenario": scenario_of(row), "heritability": f"{float(row['heritability']):g}", "trained": HOME, "people": row["people"], "records": 10_000, "scored": row["scored"], "measure": measure, "what": what,
                      "predicted": float(row["value"]), "se": float(row["error"]), "prediction": TREES, "seen": NO_FIT, **when})
