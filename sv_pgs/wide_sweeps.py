@@ -160,7 +160,7 @@ class WideSweeps:
         records = {name: cupy.ascontiguousarray(cupy.concatenate([getattr(given, name) for given in parts], axis=1)) for name in _RECORDS}
         self._laws = Laws(
             classes=self._classes, density=cupy.asarray(np.exp(self._log_density), dtype=np.float32), node_exp=cupy.asarray(np.exp(self._grid), dtype=np.float32),
-            noise=cupy.asarray(self._noise), **records,
+            noise=cupy.asarray(self._noise), settled=cupy.asarray(self._noise), **records,
         )
         self._objective = cupy.concatenate([given.objective for given in parts])
         self._weights, self._residuals = (cupy.concatenate([getattr(given, name) for given in parts]) for name in ("weights", "residuals"))

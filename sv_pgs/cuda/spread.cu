@@ -44,21 +44,22 @@ extern "C" __global__ void gather(
     spread[((long long)first + blockIdx.y) * people + person] += found;
 }
 
-// moments [disease][COVARIATES][COVARIATES] = A + sum of v b b' over all records, a thread for each entry of the lower triangle.
+// moments [disease][COVARIATES][COVARIATES] = A + sum of v b b' over all records; the threads share out the lower triangle's entries.
 extern "C" __global__ void moments(
     const double* const variance, const float* const regressions, const double* const inverses, const int records, const int diseases, double* const out)
 {
     const int disease = blockIdx.x;
-    int row = 0, column = threadIdx.x;
-    while (column > row) { column -= row + 1; ++row; }
-    if (row >= COVARIATES) return;
-    double sum = 0.0;
-    for (int record = 0; record < records; ++record) {
-        const long long at = (long long)record * diseases + disease;
-        sum += variance[at] * (double)regressions[at * COVARIATES + row] * (double)regressions[at * COVARIATES + column];
-    }
     const long long start = (long long)disease * COVARIATES * COVARIATES;
-    out[start + row * COVARIATES + column] = out[start + column * COVARIATES + row] = inverses[start + row * COVARIATES + column] + sum;
+    for (int entry = threadIdx.x; entry < COVARIATES * (COVARIATES + 1) / 2; entry += blockDim.x) {
+        int row = 0, column = entry;
+        while (column > row) { column -= row + 1; ++row; }
+        double sum = 0.0;
+        for (int record = 0; record < records; ++record) {
+            const long long at = (long long)record * diseases + disease;
+            sum += variance[at] * (double)regressions[at * COVARIATES + row] * (double)regressions[at * COVARIATES + column];
+        }
+        out[start + row * COVARIATES + column] = out[start + column * COVARIATES + row] = inverses[start + row * COVARIATES + column] + sum;
+    }
 }
 
 // spread += C_i' M C_i, and 0 for a person who doesn't count.

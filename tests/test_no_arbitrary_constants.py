@@ -159,7 +159,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('device_sweep.py', 'PIECE_COLUMNS'): ('definitional', frozenset({3}), 'the per-member ELBO pieces the host sweep returns: KL term, ||x||^2 v, and the KL pieces sizes'),
     ('wide_sweeps.py', 'WIDTH'): ('derived', frozenset({1024}), 'the records of a block with one correlation for all traits: 4 MB, which stays in the card\'s second-level cache. Rounds over such blocks took as many passes as panels of 32 with every trait\'s own (20,000 people, 20,000 records, eight yes/no traits); the solution does not depend on it'),
     ('card_sweep.py', '_THREADS'): ('spec', frozenset({256}), 'a launch\'s threads: eight warps of 32, a power of two as the kernels\' sums over a block need; no result depends on it'),
-    ('card_sweep.py', 'CardSweeps.seat'): ('definitional', frozenset({3}), 'a proposed law\'s mean, variance and shift'),
+    ('card_sweep.py', 'CardSweeps.seat'): ('definitional', frozenset({3, 4}), 'a proposed law\'s mean, variance and shift, and a block\'s four sums'),
     ('card_sweep.py', 'CardSweeps._step'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32)'),
     ('card_genotypes.py', 'GROUP'): ('derived', frozenset({512}), 'the people of 32 words of sixteen 2-bit genotypes, one word a lane of a warp'),
     ('card_genotypes.py', '_CHUNK'): ('derived', frozenset({8192}), 'the people of one block of threads in a move, CHUNK in cuda/genotypes.cu: 32 for each of 256 threads; it orders the terms of a sum'),

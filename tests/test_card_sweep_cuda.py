@@ -89,7 +89,7 @@ def _swept(problem, stretches, passes):
     shape = (RECORDS, DISEASES)
     laws = Laws(
         cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.broadcast_to(density, (DISEASES, 1, NODES)).astype(np.float32)),
-        cupy.asarray(np.broadcast_to(np.exp(grid), (DISEASES, NODES)).astype(np.float32)), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
+        cupy.asarray(np.broadcast_to(np.exp(grid), (DISEASES, NODES)).astype(np.float32)), cupy.ones(DISEASES), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
         cupy.full(shape, np.nan, dtype=np.float32),
     )
     genotypes.begin(state)
@@ -124,9 +124,8 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) ->
 def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_still_settles() -> None:
     problem = _problem(True)
     _codes, _means, _scales, design, covariates, weights, residuals = problem
-    sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 300)
-    rises = sweeps.rises.get()
-    assert rises[0] > 0 and sweeps.together[0, 0] < WIDTH and not rises[1:].any()
+    sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 1_000)
+    assert sweeps.shortened[0] > 0 and sweeps.shortened[0] > 10 * sweeps.shortened[1:].max()
     moves = np.diff(objectives, axis=0, prepend=0.0)
     assert moves.max() <= 1e-3 and np.abs(moves[-1]).max() <= 1e-3
     # Every law is its own at the exact products: nothing is left to do for any record.
