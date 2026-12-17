@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit, product_statistics
-from sv_pgs.data import TieMap
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import bubble_groups, mosaic_codes
@@ -60,8 +60,8 @@ def _dense(store: DosageStore, training: np.ndarray, covariates: np.ndarray, tar
     basis = np.linalg.qr(covariates)[0]
     projected, outcome = (values - basis @ (basis.T @ values) for values in (design, targets))
     return SimpleNamespace(
-        active_rows=active, means=means, scales=scales, chromosome_starts=np.searchsorted(chromosome[kept], np.arange(3)), kept_indices=kept,
-        original_to_reduced=reduced, signs=np.sign(pairs[np.arange(active.shape[0]), first]), cross=design.T @ covariates,
+        active_rows=active, means=means, scales=scales, chromosome_starts=np.searchsorted(chromosome[kept], np.arange(3)), kept=kept,
+        group=reduced, sign=np.sign(pairs[np.arange(active.shape[0]), first]),
         gram=projected.T @ projected, score=projected.T @ outcome, target_square=np.sum(np.square(outcome), axis=0),
     )
 
@@ -75,13 +75,13 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     assert len(found.blocks()) == 3  # one a chromosome, so copies are looked for in all of it
     for name in ("active_rows", "means", "scales", "chromosome_starts"):
         np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
-    for name in ("kept_indices", "original_to_reduced", "signs"):
-        np.testing.assert_array_equal(getattr(found.tie_map, name), getattr(expected, name))
-    assert expected.active_rows.shape[0] - expected.kept_indices.shape[0] > 80 and np.any(expected.signs < 0)
+    for name in ("kept", "group", "sign"):
+        np.testing.assert_array_equal(getattr(found.ties, name), getattr(expected, name))
+    assert expected.active_rows.shape[0] - expected.kept.shape[0] > 80 and np.any(expected.sign < 0)
     np.testing.assert_allclose(found.diagonal, np.diag(expected.gram) / TRAINING, rtol=1e-10)
-    np.testing.assert_array_equal(found.block_boundaries, [*expected.chromosome_starts, expected.kept_indices.shape[0]])
+    np.testing.assert_array_equal(found.block_boundaries, [*expected.chromosome_starts, expected.kept.shape[0]])
     np.testing.assert_allclose(found.score, expected.score, atol=1e-9)
-    np.testing.assert_allclose(found.covariate_cross, expected.cross, atol=1e-9)
+    np.testing.assert_allclose(found.target_square, expected.target_square, rtol=1e-10)
 
     # E (G w)_j^2 = ||G e_j||^2 over all records, and the sum over the probes varies by 2 tr G^4
     sizes = found.square_columns
@@ -94,7 +94,7 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
 
     # what the empirical Bayes starts from: a copy's prior variance goes to its representative, and only the squares are estimates
     offset = np.random.default_rng(32).normal(scale=0.5, size=expected.active_rows.shape[0])
-    weights = np.bincount(expected.original_to_reduced, np.exp(offset))
+    weights = np.bincount(expected.group, np.exp(offset))
     weighted = expected.gram @ (weights[:, None] * expected.gram)
     weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
@@ -116,8 +116,8 @@ def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_one
     design, weights = rng.standard_normal((people, records)), rng.uniform(0.5, 1.5, records)
     gram = design.T @ design
     statistics = SimpleNamespace(
-        tie_map=TieMap(np.arange(records, dtype=np.int32), np.arange(records, dtype=np.int32), np.ones(records, dtype=np.float32)), covariate_rank=1,
-        covariate_target=np.zeros((1, 1)), covariate_gram_pseudo_inverse=np.eye(1), target_gram=np.eye(1), score=np.zeros((records, 1)), sample_count=people,
+        ties=TieGroups(np.arange(records), np.arange(records), np.ones(records)), covariate_rank=1,
+        target_square=np.ones(1), score=np.zeros((records, 1)), sample_count=people,
         diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
     )
     monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
@@ -159,11 +159,10 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
     for name in ("active_rows", "means", "scales"):
         np.testing.assert_array_equal(getattr(cut, name), getattr(whole, name))
     # a record and its far copy lie in two blocks now, so the cut pass keeps both
-    first, second = whole.tie_map.kept_indices, cut.tie_map.kept_indices
+    first, second = whole.ties.kept, cut.ties.kept
     assert first.shape[0] < second.shape[0] and np.isin(first, second).all()
     shared = np.searchsorted(second, first)
     np.testing.assert_allclose(cut.score[shared], whole.score, atol=1e-9)
-    np.testing.assert_allclose(cut.covariate_cross[shared], whole.covariate_cross, atol=1e-9)
     store.close()
 
 
@@ -190,6 +189,23 @@ def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
     )
     np.testing.assert_array_equal(first.square_columns, second.square_columns)
     np.testing.assert_array_equal(first.score, second.score)
+    store.close()
+
+
+def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(tmp_path: Path) -> None:
+    store, training, covariates, _targets = _problem(tmp_path / "store", 6)
+    targets = np.random.default_rng(7).standard_normal((TRAINING, 5))
+
+    def statistics(own: list[int]):
+        return compute_product_statistics(store, TrainingCodes(store, np.arange(store.n_variants), training), covariates, targets[:, own], 3, cpu_budget(), WORKSPACE)
+
+    together, turned = statistics([0, 1, 2, 3, 4]), statistics([4, 2, 0])
+    for beside, places in ((together, range(5)), (turned, (4, 2, 0))):
+        for place, target in enumerate(places):
+            alone = statistics([target])
+            np.testing.assert_array_equal(beside.score[:, [place]], alone.score)
+            assert beside.target_square[place] == alone.target_square[0]
+            np.testing.assert_array_equal(beside.square_columns, alone.square_columns)
     store.close()
 
 

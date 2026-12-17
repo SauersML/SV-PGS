@@ -12,12 +12,7 @@ from benchmarks.prior_regions import (
     true_law,
 )
 from sv_pgs.annotation_design import annotation_design
-from sv_pgs.scale_mixture_ep import (
-    class_log_density,
-    log_scale,
-    prior_second_moment,
-    scale_mixture_prior,
-)
+from sv_pgs.scale_mixture import class_log_density, log_scale, prior_second_moment, scale_mixture_prior
 
 
 def test_a_sampled_record_has_the_prior_it_has_among_all():

@@ -105,7 +105,7 @@ def fit(task: tuple) -> list[dict]:
     true = np.zeros(ANNOTATIONS)
     useful = chosen.permutation(ANNOTATIONS)[:matter]
     true[useful] = np.where(useful < ANNOTATIONS // 2, np.log(4.0), np.log(2.0) * chosen.choice([-1.0, 1.0], matter))
-    draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed, extra=annotations @ true)
+    draw = correctness.drawn(correctness.Setting(ld, causal, heritability, cases), seed, extra=lambda _variance: annotations @ true)
     genotypes, scale = correctness.standardized(draw)
     kept, count = scale > 0.0, correctness.TRAINED
     raw, scored = genotypes[kept, :count], genotypes[kept, count:]

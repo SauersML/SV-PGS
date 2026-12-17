@@ -7,7 +7,7 @@ import numpy as np
 
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.mean_field import tilted_law
-from sv_pgs.scale_mixture_ep import class_log_density, log_scale
+from sv_pgs.scale_mixture import class_log_density, log_scale
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
@@ -68,7 +68,7 @@ def oracle_sweep(oracle, model: int, hyperparameters) -> tuple[float, float, flo
         totals += sweep(
             design, np.ascontiguousarray(oracle.member_squares[members, model]), np.arange(count), oracle.class_index[members], log_density,
             np.exp(log_node_variance), log_node_variance, float(oracle.noise[model]), state["mean"], residual, state["variance"], state["shift"],
-            state["third"], state["fourth"], np.arange(count),
+            *np.empty((2, count)), np.arange(count),
         )
         for name, values in state.items():
             getattr(oracle, name)[members, model] = values

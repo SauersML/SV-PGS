@@ -31,7 +31,7 @@ from all_of_us.effects import (
 from all_of_us.fit import structural_lengths
 from all_of_us.output_tables import check_exportable
 from all_of_us.pipeline import run_pipeline
-from sv_pgs import stage2_wiring
+from sv_pgs import null_fit
 from sv_pgs.dosage_store import chromosome_number
 from tests.workspace import BUDGET, _Recorder, _bindings, _two_counts_and_three_copy_numbers, before_the_fit, fitting  # noqa: F401 (fixtures)
 
@@ -262,7 +262,7 @@ def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_w
 
 
 def test_a_model_with_no_genetic_column_has_no_line_in_any_table() -> None:
-    fit = stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
+    fit = null_fit.null_genetic_model(null_fit.covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
     effects = variant_effects(fit.scoring, np.zeros(0), 1 << 20)
     no_names, none = np.zeros(0, dtype=object), np.zeros(0)
     tables = effect_summaries("ldl", "with_sv", no_names, length_bins(none), none, effects, fit.scoring.posterior_draws.log_scale, none)

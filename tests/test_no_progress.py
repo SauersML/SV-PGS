@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
-from sv_pgs.scale_mixture_ep import initial_hyperparameters
+from sv_pgs.scale_mixture import initial_hyperparameters
 from tests.stores import DRAWS
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
