@@ -44,7 +44,7 @@ def linked_problem(seed: int, ancestry: bool = False, samples: int = 400) -> dic
 
 
 def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
-    """The log evidence but for a constant, and the posterior's mean, second moment and mean shift of each member, from the normal posteriors at every choice of the members' nodes."""
+    """The log evidence but for a constant, and the posterior's mean, second moment and mean shift of each member and their covariances, from the normal posteriors at every choice of the members' nodes."""
     noise, design, members = problem["noise"][0], problem["projected"][0], np.arange(8)
     nodes = np.indices((3,) * members.size).reshape(members.size, -1).T
     log_variance = problem["log_scale"][:, 0] + problem["grid"][0][problem["classes"], nodes]
@@ -55,7 +55,10 @@ def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
     evidence = np.logaddexp.reduce(log_weight)
     weight = np.exp(log_weight - evidence)
     mean = weight @ means
-    return float(evidence), {"mean": mean, "second moment": weight @ (means**2 + inverse[:, members, members]), "shift": products - gram @ mean + np.diagonal(gram) * mean}
+    together = np.tensordot(weight, inverse, axes=1) + (means * weight[:, None]).T @ means - np.outer(mean, mean)
+    return float(evidence), {
+        "mean": mean, "second moment": weight @ (means**2 + inverse[:, members, members]), "shift": products - gram @ mean + np.diagonal(gram) * mean, "together": together,
+    }
 
 
 def chains_over(problem: dict, parts: list, traits: list[int], **options) -> PieceChains:
@@ -89,7 +92,9 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
     averages = chains.averages()
     of = dict(zip(SUMS, np.moveaxis(averages, 1, 0)))
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "shift": of["shift"]}
-    for name, wanted in exact(problem)[1].items():
+    exactly = exact(problem)[1]
+    for name in found:
+        wanted = exactly[name]
         error = found[name].std(axis=0, ddof=1) / np.sqrt(count)
         assert np.all(np.abs(found[name].mean(axis=0) - wanted) <= 5.0 * error + 1e-4 * np.max(np.abs(wanted))), (name, found[name].mean(axis=0), wanted, error)
         assert np.max(error) < 0.1 * np.max(np.abs(wanted)), (name, error)
@@ -128,6 +133,64 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in partners[bounds[own, j] : bounds[own, j + 1]]}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
+
+
+def ancestry_problem(seed: int, samples: int = 400) -> dict:
+    """Eight records in four blocks of two, whose frequencies differ between two ancestries, which the covariates know: they explain about half of every record, and two records
+    that are independent within each ancestry correlate at about .5 over all people. A second trait has people of unequal weight."""
+    rng = np.random.default_rng(seed)
+    ancestry = rng.random(samples) < 0.5
+    codes = [np.clip(np.rint(rng.normal(0.0, 18.0, (2, samples)) + way * np.where(ancestry, 18.0, -18.0)), -60, 60).astype(np.int8) for way in (1.0, -1.0, 1.0, 1.0)]
+    codes[0][1] = np.where(rng.random(samples) < 0.8, codes[0][0], codes[0][1])
+    means, scales = [own.mean(axis=1) for own in codes], [own.std(axis=1) for own in codes]
+    group, sign = np.arange(8), np.where(np.arange(8) % 3 == 2, -1.0, 1.0)
+    records = np.concatenate([(own.T - middle) / scale for own, middle, scale in zip(codes, means, scales)], axis=1)
+    covariates = np.column_stack([np.ones(samples), ancestry + rng.normal(0.0, 0.05, samples), rng.standard_normal(samples)])
+    outcome = records @ np.array([0.2, 0.0, 0.15, 0.0, 0.0, -0.15, 0.0, 0.1]) + 0.5 * ancestry + rng.standard_normal(samples)
+    masks = np.stack([np.ones(samples), np.sqrt(rng.uniform(0.7, 1.3, samples))])
+    whole = [np.column_stack([records * sign, outcome]) * mask[:, None] for mask in masks]
+    factors = [covariate_whitener(np, covariates * mask[:, None]) for mask in masks]
+    left = [values - (basis := covariates * mask[:, None] @ factor) @ (basis.T @ values) for values, mask, factor in zip(whole, masks, factors)]
+    chances = np.array([[0.7, 0.2, 0.1], [0.5, 0.3, 0.2]])
+    return dict(
+        tiles=[CodeBlockTile(own, middle, scale, np, 1 << 24) for own, middle, scale in zip(codes, means, scales)], bounds=[(first, first + 2) for first in range(0, 8, 2)],
+        member_blocks=[np.arange(first, first + 2) for first in range(0, 8, 2)], group=group, sign=sign, classes=np.arange(8) % 2, covariates=covariates, masks=masks, factors=factors,
+        projected=[values[:, :-1] for values in left], residuals=np.stack([values[:, -1] for values in left]), grid=np.log(np.broadcast_to([1e-4, 1e-2, 0.1], (2, 2, 3))).copy(),
+        log_density=np.log(np.broadcast_to(chances, (2, 2, 3))).copy(), log_scale=rng.normal(0.0, 0.3, (8, 2)), squares=np.column_stack([np.sum(values[:, :-1] ** 2, axis=0) for values in left]),
+        noise=np.array([0.9, 1.1]), records=records * sign,
+    )
+
+
+@pytest.mark.parametrize("blocks", [4, 1], ids=["four pieces", "one piece"])
+def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_leave(blocks: int) -> None:
+    """Means, second moments and the variance of people's scores, for two traits beside each other. The second one's people have weights, which the tables know nothing of."""
+    problem, count = ancestry_problem(3), 16
+    if blocks == 1:
+        joined = [np.concatenate([getattr(tile.host_codes, name) for tile in problem["tiles"]]) for name in ("means", "scales")]
+        codes = np.rint(problem["records"] * problem["sign"] * joined[1] + joined[0]).T.astype(np.int8)
+        problem |= {"tiles": [CodeBlockTile(codes, *joined, np, 1 << 24)], "bounds": [(0, 8)], "member_blocks": [np.arange(8)]}
+    pieces = Pieces(problem["member_blocks"])
+    chains = chains_over(problem, [chains_of(part_of(problem, model, pieces), count) for model in range(2)], [0, 1], sets=range(2 * count), passes=4, seed=7)
+    noise, scores = np.repeat(problem["noise"], count), problem["records"][:50]
+    squares, means = np.zeros((2 * count, 50)), np.zeros((2 * count, 50))
+    for turn in range(1_300):
+        if turn == 100:
+            chains.restart()
+        read(chains, problem, noise)
+        if turn >= 100:
+            score = chains.effect @ scores.T
+            squares, means = squares + score**2 / 1_200, means + score / 1_200
+    found = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0)))
+    for model in range(2):
+        own, alone = slice(model * count, (model + 1) * count), {name: problem[name][[model]] for name in ("noise", "residuals", "grid", "log_density")}
+        _evidence, wanted = exact(problem | alone | {"projected": [problem["projected"][model]], "log_scale": problem["log_scale"][:, [model]]})
+        seen = {"mean": found["mean"][own], "second moment": found["variance"][own] + found["square of the mean"][own]}
+        checks = [(name, values, wanted[name]) for name, values in seen.items()]
+        checks.append(("scores", squares[own] - means[own] ** 2, np.einsum("ij,jk,ik->i", scores, wanted["together"], scores)))
+        for name, values, expected in checks:
+            error = values.std(axis=0, ddof=1) / np.sqrt(count)
+            assert np.all(np.abs(values.mean(axis=0) - expected) <= 5.0 * error + (0.004, 0.03)[model] * np.max(np.abs(expected))), (model, name, values.mean(axis=0), expected, error)
+            assert np.max(error) < 0.05 * np.max(np.abs(expected)), (model, name, error)
 
 
 def assert_residuals(problem: dict, models: np.ndarray, chains: PieceChains, residuals: np.ndarray) -> None:
