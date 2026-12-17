@@ -3011,7 +3011,7 @@ def _average_priors(
 
 def _rows_of(values: np.ndarray, rows: I64Array, working_bytes: int, folder: Path | None) -> np.ndarray:
     """``values[rows]`` in a file of its own (``_filed``)."""
-    own, step = _filed((rows.size, values.shape[1]), values.dtype, folder), max(1, working_bytes // (values.itemsize * values.shape[1]))
+    own, step = _filed((rows.size, values.shape[1]), values.dtype, folder), piece_rows(np, values.itemsize * values.shape[1], rows.size, working_bytes)
     for start in range(0, rows.size, step):
         own[start : start + step] = values[rows[start : start + step]]
     return own
