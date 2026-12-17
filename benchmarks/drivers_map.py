@@ -29,7 +29,7 @@ LOGARITHMIC = {"people", "records", "heritability", "causal", "density", "cases"
 PARTS = ("reading", "means", "curvature", "other")
 SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
-"""What ``drivers.by_group`` says of the SVs and of the others, as ``fits.tsv`` has it."""
+"""What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
 FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "excess_log_loss",
         "seconds", *PARTS, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0

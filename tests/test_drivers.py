@@ -73,23 +73,27 @@ def test_svs_like_the_others_get_effects_by_the_others_rule(haplotypes):
     np.testing.assert_array_equal(study.causal, 0.02)
 
 
-def test_the_told_variance_is_the_posteriors(haplotypes):
+def test_the_told_variance_is_the_posteriors_and_the_kept_law_gives_it_again(haplotypes, tmp_path):
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "sv_variance": 0.3}, 1)
     rows = np.flatnonzero(study.codes[:, :1_000].std(axis=1))
     scale, count = study.codes[:, :1_000].std(axis=1)[rows], rows.size
     law = ProductMixtureDraws(  # one normal prior and one posterior for every record: variance .01 and .005, mean .02
         class_index=np.zeros(count, dtype=np.int64), log_scale=np.zeros(count), log_density=np.zeros((1, 1)), log_variance_grid=np.array([np.log(0.01)]),
-        shift=np.full((1, count), 4.0), omega=np.full((1, count), 100.0), weights=np.ones(1), key=(1, 2), draw_count=64,
+        shift=np.full((3, count), 4.0), omega=np.full((3, count), 100.0), weights=np.array([0.1, 0.2, 0.7]), key=(1, 2), draw_count=64,
     )
-    told = drivers.by_group(study, 0, SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64))
+    scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=law, draw_count=64)
+    told = drivers.by_side(study, 0, scoring)
+    drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,))
+    with np.load(tmp_path / "kept.npz") as kept:
+        again = ProductMixtureDraws.from_arrays({name: kept[f"trait0_{name}"] for name in law.arrays()})
+        np.testing.assert_allclose(again.tile(0, count), law.tile(0, count), rtol=1e-4, atol=1e-6)
+        np.testing.assert_allclose(kept["effects"], study.effects, rtol=1e-6)
     svs, others = (dict(zip(drivers.TOLD, told[name])) for name in ("SVs", "others"))
     assert svs["records"] + others["records"] == 500
     assert others["posterior"] == pytest.approx((0.02**2 + 0.005) * np.count_nonzero(study.records["kind"][rows] < drivers.SVS), rel=1e-3)
     assert others["prior"] == pytest.approx(0.01 / (0.02**2 + 0.005) * others["posterior"], rel=1e-3)
     assert others["low"] < others["posterior"] < others["high"]
     assert svs["seen"] + others["seen"] == pytest.approx(np.sum(np.square(study.effects[0]) * (study.codes[:, :1_000] / 127).var(axis=1)), rel=1e-3)
-    for side, part in ((svs, "SVs, frequency"), (others, "others, frequency"), (svs, "SVs, 5")):  # every length group starts with a 5
-        assert sum(values[0] for name, values in told.items() if name.startswith(part)) == side["records"]
 
 
 def test_the_yes_no_posterior_mean_is_the_integral():

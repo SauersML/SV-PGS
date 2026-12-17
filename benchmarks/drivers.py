@@ -8,7 +8,7 @@ the exact posterior mean under the prior the effects came from. The same seed wi
 people in training are the first of one list, and causal records, effects and noise come from random numbers of their own.
 
 One JSON line per point is added to ``--out``. A fit that fails or reaches ``--limit`` is a result, with its reason. Each fit also
-says how much of the variance each type of record carries, beside the truth (``by_group``).
+says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
 """
 from __future__ import annotations
 
@@ -75,12 +75,11 @@ COMPONENTS = 5
 BURN, SWEEPS, CHAINS = 400, 1_600, 2
 RIDGE_DRAWS = 20
 MEMORY = 3_000_000_000
-LENGTHS, FREQUENCIES = (50, 500, 5_000), (0, 0.01, 0.05, 0.5)
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
-"""What ``by_group`` says of a group: its number of records; the sum of their squared effects, in units of the trait's variance per
+"""What ``by_side`` says of the SVs and of the others: their number; the sum of their squared effects, in units of the trait's variance per
 standard deviation of the true genotype and of the observed one; what the fit says of the second (the posterior mean, the 5th
 and 95th percentile of the draws, and the learned prior); and the sum per allele, true and by the posterior. A yes/no trait's
-true effects are the liability's and its fit's are log odds, so only the groups' shares can be compared."""
+true effects are the liability's and its fit's are log odds, so only shares can be compared."""
 PHASES = {"stage0": "reading", "summary_band": "reading", "far_field": "reading", "mean_field_solve": "means", "residual_check": "means"}
 """The package's timed phases, by the part of a fit they belong to."""
 
@@ -249,20 +248,8 @@ def references(study: Study) -> dict[str, list[dict[str, float]]]:
     return {method: [row | {"seconds": seconds[method] / len(traits)} for row in rows] for method, rows in found.items()}
 
 
-def groups(records: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Which records belong to each group whose share of the variance is told: SVs and the others, each class, the SVs by
-    length, and both by the frequency of the rarer allele."""
-    kind, length, rarer = records["kind"], records["sv_length"], np.minimum(records["frequency"], 1 - records["frequency"])
-    sides = {"SVs": kind >= SVS, "others": kind < SVS}
-    return {
-        **sides, **{name: kind == index for index, name in enumerate(CLASSES)},
-        **{f"SVs, {low} bases or more" + (f", below {high}" if high else ""): sides["SVs"] & (length >= low) & (length < (high or np.inf)) for low, high in zip(LENGTHS, (*LENGTHS[1:], None))},
-        **{f"{name}, frequency {low} to {high}": members & (rarer > low) & (rarer <= high) for name, members in sides.items() for low, high in zip(FREQUENCIES, FREQUENCIES[1:])},
-    }
-
-
-def by_group(study: Study, trait: int, scoring: object) -> dict[str, list[float]]:
-    """``TOLD`` for each of ``groups``."""
+def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]:
+    """``TOLD`` for the SVs and for the others."""
     from all_of_us.effects import prior_moments, variant_effects
 
     count, rows = study.causal.size, scoring.store_rows
@@ -274,8 +261,8 @@ def by_group(study: Study, trait: int, scoring: object) -> dict[str, list[float]
     for name, values in (("posterior", found.standardized_second_moment), ("prior", prior_moments(scoring, found.unit).variance), ("posterior_per_allele", found.second_moment)):
         columns[name] = np.zeros(count)
         columns[name][rows] = values
-    told = {}
-    for name, members in groups(study.records).items():
+    told, structural = {}, study.records["kind"] >= SVS
+    for name, members in (("SVs", structural), ("others", ~structural)):
         low, high = np.quantile(draws[members].sum(axis=0), (0.05, 0.95))
         sums = {column: float(values[members].sum()) for column, values in columns.items()} | {"records": float(np.count_nonzero(members)), "low": float(low), "high": float(high)}
         told[name] = [float(f"{sums[column]:.4g}") for column in TOLD]
@@ -288,7 +275,8 @@ def keep_posterior(path: Path, study: Study, scorings: tuple) -> None:
     for trait, scoring in enumerate(scorings):
         law = scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
         arrays |= {f"trait{trait}_{name}": values for name, values in law.items()}
-    np.savez_compressed(path, **{name: values.astype(np.float32) if values.dtype == np.float64 else values for name, values in arrays.items()})
+    single = {name for name, values in arrays.items() if values.dtype == np.float64 and not name.endswith("_weights")}  # the law checks that its weights add up to 1
+    np.savez_compressed(path, **{name: values.astype(np.float32) if name in single else values for name, values in arrays.items()})
 
 
 def peak_gb(start: bool = False) -> float:
@@ -344,7 +332,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         "converged": bool(model.converged[trait]), "open_gain": float(terms["remaining_gain"][trait]), "seconds": seconds / count, "peak_gb": peak,
         "parts": {name: round(value / count, 1) for name, value in parts.items()}, "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
-        "refusals": [reason for reason in model.refusals if reason.startswith(f"model {trait}: ")], "effects": by_group(study, trait, model.scoring[trait]),
+        "refusals": [reason for reason in model.refusals if reason.startswith(f"model {trait}: ")], "effects": by_side(study, trait, model.scoring[trait]),
     } for trait in range(count)]
 
 

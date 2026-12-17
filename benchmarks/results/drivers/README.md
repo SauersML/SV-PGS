@@ -29,9 +29,9 @@ In each study every trait gets four scores, judged in 3,000 other people against
 
 A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and how its seconds divide into reading, means, curvature and the rest.
 
-**How much each type matters**, by the fit and in truth: for SVs and the others, each class, the SVs by length, and both by frequency, every fit
-gives the sum of squared effects (the posterior's mean, the range that holds 90% of its draws, and what the learned prior says) beside the true
-sum, over the true genotypes and over the observed ones. `fits.tsv` holds the SVs' and the others'.
+**How much the SVs matter**, by the fit and in truth: for the SVs and for the others, `fits.tsv` gives the sum of squared effects (the
+posterior's mean, the range that holds 90% of its draws, and what the learned prior says) beside the true sum, over the true genotypes and
+over the observed ones. [`variant_effects`](../variant_effects) asks the same of each type, from the same fits.
 
 ## What is read from it
 
