@@ -54,7 +54,7 @@ from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
-from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
+from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, resumed, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
@@ -643,7 +643,7 @@ def _standing(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, Mix
     """The sweeps over pieces of the models each oracle asks for, as they stood when the fit was stopped. It reads nothing."""
 
     def swept(oracle: "_FullDataMeanField", requests: dict[int, MixtureHyperparameters], standing: dict[str, Any]) -> _Swept:
-        part = replace(oracle._entering(requests), **standing)
+        part = resumed(oracle._entering(requests), **standing)
         sweeps = PieceSweeps(source, oracle.ties.group, oracle.sign, oracle.gaussian.adjusted.values, [part])
         return _Swept(dict(requests), sweeps, slice(0, len(requests)))
 
