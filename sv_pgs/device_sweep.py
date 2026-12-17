@@ -39,7 +39,7 @@ from sv_pgs.device_plan import _current_device, moved
 from sv_pgs.gpu_guard import traced
 from sv_pgs.host_kernels import launch
 from sv_pgs.mean_field import tilted_laws
-from sv_pgs.memory_broker import device_pool
+from sv_pgs.memory_broker import device_pool, to_host
 
 PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
@@ -55,11 +55,10 @@ _SOURCE = r"""
 
 // Each (member, model, node)'s terms that do not depend on the member's cavity shift h, for every member of a piece: the
 // conditional variance c = 1 / (1 / v + omega) and the log weight's base log pi - log(1 + v omega) / 2, or their overflow
-// limits. Rows ``first`` to ``first + width`` of the device's layout, written as [member][model][node]. A model's lattice is the
-// first ``nodes[model]`` of its row of ``grid``; its nodes past them have no density.
+// limits. Rows ``first`` to ``first + width`` of the device's layout, written as [member][model][node].
 extern "C" __global__ void node_terms(
     const double* __restrict__ log_scale, const double* __restrict__ squares, const long long* __restrict__ class_index,
-    const double* __restrict__ log_density, const double* __restrict__ grid, const long long* __restrict__ nodes, const double* __restrict__ noise,
+    const double* __restrict__ log_density, const double* __restrict__ grid, const double* __restrict__ noise,
     const long long first, const int width, const int models, const int node_count, const int class_count,
     double* __restrict__ conditional, double* __restrict__ base)
 {
@@ -68,15 +67,10 @@ extern "C" __global__ void node_terms(
         const int node = (int)(index % node_count);
         const long long rest = index / node_count;
         const int model = (int)(rest % models);
-        if (node >= nodes[model]) {
-            conditional[index] = 0.0;
-            base[index] = -INFINITY;
-            continue;
-        }
         const long long member = first + rest / models;
         const long long at = member * models + model;
         const double omega = squares[at] / noise[model];
-        const double log_variance_node = log_scale[at] + grid[(long long)model * node_count + node];
+        const double log_variance_node = log_scale[at] + grid[node];
         const double variance_node = exp(log_variance_node);
         const double ratio = variance_node * omega;
         const double density = log_density[((long long)model * class_count + class_index[member]) * node_count + node];
@@ -431,16 +425,16 @@ class CudaPanelKernels:
         return _piece_grams(self.cupy, *arguments)
 
     def node_terms(
-        self, *, log_scale: Any, squares: Any, classes: Any, log_density: Any, grid: Any, nodes: Any, noise: Any, first: int, width: int, conditional: Any, base: Any,
+        self, *, log_scale: Any, squares: Any, classes: Any, log_density: Any, grid: Any, noise: Any, first: int, width: int, conditional: Any, base: Any,
     ) -> None:
         """The node terms of ``width`` members from ``first``, one a thread in a grid-stride loop, which needs no more blocks
         than the device keeps resident at once."""
         kernel = self._kernels["node_terms"]
         threads, device = _block_threads(kernel), self.cupy.cuda.Device()
         resident = _multiprocessors(self.cupy, device.id) * (int(device.attributes["MaxThreadsPerMultiProcessor"]) // threads)
-        models, widest = grid.shape
-        kernel((min(-(-width * models * widest // threads), resident),), (threads,), (
-            log_scale, squares, classes, log_density, grid, nodes, noise, np.int64(first), np.int32(width), np.int32(models), np.int32(widest),
+        models, nodes = noise.shape[0], grid.shape[0]
+        kernel((min(-(-width * models * nodes // threads), resident),), (threads,), (
+            log_scale, squares, classes, log_density, grid, noise, np.int64(first), np.int32(width), np.int32(models), np.int32(nodes),
             np.int32(log_density.shape[-2]), conditional, base,
         ))
 
@@ -460,7 +454,7 @@ class CudaPanelKernels:
             values, np.int64(values.shape[1]), means, scales, device.rows, device.signs, np.int64(applied[0]), np.int32(applied[1]),
             np.int64(projected[0]), np.int32(projected[1]), device.covariates_t, np.int32(device.covariates_t.shape[0]), state.masks, residuals,
             np.int32(models), np.int32(samples), state.steps, state.covariate_steps, state.partials, state.partial_totals, state.counter,
-            np.uint32(state.arrived), state.conditional, state.base, np.int64(panel_first), np.int32(state.grid.shape[1]), state.squares, state.noise,
+            np.uint32(state.arrived), state.conditional, state.base, np.int64(panel_first), np.int32(state.grid.shape[0]), state.squares, state.noise,
             grams, couplings, np.int64(panel_first // PANEL), state.mean, state.shift,
             np.int32(_multiprocessors(self.cupy, _current_device(self.cupy))),
         ), shared_mem=_panel_step_shared_bytes(state.threads))
@@ -625,7 +619,6 @@ class _DeviceState:
     masks: Any
     log_density: Any
     grid: Any
-    nodes: Any
     noise: Any
     threads: int
     blocks: int
@@ -679,7 +672,7 @@ class PanelSweeps:
     reads only a sweep's sums, so its host reads the moments (``moments``) once, at its end.
 
     ``layout`` places the members. Per model: ``keys`` its panel Grams' name (model, metric), ``masks`` M (n),
-    ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) on its own lattice in ``grids``,
+    ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) on the lattice ``grid``,
     ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_factors`` F (k x k),
     F F' = (C'M^2 C)^+, on the caller's device. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
@@ -689,7 +682,7 @@ class PanelSweeps:
 
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: PanelGrams, keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
-        log_density: Sequence[np.ndarray], grids: Sequence[np.ndarray], log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
+        log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
         gram_columns: Callable[[], int], every_panel: bool = False,
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
@@ -698,12 +691,7 @@ class PanelSweeps:
         # How many of each block's first members the next sweep checks (``_shift_errors``): all (None), a panel's, or 0.
         self._checking: int | None = None if every_panel else kernels.checking
         models, samples = masks.shape
-        covariates = int(layout.devices[0].covariates.shape[1])
-        self._nodes = np.array([grid.shape[0] for grid in grids], dtype=np.int64)
-        widest = int(self._nodes.max())
-        # Each model's lattice from the front of its row, the shorter ones' rows filled up with nodes that no kernel reads.
-        grid = np.stack([np.pad(values, (0, widest - values.shape[0])) for values in grids])
-        density = np.stack([np.pad(values, ((0, 0), (0, widest - values.shape[1]))) for values in log_density])
+        nodes, covariates = int(grid.shape[0]), int(layout.devices[0].covariates.shape[1])
 
         def put(values: np.ndarray) -> Any:
             return xp.asarray(np.ascontiguousarray(values))
@@ -718,10 +706,10 @@ class PanelSweeps:
                 self._states.append(_DeviceState(
                     mean=put(mean[members]), variance=xp.empty(shape), shift=xp.empty(shape), third=xp.empty(shape), fourth=xp.empty(shape),
                     pieces=xp.empty((*shape, PIECE_COLUMNS)), log_scale=put(log_scale[members]), squares=put(squares[members]), masks=put(masks),
-                    log_density=put(density), grid=put(grid), nodes=put(self._nodes), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
+                    log_density=put(log_density), grid=put(grid), noise=xp.empty(models), threads=threads, blocks=blocks, steps=xp.zeros((models, PANEL)),
                     covariate_steps=xp.zeros((models, covariates)), partials=xp.zeros((models, blocks, PANEL)), partial_totals=xp.zeros((models, blocks)),
-                    counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, widest)),
-                    base=xp.empty((layout.widest_piece, models, widest)),
+                    counter=xp.zeros(1, dtype=xp.uint32), conditional=xp.empty((layout.widest_piece, models, nodes)),
+                    base=xp.empty((layout.widest_piece, models, nodes)),
                 ))
 
     @traced
@@ -753,7 +741,7 @@ class PanelSweeps:
                 self._sweep_block(block, tile)
                 if count:
                     errors.append(self._shift_errors(block, tile, residuals, means))
-        checks = [("products are not those of its codes", np.max([_to_host(values) for values in errors], axis=0))] if errors else []
+        checks = [("products are not those of its codes", np.max([to_host(values) for values in errors], axis=0))] if errors else []
         if most is None:
             checks.append(("moments are not those of its shifts", self._moment_errors()))
         for wrong, worst in checks:
@@ -769,7 +757,7 @@ class PanelSweeps:
             with _cupy_device_context(xp, device.device_id):
                 for model in range(totals.shape[0]):
                     # Each model's own column summed alone, in one order whichever models share the sweep.
-                    totals[model] += _to_host(xp.ascontiguousarray(state.pieces[:, model]).sum(axis=0))
+                    totals[model] += to_host(xp.ascontiguousarray(state.pieces[:, model]).sum(axis=0))
         return self.residuals(), totals
 
     def _shift_errors(self, block: _BlockLayout, tile: Any, residuals: Any, means: Any) -> Any:
@@ -819,14 +807,14 @@ class PanelSweeps:
             with _cupy_device_context(self._xp, device.device_id):
                 at = self._xp.asarray(rows)
                 of_members = state.mean, state.variance, state.third, state.fourth, state.pieces, state.shift, state.squares, state.log_scale, device.classes
-                *found, shifts, squares, log_scale, classes = (_to_host(values[at]) for values in of_members)
-                log_density, grid, noise = (_to_host(values) for values in (state.log_density, state.grid, state.noise))
-            for model, own in enumerate(self._nodes):
-                shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid[model, :own]
+                *found, shifts, squares, log_scale, classes = (to_host(values[at]) for values in of_members)
+                log_density, grid, noise = (to_host(values) for values in (state.log_density, state.grid, state.noise))
+            for model in range(worst.shape[0]):
+                shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid
                 omega = square / noise[model]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_variance)
-                log_normalizer, mean, variance, third, fourth = launch(tilted_laws, shift, omega, classes, np.ascontiguousarray(log_density[model][:, :own]), node_variance, log_variance).T
+                log_normalizer, mean, variance, third, fourth = launch(tilted_laws, shift, omega, classes, log_density[model], node_variance, log_variance).T
                 pull, shrink, spread = shift * mean, 0.5 * omega * (mean * mean + variance), mean * mean + variance
                 size = np.abs(pull) + shrink + np.abs(log_normalizer)
                 expected = np.column_stack([mean, variance, third, fourth, pull - shrink - log_normalizer, square * variance, size])
@@ -852,7 +840,7 @@ class PanelSweeps:
             at, width = block.offset + first, last - first
             grams, couplings = self._grams_of(block, first, last, tile)
             kernels.node_terms(
-                log_scale=state.log_scale, squares=state.squares, classes=device.classes, log_density=state.log_density, grid=state.grid, nodes=state.nodes, noise=state.noise,
+                log_scale=state.log_scale, squares=state.squares, classes=device.classes, log_density=state.log_density, grid=state.grid, noise=state.noise,
                 first=at, width=width, conditional=state.conditional, base=state.base,
             )
             for panel_first in range(0, width, PANEL):
@@ -885,7 +873,7 @@ class PanelSweeps:
 
     def residuals(self) -> np.ndarray:
         """Each model's residual after the last sweep, (M, n) on the host."""
-        return _to_host(self._residual)
+        return np.array(to_host(self._residual))  # a host sweep goes on writing to its own
 
     def moments(self) -> dict[str, np.ndarray]:
         """Each of ``MOMENTS`` after the last sweep, (members, M) on the host."""
@@ -894,9 +882,5 @@ class PanelSweeps:
         moments = {name: np.empty((count, self._residual.shape[0])) for name in MOMENTS}
         for device, state in zip(layout.devices, self._states):
             for name, values in moments.items():
-                values[device.members] = _to_host(getattr(state, name))
+                values[device.members] = to_host(getattr(state, name))
         return moments
-
-
-def _to_host(values: Any) -> np.ndarray:
-    return values.get() if hasattr(values, "get") else np.array(values)
