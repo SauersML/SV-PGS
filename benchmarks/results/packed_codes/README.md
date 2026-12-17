@@ -1,8 +1,9 @@
 # How small and how fast do a fit's genotypes get without losing anything?
 
 **Answer.** That depends on how frequent the variants are. Of the 8 bits a byte gives each genotype, imputed genotypes need .1 to .7 for variants rarer than 1% and
-2.1 to 2.7 for more frequent ones, in simulated sets of several sizes; where alleles are unknown at random they need .7 and 3.8. Where a quarter of the records are from
-1% up, products take .3 to .9 of the time they took with a byte for every person, a sweep .7 to 1.1 of it, and every bit of the results stays the same.
+2.1 to 2.7 for more frequent ones, in simulated sets of several sizes; where alleles are unknown at random they need .7 and 3.8. The gain is in memory. In time it
+depends on the processor: with a quarter of the records from 1% up, products take .3 to .9 of the time a byte for every person takes on an EPYC 7763 and .9 to 1.6 on an EPYC 9534, a
+sweep .7 to 1.1 and 1.0 to 1.2. Every bit of the results stays the same.
 
 **Compared.** Simulated people with the dosages that Beagle gives them from a simulated reference panel. They are typed at every second record ("dense"), as in sequencing, or at one common
 record in 5,000 bases ("sparse"), as on an array. A dosage has steps of 1/127 in both forms, so packing loses nothing.
@@ -45,6 +46,18 @@ was spread over the whole machine, and other programs ran on it too. "Called" ar
 
 For a sweep, "columns" are the traits fitted side by side. With four of them the packed form is 12 to 13% slower for imputed people.
 
+On an EPYC 9534, also with 63 threads and other programs beside them, bytes are much faster than above and packing saves no time. `X'u` and `X v` together, and a sweep, medians in
+seconds per million records:
+
+| | Columns | Dense, a byte | Dense, packed | Sparse, a byte | Sparse, packed | Called, a byte | Called, packed |
+|---|---|---|---|---|---|---|---|
+| `X'u` and `X v` | 1 | 1.26 | 1.14 | 1.26 | 1.34 | 0.19 | 0.31 |
+| `X'u` and `X v` | 100 | 7.05 | 7.35 | 7.16 | 7.57 | 1.21 | 1.13 |
+| Sweep | 1 | 5.5 | 6.45 | 6.49 | 6.66 | 5.41 | 5.74 |
+| Sweep | 100 | 81.7 | 80.2 | 86 | 83.5 | 43.6 | 43.8 |
+
+So one column takes 1.6 times as long for the panel's people, and a sweep for one trait 1.17 times as long for densely typed ones. Why the two processors differ this much is not known yet.
+
 Packing happens once, when a fit begins, and takes 46 to 61 seconds per million records on the same threads (the panel's: 7 to 9). Copying the bytes took 20 to 27.
 
 On the disk, 100 GB of dense or sparse dosages, 16 threads of an EPYC 7763. Compressed they are 3.8 and 4.5 GB, .3 and .4 bits per genotype:
@@ -64,7 +77,7 @@ On the disk, 100 GB of dense or sparse dosages, 16 threads of an EPYC 7763. Comp
 - The disk's speed elsewhere. It was a shared network disk with other users on it.
 - The exact size on the disk, which depends on the frequencies too. Those records came from an earlier simulation with too few common variants, 8,000 to 15,000 of them over and over, and may compress better than the others here.
 
-`sizes.tsv` has the sizes, `random_errors.tsv` those with and without random errors (20,000 records), `times.tsv` every single product and sweep with a digest of its result, `disk.tsv` every pass over the disk.
+`sizes.tsv` has the sizes, `random_errors.tsv` those with and without random errors (20,000 records), `times.tsv` every single product and sweep with a digest of its result, `second_processor.tsv` the turns on the EPYC 9534, `disk.tsv` every pass over the disk.
 
 ## Making it again
 
@@ -87,4 +100,4 @@ for the sweep, and `experiment/packed_codes/befe79e7` holds a byte a person. Tak
     numactl --interleave=all python -m benchmarks.true_read PEOPLE --data dense --records 8192 --copies 12 --columns 1 4 100
     numactl --interleave=all python -m benchmarks.true_read PEOPLE --data dense --records 8192 --copies 12 --columns 1 --models 1 4 100
 
-`--data called` takes `--copies 96`. The commit and the processor in the tables were added afterwards.
+`--data called` takes `--copies 96`. The times on the EPYC 9534 come from another script, which is not in the repository yet. The commit and the processor in the tables were added afterwards.
