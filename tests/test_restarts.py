@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import fit_model, full_data_fit, stage2_wiring
+from sv_pgs import fit_model, full_data_fit, null_fit, stage2_wiring
 from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
 from sv_pgs.units import RECORD
 from tests.stores import trait_request, trait_store, training_statistics
@@ -93,7 +93,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
 
     def covariates_alone(trait_store, _columns, covariates, model_targets, _measurement, _budget, _work_dir, _seed, draw_count, models, *_rest):
         return [
-            stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(covariates, model_targets[:, model]), draw_count, "stand-in")
+            null_fit.null_genetic_model(null_fit.covariate_least_squares(covariates, model_targets[:, model]), draw_count, "stand-in")
             for model in range(model_targets.shape[1])
         ]
 

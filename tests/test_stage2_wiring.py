@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring
+from sv_pgs import fit_model, full_data_fit, null_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -216,7 +216,7 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     rng = np.random.default_rng(12)
     first = rng.standard_normal(400)
     covariates = np.column_stack([np.ones(400), first, first + 1e-9 * rng.standard_normal(400)])
-    fit = stage2_wiring._covariate_least_squares(covariates, rng.standard_normal(400))
+    fit = null_fit.covariate_least_squares(covariates, rng.standard_normal(400))
     inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
     assert fit.degrees == 397
     # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
@@ -799,7 +799,7 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
         assert work_dir.is_dir()
         fitted_groups.append(models.tolist())
         return [
-            stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(covariates, targets[:, model]), draw_count, "stand-in")
+            null_fit.null_genetic_model(null_fit.covariate_least_squares(covariates, targets[:, model]), draw_count, "stand-in")
             for model in range(targets.shape[1])
         ]
 
