@@ -106,7 +106,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import ModuleType
-from typing import Callable, Generator, Iterator, Sequence
+from typing import Callable, Generator, Iterator, Protocol, Sequence
 
 import math
 import time
@@ -123,7 +123,7 @@ from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
-from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
+from sv_pgs.host_kernels import _block_side, _launch_blas, row_kernel, workers_for
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.phase_timer import part, timing
 from sv_pgs.progress import log
@@ -1920,9 +1920,17 @@ def _maximize_coefficients(
             ascent = _ascent_direction(-hessian, gradient, spectrum)
 
 
-CavityMoves = Callable[[F64Array], Iterator[tuple[slice | I64Array, F64Array, F64Array]]]
-"""T (r x s) -> for one tile of variants after the other its rows and what its means and variances change by at fixed cavities along
-the directions E T: (m_x E T, v_x E T), rows x s each. The directions of all variants at once would be the largest arrays of a fit."""
+class CavityMoves(Protocol):
+    """What the variants' means and variances change by at fixed cavities along r directions E of the coefficients: Y = m_x E and W = v_x E. Held for all variants they would be the
+    largest arrays of a fit, so what is wanted of them is formed in one pass over the variants."""
+
+    def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
+        """Y' diag(weight) Y (r x r), and Y' by_mean + W' by_variance (r)."""
+
+    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
+        """diag(weight) Y T for the ``combinations`` T (r x s), into the leading s columns of ``out``."""
+
+
 CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
 """(those changes, r, e) -> E'(B - A)E (r x r) and the relative error of its solve, e or less where float64 has that: what the cavities' response to the prior adds to the fixed-cavity
 curvature (``band_solve.mean_field_curvature``)."""
@@ -2101,9 +2109,8 @@ def curvature_correction(
         if not formed:
             formed.append(_variant_derivatives(prior, coefficients, cavity, working_bytes))
         formed_at = time.perf_counter()
-        moves = functools.partial(formed[0].moves, prior, directions, working_bytes)
-        part, reached = curvature(moves, directions.shape[1], relative_tolerance)
-        total = directions.T @ fixed @ directions + part
+        response, reached = curvature(_DensityMoves(formed[0], prior, directions), directions.shape[1], relative_tolerance)
+        total = directions.T @ fixed @ directions + response
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
             f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s to {reached:.2g} of {relative_tolerance:.2g} asked"
@@ -2130,21 +2137,103 @@ class _VariantDerivatives:
     mean_by_log_scale: F64Array
     second_by_log_scale: F64Array
 
-    def moves(self, prior: ScaleMixturePrior, directions_z: F64Array, working_bytes: int, combinations: F64Array) -> Iterator[tuple[slice | I64Array, F64Array, F64Array]]:
-        """``CavityMoves`` for the directions (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's."""
-        directions = directions_z @ combinations
-        density = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
-        for position, class_rows in enumerate(prior.class_rows):
-            for piece in _row_chunks(class_rows, directions.shape[1], working_bytes):
-                with part("moves"):  # not around the ``yield``: what is done with them is their asker's
-                    rows = _contiguous_rows(piece)
-                    means, seconds = (dense_product(values[rows], density[position]) for values in (self.mean_by_density, self.second_by_density))
-                    if prior.scale_size:
-                        scales = prior.scale_design[rows] @ directions[prior.density_size :]
-                        means += self.mean_by_log_scale[rows, None] * scales
-                        seconds += self.second_by_log_scale[rows, None] * scales
-                    seconds -= 2.0 * self.mean[rows, None] * means
-                yield rows, means, seconds
+
+class _DensityMoves:
+    """``CavityMoves`` along the directions ``along`` (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's."""
+
+    def __init__(self, derivatives: _VariantDerivatives, prior: ScaleMixturePrior, along: F64Array) -> None:
+        self._derivatives, self._prior, self._along = derivatives, prior, along
+
+    def _classes(self, directions: F64Array) -> Iterator[tuple[I64Array, F64Array, F64Array]]:
+        """Each class's rows and the directions' part on its own nodes, and that on the scale coefficients."""
+        prior = self._prior
+        nodes = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
+        for rows, density in zip(prior.class_rows, nodes):
+            if rows.size:
+                yield rows, np.ascontiguousarray(density), np.ascontiguousarray(directions[prior.density_size :])
+
+    @part("moves")
+    def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
+        held, count = self._derivatives, self._along.shape[1]
+        square, pull = np.zeros((count, count)), np.zeros(count)
+        design, span = np.ascontiguousarray(self._prior.scale_design), _block_side()
+        for rows, density, scale in self._classes(self._along):
+            # Each task has a sum of its own: no more of them than are together as large as the derivatives.
+            tasks = min(max(rows.size * density.shape[0] // max(count * count, 1), 1), -(-rows.size // span))
+            squares, pulls = np.empty((tasks, count, count)), np.empty((tasks, count))
+            with workers_for(rows.size * count * (density.shape[0] + count)):
+                _launch_blas(
+                    _moved_sums, rows, held.mean_by_density, held.second_by_density, held.mean_by_log_scale, held.second_by_log_scale, held.mean, design, density, scale,
+                    weight, by_mean, by_variance, span, squares, pulls,
+                )
+            square += squares.sum(axis=0)
+            pull += pulls.sum(axis=0)
+        return square, pull
+
+    @part("moves")
+    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
+        if not combinations.shape[1]:  # BLAS takes no operand without columns
+            return
+        held, design, span = self._derivatives, np.ascontiguousarray(self._prior.scale_design), _block_side()
+        for rows, density, scale in self._classes(self._along @ combinations):
+            with workers_for(rows.size * density.size):
+                _launch_blas(_moved_columns, rows, held.mean_by_density, held.mean_by_log_scale, design, density, scale, weight, span, out)
+
+
+@compiled(nogil=True)
+def _moved(rows, by_density, by_log_scale, design, density, scale, nodes, records, along, out):
+    """out = the change of a moment of the variants ``rows`` along each direction; ``nodes``, ``records`` and ``along`` are room for it."""
+    for i in range(rows.shape[0]):
+        for k in range(density.shape[0]):
+            nodes[i, k] = by_density[rows[i], k]
+    np.dot(nodes, density, out)
+    if scale.shape[0]:
+        for i in range(rows.shape[0]):
+            for k in range(scale.shape[0]):
+                records[i, k] = design[rows[i], k]
+        np.dot(records, scale, along)
+        for i in range(rows.shape[0]):
+            for s in range(scale.shape[1]):
+                out[i, s] += by_log_scale[rows[i]] * along[i, s]
+
+
+@compiled(parallel=True, nogil=True)
+def _moved_sums(
+    rows, mean_by_density, second_by_density, mean_by_log_scale, second_by_log_scale, mean, design, density, scale, weight, by_mean, by_variance, span, squares, pulls,
+):
+    """For each task's variants Y' diag(weight) Y, and Y' by_mean + W' by_variance."""
+    (nodes, count), width, tasks = density.shape, scale.shape[0], squares.shape[0]
+    for task in numba.prange(tasks):
+        squares[task] = 0.0
+        pulls[task] = 0.0
+        room, records, along = np.empty((span, nodes)), np.empty((span, width)), np.empty((span, count))
+        means, seconds, square = np.empty((span, count)), np.empty((span, count)), np.empty((count, count))
+        for start in range(rows.shape[0] * task // tasks, rows.shape[0] * (task + 1) // tasks, span):
+            own = rows[start : min(start + span, rows.shape[0] * (task + 1) // tasks)]
+            size = own.shape[0]
+            _moved(own, mean_by_density, mean_by_log_scale, design, density, scale, room[:size], records[:size], along[:size], means[:size])
+            _moved(own, second_by_density, second_by_log_scale, design, density, scale, room[:size], records[:size], along[:size], seconds[:size])
+            for i in range(size):
+                row = own[i]
+                for s in range(count):
+                    pulls[task, s] += by_mean[row] * means[i, s] + by_variance[row] * (seconds[i, s] - 2.0 * mean[row] * means[i, s])
+                    seconds[i, s] = weight[row] * means[i, s]
+            np.dot(means[:size].T, seconds[:size], square)
+            squares[task] += square
+
+
+@compiled(parallel=True, nogil=True)
+def _moved_columns(rows, mean_by_density, mean_by_log_scale, design, density, scale, weight, span, out):
+    """The leading columns of ``out`` = diag(weight) Y at the variants ``rows``."""
+    (nodes, count), width = density.shape, scale.shape[0]
+    for task in numba.prange(-(-rows.shape[0] // span)):
+        own = rows[np.int64(task) * span : min((np.int64(task) + 1) * span, rows.shape[0])]
+        size = own.shape[0]
+        means = np.empty((size, count))
+        _moved(own, mean_by_density, mean_by_log_scale, design, density, scale, np.empty((size, nodes)), np.empty((size, width)), np.empty((size, count)), means)
+        for i in range(size):
+            for s in range(count):
+                out[own[i], s] = weight[own[i]] * means[i, s]
 
 
 def _contiguous_rows(rows: I64Array) -> slice | I64Array:

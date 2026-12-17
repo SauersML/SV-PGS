@@ -21,7 +21,7 @@ from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, momen
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.oracles import DenseDualSource
+from tests.oracles import DenseDualSource, DenseMoves
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
 
 
@@ -1013,10 +1013,7 @@ def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeyp
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
     change = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
-
-    def moves(combinations):
-        yield slice(None), change @ combinations, change @ combinations
-
+    moves = DenseMoves(change, change)
     (point,) = oracle(starts[:1])
     point.curvature(moves, 1, 1e-3)
     first = oracle.best[0]

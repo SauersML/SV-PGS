@@ -13,6 +13,7 @@ from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_s
 from sv_pgs.scale_mixture_ep import (
     CavityCurvature, FixedPoint, MixtureHyperparameters, NoResponse, ScaleMixturePrior, _data_objective, curvature_correction, initial_hyperparameters,
 )
+from tests.oracles import DenseMoves
 from tests.stores import DRAWS, TRAINING
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
@@ -146,7 +147,7 @@ def _members_columns(tmp_path: Path, oracle: _FullDataMeanField, statistics) -> 
 
 @pytest.mark.parametrize("residual_dimension", [None, 300.0])
 def test_the_form_holds_the_independent_directions_alone(residual_dimension: float | None) -> None:
-    """Twelve coefficients that move forty variants in three ways, given in tiles: the solve gets three columns, and the noise's where it responds, and
+    """Twelve coefficients that move forty variants in three ways: the solve gets three columns, and the noise's where it responds, and
     the part is the one of all twelve columns."""
     generator = np.random.default_rng(8)
     variants, mixed = 40, generator.standard_normal((3, 12))
@@ -158,16 +159,11 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
     inverse = np.linalg.inv(np.diag(1.0 / variance - omega) + design.T @ design)
     widths = []
 
-    def moves(combinations):
-        for start in range(0, variants, 7):
-            rows = slice(start, min(start + 7, variants))
-            yield rows, means[rows] @ combinations, variances[rows] @ combinations
-
     def form(columns):
         widths.append(columns.shape[1])
         return columns.T @ inverse @ columns, 1e-9
 
-    part, error = mean_field_curvature(moves, 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
+    part, error = mean_field_curvature(DenseMoves(means, variances), 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
     scaled = means / variance[:, None]
     expected = means.T @ scaled - scaled.T @ inverse @ scaled
     if residual_dimension is not None:
