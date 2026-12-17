@@ -7,7 +7,7 @@ import sys
 import numpy as np
 import pytest
 
-from benchmarks.prior_study import arms, genes, traits
+from benchmarks.prior_study import arms, gene_prediction, genes, traits
 
 
 @pytest.fixture(scope="module")
@@ -108,3 +108,17 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
     for both, alone in zip(records["truth"], records["genes"]):
         assert both["r2"] == pytest.approx(alone["r2"], abs=1e-3)
     assert np.mean([record["r2"] for record in records["truth"]]) > np.mean([record["r2"] for record in records["own"]])
+
+
+def test_the_best_scores_of_these_very_genes_are_calculated_without_a_fit(gene_cohort):
+    _base, out = gene_cohort
+    rows = gene_prediction.of_cohort((out, 0, "gene_70", 0.3, "all", 800, 200))
+    value = {(row["scored"], row["measure"], row["what"]): row for row in rows}
+    whole, unseen = gene_prediction.PART, f"{gene_prediction.PART} from variants without a carrier in training"
+    assert len(rows) == len(value) == 3 * 4 * 3 and {row["traits"] for row in rows} == {2}
+    own, genes_only, both = (value["all", whole, name]["expected"] for name in gene_prediction.METHODS)
+    assert 0.0 < max(own, genes_only) < both < 1.0
+    assert value["all", unseen, "own effects only"]["expected"] == 0.0 < value["all", unseen, "both"]["expected"]
+    # Posterior means shrink by the right amount, so what is kept of the variance is the r2, but for the means.
+    assert value["all", "kept in carriers", "both"]["expected"] == pytest.approx(both, abs=0.05)
+    assert 0.0 < value["all", whole, "both"]["drawn_traits"] < 1.0

@@ -41,3 +41,11 @@ def test_a_case_has_every_row_and_only_shared_effects_reach_variants_without_a_c
     assert value["AFR_admixed", whole, "own effects only"] == 0.0 < value["AFR_admixed", whole, "genes only"] < value["EUR", whole, "both"] < 1.0
     unseen = [value[place, f"{whole} from variants without a carrier in training", "own effects only"] for place in ("all", *gene_prediction.GROUPS)]
     assert unseen == [0.0] * 6
+
+
+def test_the_spread_between_sets_of_genes_is_found_beside_that_between_traits():
+    rows = {(row["scored"], row["what"]): row for row in gene_prediction.spread(("gene_70", 10.0, "all", 10_000, 30))}
+    assert len(rows) == 6 * 5
+    both, gain = rows["all", "both"], rows["all", "both less own"]
+    assert 0.0 < both["between_sets"] < both["between_traits"] < 0.5
+    assert gain["mean"] == pytest.approx(both["mean"] - rows["all", "own effects only"]["mean"], abs=2e-4)
