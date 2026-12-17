@@ -5064,20 +5064,22 @@ def fit_slope(
 
     The place is found first, at the mean (``fit_place``). The slope is then searched along the line on which the effects' summed variance
     e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
-    for each slope. With d_j the annotation, d place / d slope = -sum_j u_j d_j / sum_j u_j there."""
+    for each slope. With d_j the annotation, d place / d slope = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the maximum
+    next to the start, and another one is not looked for."""
     places = [found.place for found in _places(priors, mean_variances, fixed_points, working_bytes, tolerance)]
     spacings = [float(prior.log_variance_grid[1] - prior.log_variance_grid[0]) for prior in priors]
     moves = [_place_moves(prior) for prior in priors]
     spread = FREQUENCY_SLOPE[1]
 
     def shared_out(model: int, slope: float) -> tuple[float, float]:
-        """The place at ``slope`` on the line, and its derivative."""
+        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
         prior = priors[model]
         annotation = prior.scale_design[:, 0]
         log_variances = prior.log_variance_offset + slope * annotation
         total = float(_log_sum_exp(log_variances, axis=0))
         place = places[model] + float(_log_sum_exp(prior.log_variance_offset, axis=0)) - total
-        return float(np.clip(place, prior.log_variance_grid[0], prior.log_variance_grid[-1])), -float(np.exp(log_variances - total) @ annotation)
+        held = float(np.clip(place, prior.log_variance_grid[0], prior.log_variance_grid[-1]))
+        return held, -float(np.exp(log_variances - total) @ annotation) if held == place else 0.0
 
     def trial(model: int, slope: float) -> MixtureHyperparameters:
         started = log_normal_hyperparameters(priors[model], shared_out(model, slope)[0], spacings[model])
