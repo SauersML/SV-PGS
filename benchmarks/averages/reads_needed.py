@@ -113,7 +113,7 @@ def settled(gram: np.ndarray, scores: np.ndarray, law: Numbers, pieces: list[Pie
 
 def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[list[Piece]], start: np.ndarray, chains: int, inner: int, reads: int, seed: int):
     """Read after read, every chain's conditional means over its ``inner`` sweeps [chains, records], and the seconds in them. The boards take turns."""
-    effect, node, rng = np.tile(start.astype(np.float32), (chains, 1)), np.zeros((chains, start.size), dtype=np.int64), np.random.default_rng([seed, 3])
+    effect, rng = np.tile(start.astype(np.float32), (chains, 1)), np.random.default_rng([seed, 3])
     single, signs, shared = np.ascontiguousarray(effect.T), np.ones(start.size), laid([EffectLaw(law.log_density, law.grid, law.log_scale)])
     owner, size, noise = np.zeros(chains, dtype=np.int64), np.zeros(chains), np.full(chains, law.noise)
     for turn in range(reads):
@@ -121,16 +121,16 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
         for first, stop, table, linked in boards[turn % len(boards)]:
             here = slice(first, stop)
             products = scores[here, None] - (gram[here] @ single).astype(np.float64)
-            own, nodes = effect[:, here].copy(), node[:, here].copy()
+            own = effect[:, here].copy()
             steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
             own_law = _Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                _draw, products, np.arange(stop - first), signs[here], table, *linked, own_law, owner, size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner,
-                rng.integers(2**32, size=chains), own, nodes, steps, sums,
+                _draw, products, np.arange(stop - first), signs[here], table, np.zeros((1, stop - first, 1), dtype=np.float32), np.ones((1, stop - first)), *linked, own_law, owner,
+                np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
             )
             drawing += time.perf_counter() - began
-            effect[:, here], node[:, here], single[here], means[:, here] = own, nodes, own.T, sums[:, SUMS.index("mean")] / inner
+            effect[:, here], single[here], means[:, here] = own, own.T, sums[:, SUMS.index("mean")] / inner
         yield means, drawing
 
 
