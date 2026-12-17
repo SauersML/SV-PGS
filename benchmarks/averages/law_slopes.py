@@ -48,7 +48,7 @@ STRUCTURAL = 4
 LINK = 0.3
 CLEAN_NOISE = 0.95
 MAIN = (-21.4, 4.2)
-NODES = np.arange(-44.0, -2.0, 1.0)
+NODES = np.arange(-44.0, 11.0, 1.0)
 SEED = 20261217
 
 Law = tuple[np.ndarray, np.ndarray]
