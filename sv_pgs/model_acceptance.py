@@ -20,6 +20,8 @@ FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 
 FIT_FAILED = "the fit failed: "
 """How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
+SIZE_OPEN = "the data leave its scores open: "
+"""How the note begins of a model whose average is over scores that differ from it by more than its own size."""
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
