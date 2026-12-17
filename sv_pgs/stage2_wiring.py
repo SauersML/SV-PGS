@@ -639,15 +639,7 @@ def _fit_group(
     # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-
-    def started(target: int, slope: float) -> tuple[F64Array, tuple[F64Array, float, float]]:
-        """The offsets of a prior whose log variance per allele starts with ``slope`` over log Var(genotype), at most 0, and the model's
-        lattice there. The lattice is its own, so its fit doesn't depend on which others share its group."""
-        start = offsets + slope * log_genotype_variance
-        start = start - start.max()
-        return start, stage0_lattice(statistics, target, float(start_noise[target]), start, tolerance)
-
-    _start, (nodes, floor, top) = started(0, 0.0)
+    nodes, floor, top = stage0_lattice(statistics, 0, float(start_noise[0]), offsets, tolerance)
     shared = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
@@ -659,8 +651,12 @@ def _fit_group(
     )
 
     def begun(target: int, slope: float) -> ScaleMixturePrior:
-        start, lattice = started(target, slope)
-        return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=start)
+        """The prior whose log variance per allele starts with ``slope`` over log Var(genotype), its offsets still at most 0, on the model's
+        lattice there. The lattice is its own, so its fit doesn't depend on which others share its group."""
+        shift = slope * log_genotype_variance
+        shift = shift - shift.max()
+        lattice = stage0_lattice(statistics, target, float(start_noise[target]), offsets + shift, tolerance)
+        return dataclasses.replace(on_lattice(shared, *lattice), log_variance_offset=shared.log_variance_offset + shift)
 
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2

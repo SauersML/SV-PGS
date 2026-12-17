@@ -1975,8 +1975,8 @@ def frequency_slopes(
 
     With one variance for every effect the classes are one, so this prior has one class and log Var(genotype) as its only annotation."""
     count, tolerance = gaussian.model_count, 0.5 / draw_count
-    measure = offsets + FREQUENCY_SLOPE[0] * log_genotype_variance
-    measure = measure - measure.max()
+    shift = FREQUENCY_SLOPE[0] * log_genotype_variance
+    measure = offsets + shift - shift.max()
     lattices = [stage0_lattice(statistics, target, float(start_noise[target]), measure, tolerance) for target in range(count)]
     nodes, floor, top = lattices[0]
     shared = scale_mixture_prior(
