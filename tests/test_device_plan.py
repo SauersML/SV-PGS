@@ -53,7 +53,7 @@ def test_the_plan_refuses_empty_devices_and_empty_blocks() -> None:
         plan_blocks((0,), [3, 0], 1)
 
 
-@pytest.mark.parametrize(("visible", "count"), [("0,1", 2), ("0", 1), ("", 0), ("-1", 0)])
+@pytest.mark.parametrize(("visible", "count"), [("0,1", 2), ("0", 1), ("GPU-8932f937, MIG-2", 2), ("", 0), ("-1", 0), ("NoDevFiles", 0)])
 def test_the_exposed_devices_are_the_visible_ones(monkeypatch, visible, count) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
     assert exposed_device_count() == count

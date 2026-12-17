@@ -1,7 +1,8 @@
 """What hardware this process may use: its devices, their free memory, the host memory and the CPU threads.
 
 Every block size, batch size, prefetch depth and chunk length is derived from a ``ComputeBudget``. CUDA is used where CuPy can compute
-on a device; where an NVIDIA device is there and cannot be used, one line of the log says why, and the work runs without it.
+on a device; where an NVIDIA device is there and cannot be used, one line of the log says why, and the work runs without it. A device
+that ``CUDA_VISIBLE_DEVICES`` names was asked for, so there the same is an error.
 
 Memory is measured: the host's is the kernel's MemAvailable, capped by every memory cgroup of the process and by RLIMIT_AS, and a
 device's is what is free once the CUDA context and the cuBLAS and cuSOLVER workspaces exist. These are the capacities of
@@ -20,6 +21,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
+from sv_pgs.data import InputError
 from sv_pgs.progress import log
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")
@@ -217,26 +219,25 @@ def _initialize_device_libraries(cupy: Any) -> None:
     cupy.cuda.get_current_stream().synchronize()
 
 
-def exposed_device_count() -> int | None:
-    """Devices exposed to this process: the entries of ``CUDA_VISIBLE_DEVICES``, else the
-    ``/dev/nvidia<N>`` device nodes, else None when neither says anything."""
+def exposed_device_count() -> int:
+    """Devices exposed to this process: those ``CUDA_VISIBLE_DEVICES`` names, by number or UUID, else the
+    ``/dev/nvidia<N>`` device nodes."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is not None:
-        entries = [entry for entry in visible.split(",") if entry.strip() not in ("", "-1")]
-        return len(entries)
-    nodes = [path for path in Path("/dev").glob("nvidia*") if re.fullmatch(r"nvidia\d+", path.name)]
-    return len(nodes) if nodes else None
+        return sum(re.fullmatch(r"\d+|(GPU|MIG)-.+", entry.strip()) is not None for entry in visible.split(","))
+    return sum(re.fullmatch(r"nvidia\d+", path.name) is not None for path in Path("/dev").glob("nvidia*"))
 
 
 def detect_compute_budget() -> ComputeBudget:
     """This process's budget as it stands: every CUDA device CuPy can compute on, else the host's processors."""
     cupy = _try_import_cupy()
-    exposed = exposed_device_count() or 0
-    if cupy is None and exposed:
-        log(f"  the graphics card is not used, and the work runs on the processors: {_cupy()[1]}")
     device_ids = () if cupy is None else tuple(range(int(cupy.cuda.runtime.getDeviceCount())))
-    if device_ids and len(device_ids) < exposed:
-        log(f"  {len(device_ids)} of {exposed} graphics cards can be used: CUDA does not list the others")
+    exposed = exposed_device_count()
+    if len(device_ids) < exposed:
+        why = f"{len(device_ids)} of {exposed} graphics cards can be used: {_cupy()[1] if cupy is None else 'CUDA does not list the others'}"
+        if "CUDA_VISIBLE_DEVICES" in os.environ:
+            raise InputError(f"{why}. CUDA_VISIBLE_DEVICES asks for them; with CUDA_VISIBLE_DEVICES= the work runs on the processors.")
+        log(f"  {why}{'' if device_ids else '. The work runs on the processors'}")
     names: list[str] = []
     usable: list[int] = []
     capabilities: list[tuple[int, int]] = []

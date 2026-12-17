@@ -26,8 +26,8 @@ uv sync --extra gpu    # or with an NVIDIA graphics card
 ```
 
 A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. The card is used when there
-is one. If it can't be used, the log says why, and the work runs on the processors. Whether a card makes a whole fit faster or
-cheaper has not been measured yet.
+is one. If it can't be used, the log says why, and the work runs on the processors; a card named in `CUDA_VISIBLE_DEVICES` that
+can't be used ends the command. Whether a card makes a whole fit faster or cheaper has not been measured yet.
 
 ## Try it
 

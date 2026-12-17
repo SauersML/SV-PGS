@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import sv_pgs.compute_budget as compute_budget
+from sv_pgs.data import InputError
 
 
 def _write(path: Path, text: str) -> None:
@@ -166,16 +167,20 @@ def test_cpu_budget_when_no_device_is_exposed(monkeypatch: pytest.MonkeyPatch) -
     assert budget.working_bytes == budget.host_bytes
 
 
-def test_a_card_that_cannot_be_used_leaves_the_processors_and_one_line_that_says_why(monkeypatch, capsys) -> None:
+def test_a_card_that_cannot_be_used_leaves_the_processors_unless_it_was_asked_for(monkeypatch, capsys) -> None:
     monkeypatch.setitem(sys.modules, "cupy", None)  # its import raises ModuleNotFoundError
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: 1)
     compute_budget._cupy.cache_clear()
     try:
         assert compute_budget.detect_compute_budget().device_kind == "cpu"
+        said = [line for line in capsys.readouterr().err.splitlines() if "graphics card" in line]
+        assert len(said) == 1 and "uv sync --extra gpu" in said[0]
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+        with pytest.raises(InputError, match="uv sync --extra gpu"):
+            compute_budget.detect_compute_budget()
     finally:
         compute_budget._cupy.cache_clear()
-    said = [line for line in capsys.readouterr().err.splitlines() if "graphics card" in line]
-    assert len(said) == 1 and "uv sync --extra gpu" in said[0]
 
 
 def test_the_installed_cuda_libraries_are_loaded_each_after_those_it_needs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,9 +210,13 @@ def _cupy_seeing(device_count: int) -> SimpleNamespace:
 @pytest.mark.parametrize("enumerated", [1, 2])
 def test_the_cards_cuda_lists_are_used_and_a_missing_one_is_named(monkeypatch, capsys, enumerated: int) -> None:
     monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(enumerated))
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: 2)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     assert compute_budget.detect_compute_budget().device_ids == tuple(range(enumerated))
     assert ("1 of 2 graphics cards" in capsys.readouterr().err) == (enumerated == 1)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    with contextlib.nullcontext() if enumerated == 2 else pytest.raises(InputError, match="1 of 2 graphics cards"):
+        compute_budget.detect_compute_budget()
 
 
 def test_the_address_space_limit_caps_the_host_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
