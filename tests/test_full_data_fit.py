@@ -753,7 +753,7 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
         count, weights = int(mixture.counts[model]), mixture.weights[model]
         np.testing.assert_allclose(weights.sum(axis=0), 1.0, rtol=1e-12)
         assert np.all(weights >= 0.0) and np.all(weights[count:] == 0.0) and mixture.places[model].max() == weights.shape[1] - 1
-        assert np.all(np.isfinite(mixture.mean[:, model])) and 0.0 <= mixture.error[model] < 1.0
+        assert np.all(np.isfinite(mixture.mean[:, model])) and 0.0 <= mixture.order_spread[model] < 1.0
 
 
 def _arrays(values) -> list[np.ndarray]:

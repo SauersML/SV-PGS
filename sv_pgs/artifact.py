@@ -522,7 +522,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
     any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
-    ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
+    ``never_tried``, its ``order_spread``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
     existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
@@ -552,6 +552,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
                 converged=model.converged,
                 penalty_weights=model.certificate["penalty_weights"],
                 never_tried=model.certificate["never_tried"],
+                order_spread=model.certificate["order_spread"],
                 sample_indices=people["sample_indices"],
                 genetic_mean=prediction.genetic.means,
                 genetic_variance=prediction.genetic.variances,

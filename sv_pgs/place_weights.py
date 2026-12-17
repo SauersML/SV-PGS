@@ -38,8 +38,8 @@ STRETCH = 512
 
 @dataclass(frozen=True)
 class Solutions:
-    """One model's solutions, the first of them the reference. ``means``, ``shift`` and ``omega`` are solutions x members, and ``only``
-    (solutions x orders) says which solution was found by that order of the search and by nothing else.
+    """One model's solutions, the first of them the reference. ``means``, ``shift`` and ``omega`` are solutions x members, and ``held``
+    (averages x solutions) says which of them each average is over: the first over all, the others two by two over what they compare.
     ``root``, ``basis`` (Xp = X W^1/2 less its part along the basis), ``residual``, ``squares`` and ``noise`` are the reference's metric.
     ``bounds`` are the solutions' evidences, and ``moves`` (samples x solutions) their fitted values Xp m less the reference's."""
 
@@ -51,7 +51,7 @@ class Solutions:
     means: Any
     shift: Any
     omega: Any
-    only: BoolArray
+    held: BoolArray
     root: F64Array
     basis: F64Array
     residual: F64Array
@@ -64,15 +64,15 @@ class Solutions:
 
 class PlaceWeights(NamedTuple):
     """``weights`` (solutions x places) and each member's ``place``; the average's ``variance`` within a solution (members); its ``move``
-    Xp (m - m_0) and the variance ``spread`` of Xp beta between the solutions (samples); and ``error``, the squared length of
-    Xp times the error of the average that comes from which orders were tried: their jackknife, NaN for fewer than two."""
+    Xp (m - m_0) and the variance ``spread`` of Xp beta between the solutions (samples); and ``apart``, the squared distance between the
+    fitted values of each further two averages."""
 
     weights: F64Array
     place: I64Array
     variance: F64Array
     move: F64Array
     spread: F64Array
-    error: float
+    apart: F64Array
 
 
 @compiled(nogil=True)
@@ -132,8 +132,8 @@ class _Place:
 
 @dataclass
 class _Reading:
-    """One model's places, up to where the genotypes have been read. ``averages`` (samples x averages) are the moves of the average of all
-    solutions and of those without each order, which ``held`` (averages x solutions) names; ``whole`` are the weights they begin with."""
+    """One model's places, up to where the genotypes have been read. ``averages`` (samples x averages) are the averages' moves, and ``whole``
+    (averages x solutions) the weights they begin with."""
 
     asked: Solutions
     array_module: Any
@@ -145,14 +145,13 @@ class _Reading:
         self.order = np.argsort(asked.ties.group, kind="stable")
         self.groups = asked.ties.group[self.order]
         self.place, self.variance, self.spread = np.zeros(members, dtype=np.int64), np.zeros(members), np.zeros(asked.residual.shape[0])
-        self.held = np.vstack([np.ones(asked.only.shape[0], dtype=np.bool_), ~asked.only.T])
-        self.whole = self._weighed(np.tile(asked.bounds, (self.held.shape[0], 1)), asked.moves.T @ asked.moves / asked.noise)
+        self.whole = self._weighed(np.tile(asked.bounds, (asked.held.shape[0], 1)), asked.moves.T @ asked.moves / asked.noise)
         self.averages = asked.moves @ self.whole.T
 
     def _weighed(self, evidence: F64Array, squares: F64Array) -> F64Array:
         """Every average's weights (averages x solutions) where the solutions have this ``evidence`` (likewise)."""
-        weights = np.empty(self.held.shape)
-        for own, values, held in zip(weights, evidence, self.held):
+        weights = np.empty(self.asked.held.shape)
+        for own, values, held in zip(weights, evidence, self.asked.held):
             _weigh(values, squares, held, self.asked.resolution, own)
         return weights
 
@@ -174,7 +173,7 @@ class _Reading:
     def _laws(self, members: I64Array) -> tuple[F64Array, F64Array]:
         """Each solution's variance of each member (solutions x members), and its divergence from the prior, summed over them."""
         asked = self.asked
-        variances, divergences = np.empty((asked.only.shape[0], members.shape[0])), np.zeros(asked.only.shape[0])
+        variances, divergences = np.empty((asked.means.shape[0], members.shape[0])), np.zeros(asked.means.shape[0])
         classes = asked.class_index[members]
         for solution in range(divergences.shape[0]):
             for cls in np.unique(classes):
@@ -190,7 +189,7 @@ class _Reading:
     def _add(self, new: _Place) -> None:
         """The next stretch joins the current place, or closes it and begins one."""
         if self.current is not None:
-            old, held, resolution, noise = self.current, self.held[0], self.asked.resolution, self.asked.noise
+            old, held, resolution, noise = self.current, self.asked.held[0], self.asked.resolution, self.asked.noise
             shared = old.moves.T @ new.moves / noise
             squares = old.squares + new.squares + shared + shared.T
             elsewhere = self.averages[:, 0] - (old.moves + new.moves) @ self.whole[0]
@@ -219,10 +218,8 @@ class _Reading:
 
     def ended(self) -> PlaceWeights:
         self._close()
-        move, without = self.averages[:, 0], self.averages[:, 1:]
-        orders = without.shape[1]
-        error = float(np.sum((without - without.mean(axis=1, keepdims=True)) ** 2)) * (orders - 1) / orders if orders > 1 else np.nan
-        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, move, self.spread, error)
+        apart = np.sum((self.averages[:, 1::2] - self.averages[:, 2::2]) ** 2, axis=0)
+        return PlaceWeights(np.stack(self.weights, axis=1), self.place, self.variance, self.averages[:, 0], self.spread, apart)
 
 
 def weigh_places(source: Any, wanted: list[Solutions]) -> BlockWork:

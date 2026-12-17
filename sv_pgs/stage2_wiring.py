@@ -253,7 +253,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         restored_best=np.zeros(1, dtype=bool),
         budget_unresolved=np.zeros(1, dtype=np.int64),
         mixture_components=np.zeros(1, dtype=np.int64),
-        average_error=np.zeros(1),
+        order_spread=np.zeros(1),
         state_digest=state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])])[None, :],
         open_stages=np.zeros(1, dtype=np.int64),
         penalty_weights=np.zeros(1, dtype=np.int64),

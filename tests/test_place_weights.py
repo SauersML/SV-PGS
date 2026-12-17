@@ -12,6 +12,7 @@ from scipy.stats import entropy
 
 from sv_pgs import place_weights
 from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.full_data_fit import _halves
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.tie_members import TieGroups
 from tests.oracles import DenseDualSource
@@ -93,12 +94,13 @@ class _Case:
         gained = sum(weights @ self.gains(members, np.zeros(SAMPLES)) + entropy(weights) for weights, members in zip(found.weights.T, places))
         return float(gained - (np.sum(moves.sum(axis=0) ** 2) - np.sum(moves**2)) / (2.0 * NOISE))
 
-    def weighed(self, only: np.ndarray, resolution: float = 0.0) -> PlaceWeights:
+    def weighed(self, *held: list[bool], resolution: float = 0.0) -> PlaceWeights:
+        """The average over all solutions, and beside it those over the ``held`` ones."""
         source = DenseDualSource(self.design, [(0, self.design.shape[1])])
         members = self.ties.member_count
         return source.together(weigh_places, Solutions(
             ties=self.ties, class_index=np.zeros(members, dtype=np.int64), log_scale=np.zeros(members), log_density=np.log(SHARES)[None, :], grid=GRID,
-            means=self.means, shift=self.shift, omega=self.omega, only=only, root=np.ones(SAMPLES), basis=self.basis,
+            means=self.means, shift=self.shift, omega=self.omega, held=np.array([[True] * self.means.shape[0], *held]), root=np.ones(SAMPLES), basis=self.basis,
             residual=self.outcome - self.projected @ self.means[0], squares=self.squares, noise=NOISE, resolution=resolution,
             bounds=self.gains(np.arange(members), np.zeros(SAMPLES)), moves=self.projected @ (self.means - self.means[0]).T,
         ))
@@ -123,13 +125,13 @@ def test_unlinked_places_have_the_weights_of_every_combination_of_solutions(seed
     pairs = list(product(range(3), repeat=2))
     logs = np.array([case.evidence(np.repeat(pair, 4)) for pair in pairs])
     share = np.exp(logs - logsumexp(logs))
-    found = case.weighed(np.zeros((3, 0), dtype=bool))
+    found = case.weighed()
     linked = np.abs((case.projected[:, :4] @ (case.means[1:, :4] - case.means[0, :4]).T).T @ (case.projected[:, 4:] @ (case.means[1:, 4:] - case.means[0, 4:]).T)).max() / NOISE
     assert found.weights.shape == (3, 2) and found.place.tolist() == [0] * 4 + [1] * 4
     for place in range(2):
         expected = np.array([sum(share[index] for index, pair in enumerate(pairs) if pair[place] == solution) for solution in range(3)])
         np.testing.assert_allclose(found.weights[:, place], expected, atol=1e-9 + 2.0 * linked)
-    assert np.isnan(found.error)
+    assert found.apart.size == 0
 
 
 def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,7 +141,7 @@ def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPat
     generator = np.random.default_rng(5)
     ties = TieGroups(np.array([0, 1, 2, 3, 4, 1, 5, 6]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0]), 7)
     case = _Case(generator.normal(size=(SAMPLES, 7)), generator.normal(scale=0.2, size=8), generator.normal(scale=6.0, size=(3, 8)), 5, ties)
-    found = case.weighed(np.zeros((3, 0), dtype=bool))
+    found = case.weighed()
     assert found.place[1] == found.place[5] and np.all(np.diff(found.place[np.argsort(ties.group, kind="stable")]) >= 0)
     np.testing.assert_allclose(found.weights.sum(axis=0), 1.0, rtol=1e-12)
     own = found.weights[:, found.place]
@@ -162,7 +164,7 @@ def test_linked_neighbours_share_their_weights(monkeypatch: pytest.MonkeyPatch) 
     shift = np.zeros((2, 8))
     shift[0, 3] = shift[1, 4] = 0.7 * SAMPLES / NOISE
     case = _Case(design, np.where(np.arange(8) == 3, 0.7, 0.0), shift, 6)
-    found = case.weighed(np.zeros((2, 0), dtype=bool))
+    found = case.weighed()
     assert found.place.tolist() == [0] * 8
     average = found.weights[:, 0] @ case.means
     assert average[3] + average[4] == pytest.approx(0.7, abs=0.1) and min(found.weights[:, 0]) > 0.01
@@ -194,7 +196,7 @@ def test_each_place_is_weighed_beside_the_average_elsewhere(seed: int, monkeypat
     which it begins."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
     case = _linked(seed, 12, 4)
-    found = case.weighed(np.zeros((4, 0), dtype=bool))
+    found = case.weighed()
     weights, move = _in_turn(case, found.place, np.ones(4, dtype=bool))
     np.testing.assert_allclose(found.weights.T, weights, atol=1e-9)
     np.testing.assert_allclose(found.move, move, atol=1e-9)
@@ -202,16 +204,29 @@ def test_each_place_is_weighed_beside_the_average_elsewhere(seed: int, monkeypat
     assert found.weights.shape[1] > 1 and case.bound(found) >= case.bound(found._replace(weights=begin))
 
 
-def test_the_error_is_the_jackknife_over_the_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each order left out takes the solutions along that nothing else found, from the first weights on, at the same places. The average itself keeps them
-    all, the last order's too."""
+def test_further_averages_are_those_of_their_own_solutions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each is weighed from its own first weights on, at the same places, and changes nothing in the average over all."""
     monkeypatch.setattr(place_weights, "STRETCH", 2)
     case = _linked(1, 12, 4)
-    only = np.array([[False, False, False], [True, False, False], [False, False, True], [False, False, False]])
-    found = case.weighed(only)
-    np.testing.assert_allclose(found.weights, case.weighed(np.zeros((4, 0), dtype=bool)).weights, atol=1e-12)
-    without = np.array([_in_turn(case, found.place, ~only[:, order])[1] for order in range(3)])
-    assert found.error == pytest.approx(2.0 / 3.0 * np.sum((without - without.mean(axis=0)) ** 2), rel=1e-7)
+    pairs = [([True, True, False, False], [True, False, True, True]), ([True, False, True, False], [True, True, False, True])]
+    found = case.weighed(*pairs[0], *pairs[1])
+    np.testing.assert_allclose(found.weights, case.weighed().weights, atol=1e-12)
+    moves = [[_in_turn(case, found.place, np.array(held))[1] for held in pair] for pair in pairs]
+    np.testing.assert_allclose(found.apart, [np.sum((first - second) ** 2) for first, second in moves], rtol=1e-7)
+
+
+@pytest.mark.parametrize("orders", [0, 1, 2, 3, 5, 16, 64])
+def test_halves_of_the_orders_give_the_variance_of_a_mean_over_all(orders: int) -> None:
+    """Were an average the mean of independent values of its orders, a b / k^2 times the square of two halves' difference would be 1/k times their variance
+    on average, for halves of any size, and every two orders lie apart in some pair."""
+    pairs = _halves(orders)
+    apart = np.zeros((orders, orders), dtype=bool)
+    for first, second in pairs:
+        assert first and second and first.isdisjoint(second) and first | second == set(range(1, orders + 1))
+        difference = np.array([1.0 / len(first) if order in first else -1.0 / len(second) for order in range(1, orders + 1)])
+        assert len(first) * len(second) / orders**2 * (difference @ difference) == pytest.approx(1.0 / orders)
+        apart |= np.sign(difference)[:, None] != np.sign(difference)
+    assert np.all(apart | np.eye(orders, dtype=bool))
 
 
 def test_a_repeat_takes_no_second_share(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -222,7 +237,7 @@ def test_a_repeat_takes_no_second_share(monkeypatch: pytest.MonkeyPatch) -> None
     twice.outcome = case.outcome
     twice.omega = np.vstack([case.omega, case.omega[1]])
     twice.means, twice.variances = np.vstack([case.means, case.means[1]]), np.vstack([case.variances, case.variances[1]])
-    once, again = (one.weighed(np.zeros((one.shift.shape[0], 0), dtype=bool), 1.0 / 16.0) for one in (case, twice))
+    once, again = (one.weighed(resolution=1.0 / 16.0) for one in (case, twice))
     np.testing.assert_allclose(again.weights[1] + again.weights[3], once.weights[1], atol=1e-12)
     np.testing.assert_array_equal(np.minimum(again.weights[1], again.weights[3]), 0.0)
 

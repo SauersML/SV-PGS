@@ -285,7 +285,7 @@ def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: Sim
         print(f"seeded search: {arm}: {lines}")
         assert sum(": start component " in line for line in lines) == starts
         assert sorted(set(orders)) == [1, 2]
-        assert int(model.certificate["budget_unresolved"][0]) == 0 and model.certificate["average_error"][0] >= 0.0
+        assert int(model.certificate["budget_unresolved"][0]) == 0 and model.certificate["order_spread"][0] >= 0.0
     assert np.corrcoef(_held_out_scores(arms, found["with_sv"]), _held_out_scores(arms, arms.fits["with_sv"]))[0, 1] > 0.99
     # The mode seeds name the fit: other starts or orders are another fit.
     request = _request(arms, "with_sv", "unused")
@@ -304,7 +304,7 @@ def test_a_seeded_search_with_no_start_is_the_main_fixed_point_and_the_ridge_sta
     random order, so nothing says what other orders would change."""
     model, lines, orders = _seeded_fit(arms, "snv_indel", monkeypatch, mode_orders=0)
     assert orders == []
-    assert int(model.certificate["budget_unresolved"][0]) == 0 and np.isnan(model.certificate["average_error"][0])
+    assert int(model.certificate["budget_unresolved"][0]) == 0 and np.isnan(model.certificate["order_spread"][0])
     assert np.corrcoef(_held_out_scores(arms, model), _held_out_scores(arms, arms.fits["snv_indel"]))[0, 1] > 0.99
 
 

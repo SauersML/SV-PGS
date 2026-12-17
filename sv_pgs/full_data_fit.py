@@ -265,13 +265,13 @@ class FitCertificate:
     # search's solves that ended unresolved, and one where the empirical Bayes spent its allowance of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's
     # solve is in ``unresolved`` only, since the state returned is one whose own solve converged);
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
-    # fixed-point terms report; ``average_error``: the variance of the fitted genetic values that comes from
+    # fixed-point terms report; ``order_spread``: the standard deviation that the fitted genetic values have from
     # which orders the search tried, as a share of their own (``place_weights``; NaN with fewer than two orders);
     # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
     restored_best: BoolArray
     budget_unresolved: I64Array
     mixture_components: I64Array
-    average_error: F64Array
+    order_spread: F64Array
     state_digest: np.ndarray
     # What stands beside the criterion, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
@@ -490,14 +490,14 @@ _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
-_COMPONENT_SAMPLE_ARRAYS = ("predictor", "its move", "the place's moves", "the next stretch's moves", "the average without an order")
+_COMPONENT_SAMPLE_ARRAYS = ("predictor", "its move", "the place's moves", "the next stretch's moves", "a half's average")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
     each with its column squares, present and where a yes/no trait's step began, and regressions; the main one's kept states and panel Grams; and
-    ``components`` modes with what weighing them takes (``place_weights``: their moves over the samples, whole and at two places, and the average
-    without each order)."""
+    ``components`` modes with what weighing them takes (``place_weights``: their moves over the samples, whole and at two places, and the averages
+    of halves of the orders)."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
@@ -1906,7 +1906,7 @@ def _searched_fit(
             restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,
-            average_error=mixture.error,
+            order_spread=mixture.order_spread,
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
@@ -1955,7 +1955,7 @@ class _Mixture:
     models (a model with fewer components than the most has its first in the rest's place, at weight zero), per model their
     weights (components x places) and each member's place, its ``BinaryComponent`` (None for a quantitative one), its count of
     components, its noise variance under the whole mixture, the largest mean move and noise gain over its components (each at
-    its own fixed point), how many of its solves ended at their budget, and the ``average_error`` of its certificate."""
+    its own fixed point), how many of its solves ended at their budget, and the ``order_spread`` of its certificate."""
 
     mean: F64Array
     components: tuple[tuple[F64Array, F64Array], ...]
@@ -1967,7 +1967,7 @@ class _Mixture:
     mean_move: F64Array
     noise_gain: F64Array
     unresolved: I64Array
-    error: F64Array
+    order_spread: F64Array
 
 
 @dataclass
@@ -2115,7 +2115,7 @@ def _mode_mixture(
     for model in searching:
         log(
             f"mode mixture: model {model}: {counts[model]} solutions, weighed at {averages[model].weights.shape[1]} places of the genome; "
-            f"other orders would move the average by {averages[model].error:.3g} of its variance"
+            f"other orders would move a score by about {averages[model].order_spread:.2g} of the scores' standard deviation"
         )
 
     def padded(model: int, index: int) -> _Component:
@@ -2134,27 +2134,39 @@ def _mode_mixture(
         mean_move=np.array([max(component.mean_move for component in components) for components in held]),
         noise_gain=np.array([max(component.noise_gain for component in components) for components in held]),
         unresolved=unresolved,
-        error=np.array([average.error for average in averages]),
+        order_spread=np.array([average.order_spread for average in averages]),
     )
 
 
 class _Average(NamedTuple):
     """One model's components averaged: the mean, the weights (components x places) and each member's place, the noise variance, ``BinaryComponent`` and
-    ``average_error``."""
+    ``order_spread``."""
 
     mean: F64Array
     weights: F64Array
     place: I64Array
     noise: float
     binary: BinaryComponent | None
-    error: float
+    order_spread: float
+
+
+def _halves(orders: int) -> list[tuple[set[int], set[int]]]:
+    """The random orders 1 to ``orders`` in two halves, once by each binary digit of their number."""
+    return [
+        ({order for order in range(1, orders + 1) if not (order - 1) >> digit & 1}, {order for order in range(1, orders + 1) if (order - 1) >> digit & 1})
+        for digit in range((orders - 1).bit_length() if orders > 1 else 0)
+    ]
 
 
 def _average(
     main: "_FullDataMeanField", model: int, components: Sequence[_Component], hyperparameters: MixtureHyperparameters, orders: int, resolution: float,
 ) -> _Average:
-    """``components`` of ``model``, the first of them ``main``'s fixed point, weighed at every place in its metric."""
-    prior, root, residual = main.prior, main.root[:, model], main.residual[model]
+    """``components`` of ``model``, the first of them ``main``'s fixed point, weighed at every place in its metric.
+
+    The averages over two halves of the orders, a and b of them, say what other orders would do: were an average the mean of what its orders give, the one
+    over all k would vary by a b / k^2 times the square of their difference. Leaving out one order at a time gave up to three times too little,
+    since the few solutions that carry the weight mostly stay."""
+    prior, root, residual, halves = main.prior, main.root[:, model], main.residual[model], _halves(orders)
     means = np.stack([component.mean for component in components])
     moves = root[:, None] * np.column_stack([component.predictor - components[0].predictor for component in components])
     factor, covariates = (np.asarray(to_host(values), dtype=np.float64) for values in (main.models.covariate_factor[model], main.gaussian.covariates))
@@ -2163,7 +2175,7 @@ def _average(
         ties=main.ties, class_index=main.class_index, log_scale=log_scale(prior, hyperparameters.coefficients),
         log_density=class_log_density(prior, hyperparameters.coefficients), grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
         means=means, shift=np.stack([component.shift for component in components]), omega=np.stack([component.omega for component in components]),
-        only=np.array([[component.orders == {order} for order in range(1, orders + 1)] for component in components], dtype=bool).reshape(len(components), orders),
+        held=np.array([[True] * len(components)] + [[None in component.orders or not half.isdisjoint(component.orders) for component in components] for pair in halves for half in pair]),
         bounds=np.array([component.elbo for component in components]), moves=moves - basis @ (basis.T @ moves), root=root, basis=basis,
         residual=residual, squares=main.member_squares[:, model], noise=float(main.noise[model]),
         resolution=resolution,
@@ -2179,7 +2191,8 @@ def _average(
         within = float(np.sum((residual - found.move) ** 2) + found.variance @ main.member_squares[:, model] + np.sum(found.spread))
         noise = within / float(main.residual_dimension[model])
     size = float(fitted @ fitted)
-    return _Average(mean, found.weights, found.place, noise, binary, found.error / size if size > 0.0 else 0.0)
+    varied = np.mean([len(first) * len(second) / orders**2 * apart for (first, second), apart in zip(halves, found.apart)]) if halves else np.nan
+    return _Average(mean, found.weights, found.place, noise, binary, float(np.sqrt(varied / size)) if size > 0.0 else 0.0)
 
 
 def scoring_models(
