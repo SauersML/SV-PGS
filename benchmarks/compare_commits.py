@@ -166,7 +166,9 @@ def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
 
 
 def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
-    """``score`` beyond the covariates; zero where what is left is only rounding, as for a constant score."""
+    """``score`` beyond the covariates; zero where what is left is only rounding, as for a constant score. A score that isn't a number for everybody is an error, not a score of nothing."""
+    if not np.isfinite(score).all():
+        raise ValueError(f"the score isn't a number for {np.count_nonzero(~np.isfinite(score))} of {score.size} people")
     left = beyond(covariates, score)
     return left if np.linalg.norm(left) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(score) else np.zeros(score.size)
 
