@@ -65,7 +65,9 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 - Imputed genotypes must be posterior mean dosages, with a `quality` column that says how well each record is imputed.
 - Relatives of the test people must be left out of training. The fit does not look for them.
-- Where `converged` is false, the fit did not settle: its scores can be far from the best ones, and the warning says what was left open.
+- Where `converged` is false, the fit did not settle, and the warning says why. A measured trait is learned from two starts far from
+  each other: they gave different scores, or what they learned still moved. For a yes/no trait the search for its prior stopped early.
+  The scores can then be far from the best ones. Before you use them, compare them with the trait in people who weren't in the fit.
 
 ## Where things are
 
