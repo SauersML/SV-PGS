@@ -16,6 +16,7 @@ each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage 
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
 ``planned`` is what the package itself took ``resident`` for at that moment (``progress.process_bytes``), by which it decides how many traits go on.
+With ``--plain`` ``OUT/traits_N/course.tsv`` has both at every look: a difference may come with a curvature and has to go with it.
 ``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
 ``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, five times a second,
@@ -107,6 +108,8 @@ class Watch(threading.Thread):
         self.package, self.place, self.brokers = str(package), place, []
         self.stages: dict[str, Highest] = defaultdict(Highest)
         self.active: Counter[str] = Counter()
+        self.course: list[tuple[float, int, int]] = []
+        """The seconds since the fit began, what was held then and what the package took it for."""
         self.searches: dict[int, list[int]] = {}
         """What each process of a search held for itself before its first one, and at its highest."""
         self.failed: list[str] | None = None
@@ -134,9 +137,10 @@ class Watch(threading.Thread):
             with contextlib.suppress(OSError):  # it has ended
                 seen[1] = max(seen[1], own_bytes(str(process)))
         if not tracemalloc.is_tracing():
-            highest, now = self.stage(), held_bytes()
+            highest, now, planned = self.stage(), held_bytes(), process_bytes()
+            self.course.append((time.monotonic() - self.began, now, planned))
             if now > highest.resident:
-                highest.resident, highest.planned, highest.leases = now, process_bytes(), self.ledger()
+                highest.resident, highest.planned, highest.leases = now, planned, self.ledger()
             if time.monotonic() - self.last > 10.0:
                 self.last = time.monotonic()
                 self.write()
@@ -162,6 +166,7 @@ class Watch(threading.Thread):
             "seconds": time.monotonic() - self.began, "failed": self.failed, "before": self.begins, "searches": list(self.searches.values()), "stages": {stage: vars(highest) for stage, highest in self.stages.items()},
         }))
         os.replace(aside, self.place)
+        self.place.with_name("course.tsv").write_text("seconds\tresident_gb\tplanned_gb\n" + "".join(f"{at:.1f}\t{held / GB:.3f}\t{planned / GB:.3f}\n" for at, held, planned in self.course))
 
     def owners(self) -> dict[str, int]:
         found: dict[str, int] = defaultdict(int)
