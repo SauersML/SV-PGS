@@ -1300,9 +1300,9 @@ def _kernel_chunks(
     if cache is not None:
         cache.pop("rows", None)
     held = None
-    budget = _device_room(working_bytes)
+    # Without a scale design the records are few (``_condensed``), and every reader of their rows works on the host.
+    budget, xp = (_device_room(working_bytes), _DEVICE.get()) if prior.scale_size else (working_bytes, np)
     chunks = [list(_row_chunks(class_rows, prior.grid_size, budget)) for class_rows in prior.class_rows]
-    xp = _DEVICE.get()
 
     def form(rows: I64Array) -> _KernelRows:
         # On the fit's device (``device_scope``): the rows' kernel and every per-node quantity live there, and each
@@ -2500,13 +2500,12 @@ def _curvature_trace_gradient(
     if not prior.scale_size:
         # Without a scale design every scale term is zero: the eta gradient is Q [diag N - 2 N w] alone, with N = Sigma_eta.
         records, few_cavity, record_weights = _condensed(prior, coefficients, cavity)
-        with device_scope(np):
-            for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
-                span = slice(class_position * grid_size, (class_position + 1) * grid_size)
-                weights = terms.responsibility
-                inner = np.diag(covariance_z[span, span])[None, :] - 2.0 * (weights @ covariance_z[span, span])
-                inner -= np.sum(weights * inner, axis=1)[:, None]
-                density_gradient[class_position] -= record_weights[rows] @ (weights * inner)
+        for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
+            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+            weights = terms.responsibility
+            inner = np.diag(covariance_z[span, span])[None, :] - 2.0 * (weights @ covariance_z[span, span])
+            inner -= np.sum(weights * inner, axis=1)[:, None]
+            density_gradient[class_position] -= record_weights[rows] @ (weights * inner)
     for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes) if prior.scale_size else ():
         span = slice(class_position * grid_size, (class_position + 1) * grid_size)
         density_density = xp.asarray(covariance_z[span, span])

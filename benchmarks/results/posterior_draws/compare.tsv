@@ -23,3 +23,7 @@ one_level	draws	error_ratio
 wide	draws	error_ratio	
 short	draws	error_ratio	
 long	draws	error_ratio	
+all_true	exact	people_variance	
+levels_free	all_true	people_variance	
+usual_centre	levels_free	people_variance	
+learned	usual_centre	people_variance	

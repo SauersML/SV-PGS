@@ -72,7 +72,7 @@ SETTINGS = {**WORKSPACE, **JOB}
 GPU_EXTRAS = "--extra gpu"
 """The extras of a job on GPUs, which key its shared runtime; one on CPUs has none."""
 TASK = ("RUN_ID", "THROUGH", "WORKSPACE_CDR", "GOOGLE_PROJECT", "OPS_BUCKET", "TASK_COUNT", "STORE_SHARDS", "FIT_ARMS", "AFTER_SCRIPT", "SHARED_RUNTIME",
-        "BASE_RUN", "STAGED_SOURCE", "REFIT")
+        "BASE_RUN", "STAGED_SOURCE", "REFIT", "GPU_COUNT")
 """The settings run_step.sh reads."""
 RETRIED = [50001, 50003, 50006, 75]
 """A task's exits after which Batch starts it again, up to MAX_RETRIES times: its Spot VM was preempted (50001), its VM was rebooted or

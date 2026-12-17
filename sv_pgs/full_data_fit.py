@@ -37,11 +37,11 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
-from sv_pgs.device_plan import block_devices, native_blocks
+from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
+from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
@@ -381,17 +381,17 @@ def _collect_cycles() -> None:
 
 
 def _times(source: Any, values: F64Array) -> Any:
-    """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices (``map_reduce``)."""
+    """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices."""
     return source.together(_products, values)
 
 
-def _products(source: Any, wanted: list[F64Array]) -> list[Any]:
+def _products(source: Any, wanted: list[F64Array]) -> BlockWork:
     values = joined(np, wanted)
 
-    def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
-        tile.accumulate_matmat(source.array_module.asarray(values[start:stop]), image, 0.5 * _EPSILON)
+    def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any) -> None:
+        tile.accumulate_matmat(rows["values"], image, 0.5 * _EPSILON)
 
-    return shares(source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1])), wanted)
+    return BlockWork(block=block, rows={"values": values}, images=(values.shape[1],), answers=lambda image: shares(image, wanted))
 
 
 def _transposed_times(source: Any, samples: Any) -> F64Array:
@@ -399,35 +399,33 @@ def _transposed_times(source: Any, samples: Any) -> F64Array:
     return source.together(_transposed_products, samples)
 
 
-def _transposed_products(source: Any, wanted: list[Any]) -> list[F64Array]:
+def _transposed_products(source: Any, wanted: list[Any]) -> BlockWork:
     samples = joined(source.array_module, wanted)
     back = np.empty((source.variant_count, samples.shape[1]))
 
-    def write(start: int, stop: int, tile: Any, shared: dict, _rows: dict, _image: Any) -> None:
+    def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
         if "operand" not in shared:
             shared["operand"] = tile.sample_operand(shared["samples"], 0.5 * _EPSILON)
         back[start:stop] = to_host(tile.rmatmat(shared["operand"]))
 
-    source.map_reduce(write, {"samples": source.array_module.asarray(samples)}, {}, (1,))  # the products are rows: no sum
-    return shares(back, wanted)
+    return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))
 
 
-def _variance_sums(source: Any, wanted: list[tuple[Any, F64Array]]) -> list[tuple[Any, Any, Any]]:
-    """For each (group variances V, the groups' regressions b on the host): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and
-    I + sum_g V_g b_g b_g' (k x k)."""
-    xp = source.array_module
-    widths = [held for _variances, held in wanted]
-    squares, moments = [xp.zeros(source.sample_count) for _own in wanted], [xp.eye(int(own.shape[1])) for own in widths]
-    image = xp.zeros((source.sample_count, sum(int(own.shape[1]) for own in widths)))
-    for start, stop, tile in source.blocks():
-        scaled = []
-        for number, (variances, held) in enumerate(wanted):
-            regressions = xp.asarray(held[start:stop])
-            scaled.append(variances[start:stop, None] * regressions)
-            squares[number] += tile.weighted_row_squares(variances[start:stop])
-            moments[number] += regressions.T @ scaled[number]
-        tile.accumulate_matmat(joined(xp, scaled), image, 0.5 * _EPSILON)
-    return list(zip(squares, shares(image, widths), moments, strict=True))
+def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array]]) -> BlockWork:
+    """For each (group variances V, the groups' regressions b): sum_g V_g x_g^2 (n) and sum_g x_g V_g b_g' (n x k)."""
+    regressions = [own for _variances, own in wanted]
+
+    def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any, squares: Any) -> None:
+        for number in range(len(wanted)):
+            squares[:, number] += tile.weighted_row_squares(rows["variances", number])
+        scaled = [rows["variances", number][:, None] * rows["regressions", number] for number in range(len(wanted))]
+        tile.accumulate_matmat(joined(source.array_module, scaled), image, 0.5 * _EPSILON)
+
+    return BlockWork(
+        block=block, images=(sum(own.shape[1] for own in regressions), len(wanted)),
+        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions"), request, strict=True)},
+        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), strict=True)),
+    )
 
 
 class _PassBudget(Exception):
@@ -491,19 +489,32 @@ class _Swept:
         return self.requests.keys() == requests.keys() and all(self.requests[model] is requests[model] for model in requests)
 
 
-def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
-    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order go
-    through the codes together."""
+def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
+    """One sweep of the models each oracle asks for: their (residuals, totals). Oracles that visit the members in one order share
+    their sweeps' launches."""
     orders: dict[bytes, list[int]] = {}
     for position, (oracle, _requests) in enumerate(asked):
         orders.setdefault(oracle.visits, []).append(position)
-    answers: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    for positions in orders.values():
-        answers |= zip(positions, _sweep_together(source, [asked[position] for position in positions]), strict=True)
-    return [answers[position] for position in range(len(asked))]
+    begun = [(positions, _begun_together(source, [asked[position] for position in positions])) for positions in orders.values()]
+
+    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for _positions, held in begun:
+            held[0].sweeps.step(start, tile)
+
+    def answers() -> list[tuple[np.ndarray, np.ndarray]]:
+        found: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        for positions, held in begun:
+            residuals, totals = held[0].sweeps.end()
+            for position, swept in zip(positions, held, strict=True):
+                asked[position][0]._swept = swept
+                found[position] = residuals[swept.rows], totals[swept.rows]
+        return [found[position] for position in range(len(asked))]
+
+    return BlockWork(block=block, answers=answers, in_order=True)
 
 
-def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[tuple[np.ndarray, np.ndarray]]:
+def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
+    """The sweeps of these oracles' models, begun: the ones the oracles hold, where they go on, or else new ones."""
     oracles, xp = [oracle for oracle, _requests in asked], source.array_module
     held = [oracle._swept for oracle in oracles]
     rows = [(oracle, model, requests[model]) for oracle, requests in asked for model in sorted(requests)]
@@ -541,11 +552,8 @@ def _sweep_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
     # A sweep that fails leaves the oracles' moments and residuals where they were, never the devices' half-swept ones.
     for oracle in oracles:
         oracle._swept = None
-    with contextlib.closing(native_blocks(source, xp)) as tiles:
-        residuals, totals = held[0].sweeps.sweep(tiles, np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
-    for oracle, swept in zip(oracles, held):
-        oracle._swept = swept
-    return [(residuals[swept.rows], totals[swept.rows]) for swept in held]
+    held[0].sweeps.begin(np.array([oracle.noise[model] for oracle, model, _hyperparameters in rows]))
+    return held
 
 
 class _FullDataMeanField:
@@ -839,12 +847,15 @@ class _FullDataMeanField:
         xp = self.gaussian.array_module
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
-        variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
-        squares, image, moment = self.gaussian.source.together(_variance_sums, (variances, held))
+        variances = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
+        moment = np.eye(held.shape[1])
+        for start, stop in self.gaussian.source.block_bounds:
+            moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
+        squares, image = self.gaussian.source.together(_variance_sums, (variances, held))
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
-        variance = squares + xp.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+        variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
         return mean, np.where(rows, np.asarray(to_host(variance), dtype=np.float64), 0.0)
 
     # state
@@ -1024,14 +1035,17 @@ class _FullDataMeanField:
         )
         return split.conditional_form(right) + solved.form, solved.error
 
-    def _fitted_square(self, values: F64Array, model: int) -> float:
-        """||Xp d||^2 for a member vector d."""
-        return float(np.sum(np.square(self._image(np.asarray(values, dtype=np.float64)[:, None], model))))
+    def _predictor(self, residual: F64Array, model: int) -> F64Array:
+        """X m, but for a combination of the covariates, on the model's people from its state's ``residual`` y_P - Xp m: no read of
+        the store, and free of the metric the state is in."""
+        root = self.root[:, model]
+        return np.divide(self.projected_targets[model] - residual, root, out=np.zeros_like(root), where=root > 0.0)
 
-    def _move_square(self, move: F64Array, residual_move: F64Array, model: int) -> float:
-        """||Xp d||^2 for a move d of the model's means whose residual moved by ``residual_move`` = -Xp d: no read of the
-        store. Two states of a binary model carry their residuals in two metrics, so its move is read, in this oracle's."""
-        return float(residual_move @ residual_move) if self.sites[model] is None else self._fitted_square(move, model)
+    def _move_square(self, move: F64Array, predictor_move: F64Array, model: int) -> float:
+        """||Xp d||^2 in this oracle's metric for a move d of the model's means that moved its ``_predictor`` by ``predictor_move``."""
+        xp = self.gaussian.array_module
+        image = self.models.complement(xp.asarray((self.root[:, model] * predictor_move)[:, None]), xp.asarray([model]))
+        return float(np.sum(np.square(np.asarray(to_host(image)))))
 
     # the sweeps
 
@@ -1592,9 +1606,12 @@ class _GramMeanField(_FullDataMeanField):
     def _residual_of(self, model: int) -> F64Array:
         return self._exact_fields(model)[0]
 
-    def _move_square(self, move: F64Array, residual_move: F64Array, model: int) -> float:
-        # The fields c = Xp'r moved by -G d, so ||Xp d||^2 = d'G d is less their product with the move's group sums.
-        return -float(self._grouped(move) @ residual_move)
+    def _predictor(self, residual: F64Array, model: int) -> F64Array:
+        # G m: the residual is carried as its fields c = Xp'r.
+        return self.band.scores[:, model] - residual
+
+    def _move_square(self, move: F64Array, predictor_move: F64Array, model: int) -> float:
+        return float(self._grouped(move) @ predictor_move)
 
     def _sweep(self, model: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
         prior = self.priors[model]
@@ -2154,9 +2171,7 @@ def _ridge_mean(
     right = mean_right_hand_side(models, gaussian.targets, 0.0)
     dual, _norms = certified_block_cg(gaussian.source, models, right, xp.arange(columns), xp.full(columns, np.sqrt(1.0 / draw_count)), gaussian.count, "ridge")
     left = models.sample_to_design(dual, xp.arange(columns))
-    group_mean = np.zeros((ties.group_count, columns))
-    for start, stop, tile in gaussian.source.blocks():
-        group_mean[start:stop] = to_host(group_variance[start:stop] * tile.rmatmat(left))
+    group_mean = to_host(group_variance) * _transposed_times(gaussian.source, left)
     gaussian.count.note(columns, "ridge-mean")
     mean, _variance = member_moments(ties, precision, shift, group_mean, np.zeros_like(group_mean))
     return mean
@@ -2212,26 +2227,26 @@ def _mode_mixture(
     ``orders`` orders. Two arms given the same starts and orders search alike. It is never settled, and a note among the refusals
     says so; nothing is counted unresolved for its shorter budget.
 
-    Nothing here or after it asks for a curvature. The repeat and settling tests of a quantitative model read no store: each component carries its residual, and a move's fitted values are the residuals' difference (``_move_square``)."""
+    Nothing here or after it asks for a curvature. The repeat and settling tests read no store: each component carries its part of the predictor, which its residual gives (``_FullDataMeanField._predictor``)."""
     count = main.model_count
     chosen = np.ones(count, dtype=bool)
     if models is not None:
         chosen[:] = False
         chosen[list(models)] = True
-    # Per model, per component: its mean, residual, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative
+    # Per model, per component: its mean, predictor, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative
     # model), mean move, noise gain and noise variance.
     means: list[list[F64Array]] = [[] for _model in range(count)]
-    residuals: list[list[F64Array]] = [[] for _model in range(count)]
+    predictors: list[list[F64Array]] = [[] for _model in range(count)]
     parts: list[list[tuple[F64Array, F64Array]]] = [[] for _model in range(count)]
     elbos: list[list[F64Array]] = [[] for _model in range(count)]
     binaries: list[list] = [[] for _model in range(count)]
     moves: list[list[float]] = [[] for _model in range(count)]
     gains: list[list[float]] = [[] for _model in range(count)]
     noises: list[list[float]] = [[] for _model in range(count)]
-    columns = (means, residuals, parts, elbos, binaries, moves, gains, noises)
+    columns = (means, predictors, parts, elbos, binaries, moves, gains, noises)
     def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
         return (
-            oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
+            oracle.mean[:, model].copy(), oracle._predictor(oracle.residual[model], model), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
             np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
             float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
         )
@@ -2244,23 +2259,23 @@ def _mode_mixture(
         held(main, model)
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
-        """The model's average over its components: the mean, its residual (affine in the mean), and the weights."""
+        """The model's average over its components: the mean, its predictor, and the weights."""
         values = np.array(elbos[model])[:, 0]
         weights = np.exp(values - values.max())
         weights /= weights.sum()
-        return weights @ np.array(means[model]), weights @ np.array(residuals[model]), weights
+        return weights @ np.array(means[model]), weights @ np.array(predictors[model]), weights
 
-    def moved(oracle: "_FullDataMeanField", model: int, mean: F64Array, residual: F64Array) -> float:
+    def moved(oracle: "_FullDataMeanField", model: int, mean: F64Array, predictor: F64Array) -> float:
         """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
-        return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
+        return main._move_square(oracle.mean[:, model] - mean, oracle._predictor(oracle.residual[model], model) - predictor, model) / float(main.noise[model])
 
     def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
         component's panel Grams are released: its order's panels are no other component's."""
         oracle._panel_grams.clear()
         for model in models:
-            for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
-                if moved(oracle, model, kept, kept_residual) <= 4.0 / draw_count:
+            for index, (kept, kept_predictor) in enumerate(zip(means[model], predictors[model])):
+                if moved(oracle, model, kept, kept_predictor) <= 4.0 / draw_count:
                     if float(oracle.elbo[model]) > float(elbos[model][index][0]):
                         for values, piece in zip(columns, pieces(oracle, model)):
                             values[model][index] = piece
@@ -2293,7 +2308,7 @@ def _mode_mixture(
                 log(
                     f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
                     f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
-                    f"{moved(oracle, model, start_means[:, model], oracle._cold_residual[model]) * draw_count:.3g} resolutions from its start"
+                    f"{moved(oracle, model, start_means[:, model], oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} resolutions from its start"
                 )
             admit(oracle, solved)
             del oracle, solved

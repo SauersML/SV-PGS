@@ -81,8 +81,7 @@ def test_two_summation_orders_differ_within_the_reassociation_bound() -> None:
 
 def test_a_sharded_read_runs_every_shards_read_to_its_end() -> None:
     """A shard's read records its completion only past its last block (``StoreGenotypeBlockSource.iter_tiles``: its
-    resident genotype codes serve the reads after a complete one), so ``blocks`` runs every shard's read to its end, as
-    ``map_reduce``'s strict zip does."""
+    resident genotype codes serve the reads after a complete one), so ``blocks`` runs every shard's read to its end."""
     from sv_pgs.device_plan import ShardedDualSource
 
     class Shard:
@@ -105,9 +104,9 @@ def test_a_sharded_read_runs_every_shards_read_to_its_end() -> None:
 
 def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
     """``native_blocks`` hands the sweep each block's own tile with its device (the batched sweep reads the codes where
-    they are), runs every shard's read to its end as ``blocks`` does, and places a one-device source's blocks on the
-    current device; ``block_devices`` is the same placement without a read."""
-    from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
+    they are) and runs every shard's read to its end as ``blocks`` does; ``block_devices`` is the same placement without a
+    read, on the current device for a one-device source."""
+    from sv_pgs.device_plan import ShardedDualSource, block_devices
 
     class Shard:
         def __init__(self, count: int) -> None:
@@ -121,7 +120,7 @@ def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
     shards = [Shard(plan.blocks_on(position).shape[0]) for position in range(2)]
     bounds = [(0, 5), (5, 14), (14, 18), (18, 21)]
     sharded = ShardedDualSource(shards, plan, bounds, 10, np)
-    native = list(native_blocks(sharded, np))
+    native = list(sharded.native_blocks())
     devices = [plan.device_ids[int(position)] for position in plan.block_devices]
     assert [(start, stop) for start, stop, _tile, _device in native] == bounds
     assert [device for _start, _stop, _tile, device in native] == devices == block_devices(sharded, np)
@@ -133,11 +132,6 @@ def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
     class Source:
         block_bounds = bounds
 
-        def blocks(self):
-            for start, stop in bounds:
-                yield start, stop, (start, stop)
-
-    assert [(tile, device) for _start, _stop, tile, device in native_blocks(Source(), np)] == [(bound, 0) for bound in bounds]
     assert block_devices(Source(), np) == [0] * len(bounds)
 
 
@@ -233,7 +227,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     """Stage 2's reads are sharded over a budget's CUDA devices by LD block (``stage2_wiring.stage2_source``), on a model's
     training samples. Checked on the host: numpy stands in for CuPy and each device's shard is a host source,
     so the plan, the sample selection, the peer tiles and the
-    threads of ``map_reduce`` run as on two devices. Every block's products are the streamed source's bit for bit, a
+    threads of a read run as on two devices. Every block's products are the streamed source's bit for bit, a
     read summed over the devices is within the reassociation bound of the streamed one, and a mean-field fit is the
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
@@ -272,8 +266,18 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     def work(start, stop, tile, shared, rows, image):
         image += tile.matmat(rows["right"] * tile.rmatmat(shared["left"]))
 
-    total = sharded.map_reduce(work, {"left": left}, {"right": right}, tuple(left.shape))
-    sequential = streamed.map_reduce(work, {"left": left}, {"right": right}, tuple(left.shape))
+    visited = []
+
+    def visit(start, _stop, tile, _shared, _rows):
+        visited.append((start, tile.variant_count))
+
+    # One read carries both works: on two devices the sum over all blocks at once, and the visits in the blocks' order.
+    works = [
+        dual_solve.BlockWork(block=work, shared={"left": left}, rows={"right": right}, images=(2,), answers=list),
+        dual_solve.BlockWork(block=visit, answers=list, in_order=True),
+    ]
+    ((total,), nothing), ((sequential,), _nothing) = sharded.read(works), streamed.read(works)
+    assert nothing == [] and visited == 2 * [(start, stop - start) for start, stop in sharded.block_bounds]
     assert np.all(np.abs(total - sequential) <= reassociation_bound(images, np))
 
     # A mean-field fit on each source: the sharded one's reads differ from the streamed one's only by the order a read's
