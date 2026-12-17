@@ -1703,6 +1703,20 @@ class _FullDataMeanField:
         cavity = Cavity(precision=omega, shift=state.shift)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 
+        def ratio(image: F64Array, moves: F64Array) -> float:
+            alone = float(omega @ np.square(moves))
+            return float(np.sum(np.square(image))) / noise / alone - 1.0 if alone > 0.0 else 0.0
+
+        own = ratio(self.projected_targets[model] - state.residual, state.mean)
+
+        def coupling(means: F64Array | None) -> float:
+            if means is None:
+                return own
+            self.gaussian.count.note(1, "coupling")
+            self.passes += 1
+            self.model_passes[model] += 1
+            return ratio(self._image((means - state.mean)[:, None], model, metric), means - state.mean)
+
         def restore() -> None:
             # The outer loop restores its accepted point before every trial, including after a trial which returned
             # a fixed point but lost the evidence test. Its arrays and its held record belong together: retaining
@@ -1734,7 +1748,7 @@ class _FullDataMeanField:
 
         point = FixedPoint(
             cavity=cavity, curvature=curvature, mean=state.mean, precision_norm=norm, effective_effects=float(self.effective[model]),
-            restore=restore, evidence_offset=offset, rise=rise,
+            restore=restore, evidence_offset=offset, rise=rise, coupling=coupling,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
