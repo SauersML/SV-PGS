@@ -677,7 +677,8 @@ def _fit_group(
     # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
+    # No record's effects have more variance than the trait: the largest scale is 1 (``standardized_terms``).
+    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else float(np.log(np.max(start_noise)))
     lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, highest) for target in range(count)]
 
     def start_prior(columns: Sequence[int]) -> ScaleMixturePrior:
