@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from benchmarks.averages import learn_on_genotypes
+from benchmarks.averages.card_law import CardStarts
 from tests.stores import SAMPLES, TRAINING, trait_store
 
 ACTING = 15
@@ -61,3 +62,24 @@ def test_a_trait_starts_beside_others_as_it_does_alone(cohort: Path) -> None:
     for together, first, second in zip(*found, strict=True):
         assert together.shape == (2,) and together[0] != together[1]
         np.testing.assert_allclose(together, np.concatenate([first, second]), rtol=1e-6)
+
+
+@pytest.mark.cuda
+def test_a_card_learns_two_traits_at_once(cohort: Path) -> None:
+    found = []
+    with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem:
+        traits, of_law = np.stack([problem.values, problem.values[::-1]]), np.array([0, 0, 1, 1])
+
+        def work(engine: learn_on_genotypes.Engine) -> None:
+            _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+            starts = CardStarts(engine, traits[:, problem.training][of_law], engine.noises[of_law], columns, base, chains=4, inner=10, seed=3, beside=2)
+            assert np.array_equal(np.sort(np.concatenate(starts.stretches)), np.arange(engine.rows.size))
+            laws, late = learn_on_genotypes.learned(starts, ["few", "wide", "few", "wide"], engine.levels[of_law].tolist(), columns.shape[1], 25, 2, 3)
+            starts.hold_at([law["numbers"] for law in laws])
+            held = learn_on_genotypes.averaged(starts, 2, 8)
+            found.extend([learn_on_genotypes.judged(problem, engine, np.concatenate([held[:2], late[:2]])), starts.noise])
+
+        learn_on_genotypes.on_genotypes(problem, 1, work, traits)
+    reached, noise = found
+    assert all(own["r2"] > 0.4 for own in reached), reached  # as the processors' test above asks: at most .1 below more than .5
+    assert np.all(np.abs(noise[:2] - 0.5) < 0.15), noise
