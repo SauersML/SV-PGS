@@ -157,12 +157,12 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
 
 def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The oracle refuses such a trial and goes back to the state it held. A fit that returns that state is the fit without
-    the trial, and as certified."""
+    the trial, and as certified. (One penalty weight has no value here at any place tried, so neither claims to have tried them all.)"""
     from sv_pgs import full_data_fit
 
     fit = trait_problem(tmp_path, 7).fit
     plain = fit()
-    assert plain.certificate.outer_criterion_met[0]
+    assert plain.certificate.prior_settled[0]
     search = full_data_fit.fit_hyperparameters
     refused = []
 
@@ -185,7 +185,8 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
     # Its carried solve and its cold solve.
     ((points, count),) = refused
     assert points == [None] and count == 2
-    assert spoiled.certificate.budget_unresolved[0] == 0 and spoiled.certificate.outer_criterion_met[0]
+    assert spoiled.certificate.budget_unresolved[0] == 0 and spoiled.certificate.prior_settled[0]
+    assert spoiled.certificate.outer_criterion_met[0] == plain.certificate.outer_criterion_met[0]
     np.testing.assert_array_equal(spoiled.certificate.state_digest, plain.certificate.state_digest)
 
 

@@ -381,7 +381,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 4}
+UNIT_VERSIONS = {"stage0": 5}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -622,7 +622,8 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
-        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
+        with source.apart():
+            nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
             class_index=class_index.astype(np.int64), log_variance_offset=offsets, annotation_design=annotations.design, annotation_groups=annotations.groups,
             nodes=nodes, floor=floor, top=top,
@@ -635,9 +636,10 @@ def _fit_group(
             # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
-            check = lattice_check(
-                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
-            )
+            with source.apart():
+                check = lattice_check(
+                    prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
+                )
             log(f"stage2 wiring: lattice check of {label} on {prior.grid_size} nodes: {check.record()}")
             if not check.refine and not check.extend:
                 return finish(fit, prior)

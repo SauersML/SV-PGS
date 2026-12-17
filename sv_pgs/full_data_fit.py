@@ -474,6 +474,7 @@ class _ModelState:
     effective: float
     mean_move: float
     noise_gain: float
+    site_rate: float
     elbo: float
     version: int
     sites: BernoulliSites | None = None
@@ -496,9 +497,9 @@ _COMPONENT_SAMPLE_ARRAYS = ("predictor", "weights", "predictor mean", "predictor
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
-    each with its column squares and regressions; the main one's kept states and panel Grams; and ``components`` modes."""
+    each with its column squares, present and where a yes/no trait's step began, and regressions; the main one's kept states and panel Grams; and ``components`` modes."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
+    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
     return _FLOAT_BYTES * (per_member * members + per_sample * samples)
 
@@ -589,9 +590,9 @@ _ORDER_STATES = ("where it began", "where it ended", "the sweep's", "the common 
 
 def order_bytes(members: int, samples: int, covariates: int) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares and regressions at the sites it moves to, and its model's state as often as ``_ORDER_STATES`` says."""
+    column squares where its step began and at the sites it moves to, the regressions there, and its model's state as often as ``_ORDER_STATES`` says."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((2 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
@@ -710,6 +711,7 @@ class _FullDataMeanField:
         self.refusals: list[str] = []
         self.refreshes = 0
         self.reweights = 0
+        self.site_rate = np.zeros(model_count)  # what a step of a binary model's sites leaves of the rest (``SiteAscent.rate``)
         self.passes = 0
         # Each model's own passes over the store (its sweeps and its predictor-variance reads): a solve's pass budget
         # counts its model's, whichever other models' sweeps share its launches (``_solve_models``).
@@ -924,7 +926,8 @@ class _FullDataMeanField:
             mean=self.mean[:, model].copy(), variance=self.variance[:, model].copy(), shift=self.shift[:, model].copy(),
             third=self.third[:, model].copy(), fourth=self.fourth[:, model].copy(), residual=self.residual[model].copy(),
             noise=float(self.noise[model]), effective=float(self.effective[model]), mean_move=float(self.mean_move[model]),
-            noise_gain=float(self.noise_gain[model]), elbo=float(self.elbo[model]), version=self.version, sites=self.sites[model],
+            noise_gain=float(self.noise_gain[model]), site_rate=float(self.site_rate[model]), elbo=float(self.elbo[model]),
+            version=self.version, sites=self.sites[model],
         ))
 
     def _move_sites(self, model: int, sites: BernoulliSites | None) -> None:
@@ -944,7 +947,7 @@ class _FullDataMeanField:
         self.residual[model] = self._cold_residual[model].copy()
         self.noise[model] = self._cold_noise[model]
         self.effective[model] = float(self.prior.variant_count)
-        self.mean_move[model], self.noise_gain[model], self.elbo[model] = np.inf, np.inf, -np.inf
+        self.mean_move[model], self.noise_gain[model], self.site_rate[model], self.elbo[model] = np.inf, np.inf, 0.0, -np.inf
 
     def _restore_state(self, state: _ModelState, model: int) -> None:
         """Model ``model`` back at ``state``: its metric, columns and residual, its scalars, and its sites from them."""
@@ -953,7 +956,7 @@ class _FullDataMeanField:
             getattr(self, name)[:, model] = getattr(state, name)
         self.residual[model] = state.residual.copy()
         self.noise[model], self.effective[model] = state.noise, state.effective
-        self.mean_move[model], self.noise_gain[model], self.elbo[model] = state.mean_move, state.noise_gain, state.elbo
+        self.mean_move[model], self.noise_gain[model], self.site_rate[model], self.elbo[model] = state.mean_move, state.noise_gain, state.site_rate, state.elbo
         self._at[model] = state
 
     def _rewind(self, state: _ModelState, model: int) -> None:
@@ -1213,7 +1216,7 @@ class _FullDataMeanField:
         passes_at_entry = int(self.model_passes[model])
         started = time.perf_counter()
         sweeps = 0
-        ascent = SiteAscent(tolerance)
+        ascent = SiteAscent(tolerance, rate=float(self.site_rate[model]))
         fitted: Any = None  # X m at the state whose sites move next
 
         def done(outcome: str) -> None:
@@ -1222,11 +1225,22 @@ class _FullDataMeanField:
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
-        def back(kept: tuple[_ModelState, Any]) -> None:
+        def base() -> tuple[_ModelState, Any, F64Array]:
+            squares = self.member_squares[:, model].copy()
+            if self._broker is not None:
+                self._broker.reserve(HOST, squares.nbytes, "the column squares at a yes/no trait's step").release_with(squares)
+            return self._state(model), fitted, squares
+
+        def resistance(earlier: tuple[_ModelState, Any, F64Array]) -> float:
+            state, _fitted, squares = earlier
+            moved = self.mean[:, model] - state.mean
+            return float((state.shift - squares * (state.mean + 0.5 * moved)) @ moved)
+
+        def back(earlier: tuple[_ModelState, Any, F64Array]) -> None:
             # What a device's sweeps hold belongs to the state that is given up.
             nonlocal fitted
             self._fetch_moments()
-            state, fitted = kept
+            state, fitted, _squares = earlier
             self._rewind(state, model)
 
         while True:
@@ -1252,12 +1266,6 @@ class _FullDataMeanField:
             elbo = value
             if gain is not None and gain < -rounding:
                 raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
-            if self.sites[model] is not None:
-                shorter = ascent.overshot(value, float(self._bernoulli_ceiling[model]), back)
-                if shorter is not None:
-                    self._reweight(model, shorter, fitted)
-                    elbo, gain, previous_gain = ascent.bound, None, None
-                    continue
             self.elbo[model] = value
             if gain is None:
                 remaining = np.inf
@@ -1271,25 +1279,27 @@ class _FullDataMeanField:
             if gain is not None:
                 previous_gain = max(float(gain), 0.0)
             self.mean_move[model] = 2.0 * remaining
-            if remaining + float(self.noise_gain[model]) <= tolerance:
-                model_sites = self.sites[model]
-                if model_sites is None:
+            model_sites = self.sites[model]
+            if model_sites is None:
+                if remaining + float(self.noise_gain[model]) <= tolerance:
                     done("solved")
                     return
+            elif ascent.enough(value, remaining, rounding, float(self._bernoulli_ceiling[model])):
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
                 # read for the predictor variances.
                 self._fetch_moments()
                 center, spread, fitted = self._predictor_moments(model)
                 following = ascent.advance(
-                    model_sites, value, rounding, (center, spread), remaining, lambda: (self._state(model), fitted), back,
+                    model_sites, value, rounding, (center, spread), remaining, base, back, resistance,
                 )
                 if following is None:
-                    self.noise_gain[model] = ascent.pending
+                    self.site_rate[model] = ascent.rate
+                    self.noise_gain[model] = ascent.pending - remaining
                     self.elbo[model] = ascent.bound
                     done("solved")
                     return
                 self._reweight(model, following, fitted)
-                elbo = ascent.bound
+                elbo = ascent.start
                 gain = previous_gain = None
 
     def _sites(self, model: int) -> tuple[F64Array, F64Array, np.ndarray]:
@@ -1334,7 +1344,8 @@ class _FullDataMeanField:
         if held:
             log(f"mean-field oracle: models {', '.join(str(model) for model in held)} keep their fixed points; solving {', '.join(str(model) for model in solving)}")
         first = self.refreshes == 0
-        solved = self._solved(hyperparameters, solving) if solving else []
+        with self.gaussian.source.in_step():
+            solved = self._solved(hyperparameters, solving) if solving else []
         self.refreshes += bool(solved)
         for model in solved:
             self._fixed_point(model, hyperparameters[model])
@@ -1509,10 +1520,12 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                answer = mean_field_curvature(
-                    moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
-                    lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
-                )
+                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
+                with self.gaussian.source.turn():
+                    answer = mean_field_curvature(
+                        moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
+                        lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                    )
             except (np.linalg.LinAlgError, MemoryError) as error:
                 # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
                 if isinstance(error, MemoryError) and self.refreshes == 1:
@@ -1703,7 +1716,7 @@ def fit_empirical_bayes(
         oracle = oracle_on(model_prior, noise, None, model_sites)
         timed = TimedOracle(oracle)
         try:
-            with device_scope(device):
+            with device_scope(device), gaussian.source.apart():
                 return oracle, fit_place(model_prior, [moment.mean_variance for moment in moments], timed, working_bytes, 0.5 / draw_count)
         finally:
             timed.close()
@@ -1718,7 +1731,7 @@ def fit_empirical_bayes(
         oracle = oracle_on(model_prior, noise, start_mean, start_sites)
         oracle.directions = directions
         try:
-            with device_scope(device):
+            with device_scope(device), gaussian.source.apart():
                 fits = _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses)
                 return oracle, ended(model_prior, oracle.restore_best(fits, 0.5 / draw_count))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
