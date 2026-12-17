@@ -49,12 +49,6 @@ class GenotypeSufficientStatistics:
         return [slice(first, last) for first, last in zip(self.block_boundaries[:-1].tolist(), self.block_boundaries[1:].tolist())]
 
 
-def record_bytes(records: int, products: int) -> int:
-    """The most the arrays of ``records`` active records take, with ``products`` covariates and targets: eight numbers a record beside
-    the products with them."""
-    return np.dtype(np.float64).itemsize * records * (8 + products)
-
-
 def save_statistics(directory: Path, statistics: GenotypeSufficientStatistics) -> None:
     """Every field with its dtype and exact values, the tie map as its three arrays, never a pickle."""
     ties = statistics.tie_map

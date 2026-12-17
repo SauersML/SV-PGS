@@ -29,7 +29,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs import host_kernels
-from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.code_products import CodeBlockTile, random_rows
 from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget
@@ -178,9 +178,9 @@ def compute_product_statistics(
     first_pass = time.perf_counter() - started
     source, left = source_of(chosen), None
     total = source.array_module.zeros((count, PROBES))
-    for rows, tile in zip(chosen, _tiles(source, chosen), strict=True):
+    for tile in _tiles(source, chosen):
         if tile is not None:
-            tile.accumulate_matmat(source.array_module.asarray(rng.standard_normal((rows.size, PROBES))), total, _ESTIMATE)
+            tile.accumulate_matmat(source.array_module.asarray(random_rows(rng, tile, PROBES)), total, _ESTIMATE)
     image = to_host(total)
     image -= host_kernels.product(basis, host_kernels.cross(basis, image))
     for tile in _tiles(source, chosen):

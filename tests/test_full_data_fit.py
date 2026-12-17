@@ -1021,39 +1021,27 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
         fit(starts=ended.hyperparameters, start_noise=np.asarray(ended.noise_variance), start_mean=ended.member_mean)
 
 
-@pytest.mark.parametrize("columns", [[0], [0, 1]])
-def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, columns: list[int]) -> None:
-    """The outer loop counts a trial whose curvature finds no room as one without a fixed point, and every model goes on and ends as
-    certified as in a fit where there is room. The model fitted beside it has no trial refused. The oracle's first points, with
-    nothing to fall back to, raise."""
+@pytest.mark.parametrize("place", [1, 2])
+def test_a_trial_whose_curvature_has_no_room_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: int) -> None:
+    """At the search's first place as at a later one, which a fit could go on without: its result would then hang on the memory that was free."""
+    from sv_pgs.memory_broker import TooLittleMemory
     from sv_pgs.scale_mixture_ep import fit_hyperparameters
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    oracle, places = oracle_of([0, 1]), []
+    form = oracle._inverse_form
 
-    def fitted(refused: int):
-        """The fits where the last model's ``refused``-th place (0: none) has no room."""
-        oracle, places = oracle_of(columns), []
-        form = oracle._inverse_form
+    def formed(right, split, omega, noise, model, metric, tolerance):
+        if model == 1 and not any(np.array_equal(split.group_precision, seen) for seen in places):
+            places.append(split.group_precision.copy())
+        if len(places) == place:
+            raise MemoryError("the curvature solve's blocks needs 90.000 GB")
+        return form(right, split, omega, noise, model, metric, tolerance)
 
-        def formed(right, split, omega, noise, model, metric, tolerance):
-            if model == columns[-1]:
-                if not any(np.array_equal(split.group_precision, place) for place in places):
-                    places.append(split.group_precision.copy())
-                if refused and len(places) >= refused and np.array_equal(split.group_precision, places[refused - 1]):
-                    raise MemoryError("the curvature solve's blocks needs 90.000 GB")
-            return form(right, split, omega, noise, model, metric, tolerance)
-
-        monkeypatch.setattr(oracle, "_inverse_form", formed)
-        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 26, 0.5 / DRAWS), oracle.refusals
-
-    whole, none = fitted(0)
-    fits, refusals = fitted(2)
-    assert not none and refusals and {refusal.split(":")[0] for refusal in refusals} == {"the curvature has no room at q's sites"}
-    assert sum(fit.unresolved for fit in whole) == 0
-    assert [fit.unresolved for fit in fits] == [0] * (len(columns) - 1) + [len(refusals)]
-    assert [fit.certified for fit in fits] == [fit.certified for fit in whole]
-    with pytest.raises(MemoryError):
-        fitted(1)
+    monkeypatch.setattr(oracle, "_inverse_form", formed)
+    with pytest.raises(TooLittleMemory, match="90.000 GB.*What would fit"):
+        fit_hyperparameters(prior, starts[:2], oracle, 1 << 26, 0.5 / DRAWS)
+    assert len(places) == place and not oracle.refusals
 
 
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

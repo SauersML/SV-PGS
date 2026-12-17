@@ -99,6 +99,11 @@ def _release_held(lease: weakref.ref[Lease]) -> None:
         held.release()
 
 
+class TooLittleMemory(MemoryError):
+    """The machine is too small for what was asked. Its message says what is needed, what is free and what would do. It ends the whole request and not one
+    model, so that the same request goes on from its finished models on a larger machine."""
+
+
 @dataclass
 class MemoryBroker:
     """Capacities per pool, the meters of the metered (device) pools, and the live leases (the module docstring states
