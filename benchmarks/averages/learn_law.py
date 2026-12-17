@@ -445,7 +445,8 @@ def main() -> None:
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
     parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains")
-    parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the true law, a yes/no trait's of any parts")
+    parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the laws of --held")
+    parser.add_argument("--held", nargs="+", default=["true"], help="laws of the cohort, laws/TRAIT.LABEL.npz, each held while the effects are sampled, before any is learned; a yes/no trait's may have any parts")
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
     parser.add_argument("--known", type=Path, help="priors from other traits, for each trait (``known_of``)")
     parser.add_argument("--first", type=Path, help="a folder of laws that this program wrote for the same traits and starts: go on from their numbers")
@@ -507,12 +508,16 @@ def main() -> None:
                 together, *alone = map(trait.judged, scores)
                 return [round(value, 5) for value in (*together, *(one[0] for one in alone))], scores[0]
 
-            law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
-            truth, score = (None, None) if law is None else judged([law], [law])
+            truth = None
             (given.out / "scores").mkdir(parents=True, exist_ok=True)
-            if score is not None:
-                np.savez(given.out / "scores" / f"{name}.true.npz", genetic_mean=score, commit=commit())
-            print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
+            for label in given.held:
+                law = true_law(given.cohort / "laws" / f"{name}.{label}.npz", trait, products)
+                under, score = (None, None) if law is None else judged([law], [law])
+                if score is not None:
+                    np.savez(given.out / "scores" / f"{name}.{label}.npz", genetic_mean=score, commit=commit())
+                truth = under if label == "true" else truth
+                less = {} if label == "true" or under is None or truth is None else {"less the truth": round(under[0] - truth[0], 5)}
+                print(*(("TRUE", name) if label == "true" else ("HELD", name, label)), json.dumps({"r2, lost, chains": under, **less, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
             for begin, (rounds, share) in product(given.starts, given.rounds):
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
                 with said(f"trait {name}, start {begin}"):
