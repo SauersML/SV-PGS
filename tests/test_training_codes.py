@@ -1,5 +1,5 @@
 """Stage 0's kept training codes (``sv_pgs.training_codes``): kept from Stage 0's own tiles, they are the store's codes
-bit for bit, Stage 2's reads (the block source's tiles, the devices' resident codes, the far field's columns) take them
+bit for bit, Stage 2's reads (the block source's tiles, the devices' resident codes) take them
 without reading the store, a read whose codes are evicted takes the blocks left from the store, and a fit is the fit
 without them, bit for bit."""
 from __future__ import annotations
@@ -44,6 +44,13 @@ def _signed(codes: np.ndarray) -> np.ndarray:
     """The host's signed codes of store codes: the int8 view less SIGNED_CODE_OFFSET, two's complement."""
     out = np.empty(codes.shape, dtype=np.int8)
     np.subtract(np.ascontiguousarray(codes).view(np.int8), np.int8(SIGNED_CODE_OFFSET), out=out)
+    return out
+
+
+def _taken(codes: TrainingCodes, rows: np.ndarray) -> np.ndarray:
+    """The kept codes of the store rows ``rows``, taken as a fit takes them."""
+    out = np.empty((rows.shape[0], codes.codes.shape[1]), dtype=np.int8)
+    assert codes.copy_rows(codes.positions(rows), out)
     return out
 
 
@@ -97,22 +104,22 @@ def _no_read(*_arguments, **_keywords):
     raise AssertionError("a read from the kept codes touched the store")
 
 
-def test_a_kept_code_is_the_signed_code_the_reads_make_and_undoes_to_the_store_s() -> None:
+def test_a_kept_code_is_the_signed_code_the_reads_make() -> None:
     """Every one of the 256 codes is kept as the host's subtraction (and the device's gather) narrows it, two's
-    complement, and ``unsigned`` gives the store's own code back; a column subset keeps its columns in order."""
+    complement, and taken back so; a column subset keeps its columns in order."""
     tile = np.arange(256, dtype=np.uint8).reshape(4, 64)
     codes = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), np.arange(64, dtype=np.int64))
     codes.capture(np.array([2, 3, 5, 9], dtype=np.int64), tile)
     assert codes.off is None and np.array_equal(codes.codes, _signed(tile))
-    np.testing.assert_array_equal(codes.unsigned(np.array([2, 3, 5, 9])), tile)
-    np.testing.assert_array_equal(codes.unsigned(np.array([5])), tile[2:3])
+    np.testing.assert_array_equal(_taken(codes, np.array([2, 3, 5, 9])), _signed(tile))
+    np.testing.assert_array_equal(_taken(codes, np.array([5])), _signed(tile[2:3]))
     columns = np.array([0, 7, 8, 63], dtype=np.int64)
     subset = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
     subset.capture(np.array([2, 3], dtype=np.int64), tile[:2])
     subset.capture(np.array([5, 9], dtype=np.int64), tile[2:])
-    np.testing.assert_array_equal(subset.unsigned(np.array([2, 3, 5, 9])), tile[:, columns])
+    np.testing.assert_array_equal(_taken(subset, np.array([2, 3, 5, 9])), _signed(tile[:, columns]))
     # A row that is no candidate, or one no tile filled, is not served.
-    assert subset.positions(np.array([4])) is None and subset.unsigned(np.array([10])) is None
+    assert subset.positions(np.array([4])) is None and subset.positions(np.array([10])) is None
     unfilled = TrainingCodes(np.array([2, 3, 5, 9], dtype=np.int64), columns)
     unfilled.capture(np.array([2, 3], dtype=np.int64), tile[:2])
     assert unfilled.positions(np.array([2, 3])) is not None and unfilled.positions(np.array([3, 5])) is None
@@ -147,7 +154,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
         np.testing.assert_array_equal(tee.ld.read_gram(block), plain.ld.read_gram(block))
     assert codes.off is None and bool(np.all(codes.filled))
     np.testing.assert_array_equal(codes.positions(candidates), np.arange(candidates.shape[0]))
-    np.testing.assert_array_equal(codes.unsigned(candidates), store.read_codes(0, store.n_variants)[candidates][:, training])
+    np.testing.assert_array_equal(_taken(codes, candidates), _signed(store.read_codes(0, store.n_variants)[candidates][:, training]))
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
