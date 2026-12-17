@@ -4969,7 +4969,8 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
         asked = (ask, *(yield ask))
         as_expected = abs(asked[1] - expected) <= 2.0 * tolerance
         low, high = (asked, high) if asked[2] > 0.0 else (low, asked)
-        halve = high[0] - low[0] > 0.5 * width
+        # The middle leaves half, to its last digit: that digit doesn't ask for another middle.
+        halve = not halve and high[0] - low[0] > 0.5 * width
 
 
 def fit_place(
