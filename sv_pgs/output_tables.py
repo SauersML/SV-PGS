@@ -151,9 +151,7 @@ def number_text(value: float) -> str:
     return f"{value:.6g}" if np.isfinite(value) else ""
 
 
-# ---------------------------------------------------------------------------
-# What a table may show of a small group
-# ---------------------------------------------------------------------------
+# ---- What a table may show of a small group
 
 
 def _small(count: int) -> bool:
@@ -205,9 +203,7 @@ def shown_counts(count: int, cases: int | None, hidden: str | None) -> tuple[tup
     return (reportable_count(count), cases_text(count, cases)), values_shown(count, cases)
 
 
-# ---------------------------------------------------------------------------
-# Writing and checking
-# ---------------------------------------------------------------------------
+# ---- Writing and checking
 
 
 def read_table(path: str | Path) -> list[dict[str, str]]:

@@ -115,7 +115,7 @@ import numba
 import numpy as np
 from scipy import sparse
 from scipy.interpolate import make_interp_spline
-from scipy.linalg import qr, solve_triangular
+from scipy.linalg import eigh, qr, solve_triangular
 from scipy.optimize import brentq, linear_sum_assignment, minimize_scalar
 from scipy.special import log_ndtr
 
@@ -174,21 +174,6 @@ _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 _THIRD_CUMULANT = 1.0 / (6.0 * np.sqrt(3.0))
 # E|t|^3 / 6 for a unit normal t: what a third derivative of 1 changes of the log of a Gaussian integral, to first order.
 _CUBIC_SHIFT = np.sqrt(2.0 / np.pi) / 3.0
-
-
-def _hermite_rules() -> tuple[F64Array, F64Array]:
-    """Gauss and Hermite's nine nodes for the unit Gaussian without the middle one, where a line's integrand is the Gaussian's
-    own, and two rules on them as weights over t: their own, and one exact to degree 7 that leaves the outermost two out."""
-    nodes, weights = np.polynomial.hermite_e.hermegauss(9)
-    inner = np.linalg.solve(np.vander(nodes[1:-1], increasing=True).T, _GAUSSIAN_INTEGRAL * np.array([1.0, 0.0, 1.0, 0.0, 3.0, 0.0, 15.0]))
-    rules = np.stack([weights, np.pad(inner, 1)]) * np.exp(0.5 * np.square(nodes))
-    kept = np.arange(nodes.size) != nodes.size // 2
-    return nodes[kept], rules[:, kept]
-
-
-_HERMITE_STEPS, _HERMITE_RULES = _hermite_rules()
-# The largest third derivative of a line whose fixed nodes are trusted to show their own error: no cliff fits between them.
-_HERMITE_THIRD = 100.0
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
 of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
@@ -3244,25 +3229,15 @@ def _line_log_integrals(
 
     A line is the unit Gaussian exp(-t^2 / 2) but for what F's third derivative adds. Where the most that can be
     (``_third_derivative_bounds``) moves the log by less than ``share``, the log is 0 to that error and no point is evaluated.
-    Below ``_HERMITE_THIRD`` the integral's difference from the Gaussian's is taken on eight fixed nodes, and stands if the
-    two rules on them agree to ``share``. The other lines are integrated adaptively (``_adaptive_integrals``)."""
+    The other lines are integrated adaptively (``_adaptive_integrals``)."""
     tolerance = max(share, _HALF_PRECISION)
-    thirds = _third_derivative_bounds(prior, directions, cavity)
-    logs, reached = np.zeros(directions.shape[1]), _CUBIC_SHIFT * thirds
+    logs, reached = np.zeros(directions.shape[1]), _CUBIC_SHIFT * _third_derivative_bounds(prior, directions, cavity)
     rules = [(np.zeros(0), np.zeros((2, 0)))] * directions.shape[1]
     curved = np.flatnonzero(~(reached <= tolerance))
     if not curved.size:
         return logs, reached, rules
     lines = _lines(prior, log_smoothing, origin, directions[:, curved], cavity, working_bytes)
-    found, smooth = {}, np.flatnonzero(thirds[curved] <= _HERMITE_THIRD)
-    if smooth.size:
-        for column, heights in lines(dict.fromkeys(smooth.tolist(), _HERMITE_STEPS)).items():
-            with np.errstate(over="ignore", invalid="ignore"):
-                totals = 1.0 + _HERMITE_RULES @ (np.exp(heights - value) - np.exp(-0.5 * np.square(_HERMITE_STEPS))) / _GAUSSIAN_INTEGRAL
-                error = abs(totals[0] - totals[1])
-                if error <= tolerance * totals[0]:
-                    found[column] = float(np.log(totals[0])), float(error / totals[0]), (_HERMITE_STEPS, _HERMITE_RULES)
-    found |= _adaptive_integrals(lines, [column for column in range(curved.size) if column not in found], value, tolerance, prior.density_size, working_bytes)
+    found = _adaptive_integrals(lines, list(range(curved.size)), value, tolerance, prior.density_size, working_bytes)
     for column, (log_integral, error, rule) in found.items():
         logs[curved[column]], reached[curved[column]], rules[curved[column]] = log_integral, error, rule
     return logs, reached, rules
@@ -5302,12 +5277,11 @@ class _State:
     at_resolution: bool = False
 
 
-def _outer_state(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
-) -> _State | None:
-    """``_State`` at ``hyperparameters`` = (x_j, rho_j) and its fixed point, where ``correction`` was solved; None where
-    B_j + S has no certified determinant at x_j (x_j is not inside a basin of V's integrand)."""
-    data = _data_objective(prior, hyperparameters.coefficients, point.cavity, working_bytes)
+def _state_view(
+    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, data: _Objective, correction: CurvatureCorrection,
+) -> tuple[ScaleMixturePrior, F64Array, F64Array]:
+    """(the prior with the state's infinite weights imposed and the local model anchored at its x, its finite weights, x there);
+    ``data`` is the data objective at the state."""
     # As in ``hyper_step``: a -inf weight means its range's lower end.
     lowest = np.array([bound[0] for bound in _smoothing_bounds(prior, data)])
     log_smoothing = np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
@@ -5318,8 +5292,42 @@ def _outer_state(
     # view with the same correction and center.
     view, allowed = _restricted_prior(prior, infinite)
     view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients)
-    weights = log_smoothing[np.isfinite(log_smoothing)]
-    place = allowed.T @ hyperparameters.coefficients
+    return view, log_smoothing[np.isfinite(log_smoothing)], allowed.T @ hyperparameters.coefficients
+
+
+def laplace_floor(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int) -> float:
+    """What V's Laplace part is worth at least at a fixed point, also where V has no certified value: E - P - 1/2 sum_i log(1 + mu_i)
+    over the positive mu_i, the eigenvalues relative to S of B on the penalized directions with the others profiled. Over all
+    mu_i the sum is V's determinants (``_evidence_once``), which exist only where every mu_i > -1. A direction the data curve costs
+    here what it costs V; one that curves the other way gains nothing. V's line integrals are left out, so two states are compared
+    by this, never one of them by its V. In the units that compare fixed points (``FixedPoint.evidence_offset``); -inf where B is
+    not finite, or not positive on the profiled directions."""
+    data = _data_objective(prior, hyperparameters.coefficients, point.cavity, working_bytes)
+    view, weights, place = _state_view(prior, hyperparameters, data, correction)
+    penalty = _penalty_matrix(view, weights)
+    value, _gradient, hessian = _penalized(view, _data_objective(view, place, point.cavity, working_bytes), weights, penalty, place)
+    curvature = -hessian - penalty
+    free, penalized = view.null_basis, view.penalized_directions
+    if not np.all(np.isfinite(curvature)):
+        return -np.inf
+    if not penalized.shape[1]:
+        return value + float(point.evidence_offset)
+    try:
+        root = np.linalg.cholesky(free.T @ curvature @ free)
+        coupling = solve_triangular(root, free.T @ curvature @ penalized, lower=True)
+        ratios = eigh(penalized.T @ curvature @ penalized - coupling.T @ coupling, penalized.T @ penalty @ penalized, eigvals_only=True)
+    except np.linalg.LinAlgError:
+        return -np.inf
+    return value + float(point.evidence_offset) - 0.5 * float(np.sum(np.log1p(ratios[ratios > 0.0])))
+
+
+def _outer_state(
+    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
+) -> _State | None:
+    """``_State`` at ``hyperparameters`` = (x_j, rho_j) and its fixed point, where ``correction`` was solved; None where
+    B_j + S has no certified determinant at x_j (x_j is not inside a basin of V's integrand)."""
+    data = _data_objective(prior, hyperparameters.coefficients, point.cavity, working_bytes)
+    view, weights, place = _state_view(prior, hyperparameters, data, correction)
     evidence = _evidence(view, weights, place, point.cavity, correction, working_bytes, tolerance, maximize=False)
     corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance)
     if corrected is None:
@@ -6142,9 +6150,14 @@ def fit_hyperparameters(
         unresolved[model] += 1
         return None, None, None
 
-    def fell(model: int) -> float:
+    def height(model: int) -> tuple[float, float]:
+        """V at the model's state, in units that compare fixed points, and its error; NaN without one."""
         state = states[model]
-        return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
+        return (np.nan, np.nan) if state is None else (state.value + state.offset, state.error)
+
+    def fell(model: int) -> float:
+        here, error = height(model)
+        return max(heights[model] - (here + error), 0.0) if np.isfinite(here) else 0.0
 
     def warm_from_states() -> None:
         """The oracle back at the states' points (``FixedPoint.restore``), so the next solve is warm from them."""
@@ -6153,9 +6166,10 @@ def fit_hyperparameters(
                 point.restore()
 
     while True:
-        for model, state in enumerate(states):
-            if state is not None and np.isfinite(state.offset):
-                heights[model] = max(heights[model], state.value + state.offset - state.error)
+        for model in range(count):
+            here, error = height(model)
+            if np.isfinite(here):
+                heights[model] = max(heights[model], here - error)
         for model in range(count):
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
                 if anchors[model] is None:
@@ -6178,10 +6192,9 @@ def fit_hyperparameters(
             return [
                 replace(
                     fit, fell=fell(model), refusal=fit.refusal if fit.certified else "; ".join(filter(None, (fit.refusal, *unvalued[model]))),
-                    evidence=np.nan if state is None else state.value + state.offset,
-                    evidence_error=np.nan if state is None else state.error,
+                    **dict(zip(("evidence", "evidence_error"), height(model))),
                 )
-                for model, (fit, state) in enumerate(zip(fits, states)) if fit is not None
+                for model, fit in enumerate(fits) if fit is not None
             ]
         trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
         warm_from_states()
