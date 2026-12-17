@@ -14,24 +14,30 @@ for other solutions it keeps every order's means. Then it is counted
               per solution, and for one weight per piece and solution, after the first 1 to 64 orders. With the other pieces at the main solution m, its
               residual r and noise s, solution c with d = m_c - m on piece b has the evidence
                   E_bc = (r'X_b d - |X_b d|^2 / 2) / s - sum_{j in b} [|x_j|^2 (v_cj - v_j) / (2 s) + KL_cj - KL_j].
+              ``settled`` weights see r less the other pieces' average moves in place of r, until they agree.
 """
 from __future__ import annotations
 
 import argparse
 import functools
 import json
+import os
+import pickle
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
-from benchmarks import run_commit, simulate
+from benchmarks import ld_pieces, run_commit, simulate
 
 CELL, STRETCH = 256, 2000
-PIECES = (1, 2, 4, 8, 16)
-"""Cells to a piece, for the weights per piece."""
-ORDERS = (1, 2, 4, 8, 16, 32, 64)
+WIDTHS = (512, 1024, 2048, 4096)
+"""Records to a piece, for the weights per piece: that many each, or that many in the mean, cut where the least LD lies between them (``ld_pieces``)."""
+ORDERS = (1, 4, 16, 64)
+SOUNDED = 5000
+"""People whose LD decides where the pieces are cut."""
 now = {"stage": "", "solve": 0}
 sweeps: list[tuple[str, int, float, np.ndarray]] = []
 forms: list[tuple[str, int, float, np.ndarray]] = []
@@ -194,6 +200,30 @@ def quiet(out: Path) -> dict:
     return answer
 
 
+def separated(sounded: np.ndarray, reach: int = 4096) -> np.ndarray:
+    """C(k) for each cut k as in ``ld_pieces.cut_costs``, from the columns of a few people, without the whole matrix of the LD."""
+    sounded = sounded / np.linalg.norm(sounded, axis=0)
+    count = sounded.shape[1]
+    change = np.zeros(count + 1)
+    for start in range(0, count, reach):
+        stop, last = min(start + reach, count), min(start + 2 * reach, count)
+        excess = (sounded[:, start:stop].T @ sounded[:, start:last]) ** 2 - np.float32(1 / sounded.shape[0])
+        lag = np.arange(last - start)[None, :] - np.arange(stop - start)[:, None]
+        excess[(lag <= 0) | (lag > reach)] = 0.0
+        change[start + 1 : stop + 1] += excess.sum(axis=1, dtype=np.float64)
+        change[start + 1 : last + 1] -= excess.sum(axis=0, dtype=np.float64)
+    return np.maximum(np.cumsum(change), 0.0)
+
+
+def joined(cuts: np.ndarray, narrowest: int) -> np.ndarray:
+    """The cuts without those that end a piece narrower than ``narrowest``: single records without LD are no pieces of their own."""
+    held = [int(cuts[0])]
+    for cut in cuts[1:-1]:
+        if cut - held[-1] >= narrowest and cuts[-1] - cut >= narrowest:
+            held.append(int(cut))
+    return np.array([*held, int(cuts[-1])])
+
+
 def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, np.ndarray], binary: bool) -> list[dict]:
     """The cells in which the orders end apart, and the accuracy of the ways to average over them."""
     from sv_pgs.mean_field import law_moments, node_terms
@@ -212,91 +242,112 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
         scratch = np.empty(grid.size)
         normalizer = np.array([law_moments(solution["shift"][member], base[member], conditional[member], scratch)[0] for member in range(rows.size)])
         divergences[:, column] = solution["shift"] * solution["mean"] - 0.5 * omega * (solution["mean"] ** 2 + solution["variance"]) - normalizer
-    cells = -(-rows.size // CELL)
+    noise, draws, binary_weights = main["noise"], kept["draws"], main["weights"]
     moves = np.stack([solution["mean"] - main["mean"] for solution in solutions], axis=1)
-    fitted, scored = np.empty((cells, training.size, count), dtype=np.float32), np.empty((cells, test.size, count), dtype=np.float32)
-    own = np.zeros((cells, training.size), dtype=np.float32)
-    base_score, engine_score = np.zeros(test.size), np.zeros(test.size)
+    # What a solution's spread and prior cost it beside the main one, per record.
+    costs = np.stack([main["squares"] * (solution["variance"] - main["variance"]) for solution in solutions], axis=1) / (2 * noise) + divergences - divergences[:, :1]
+
+    def columns(chosen: slice) -> tuple[np.ndarray, np.ndarray]:
+        """The standardized records ``chosen`` of the training people, less their covariates, and of the people held out."""
+        part = codes[rows[chosen]]
+        known, new = part[:, training].astype(np.float32), part[:, test].astype(np.float32)
+        mean, spread = known.mean(axis=1, keepdims=True, dtype=np.float64).astype(np.float32), known.std(axis=1, keepdims=True, dtype=np.float64).astype(np.float32)
+        known, new = (known - mean) / spread, (new - mean) / spread
+        return known - ((known @ basis) @ basis.T).astype(np.float32), new
+
+    cells = -(-rows.size // CELL)
+    own, lengths, explained = np.zeros(training.size), np.zeros((cells, count)), np.zeros(cells)
+    base_score, engine_score, sounded = np.zeros(test.size), np.zeros(test.size), np.empty((SOUNDED, rows.size), dtype=np.float32)
     for cell in range(cells):
         chosen = slice(cell * CELL, min((cell + 1) * CELL, rows.size))
-        part = codes[rows[chosen]]
-        known, new = part[:, training].astype(np.float64), part[:, test].astype(np.float64)
-        mean, spread = known.mean(axis=1, keepdims=True), known.std(axis=1, keepdims=True)
-        known, new = (known - mean) / spread, (new - mean) / spread
-        known -= (known @ basis) @ basis.T
-        fitted[cell], scored[cell] = known.T @ moves[chosen], new.T @ moves[chosen]
-        own[cell] = known.T @ main["mean"][chosen]
+        known, new = columns(chosen)
+        sounded[:, chosen] = known[:, :SOUNDED].T
+        image, part = (known.T @ moves[chosen]) ** 2, known.T @ main["mean"][chosen]
+        lengths[cell] = image.sum(axis=0) / noise if binary_weights is None else binary_weights @ image
+        explained[cell], own = float(part @ part), own + part
         base_score += new.T @ main["mean"][chosen]
         engine_score += new.T @ kept["average"][chosen]
-    noise, draws = main["noise"], kept["draws"]
-    lengths = np.sum(fitted.astype(np.float64) ** 2, axis=1) / noise
-    if binary:
-        # A yes/no trait's solutions have weights of their own per person: only where they end apart is counted.
-        weights = main["weights"]
-        lengths = np.einsum("ijk,j->ik", fitted.astype(np.float64) ** 2, weights)
-    explained = np.sum(own.astype(np.float64) ** 2, axis=1) / training.size
     answer = [{
         "solutions": count, "held": kept["modes"], "largest_share": round(float(kept["shares"].max()), 4), "cells": cells,
         "cells_where_orders_differ": [round(float(np.mean(lengths.max(axis=1) > limit)), 3) for limit in (1 / draws / cells, 1 / draws, 4 / draws)],
         "cells_with_90%_of_the_score": round(float(np.searchsorted(np.cumsum(np.sort(explained)[::-1]), 0.9 * explained.sum()) + 1) / cells, 3),
-        "elbos": [round(solution["elbo"] - main["elbo"], 3) for solution in solutions],
+        "elbo_range": [round(float(value) - main["elbo"], 3) for value in np.quantile([solution["elbo"] for solution in solutions], (0, 0.5, 1))],
     }]
     design = np.column_stack([np.ones(test.size), side[test]])
     clean = lambda values: values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
     truth, spread = clean(trait["genetic"][test]), clean(base_score).std()
 
-    def judged(way: str, orders: int, cells_a_piece: int, score: np.ndarray, reference: np.ndarray | None = None, **more) -> dict:
+    def judged(way: str, orders: int, score: np.ndarray, reference: np.ndarray | None = None, **more) -> dict:
         cleaned = clean(score)
-        return {"way": way, "orders": orders, "piece": cells_a_piece * CELL, "r2_genetic": round(float(np.corrcoef(cleaned, truth)[0, 1] ** 2), 5),
-                "slope": round(float(cleaned @ truth / (cleaned @ cleaned)), 4), **({} if reference is None else {"off": round(float((cleaned - reference).std() / spread), 4)}), **more}
+        return {"way": way, "orders": orders, "r2_genetic": round(float(np.corrcoef(cleaned, truth)[0, 1] ** 2), 5), "slope": round(float(cleaned @ truth / (cleaned @ cleaned)), 4),
+                **({} if reference is None else {"off": round(float((cleaned - reference).std() / spread), 4)}), **more}
 
-    answer += [judged("main", 0, cells, base_score), judged("package", count - 2, cells, engine_score)]
+    answer += [judged("main", 0, base_score), judged("package", count - 2, engine_score)]
     if binary:
         return answer
     residual = trait["trait"][training] - trait["trait"][training].mean()
-    residual = residual - basis @ (basis.T @ residual) - own.sum(axis=0)
+    residual = residual - basis @ (basis.T @ residual) - own
     # The fit's own residual: were the columns here not the fit's, it would show.
     answer[0]["residual_off"] = float(np.abs(residual - kept["residual"]).max() / residual.std())
-    local = np.empty((cells, count))
-    for cell in range(cells):
-        chosen = slice(cell * CELL, min((cell + 1) * CELL, rows.size))
-        extra = np.stack([main["squares"][chosen] * (solution["variance"][chosen] - main["variance"][chosen]) for solution in solutions], axis=1).sum(axis=0) / (2 * noise)
-        local[cell] = (residual @ fitted[cell]) / noise - extra - (divergences[chosen] - divergences[chosen, :1]).sum(axis=0)
+    between = separated(sounded)
+    del sounded
+    equal = lambda width: np.unique(np.append(np.arange(0, rows.size, width), rows.size))
+    ways = [("one weight", equal(rows.size))]
+    ways += [(f"{kind} {width}", equal(width) if kind == "equal" else joined(ld_pieces.priced(between, float(rows.size) * width)[0], width // 8)) for width in WIDTHS for kind in ("equal", "natural")]
+    for way, cuts in ways:
+        pieces = [slice(int(first), int(last)) for first, last in zip(cuts[:-1], cuts[1:])]
+        fitted, scored = np.zeros((len(pieces), training.size, count), dtype=np.float32), np.zeros((len(pieces), test.size, count), dtype=np.float32)
+        for place, piece in enumerate(pieces):
+            for first in range(piece.start, piece.stop, 1024):
+                chosen = slice(first, min(first + 1024, piece.stop))
+                known, new = columns(chosen)
+                fitted[place] += known.T @ moves[chosen].astype(np.float32)
+                scored[place] += new.T @ moves[chosen].astype(np.float32)
+        charge = np.stack([costs[piece].sum(axis=0) for piece in pieces])
+        squares = np.stack([image.T @ image for image in (part.astype(np.float64) for part in fitted)]) / noise
+        alone = np.stack([(residual @ image) / noise for image in fitted]) - 0.5 * np.einsum("ijj->ij", squares) - charge
+        if way == "one weight":
+            # The evidence of a whole solution at the main one's noise, against the fit's own ELBO, which has each at its own noise.
+            answer[0]["evidence_less_elbo"] = round(float(np.abs(alone[0] - np.array([solution["elbo"] - main["elbo"] for solution in solutions])).max()), 4)
 
-    # E_bc over the whole genome as one piece against the fit's own ELBO, which has each solution at its own noise.
-    images = fitted.sum(axis=0, dtype=np.float64)
-    whole = local.sum(axis=0) - 0.5 * np.sum(images**2, axis=0) / noise
-    # What the pieces' evidence leaves out: the products of two pieces' moves.
-    split = local.sum(axis=0) - 0.5 * lengths.sum(axis=0)
-    answer[0]["evidence_less_elbo"] = [round(float(value), 3) for value in whole - np.array([solution["elbo"] - main["elbo"] for solution in solutions])]
-    answer[0]["pieces_less_whole"] = [round(float(value), 3) for value in split - whole]
-    answer[0]["noises"] = [round(solution["noise"] / noise, 5) for solution in solutions]
+        def averaged(chosen: np.ndarray, settled: bool) -> tuple[np.ndarray, dict]:
+            """The score with each piece's solutions weighted by their evidence there, copies counted once."""
+            held = []
+            for place in range(len(pieces)):
+                mine: list[int] = []
+                for one in chosen[np.argsort(-alone[place, chosen], kind="stable")]:
+                    if all(squares[place, one, one] + squares[place, other, other] - 2 * squares[place, one, other] > 4 / draws for other in mine):
+                        mine.append(int(one))
+                held.append(np.array(mine))
+            weigh = lambda evidence: np.exp(evidence - evidence.max()) / np.exp(evidence - evidence.max()).sum()
+            weights = [weigh(alone[place, mine]) for place, mine in enumerate(held)]
+            parts = np.stack([fitted[place][:, mine] @ weights[place] for place, mine in enumerate(held)])
+            rounds = 0
+            while settled and rounds < 50:
+                largest, rounds, total = 0.0, rounds + 1, parts.sum(axis=0)
+                for place, mine in enumerate(held):
+                    if mine.size > 1:
+                        others = total - parts[place]
+                        new = weigh(alone[place, mine] - (others @ fitted[place][:, mine]) / noise)
+                        largest = max(largest, float(np.abs(new - weights[place]).max()))
+                        weights[place], parts[place] = new, fitted[place][:, mine] @ new
+                        total = others + parts[place]
+                if largest < 1e-3:
+                    break
+            score = base_score + sum(scored[place][:, mine] @ weights[place] for place, mine in enumerate(held))
+            whole = parts.sum(axis=0)
+            return score, {
+                "pieces": len(pieces), "with_a_choice": sum(mine.size > 1 for mine in held), "that_count": round(float(np.mean([1 / np.sum(weight**2) for weight in weights])), 2), "rounds": rounds,
+                "between_pieces": round(float(whole @ whole - np.sum(parts.astype(np.float64) ** 2)) / (2 * noise), 3),
+            }
 
-    def averaged(chosen: list[int], cells_a_piece: int) -> tuple[np.ndarray, float]:
-        """The score with each piece's solutions weighted by their evidence there, copies counted once, and the mean number of solutions that count."""
-        score, effective = base_score.copy(), []
-        for start in range(0, cells, cells_a_piece):
-            piece = slice(start, min(start + cells_a_piece, cells))
-            images = fitted[piece].sum(axis=0, dtype=np.float64)[:, chosen]
-            square = images.T @ images / noise
-            evidence = local[piece][:, chosen].sum(axis=0) - 0.5 * np.diag(square)
-            held: list[int] = []
-            for one in np.argsort(-evidence, kind="stable"):
-                if all(square[one, one] + square[other, other] - 2 * square[one, other] > 4 / draws for other in held):
-                    held.append(int(one))
-            weights = np.exp(evidence[held] - evidence[held].max())
-            weights /= weights.sum()
-            effective.append(1 / np.sum(weights**2))
-            score += scored[piece].sum(axis=0, dtype=np.float64)[:, [chosen[one] for one in held]] @ weights
-        return score, float(np.mean(effective))
-
-    # Solution 0 is the main one, 1 the ridge start's, then the orders.
-    for cells_a_piece in (*PIECES, cells):
-        full = clean(averaged(list(range(count)), cells_a_piece)[0])
-        for orders in ORDERS:
-            if orders <= count - 2:
-                score, effective = averaged(list(range(2 + orders)), cells_a_piece)
-                answer.append(judged("one weight" if cells_a_piece == cells else "per piece", orders, cells_a_piece, score, full, count_that_counts=round(effective, 2)))
+        for settled in (False, True)[: 1 if len(pieces) == 1 else 2]:
+            full = clean(averaged(np.arange(count), settled)[0])
+            for orders in ORDERS:
+                if orders <= count - 2:
+                    # Solution 0 is the main one, 1 the ridge start's, then the orders.
+                    score, more = averaged(np.arange(2 + orders), settled)
+                    answer.append(judged(way + (", settled" if settled else ""), orders, score, full, **more))
     return answer
 
 
@@ -338,9 +389,12 @@ def main() -> None:
     if not sweeps or "average" not in kept:
         sys.exit(failed or 1)
     print("QUIET", json.dumps(setting | quiet(given.out)), flush=True)
+    np.savez(given.out / "trait.npz", quantitative=trait["trait"], genetic=trait["genetic"])
+    (given.out / "main.pickle").write_bytes(pickle.dumps({"mean": solutions[0]["mean"], "noise": solutions[0]["noise"]}))
     np.savez_compressed(given.out / "solutions.npz", means=np.stack([solution["mean"] for solution in solutions]).astype(np.float32), rows=kept["rows"], causal=trait["causal"], average=kept["average"])
-    for line in modes(given.home, training, test, trait, given.cases is not None):
-        print("MODES", json.dumps(setting | line), flush=True)
+    with threadpool_limits(int(os.environ.get("NUMBA_NUM_THREADS", "1"))):
+        for line in modes(given.home, training, test, trait, given.cases is not None):
+            print("MODES", json.dumps(setting | line), flush=True)
 
 
 if __name__ == "__main__":

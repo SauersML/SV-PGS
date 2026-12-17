@@ -13,6 +13,9 @@ the people held out, and the distance from the fit's own score in its standard d
 ``dropped``  have no effects at all,
 ``left``     keep g,
 ``linear``   are solved again with one variance, given the fit's effects in the other cells.
+
+AVERAGE rows are the control: the plain average of the fit's score and g's, for all cells alike. The one variance is h2 / records with the h2 given, or
+without one with what the fit itself finds, 1 - noise / variance of the trait.
 """
 from __future__ import annotations
 
@@ -110,7 +113,7 @@ def main() -> None:
     parser.add_argument("traits", type=Path)
     parser.add_argument("state", type=Path)
     parser.add_argument("--people", type=int, required=True)
-    parser.add_argument("--heritability", type=float, default=0.05)
+    parser.add_argument("--heritability", type=float)
     parser.add_argument("--threads", type=int, default=15)
     given = parser.parse_args()
     begun = time.time()
@@ -124,16 +127,19 @@ def main() -> None:
         raise ValueError(f"the state has {fitted.size} records and {count} vary in these people")
     print(f"read {count} records of {training.size} people in {time.time() - begun:.0f} s", flush=True)
     outcome = genotypes.clean(traits["quantitative"][training].astype(np.float64))
-    noise, products = 1 - given.heritability, genotypes.back(outcome[:, None])
+    total = float(outcome.var())
+    heritability = given.heritability if given.heritability is not None else max(1 - float(state["noise"]) / total, 1e-4)
+    # In the trait's own units: the variance of all effects together is heritability x total.
+    noise, products = (1 - heritability) * total, genotypes.back(outcome[:, None])
     everywhere = np.ones((count, 1))
-    plain, steps = one_variance(genotypes, products, everywhere, np.array([noise * count / given.heritability]))
+    plain, steps = one_variance(genotypes, products, everywhere, np.array([noise * count / (heritability * total)]))
     cells = np.arange(count) // CELL
     cell_count = int(cells[-1]) + 1
     z = products[:, 0] ** 2 / (training.size * outcome.var())
     largest = np.array([z[cells == cell].max() for cell in range(cell_count)])
     moved, own = genotypes.lengths((fitted - plain[:, 0])[:, None]), genotypes.lengths(fitted[:, None])
     print("STATE", json.dumps({
-        "people": int(training.size), "records": int(count), "cells": cell_count, "noise": round(float(state["noise"]), 4), "steps_of_g": steps, "seconds": round(time.time() - begun),
+        "people": int(training.size), "records": int(count), "cells": cell_count, "noise": round(float(state["noise"]), 4), "heritability": round(heritability, 4), "steps_of_g": steps, "seconds": round(time.time() - begun),
         "cells_with_90%_of_the_fit": round(float(np.searchsorted(np.cumsum(np.sort(own)[::-1]), 0.9 * own.sum()) + 1) / cell_count, 3),
         "cells_with_90%_of_the_move": round(float(np.searchsorted(np.cumsum(np.sort(moved)[::-1]), 0.9 * moved.sum()) + 1) / cell_count, 3),
         "cells_moved_under_1/64_noise": round(float(np.mean(moved < state["noise"] / 64)), 3), "move_in_noises": round(float(moved.sum() / state["noise"]), 2),
@@ -150,7 +156,7 @@ def main() -> None:
     active = fitted[:, None] * (1 - quiet)
     images = genotypes.times(active)
     # What the active cells leave of the heritability, spread over the quiet records; never under a tenth of an even share.
-    left = np.maximum(given.heritability - np.mean(images**2, axis=0), 0.1 * given.heritability) / quiet.sum(axis=0)
+    left = np.maximum(heritability * total - np.mean(images**2, axis=0), 0.1 * heritability * total) / quiet.sum(axis=0)
     linear, steps = one_variance(genotypes, genotypes.back(outcome[:, None] - images), quiet, noise / left)
     print("LINEAR", json.dumps({"steps": steps, "seconds": round(time.time() - begun)}), flush=True)
     scores = genotypes.times(np.column_stack([fitted, plain[:, 0], active, active + plain * quiet, active + linear]), held_out=True)
@@ -167,6 +173,8 @@ def main() -> None:
         return {"r2": round(r2(score), 5), "less_fit": round(r2(score) - whole, 5), "se": round(float(differences.std()), 5), "off": round(float((score - scores[:, 0]).std() / spread), 4)}
 
     print("FIT", json.dumps({"r2_genetic": round(whole, 5), "one_variance_everywhere": judged(scores[:, 1])}), flush=True)
+    for share in (1 / 3, 1 / 2, 2 / 3):
+        print("AVERAGE", json.dumps({"share_of_g": round(share, 2), **judged((1 - share) * scores[:, 0] + share * scores[:, 1])}), flush=True)
     for column, (ranking, share) in enumerate(settings):
         print("CEILING", json.dumps({
             "ranked_by": ranking, "quiet": share, "largest_z2_in_quiet": round(float(z[quiet[:, column] > 0].max()), 1),
