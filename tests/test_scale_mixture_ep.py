@@ -919,6 +919,39 @@ def test_a_weight_whose_trials_have_no_value_was_not_tried(monkeypatch, silent):
     assert np.all(weights == np.inf) and tried == everything - {silent}
 
 
+def test_a_weight_that_lost_with_a_smaller_coupling_is_tried_again_only_where_it_could_still_win(monkeypatch):
+    """The first search tries every weight and each loses by a nat. With a larger coupling V is no higher anywhere: the second search needs no trial and ends as
+    the first did, and where one trial had come higher than V is now, that weight alone is tried."""
+    prior, cavity = annotated_problem(101)
+    start = initial_hyperparameters(prior)
+    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
+    everything, edge_evidence, asked = frozenset(range(len(bounds))), prior_evidence._edge_evidence, []
+
+    def trial(view, weights, infinite, *arguments, screen=None, **keywords):
+        if screen is None:
+            return edge_evidence(view, weights, infinite, *arguments, **keywords)
+        asked.append(infinite)
+        return screen - 1.0
+
+    patch_engine(monkeypatch, "_edge_evidence", trial)
+
+    def searched(**known):
+        asked.clear()
+        weights, _coefficients, evidence, tried = prior_evidence._maximize_evidence(
+            prior, np.full(len(bounds), np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, bounds, _EVIDENCE_TOLERANCE, **known,
+        )
+        assert np.all(weights == np.inf) and tried == everything
+        return evidence.value, set(asked)
+
+    found, again = {}, {}
+    singles = {everything - {position} for position in everything}
+    value, first = searched(found=found)
+    assert first == singles == set(found)
+    assert searched(before=found, found=again) == (value, set()) and again == found
+    near = everything - {1}
+    assert searched(before=found | {near: value + 5.0}) == (value, {near})
+
+
 def test_a_trial_below_its_screen_says_how_high_it_came():
     """A trial that loses answers with its Laplace V, the one the same place has without a screen; one above its screen answers as if there were none."""
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)

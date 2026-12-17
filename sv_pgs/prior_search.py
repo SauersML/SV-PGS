@@ -14,7 +14,8 @@ with A + S, and it overshoots where (A + S)^-1 (B + S) exceeds 2.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Generator, Sequence
+from types import MappingProxyType
+from typing import Any, Callable, Generator, Mapping, Sequence
 
 import numpy as np
 from scipy.linalg import solve_triangular
@@ -326,8 +327,10 @@ def _searched_step(
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
     release_provisional: bool = False,
+    before: Mapping[frozenset[int], float] = MappingProxyType({}),
+    found: dict[frozenset[int], float] | None = None,
 ) -> HyperStep:
-    """``hyper_step`` with the moves' coupling as ``correction`` has it."""
+    """``hyper_step`` with the moves' coupling as ``correction`` has it; ``before`` and ``found`` as in ``_maximize_evidence``."""
     prior = _anchored(prior, correction, prior.coefficient_map @ hyperparameters.coefficients, cavity, working_bytes)
     start_objective = _data_objective(prior, hyperparameters.coefficients, cavity, working_bytes)
     bounds = _smoothing_bounds(prior, start_objective)
@@ -337,7 +340,7 @@ def _searched_step(
         hyperparameters, log_smoothing=np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
     )
     log_smoothing, coefficients, evidence, tried = _maximize_evidence(
-        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite
+        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite, before, found,
     )
     final_infinite = frozenset(int(position) for position in np.flatnonzero(log_smoothing == np.inf))
     final_view, final_allowed = _restricted_prior(prior, final_infinite)
@@ -451,7 +454,7 @@ def _searched_step(
             prior, _data_objective(prior, final_allowed @ evidence.coefficients, cavity, working_bytes)
         ) if structural_retry else bounds
         resumed = _maximize_evidence(
-            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite
+            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite, before, found,
         )
         tried = tried | resumed[3]
         if resumed[2].value > evidence.value:
@@ -521,11 +524,16 @@ def hyper_step(
 
     How the effects act together is measured where the search ends (``HyperStep.measured``). Where that lowers V there, the search starts again
     from x_k with it. The term only grows with that coupling and is 0 at x_k whatever it is, so the step is a place where the measured V is no
-    lower than the search had it, and so no lower than where the search began, to ``tolerance``.
+    lower than the search had it, and so no lower than where the search began, to ``tolerance``. A weight whose trial lost with the smaller
+    coupling is tried again only where V has since come down to what that trial had (``_maximize_evidence``).
     """
+    before: dict[frozenset[int], float] = {}
     try:
         while True:
-            step = _searched_step(prior, hyperparameters, cavity, correction, working_bytes, tolerance, held_edges, held_finite, release_provisional)
+            trials: dict[frozenset[int], float] = {}
+            step = _searched_step(
+                prior, hyperparameters, cavity, correction, working_bytes, tolerance, held_edges, held_finite, release_provisional, before, trials,
+            )
             assert step.measured is not None
             found = step.measured()
             if found is None:
@@ -534,7 +542,7 @@ def hyper_step(
             if not judged.evidence < step.evidence - tolerance:
                 return judged
             log(f"eb hyper step: the moves' coupling is {ratio:.4g}, not {correction.ratio:.4g}: V {judged.evidence:.6g}, not {step.evidence:.6g}; searched again with it")
-            correction = correction.coupled(ratio)
+            correction, before = correction.coupled(ratio), trials
     finally:
         # A number per variant and node, formed anew where the step is asked for more.
         if correction.start is not None:

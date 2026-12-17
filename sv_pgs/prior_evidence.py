@@ -25,7 +25,8 @@ import functools
 import time
 import weakref
 from dataclasses import dataclass, replace
-from typing import Callable
+from types import MappingProxyType
+from typing import Callable, Mapping
 
 import numpy as np
 from scipy.linalg import qr, solve_triangular
@@ -1154,6 +1155,8 @@ def _maximize_evidence(
     tolerance: float,
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
+    before: Mapping[frozenset[int], float] = MappingProxyType({}),
+    found: dict[frozenset[int], float] | None = None,
 ) -> tuple[F64Array, F64Array, _Evidence, frozenset[int]]:
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
@@ -1165,8 +1168,13 @@ def _maximize_evidence(
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Returns the log weights (+inf at an edge), x in full coordinates, V there, and the weights
     for which V had a value at a finite place: of any other the search knows nothing.
+
+    ``before`` holds the V that trials gave with a smaller coupling of the moves (``hyper_step``), by the edges they had, and ``found`` takes this
+    search's. V is an integral over x of exp(F - P - term), and the term only grows with the coupling, so such a trial has at most that V here: one
+    that doesn't pass this search's V has lost already.
     """
     answered: set[int] = set()
+    found = {} if found is None else found
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
     # A finite start weight past its range's resolvable end (the range moves with the data curvature at x: on
@@ -1213,9 +1221,14 @@ def _maximize_evidence(
                 # The outer loop measured this block's move to its edge at its own fixed point and it lost.
                 continue
             trial_infinite = infinite | {position}
+            if before.get(trial_infinite, np.inf) <= current_value + tolerance:
+                found[trial_infinite] = before[trial_infinite]
+                continue
             trial = _weight_trial(position, current_value, functools.partial(
                 _edge_evidence, prior, weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
             ))
+            if trial is not None:
+                found[trial_infinite] = max(found.get(trial_infinite, -np.inf), trial[1].value)
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
                 best_edge = (trial_infinite, trial)
         if best_edge is not None:
@@ -1239,6 +1252,10 @@ def _maximize_evidence(
                 if position in released_once:
                     continue
                 trial_infinite = infinite - {position}
+                if before.get(trial_infinite, np.inf) <= current_value + tolerance:
+                    found[trial_infinite] = before[trial_infinite]
+                    answered.add(position)
+                    continue
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
                 trial = _weight_trial(position, current_value, functools.partial(
@@ -1248,6 +1265,7 @@ def _maximize_evidence(
                 if trial is None:
                     continue
                 answered.add(position)
+                found[trial_infinite] = max(found.get(trial_infinite, -np.inf), trial if isinstance(trial, float) else trial[1].value)
                 if not isinstance(trial, float) and trial[1].value > current_value + tolerance:
                     released_once.add(position)
                     infinite, weights, entry, moved = frozenset(trial_infinite), trial_weights, trial, True
