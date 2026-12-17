@@ -1,10 +1,9 @@
 # When does a structural variant pay, beyond the people times the variance it explains?
 
-*The fits are running. The questions, what is expected and how it will be judged were written down before the first one.*
-
-**A first run doesn't count.** It was made at 125a8730, where a fit first learned one variance for all effects and went on from there. Of its first 165 fits 33 stayed at that one variance, all of them in the traits 1, 5
-and 13, and 50 converged. With true SVs trait 1 fell from an r2 of 0.51, published in [`sv_gain`](../sv_gain/README.md), to 0.15. The whole run was dropped for this, after a comparison with the published r2 and before any gain was computed.
-All fits are made again at b69653a6, which doesn't have that stage.
+**Answer.** Three of the four questions are answered, all in simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.87 of the gain, with 0.8 about half and
+with 0.5 a fifth. A neighbour that is nearly the same record as the SV in the training people costs nothing at home. In an ancestry where it says nothing about the SV it costs accuracy from an r2 of about 0.9 on, and at an r2
+of 1 everything that the SVs add there. A thousand admixed Africans among 10,000 training people make the whole score much better in admixed Africans, but hardly change what SVs add per share of the variance. The fits with few
+cases are still to come.
 
 **Question.** [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) says when a structural variant (SV, 50 bp or more) can be found at all: people in training times the share of the trait's variance that it explains should be
 about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours, about who takes part or about yes/no traits. Four things are asked here:
@@ -28,6 +27,56 @@ a heritability of 0.05, 10% of the SVs causal with 10 times the variance. One de
 
 The fits of 1, 3 and 4 are made with the SVs and without them. In 4 the heritability is 0.2, as at 0.05 200 cases would find nothing, and each fit is also made with the true prior. That separates what the data don't say
 from what the fit doesn't learn. `benchmarks/prior_study/altered.py` makes the changes.
+
+## What came out
+
+Every value beside its expectation, with standard error and verdict, is in `verdicts.tsv`. Expectations and rules were written down before the fits.
+
+**1. Errors: as expected at every value.** 18 traits, part of the gain that is left:
+
+| r2 of the calls | 0.95 | 0.8 | 0.5 | 0.2 |
+|---|---|---|---|---|
+| expected | 0.84 | 0.55 | 0.22 | 0.04 |
+| alleles lost and false ones added | 0.87 (0.01) | 0.54 (0.03) | 0.22 (0.02) | 0.03 (0.02) |
+| alleles only lost | | 0.56 (0.03) | 0.18 (0.04) | |
+
+It doesn't matter which kind of error it is, only how well the calls agree with the truth. On average even bad calls didn't make a score worse than leaving the SVs out.
+
+**2. Credit: the loss abroad is real, but in the middle only half as large as expected.** 14 traits, change in r2 against a neighbour that says nothing:
+
+| r2 with the neighbour in Europeans | 0.5 | 0.8 | 0.9 | 0.95 | 0.99 | 1 |
+|---|---|---|---|---|---|---|
+| scored in Europeans | 0.000 (0.000) | +0.002 (0.001) | +0.001 (0.001) | 0.000 (0.003) | -0.004 (0.003) | +0.001 (0.001) |
+| scored in admixed Africans | -0.001 (0.000) | -0.007 (0.004) | -0.014 (0.006) | -0.027 (0.008) | -0.100 (0.032) | -0.122 (0.032) |
+| expected in admixed Africans | -0.003 | -0.017 | -0.032 | -0.047 | -0.080 | -0.104 |
+
+By the rule the expectation is wrong: at 0.8, 0.9 and 0.95 it said too much abroad, and at 0.99 too much at home. At 0.99 and 1 it was right abroad. For comparison, the whole score has an r2 of 0.29 in admixed Africans, and 0.18
+without SVs. So a neighbour with an r2 of 1 takes away everything the SVs add.
+
+`held.tsv` shows which SVs lose it. Part of the SVs' effect that the score holds in admixed Africans, where about half of it lies in SVs that the Europeans don't carry:
+
+| r2 with the neighbour in Europeans | 0 | 0.8 | 0.9 | 0.95 | 0.99 | 1 |
+|---|---|---|---|---|---|---|
+| people times variance above 30 | 0.33 | 0.33 | 0.33 | 0.30 | 0.18 | 0.15 |
+| 5 to 30 | 0.33 | 0.31 | 0.26 | 0.22 | 0.18 | 0.18 |
+
+In Europeans these numbers stay at 0.97 and 0.55 to 0.59 throughout. Strong SVs keep their effect until the neighbour is almost the same record. Why the calculation expected the loss earlier isn't known.
+
+**3. Who takes part: right by the rule at every value, but the rise that was expected isn't there at 1,000.** 14 traits:
+
+| Admixed Africans among 10,000 | 0 | 100 | 300 | 1,000 | 3,000 |
+|---|---|---|---|---|---|
+| gain per share in admixed Africans | 0.18 (0.05) | 0.18 (0.04) | 0.21 (0.05) | 0.20 (0.04) | 0.24 (0.04) |
+| expected | 0.17 | 0.17 | 0.18 | 0.23 | 0.29 |
+| change against none, trait by trait | | +0.001 (0.004) | +0.028 (0.051) | +0.015 (0.016) | +0.061 (0.034) |
+| expected change | | +0.001 | +0.017 | +0.059 | +0.126 |
+| r2 of the whole score in admixed Africans | 0.29 | 0.29 | 0.33 | 0.38 | 0.54 |
+| the same without SVs | 0.18 | 0.18 | 0.21 | 0.26 | 0.39 |
+
+The rule allows 0.05 or two standard errors, which is wide here. The change from trait to trait is measured more closely: with 1,000 it stays 0.044 below what was expected, almost three standard errors. That comparison was added
+after the fits and has no verdict. In Europeans the gain per share doesn't change measurably (-0.024 (0.028) with 3,000).
+
+**4. Few cases:** no fits yet.
 
 ## What is expected
 
@@ -93,7 +142,7 @@ So 200 cases should still give four fifths of what SVs add to a measured trait i
 With the true prior I expect the fits to agree with this. With a learned one I expect them to stay below it: fits of yes/no traits find only 0.3 to 0.8 of the genetic variance ([`binary`](../binary/README.md)), so
 they shrink every effect too much. How far below is the price of that fault for SVs.
 
-`predicted.tsv` has all of these as `summary.tsv` will compare them.
+`predicted.tsv` has all of these, and `verdicts.tsv` sets the fits beside them by the rules that follow.
 
 ## How it will be judged
 
@@ -105,6 +154,12 @@ they shrink every effect too much. How far below is the price of that fault for 
 - **3:** the gain per share in admixed Africans, right within 0.05 or two standard errors, not decided if two standard errors are above 0.15.
 - **4:** the gain per share with the true prior, by the same rule as 3. That the learned prior is what fails counts as shown if its gain per share is lower than the true prior's by more than two standard errors, paired by
   trait, and more so than where the trait is measured.
+
+## A first run that doesn't count
+
+It was made at 125a8730, where a fit first learned one variance for all effects and went on from there. Of its first 165 fits 33 stayed at that one variance, all of them in the traits 1, 5
+and 13, and 50 converged. With true SVs trait 1 fell from an r2 of 0.51, published in [`sv_gain`](../sv_gain/README.md), to 0.15. The whole run was dropped for this, after a comparison with the published r2 and before any gain was computed.
+All fits were made again at b69653a6, which doesn't have that stage. Everything on this page comes from those.
 
 ## What this can't show
 
