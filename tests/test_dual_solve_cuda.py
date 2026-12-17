@@ -6,6 +6,7 @@ import pytest
 
 from sv_pgs import dual_solve
 from sv_pgs.compute_budget import _try_import_cupy
+from tests.budgets import cuda_budget
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _problem, _rank_losing_problem, _solve_bound
 
@@ -60,7 +61,6 @@ def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
     """``apply_operator`` on a device whose ledger leaves six samples x columns arrays beside the columns it is given: no allocation is
     refused, and S V is the host's (a genome fit's block CG asked 1.87 GB of an A100-40GB with 40.26 GB held, when the
     complement alone formed seven)."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
     genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(47)
@@ -80,12 +80,8 @@ def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
     held = int(pool.total_bytes())
     column_bytes = samples * np.dtype(np.float64).itemsize
     capacity = held + 6 * columns * column_bytes
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(capacity,),
-        device_compute_capabilities=((0, 0),), host_bytes=1 << 34, cpu_threads=1,
-    )
     # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that would take
     # the device's held bytes past the capacity: the operator completing is the bound holding.
-    with memory_scope(budget):
+    with memory_scope(cuda_budget(capacity)):
         got = dual_solve.apply_operator(source, models, device_values, device_columns, dual_solve.PassCount(), "device")
     np.testing.assert_allclose(cupy.asnumpy(got), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
