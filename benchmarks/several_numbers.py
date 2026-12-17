@@ -9,9 +9,10 @@ over twenty annotations, ten of them 0/1 (true for 5 to 50 % of the records) and
 the frequency, and structural variants are like the rest, so with none that matters the model without annotations is the true one.
 
 Every g_k ~ N(0, width^2), with one width for all. Either the width is given, or it is learned: the six widths count by their evidence, all equally
-likely beforehand, so that the data on twenty annotations say together how much annotations matter. The posterior of the level and the twenty
-numbers is found by Fisher scoring and averaged by importance sampling around its peak; a yes/no trait has its logistic likelihood by Laplace's
-method. ``at its mean`` and ``at its peak`` use one set of numbers in place of averaging the scores.
+likely beforehand, so that the data on twenty annotations say together how much annotations matter. The peak of the level and the twenty numbers is
+found by Fisher scoring, the evidence of a width by Laplace's method there; a yes/no trait has its logistic likelihood. A fit uses the numbers at the
+peak, or averages the scores over a normal distribution around it (``averaged``). Weighting such draws by their exact posterior was tried first and
+given up: from a width of .4 on fewer than one draw in ten counted.
 
 All records act, or 5 % or 1 % of them with effects as much stronger. The one variance that this model gives every record is then wrong: with a share
 s acting, the derivative by a number g varies more between data sets than the model believes, by 1 + r^2 (3 / s - 3) / 2, with r = u p / (1 + u p)
@@ -19,8 +20,8 @@ for a prior variance u and a record's precision p. So with few strong effects an
 
 The rule, fixed before the first run (seeds 1300 to 1427): a way of setting the width passes if with no annotation that matters the mean r2 of the
 six settings falls by at most .001 in all five kinds of trait, and that of the two settings with 1 % acting too. Of those that pass, the one with the
-largest mean gain over one and three that matter is used. If its mean set of numbers is within .001 of averaging in every row, a fit needs only
-that set. If none passes only because of the 1 % settings, the width has to come from a model that lets few records act.
+largest mean gain over one and three that matter is used, at the peak unless averaging is better by more than .001 in some row. If none passes only
+because of the 1 % settings, the width has to come from a model that lets few records act.
 Expected: given widths of .8 and more miss badly (-.005 to -.03), .1 passes and gains next to nothing; the learned width passes narrowly or misses
 by less than .001 at h2 .02 and with 50 cases, and gains most: .02 to .05 at h2 .2, a few thousandths with weak data. With 1 % acting at h2 .2 the
 useless numbers come out two to four times as large as where all act.
@@ -37,16 +38,16 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve, solve_triangular
-from scipy.special import expit, gammaln, logsumexp
+from scipy.special import expit, logsumexp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks import correctness  # noqa: E402
 from benchmarks.one_number import ENOUGH, MOST_STEPS, TRAITS  # noqa: E402
 
 ANNOTATIONS, MATTER = 20, (0, 1, 3)
-WIDTHS = 0.05 * 2.0 ** np.arange(6)
-FREEDOM, PAIRS = 7.0, 48  # of the proposal's t distribution, and its draws, each with its mirror image
-FIELDS = ("trait", "ld", "causal", "matter", "seed", "method", "r2", "slope", "useful", "useless", "share_effective", "seconds")
+WIDTHS = 2.0 ** np.arange(-4, 2)
+PAIRS = 16  # draws around the peak, each with its mirror image
+FIELDS = ("trait", "ld", "causal", "matter", "seed", "method", "r2", "slope", "useful", "useless", "width", "seconds")
 
 
 class Measured:
@@ -98,7 +99,7 @@ class YesNo:
             curvature[np.diag_indices_from(curvature)] += precision
             factor = cho_factor(curvature, lower=True, overwrite_a=True)
             step = cho_solve(factor, gradient)
-            if gradient @ step < ENOUGH:
+            if gradient @ step < ENOUGH + 1e-10 * abs(now):
                 break
             length = 1.0
             while (new := height(at + length * step)) < now:
@@ -119,7 +120,7 @@ class YesNo:
 
 
 def posterior(model, columns: np.ndarray, log_variance: np.ndarray, squares: np.ndarray, width: float, begin: np.ndarray, draws: np.random.Generator) -> dict:
-    """The level and the numbers given one width: the log of their whole evidence, the averaged effects, and the mean and peak numbers."""
+    """The level and the numbers given one width: their peak, the width's log evidence, and the effects averaged over a normal around the peak."""
     precision = np.concatenate([[0.0], np.full(columns.shape[1] - 1, width**-2)])
 
     def beforehand(place: np.ndarray) -> tuple[float, float, np.ndarray]:
@@ -156,19 +157,11 @@ def posterior(model, columns: np.ndarray, log_variance: np.ndarray, squares: np.
     share, (_prior, level, moves) = float(expit(beforehand(at)[1])), beforehand(at)
     curvature = 0.5 * columns.T @ np.square(shrunk) @ columns + np.diag(precision) + 2.0 * share * (1.0 - share) * np.outer(moves, moves)
     factor, size = np.linalg.cholesky(curvature), at.size
-    normal = draws.standard_normal((PAIRS, size)) / np.sqrt(draws.chisquare(FREEDOM, PAIRS) / FREEDOM)[:, None]
-    away = np.concatenate([normal, -normal])
-    places = at + solve_triangular(factor.T, away.T, lower=False).T
-    proposal = (
-        gammaln(0.5 * (FREEDOM + size)) - gammaln(0.5 * FREEDOM) - 0.5 * size * np.log(FREEDOM * np.pi) + np.log(np.diag(factor)).sum()
-        - 0.5 * (FREEDOM + size) * np.log1p(np.square(away).sum(axis=1) / FREEDOM)
-    )
-    solved = [model.at(root(place)) for place in places]
-    logs = np.array([one[0] + beforehand(place)[0] for one, place in zip(solved, places, strict=True)]) - proposal + 0.5 * np.log(precision[1:]).sum() - 0.5 * (size - 1) * np.log(2.0 * np.pi)
-    weights = np.exp(logs - logsumexp(logs))
+    away = draws.standard_normal((PAIRS, size))
+    places = at + solve_triangular(factor.T, np.concatenate([away, -away]).T, lower=False).T
     return {
-        "evidence": float(logsumexp(logs) - np.log(logs.size)), "effects": weights @ np.array([one[1] for one in solved]), "mean": weights @ places, "peak": at,
-        "share_effective": float(1.0 / np.square(weights).sum() / weights.size),
+        "evidence": now + 0.5 * np.log(2.0 * np.pi) + 0.5 * np.log(precision[1:]).sum() - np.log(np.diag(factor)).sum(),
+        "effects": np.mean([model.at(root(place))[1] for place in places], axis=0), "peak": at,
     }
 
 
@@ -196,14 +189,14 @@ def fit(task: tuple) -> list[dict]:
     columns = np.column_stack([np.ones(int(kept.sum())), annotations[kept]])
     rows = []
 
-    def say(method: str, effects: np.ndarray, numbers: np.ndarray, effective: float | None = None) -> None:
+    def say(method: str, effects: np.ndarray, numbers: np.ndarray, width: float | None = None) -> None:
         product = np.cov(true_score, effects @ scored)
         others = np.setdiff1d(np.arange(ANNOTATIONS), useful)
         rows.append({
             "trait": name, "ld": ld, "causal": causal, "matter": matter, "seed": seed, "method": method,
             "r2": product[0, 1] ** 2 / (product[0, 0] * product[1, 1]), "slope": product[0, 1] / product[1, 1],
             "useful": float(np.mean(numbers[1 + useful] / true[useful])) if matter else None, "useless": float(np.sqrt(np.square(numbers[1 + others]).mean())),
-            "share_effective": effective, "seconds": time.time() - began,
+            "width": width, "seconds": time.time() - began,
         })
 
     def level_alone(numbers: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -225,16 +218,13 @@ def fit(task: tuple) -> list[dict]:
         one = posterior(model, columns, log_variance, squares, float(width), begin, np.random.default_rng([correctness.SEED, seed, 4]))
         begin = one["peak"]
         found.append(one)
-        say(f"width {width:g}", one["effects"], one["mean"], one["share_effective"])
-        say(f"width {width:g} at its mean", *level_alone(one["mean"][1:]))
-        say(f"width {width:g} at its peak", *level_alone(one["peak"][1:]))
+        say(f"width {width:g}", *level_alone(one["peak"][1:]), float(width))
+        say(f"width {width:g}, averaged", one["effects"], one["peak"], float(width))
     logs = np.array([one["evidence"] for one in found])
     weights = np.exp(logs - logsumexp(logs))
-    mean = weights @ np.array([one["mean"] for one in found])
-    say("learned width", weights @ np.array([one["effects"] for one in found]), mean, float(weights @ WIDTHS))
-    say("learned width at its mean", *level_alone(mean[1:]))
-    best = found[int(np.argmax(logs))]
-    say("width of most evidence", best["effects"], best["mean"], float(WIDTHS[int(np.argmax(logs))]))
+    typical, numbers = float(np.exp(weights @ np.log(WIDTHS))), weights @ np.array([one["peak"] for one in found])
+    say("learned width", *level_alone(numbers[1:]), typical)
+    say("learned width, averaged", weights @ np.array([one["effects"] for one in found]), numbers, typical)
     return rows
 
 
@@ -245,7 +235,7 @@ def table(paths: list[str]) -> None:
             for row in csv.DictReader(handle, delimiter="\t"):
                 cells.setdefault((int(row["matter"]), row["trait"]), {}).setdefault(row["method"], {}).setdefault((row["ld"], row["causal"]), {})[int(row["seed"])] = row
     print("r2 less that with none learned: mean of the settings (standard error) | each setting | useful numbers over their true value, size of the useless ones,",
-          "share of effective draws (learned width: the width), median calibration slope")
+          "the width, median calibration slope")
 
     def mean_of(rows: list[dict], name: str) -> str:
         values = [float(row[name]) for row in rows if row[name] not in ("", None)]
@@ -263,7 +253,7 @@ def table(paths: list[str]) -> None:
             every = [row for rows in settings.values() for row in rows.values()]
             few = [k for k, (_ld, causal) in enumerate(settings) if float(causal) == 0.01]
             print(f"  {method:26s} {np.mean(means):+.4f} ({np.sqrt(np.sum(np.square(errors))) / len(errors):.4f}), 1 % acting {np.mean([means[k] for k in few]):+.4f} ({np.sqrt(np.sum(np.square([errors[k] for k in few]))) / len(few):.4f}) | " + "  ".join(f"{m:+.4f} ({e:.4f})" for m, e in zip(means, errors, strict=True))
-                  + " | " + ", ".join(mean_of(every, name) for name in ("useful", "useless", "share_effective"))
+                  + " | " + ", ".join(mean_of(every, name) for name in ("useful", "useless", "width"))
                   + f", useless with 1 % acting {mean_of([row for (_ld, causal), rows in settings.items() if float(causal) == 0.01 for row in rows.values()], 'useless')}" + f", {np.median([float(row['slope']) for row in every]):.2f}")
 
 
