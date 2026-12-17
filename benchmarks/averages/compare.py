@@ -1,0 +1,185 @@
+"""Every way of ``solvers`` on the same traits after the same fits, against the exact posterior under the learned prior.
+
+    uv run python -m benchmarks.averages.compare OUT --seeds 0 10 [--settings NAME ...] [--ways small] [--workers 4]
+
+A row: the way, r2 and slope with the true genetic value in new people, ``off`` = root mean square distance of its score from the exact posterior's in
+standard deviations of that posterior's score (between the exact run's chains' draws of the mean it is ``exact, half``), seconds.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing
+import os
+import time
+import traceback
+from pathlib import Path
+
+for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ.setdefault(name, "1")
+
+import numpy as np  # noqa: E402
+
+from benchmarks import correctness  # noqa: E402
+from benchmarks.averages import problems, solvers  # noqa: E402
+
+LINKED = 0.8
+
+
+def repaired(problem: solvers.Problem, found: solvers.Solutions, exact: np.ndarray) -> dict:
+    """What the orders repair. ``apart``: the weighted squared distance of the solutions from their average, in nats; ``linked``: the share of its
+    record by record part in records with a partner above |r| = .8; ``carriers``: over how many records of a linked group the first solution, the
+    average and the exact mean spread an effect; ``sums``: how far the group's sum in the first solution and in the average is from the exact one,
+    over the exact one's size, for the groups where the average differs from the first solution."""
+    kept = solvers._distinct(found.means, found.evidence, problem.precision)
+    weight = solvers._weights(found.evidence[kept])
+    average = weight @ found.means[kept]
+    moves, size = found.means[kept] - average, np.diag(problem.precision)
+    apart = float(weight @ np.einsum("ci,ij,cj->c", moves, problem.precision, moves, optimize=True))
+    each = size * (weight @ moves**2)
+    link = problem.precision / np.sqrt(size[:, None] * size[None, :])
+    np.fill_diagonal(link, 0.0)
+    partner = np.abs(link).max(axis=1) > LINKED
+    group = np.arange(problem.count)
+    for j in range(problem.count):
+        for i in np.flatnonzero(np.abs(link[j]) > LINKED):
+            old, new = group[i], group[j]
+            if old != new:
+                group[group == old] = new
+    carriers, sums = [], []
+    for name in np.unique(group[partner]):
+        members = np.flatnonzero(group == name)
+        if each[members].sum() < 0.1:
+            continue
+        lead = members[np.argmax(size[members] * exact[members] ** 2)]
+        sign = np.where(members == lead, 1.0, np.sign(link[lead, members]))
+        held = [np.sqrt(size[members]) * sign * mean[members] for mean in (found.means[0], average, exact)]
+        carriers.append([float(np.abs(part).sum() ** 2 / np.sum(part**2)) if np.any(part) else np.nan for part in held])
+        total = [part.sum() for part in held]
+        sums.append([abs(total[0] - total[2]) / abs(total[2]), abs(total[1] - total[2]) / abs(total[2])])
+    return {
+        "solutions": int(kept.size), "worth": float(1.0 / (weight @ weight)), "apart": apart, "linked": float(each[partner].sum() / each.sum()) if each.sum() > 0 else None,
+        "groups": len(carriers), "carriers": np.nanmean(carriers, axis=0).tolist() if carriers else None, "sums": np.median(sums, axis=0).tolist() if sums else None,
+    }
+
+
+def ways(problem: solvers.Problem, seed: int, which: str):
+    """(name, a call that gives the mean and what else is known) for each way."""
+    narrow, wide = solvers.cuts(problem, 64), solvers.cuts(problem, 256)
+    yield "sampler, 8 chains, 2 + 8 reads", lambda: (solvers.sampler(problem, wide, 8, 10, 2, 8, seed)[0], {})
+    yield "sampler, 8 chains, 2 + 8 reads, no swaps", lambda: (solvers.sampler(problem, wide, 8, 10, 2, 8, seed, swaps=False)[0], {})
+    yield "sampler, 8 chains, 4 + 16 reads", lambda: (solvers.sampler(problem, wide, 8, 10, 4, 16, seed)[0], {})
+    yield "sampler, 4 chains, 2 + 8 reads", lambda: (solvers.sampler(problem, wide, 4, 10, 2, 8, seed)[0], {})
+    yield "mixture, pieces of 64, 64 orders", lambda: solvers.mixture(problem, narrow, (32, 16, 16), seed)
+    yield "mixture, pieces of 64, 16 orders", lambda: solvers.mixture(problem, narrow, (8, 8), seed)
+    yield "mixture, pieces of 256, 64 orders", lambda: solvers.mixture(problem, wide, (32, 16, 16), seed)
+    yield "matching, pieces of 256", lambda: solvers.matching(problem, wide, 4, 0.5, 60)
+
+
+def one(task: tuple) -> list[dict]:
+    out, setting, seed, which = task
+    rows, name = [], str(setting)
+    try:
+        began = time.time()
+        problem, rest = problems.saved(out / "problems" / f"{name}.{seed}.pickle", problems.of_correctness, setting, seed)
+        shared = {"setting": name, "seed": seed, "converged": rest["converged"]}
+        scored, genetic = rest["scored"], rest["genetic"]
+        fitted = time.time() - began
+        began = time.time()
+        wide = solvers.cuts(problem, 256)
+        exact, chains, _last = solvers.sampler(problem, wide, 8, 10, 60, 600, seed + 10_000)
+        best = exact @ scored
+        half = (chains[:4].mean(axis=0) @ scored, chains[4:].mean(axis=0) @ scored)
+        # the posterior's own spread of a score, from the chains' last states of a further short run
+        _mean, _means, single = solvers.sampler(problem, wide, 64, 1, 100, 1, seed + 20_000)
+        unit = float(np.sqrt(np.mean((single @ scored - best) ** 2)))
+
+        def judged(way: str, mean: np.ndarray, seconds: float, more: dict) -> None:
+            score = mean @ scored
+            flat = np.std(score) == 0.0
+            joint = np.cov(genetic, score)
+            rows.append({
+                **shared, "way": way, "r2": 0.0 if flat else float(joint[0, 1] ** 2 / joint[0, 0] / joint[1, 1]), "slope": None if flat else float(joint[0, 1] / joint[1, 1]),
+                "off": float(np.sqrt(np.mean((score - best) ** 2))) / unit, "seconds": round(seconds, 3), **more,
+            })
+
+        judged("exact", exact, time.time() - began, {"halves": float(np.sqrt(np.mean((half[0] - half[1]) ** 2)) / 2.0) / unit})
+        judged("package", rest["package"], fitted, {"solutions": rest["solutions"], "package_r2": rest["package_r2"], "squares": rest["squares"], "shifts": rest["shifts"]})
+        judged("first solution", problem.first, 0.0, {})
+        began = time.time()
+        found = solvers.solutions(problem, 64, seed, np.array([0, problem.count]))
+        seconds = time.time() - began
+        for orders in (4, 8, 16, 64):
+            judged(f"whole, {orders} orders", solvers.whole(problem, found, orders), seconds * (orders + 2) / 66, {"sweeps": float(found.sweeps[2:].mean())})
+            for width in (64, 256):
+                judged(f"places of {width}, {orders} orders", solvers.places(problem, found, orders, solvers.cuts(problem, width)), 0.0, {})
+        rows[0]["repaired"] = repaired(problem, found, exact)
+        for way, call in ways(problem, seed, which):
+            began = time.time()
+            mean, more = call()
+            judged(way, mean, time.time() - began, more)
+    except Exception:  # noqa: BLE001 - whatever ends a trait is its row, and the next ones go on
+        rows.append({"setting": name, "seed": seed, "way": "failed", "why": traceback.format_exc()[-1500:]})
+    with (out / "rows" / f"{name}.{seed}.jsonl").open("w") as file:
+        file.writelines(json.dumps(row) + "\n" for row in rows)
+    return rows
+
+
+def printed(rows: list[dict], against: str = "package") -> None:
+    failed = [row for row in rows if row["way"] == "failed"]
+    for row in failed[:3]:
+        print("FAILED", row["setting"], row["seed"], row["why"])
+    rows = [row for row in rows if row["way"] != "failed"]
+    groups = {"strong LD": lambda name: name.startswith("strong") and "cases" not in name, "no LD": lambda name: name.startswith("none"), "strong LD, yes/no": lambda name: "cases" in name}
+    for title, own in [*groups.items(), *((name, name.__eq__) for name in dict.fromkeys(row["setting"] for row in rows))]:
+        mine = [row for row in rows if own(row["setting"])]
+        if not mine:
+            continue
+        table: dict[str, dict] = {}
+        for row in mine:
+            table.setdefault(row["way"], {})[row["setting"], row["seed"]] = row
+        reference = table[against]
+        print(f"\n== {title}: {len(reference)} traits, {len({seed for _name, seed in reference})} seeds, {len(failed)} failed in all")
+        print(f"{'way':44}{'r2':>8}{'less ' + against:>14}{'(se)':>8}{'low 95':>8}{'worst':>8}{'slope':>7}{'off':>7}{'seconds':>9}")
+        for way, by in table.items():
+            seeds = sorted({seed for _name, seed in by})
+            less = np.array([np.mean([by[key]["r2"] - reference[key]["r2"] for key in by if key[1] == seed]) for seed in seeds])
+            error = float(less.std(ddof=1) / np.sqrt(len(less))) if len(less) > 1 else np.nan
+            slopes = [row["slope"] for row in by.values() if row["slope"] is not None]
+            worst = min(by[key]["r2"] - reference[key]["r2"] for key in by)
+            print(f"{way:44}{np.mean([row['r2'] for row in by.values()]):8.4f}{less.mean():+14.4f}{error:8.4f}{less.mean() - 2.09 * error:+8.4f}{worst:+8.3f}"
+                  f"{np.median(slopes):7.3f}{np.mean([row['off'] for row in by.values()]):7.3f}{np.mean([row['seconds'] for row in by.values()]):9.2f}")
+        for part in ("sweeps", "rounds", "solutions", "moved"):
+            shown = {way: round(float(np.mean([row[part] for row in by.values()])), 2) for way, by in table.items() if all(row.get(part) is not None for row in by.values())}
+            print(f"   {part}: {shown}")
+        found = [row["repaired"] for row in table["exact"].values()]
+        halves = np.mean([row["halves"] for row in table["exact"].values()])
+        print(f"   what orders repair: {np.mean([f['solutions'] for f in found]):.1f} solutions worth {np.mean([f['worth'] for f in found]):.1f}, {np.mean([f['apart'] for f in found]):.2f} nats apart, "
+              f"{np.mean([f['linked'] for f in found if f['linked'] is not None] or [np.nan]):.2f} of it in records linked above .8; exact's own error {halves:.3f}")
+        carriers, sums = (np.array([f[part] for f in found if f[part]]) for part in ("carriers", "sums"))
+        if len(carriers):
+            print(f"   carriers of an effect: first {carriers[:, 0].mean():.2f}, average {carriers[:, 1].mean():.2f}, exact {carriers[:, 2].mean():.2f}; its group's sum off by first {np.median(sums[:, 0]):.3f}, average {np.median(sums[:, 1]):.3f}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--seeds", type=int, nargs=2, default=(0, 10))
+    parser.add_argument("--settings", nargs="+", default=list(correctness.SETTINGS))
+    parser.add_argument("--ways", default="first")
+    parser.add_argument("--workers", type=int, default=4)
+    given = parser.parse_args()
+    for folder in ("problems", "rows"):
+        (given.out / folder).mkdir(parents=True, exist_ok=True)
+    tasks = [(given.out, correctness.SETTINGS[name], seed, given.ways) for seed in range(*given.seeds) for name in given.settings]
+    rows: list[dict] = []
+    with multiprocessing.get_context("spawn").Pool(given.workers) as pool:
+        for count, more in enumerate(pool.imap_unordered(one, tasks), 1):
+            rows += more
+            if count % 24 == 0:
+                print(f"{count} of {len(tasks)} traits", flush=True)
+    printed(rows)
+
+
+if __name__ == "__main__":
+    main()
