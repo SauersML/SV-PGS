@@ -176,16 +176,17 @@ def one_draw(genes: Estimates, seed: int) -> np.ndarray:
 PRODUCTS = ("mean product of two {} of a gene", "mean product of two {} of different genes", "mean square of the effects of the same {}", "rho of {} from products", "rho of {} without the mean, from products")
 
 
-def products(genes: Estimates, spread: float, sides: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, int, int]:
+def products(genes: Estimates, spread: float, sides: list[np.ndarray] | None = None, by_variants: bool = False) -> tuple[np.ndarray, np.ndarray, int, int]:
     """The five numbers of ``PRODUCTS``, less what the errors add to them, and their jackknife errors over genes; then the
     number of genes and of pairs. Only genes with a pair count: two variants, or two on different ``sides`` where those are
-    given. ``spread`` is about the mean square of an effect: a variant with a large error beside it weighs less."""
+    given. ``spread`` is about the mean square of an effect: a variant with a large error beside it weighs less. A gene with 44
+    variants has 946 pairs, and one with two has one: ``by_variants`` counts each gene by its variants instead."""
     sums, pairs = [], 0
     for index, (effects, errors) in enumerate(genes):
         noise = np.diag(errors)
         weight, pair = 1 / (spread + noise), ~np.eye(effects.size, dtype=bool) if sides is None else sides[index][:, None] != sides[index]
         if pair.any():
-            both = pair * np.outer(weight, weight)
+            both = pair * np.outer(weight, weight) / (effects.size - 1 if by_variants else 1)
             single, total = weight @ effects, weight.sum()
             sums.append([np.sum(both * (np.outer(effects, effects) - errors)), both.sum(), weight**2 @ (effects**2 - noise), weight @ weight, single, total, single**2, total**2])
             pairs += int(pair.sum()) // 2
@@ -247,7 +248,7 @@ def measure(found: Path, mage: Path, out: Path, workers: int) -> None:
         rows.append(kept.assign(effect=effects, error=np.sqrt(np.diag(errors)), share_of_mean=shares, share_error=np.sqrt(np.diag(share_errors)), control_effect=control_effects, control_error=control_errors))
     out.mkdir(parents=True, exist_ok=True)
     listed = pd.concat(rows)
-    listed.to_csv(out / "variants.tsv", sep="\t", index=False, float_format="%.3g")
+    listed[listed["change"] != IN_INTRON].to_csv(out / "variants.tsv", sep="\t", index=False, float_format="%.3g")
 
     lines = []
 
@@ -284,6 +285,10 @@ def measure(found: Path, mage: Path, out: Path, workers: int) -> None:
             say(words.format(name), value, error)
         say(f"genes behind the products of {name}", genes)
         say(f"pairs behind the products of {name}", pairs)
+        if name in groups:
+            values, errors, *_ = products(estimates[name], spread, by_variants=True)
+            for place in (0, 3, 4):
+                say(f"{PRODUCTS[place].format(name)}, each gene by its variants", values[place], errors[place])
     values, errors, genes, pairs = products(estimates["variants"], spread, sides)
     say("mean product of an SV and a small variant of a gene", values[0], errors[0])
     say("pairs behind the products of an SV and a small variant", pairs)
