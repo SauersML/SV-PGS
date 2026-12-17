@@ -56,7 +56,7 @@ def _links(codes: np.ndarray, covariates: np.ndarray, blocks: list[int], held: i
     joined = np.hstack(people)
     directions = CohortDirections(tuple((part.T @ own).astype(np.float32) for part, own in zip(parts, people)), ((tuple(range(len(parts))), joined.T @ joined),))
     pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
-    return linked_effects.cohort_links(source, covariates, pieces, record, np.sum(columns**2, axis=0), codes.shape[0] - covariates.shape[1], directions)
+    return linked_effects.cohort_links(source, pieces, record, np.sum(columns**2, axis=0), codes.shape[0] - covariates.shape[1], directions)
 
 
 def _joint(codes: np.ndarray, covariates: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
@@ -88,7 +88,8 @@ def _term(links: CohortLinks, shares: np.ndarray, weights: np.ndarray | None = N
 
 
 def _covariates(people: int) -> np.ndarray:
-    return np.column_stack([np.ones(people), np.random.default_rng(8).standard_normal((people, 2))])
+    """The intercept alone: the sweeps' tables are of the genotypes, whatever a model adjusts for."""
+    return np.ones((people, 1))
 
 
 @pytest.mark.parametrize("tied", [False, True])
@@ -105,12 +106,12 @@ def test_the_tables_are_the_sweeps_own_and_made_once(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
     codes, covariates, record = _codes(_records(300, 130, 4)), _covariates(300), np.arange(130)
     source, pieces = Source(codes, [70, 60]), Pieces([np.arange(70), np.arange(70, 130)])
-    tables = piece_sweeps.held_tables(source, pieces, record, covariates)
+    tables = piece_sweeps.held_tables(source, pieces, record)
     assert [table.shape[0] for table in tables] == [50, 20, 50, 10] and np.diff(pieces.bounds).tolist() == [50, 20, 50, 10]
     linked = _joint(codes, covariates, record, np.ones(130))
     for table, first, last in zip(tables, pieces.bounds[:-1], pieces.bounds[1:]):
         np.testing.assert_allclose(table * piece_sweeps._UNIT, linked[first:last, first:last], rtol=0, atol=0.5001 * piece_sweeps._UNIT)
-    assert all(again is table or again.base is table.base for again, table in zip(piece_sweeps.held_tables(source, pieces, record, covariates), tables))
+    assert all(again is table or again.base is table.base for again, table in zip(piece_sweeps.held_tables(source, pieces, record), tables))
     assert len(source.kept()) == 1
 
 

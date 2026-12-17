@@ -158,17 +158,26 @@ def _likelihood(config: WorkspaceConfig, trait_type: TraitType) -> TraitType:
 def _fit_problem(config: WorkspaceConfig, cohort: Cohort) -> dict[str, Any]:
     """The training problem that both arms fit, as ``FitRequest``'s fields: every trait's models, in the cohort's order, on the rows
     any of them trains on. A model adjusts for its own trait's covariates and the structure columns, and is given a row's target only
-    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``)."""
+    where it trains on it. Elsewhere it learns whether the row is held out, 0, or has no target, NaN (``stage2_wiring.model_groups``).
+    The people of a fold are held out from every trait's model of it, and those whom a disease reserves for its calibration from every
+    disease's, also where the trait has no target: the models of a fold then have the same people's genotypes, whichever are fitted.
+    Only diseases reserve people, and the measured traits train on them."""
     rows, traits = cohort.fit_rows, cohort.model_traits
-    targets = cohort.targets[rows][:, traits]
+    targets, training = cohort.targets[rows][:, traits], cohort.training[rows]
+    diseases = np.array([cohort.trait_types[trait] == TraitType.BINARY for trait in traits.tolist()])
+    held_out = np.zeros_like(training)
+    for fold in np.unique(cohort.model_folds):
+        models = cohort.model_folds == fold
+        held_out[:, models] = cohort.held_out[rows][:, models].any(axis=1, keepdims=True)
+        held_out[:, models & diseases] |= cohort.calibration[rows][:, models & diseases].any(axis=1, keepdims=True)
     return {
         "research_ids": tuple(np.asarray(cohort.research_ids)[rows].tolist()),
         "store_columns": cohort.store_columns[rows],
         "covariates": cohort.covariates[rows][:, 1:],
         "covariate_names": cohort.covariate_names[1:],
         "covariate_columns": cohort.covariate_columns[traits][:, 1:],
-        "targets": np.where(cohort.training[rows], targets, np.where(np.isfinite(targets), 0.0, np.nan)),
-        "training": cohort.training[rows],
+        "targets": np.where(training, targets, np.where(held_out, 0.0, np.nan)),
+        "training": training,
         "model_names": tuple(cohort.model_names),
         "trait_types": tuple(_likelihood(config, cohort.trait_types[trait]) for trait in traits.tolist()),
         "seed": config.seed,
@@ -359,7 +368,7 @@ def _agree_with_the_other_job(run: Run, offsets: Mapping[str, str]) -> None:
 
 def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict[str, dict[str, Any]]], arms: Sequence[str]) -> None:
     """Fit each of ``arms`` and keep every trait's models that ``saved`` lacks, adding their values there. An arm is one request, so
-    that models with the same training rows and covariates share their store passes; each trait's models are then a unit of their
+    that the models of a fold share their store passes; each trait's models are then a unit of their
     own (``saved_model``). A stopped fit goes on from restart/<arm>, outside this step's directory; work/<arm> is only its scratch."""
     # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
     budget = fit_budget(run.config, run.budget)

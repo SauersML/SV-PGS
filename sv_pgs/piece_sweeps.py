@@ -21,7 +21,7 @@ Sweeps slow down at a saddle of F and gain more again behind it (``PieceSweeps.o
 (1 - A^2) + A R A with A^2 = w_j v_j on the diagonal and R the correlations. R is never negative, so F falls both ways from a flat place only where some w_j v_j is above 1:
 where a law has two far modes, and a neighbour that could have the effect as well.
 
-The models may differ in people, noise, lattice and turns. Each one's sums are its own and run in one order, whichever models stand beside it
+The models may differ in people, covariates, classes, noise, lattice and turns. Each one's sums are its own and run in one order, whichever models stand beside it
 and however many threads there are.
 """
 from __future__ import annotations
@@ -35,7 +35,6 @@ from typing import Any, Callable, Iterator, NamedTuple, Sequence
 import numba
 import numpy as np
 
-from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
@@ -130,39 +129,30 @@ def _cross_codes(codes, samples, place, parts, cross):
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _correlate(cross, samples, means, scales, sums, across, table):
-    """``correlations`` from the codes' products ``cross``, their means and scales, ``sums`` = X' 1, which is 0 where the means are the codes' own, and
-    ``across`` = X' basis."""
+def _correlate(cross, samples, sums, table):
+    """``correlations`` from the codes' products ``cross`` and their ``sums``."""
     count = cross.shape[0]
     root = np.empty(count)
     for j in range(count):
-        inside = 0.0
-        for c in range(across.shape[1]):
-            inside += across[j, c] * across[j, c]
-        own = (cross[j, j] - samples * means[j] * means[j]) / (scales[j] * scales[j]) - 2.0 * means[j] / scales[j] * sums[j] - inside
-        root[j] = 1.0 / np.sqrt(own) if own > np.sqrt(_SINGLE) * (own + inside) else 0.0
+        own, whole = samples * cross[j, j] - sums[j] * sums[j], samples * cross[j, j]
+        root[j] = 1.0 / np.sqrt(own) if own > _DOUBLE * whole else 0.0
     for row in numba.prange(count):
-        j, line = np.int64(row), np.empty(count)
+        j = np.int64(row)
         for k in range(count):
-            line[k] = (cross[j, k] - samples * means[j] * means[k]) / (scales[j] * scales[k]) - means[j] / scales[j] * sums[k] - means[k] / scales[k] * sums[j]
-        for c in range(across.shape[1]):
-            for k in range(count):
-                line[k] -= across[j, c] * across[k, c]
-        for k in range(count):
-            table[j, k] = np.int16(np.rint(min(max(line[k] * root[j] * root[k], -1.0), 1.0) / _UNIT))
+            covariance = samples * cross[j, k] - sums[j] * sums[k]
+            table[j, k] = np.int16(np.rint(min(max(covariance * root[j] * root[k], -1.0), 1.0) / _UNIT))
         table[j, j] = np.int16(np.rint(1.0 / _UNIT))
 
 
-def correlations(codes: SharedRows, basis: np.ndarray) -> np.ndarray:
-    """The correlations of the columns of ``codes``, in ``_UNIT``, without their part in the span of the orthonormal ``basis`` [samples, k]. A column that the basis
-    spans to half of single precision's digits has none."""
+def correlations(codes: SharedRows) -> np.ndarray:
+    """The correlations of the columns of ``codes``, in ``_UNIT``, over all their people: they follow from the genotypes alone, whoever counts for a model and
+    whatever it adjusts for. A column that doesn't vary has none."""
     count, largest = codes.place.shape[0], int(np.iinfo(np.int8).max) ** 2 * codes.samples
     tasks = min(numba.get_num_threads(), -(-codes.samples // _SAMPLES))
     parts = np.empty((tasks, count, count), dtype=np.int32 if largest <= np.iinfo(np.int32).max else np.int64)
     cross, table = np.empty((count, count)), np.empty((count, count), dtype=np.int16)
     _launch_blas(_cross_codes, codes.packed.arrays, codes.samples, codes.place, parts, cross)
-    across = codes.back(np.column_stack([np.ones(codes.samples), basis]))
-    launch(_correlate, cross, codes.samples, codes.means, codes.scales, across[:, 0], across[:, 1:], table)
+    launch(_correlate, cross, codes.samples, codes.packed.sums[codes.place].astype(np.float64), table)
     return table
 
 
@@ -190,13 +180,13 @@ class _Tables:
             broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
         self._entries, self.made = np.empty(count, dtype=np.int16), dict[int, _Genotypes]()
 
-    def of(self, piece: int, codes: SharedRows, rows: np.ndarray, basis: np.ndarray) -> _Genotypes:
+    def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
         if piece not in self.made:
             own, record = np.unique(rows, return_inverse=True)
             part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
             table = self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(rows.shape[0], rows.shape[0])
-            table[:] = correlations(part, basis)[np.ix_(record, record)]
+            table[:] = correlations(part)[np.ix_(record, record)]
             self.made[piece] = _Genotypes(part, record, table)
         return self.made[piece]
 
@@ -209,13 +199,13 @@ def _tables(source: Any, pieces: Pieces) -> _Tables:
     return kept[name]
 
 
-def held_tables(source: Any, pieces: Pieces, group: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, ...]:
+def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> tuple[np.ndarray, ...]:
     """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
-    tables, basis, found = _tables(source, pieces), np.ascontiguousarray(column_space(covariates)[0]), []
+    tables, found = _tables(source, pieces), []
     for (start, _stop, tile), count in zip(source.blocks(), pieces.of_block, strict=True):
         for number in range(len(found), len(found) + count):
             rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
-            found.append(tables.of(number, tile.host_codes, rows, basis).table)
+            found.append(tables.of(number, tile.host_codes, rows).table)
     return tuple(found)
 
 
@@ -314,7 +304,7 @@ def _walk(products, record, signs, table, turns, begins, ends, models, classes, 
                 own, mean = squares[model, j], laws[k, _MEAN, j]
                 omega, root, product = own / s, signs[j] * np.sqrt(own), signs[j] * products[record[j], k]
                 h = (product - root * np.float64(moved[j]) + own * mean) / s
-                _nodes(omega, log_scale[model, j], log_density[model, classes[j], :count], grid[model, classes[j], :count], scratch)
+                _nodes(omega, log_scale[model, j], log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch)
                 log_normalizer, m, v = _law(h, omega, scratch)
                 step = m - mean
                 _add_row(np.float32(root * step * _UNIT), table[j], moved)
@@ -380,14 +370,14 @@ def _shorten(which, turns, begins, ends, models, classes, squares, log_scale, lo
             j = turns[k, turn]
             _law_with_mean(
                 held[model, _MEAN, j] + steps[k, j], held[model, _SHIFT, j], squares[model, j] / noise[model], log_scale[model, j],
-                log_density[model, classes[j], :count], grid[model, classes[j], :count], scratch, laws[k, :, j],
+                log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch, laws[k, :, j],
             )
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _begin_laws(models, classes, squares, log_scale, log_density, grid, node_counts, noise, held):
     """The laws that ``models`` start from: those with the means they hold, looked for from the shifts they hold."""
-    members = classes.shape[0]
+    members = classes.shape[1]
     for task in numba.prange(models.shape[0] * (-(-members // _SQUARE))):
         model, first = models[np.int64(task) // (-(-members // _SQUARE))], np.int64(task) % (-(-members // _SQUARE)) * _SQUARE
         count = node_counts[model]
@@ -395,7 +385,7 @@ def _begin_laws(models, classes, squares, log_scale, log_density, grid, node_cou
         for j in range(first, min(first + _SQUARE, members)):
             _law_with_mean(
                 held[model, _MEAN, j], held[model, _SHIFT, j], squares[model, j] / noise[model], log_scale[model, j],
-                log_density[model, classes[j], :count], grid[model, classes[j], :count], scratch, held[model, :, j],
+                log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch, held[model, :, j],
             )
 
 
@@ -507,44 +497,56 @@ def _settle(which, turns, begins, ends, models, laws, held):
                 held[models[k], quantity, j] = laws[k, quantity, j]
 
 
+@compiled(nogil=True)
+def _look_up(values, covariates, person, place, shared, owns, counts):
+    """``values`` [column]: the person's value of the covariate that each column has at ``place``, 0 where it has none. Only this goes by which columns are
+    moved together: what is calculated with them is one loop for all, so a column's last digits don't depend on the others."""
+    if shared[place] >= 0:
+        values[:] = covariates[person, shared[place]]
+    else:
+        for k in range(values.shape[0]):
+            values[k] = covariates[person, owns[k, place]] if place < counts[k] else 0.0
+
+
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
-def _move(image, carried, weights, covariates, factors, across, parts, curvature, sums):
+def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
     """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
-    The image is left 0. ``across`` [task, k, column] and ``parts`` [task, 2, column] are the tasks' sums, added in their order."""
+    The image is left 0. ``across`` [task, place, column] and ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
+    ``covariates`` that the first ``counts`` places of its ``owns`` name, taken in their order. ``shared``: the covariate that all columns have at a place, or -1."""
     samples, columns = image.shape
-    count = covariates.shape[1]
+    count = owns.shape[1]
     for task in numba.prange(parts.shape[0]):
-        first, part, scaled = np.int64(task) * _SAMPLES, across[task], np.empty(columns)
+        first, part, scaled, values = np.int64(task) * _SAMPLES, across[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
         for i in range(first, min(first + _SAMPLES, samples)):
             for k in range(columns):
                 scaled[k] = weights[i, k] * image[i, k]
             for c in range(count):
-                value = covariates[i, c]
+                _look_up(values, covariates, i, c, shared, owns, counts)
                 for k in range(columns):
-                    part[c, k] += value * scaled[k]
+                    part[c, k] += values[k] * scaled[k]
     steps = np.zeros((count, columns))
     for k in range(columns):
-        for direction in range(count):
+        for direction in range(counts[k]):
             along = 0.0
-            for c in range(count):
+            for c in range(counts[k]):
                 total = 0.0
                 for task in range(parts.shape[0]):
                     total += across[task, c, k]
                 along += factors[k, c, direction] * total
-            for c in range(count):
+            for c in range(counts[k]):
                 steps[c, k] += factors[k, c, direction] * along
     for task in numba.prange(parts.shape[0]):
-        first, part, line = np.int64(task) * _SAMPLES, parts[task], np.empty(columns)
+        first, part, line, values = np.int64(task) * _SAMPLES, parts[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
         for i in range(first, min(first + _SAMPLES, samples)):
             for k in range(columns):
                 line[k] = image[i, k]
                 image[i, k] = 0.0
             for c in range(count):
-                value = covariates[i, c]
+                _look_up(values, covariates, i, c, shared, owns, counts)
                 for k in range(columns):
-                    line[k] -= value * steps[c, k]
+                    line[k] -= values[k] * steps[c, k]
             for k in range(columns):
                 step = weights[i, k] * line[k]
                 carried[i, k] -= step
@@ -559,15 +561,18 @@ def _move(image, carried, weights, covariates, factors, across, parts, curvature
 
 @dataclass(frozen=True)
 class Part:
-    """Some models between two sweeps, on the first axis of every array: ``masks`` W^1/2 and ``residuals`` W^1/2 (z - X m - C g) [M, n], ``factors`` F [M, k, k]
-    with F F' = (C'W C)^+, ``log_density`` and ``grid`` [M, classes, nodes], of which the first ``node_counts`` are a model's own, and how many members of a piece
-    go ``together`` [M, pieces]. What has a number for every member each model has by itself, in the order of its ``pieces``: ``log_scale`` and ``squares``
-    ||x_j||^2 [members] and the laws ``held`` [quantity, members]. The sweeps that a model joins take these over without a copy, and those it leaves are done with it."""
+    """Some models between two sweeps, on the first axis of every array: ``masks`` W^1/2 and ``residuals`` W^1/2 (z - X m - C g) [M, n], ``log_density`` and
+    ``grid`` [M, classes, nodes], of which the first ``node_counts`` are a model's own, and how many members of a piece go ``together`` [M, pieces]. The others have
+    an entry for each model: its ``columns`` of the covariates, which are its C, and ``factors`` F [k, k] with F F' = (C'W C)^+, and in the order of its ``pieces``
+    the prior ``classes``, ``log_scale`` and ``squares`` ||x_j||^2 [members] and the laws ``held`` [quantity, members]. The sweeps that a model joins take these over
+    without a copy, and those it leaves are done with it."""
 
     pieces: tuple[Pieces, ...]
     masks: np.ndarray
     residuals: np.ndarray
-    factors: np.ndarray
+    columns: tuple[np.ndarray, ...]
+    factors: tuple[np.ndarray, ...]
+    classes: tuple[np.ndarray, ...]
     log_density: np.ndarray
     grid: np.ndarray
     node_counts: np.ndarray
@@ -577,22 +582,25 @@ class Part:
     together: np.ndarray
 
 
-_BY_MODEL = ("pieces", "log_scale", "squares", "held")
+_BY_MODEL = ("pieces", "columns", "factors", "classes", "log_scale", "squares", "held")
 """The fields of a ``Part`` with an entry for each model in place of an array for all."""
 
 
 def entering(
-    pieces: Pieces, *, masks: np.ndarray, residuals: np.ndarray, factors: Sequence[np.ndarray], log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray,
+    pieces: Pieces, *, masks: np.ndarray, residuals: np.ndarray, columns: np.ndarray, factors: Sequence[np.ndarray], classes: np.ndarray, log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray,
     squares: np.ndarray, mean: np.ndarray, shift: np.ndarray,
 ) -> Part:
-    """Models before their first sweep at this prior: ``log_scale``, ``squares``, ``mean`` and ``shift`` [members, M] in the members' own order. Their laws are
+    """Models with the same covariates ``columns`` and ``classes`` [members] before their first sweep at this prior: these, ``log_scale``, ``squares``, ``mean``
+    and ``shift`` [members, M] in the members' own order. Their laws are
     those with these means (``PieceSweeps.begin``); the shifts are only where the search for them begins."""
     models, members = masks.shape[0], pieces.members
     held = tuple(np.full((_QUANTITIES, members.shape[0]), np.nan) for _model in range(models))
     for model, own in enumerate(held):
         own[_MEAN], own[_SHIFT] = mean[members, model], shift[members, model]
     return Part(
-        pieces=(pieces,) * models, masks=masks, residuals=residuals, factors=np.stack(factors), log_density=log_density, grid=grid,
+        pieces=(pieces,) * models, masks=masks, residuals=residuals, columns=(columns,) * models, factors=tuple(factors),
+        # A store has fewer classes than a byte has values.
+        classes=(classes[members].astype(np.uint8),) * models, log_density=log_density, grid=grid,
         node_counts=np.full(models, grid.shape[-1], dtype=np.int64), log_scale=tuple(log_scale[members, model] for model in range(models)),
         squares=tuple(squares[members, model] for model in range(models)), held=held,
         together=np.full((models, pieces.bounds.shape[0] - 1), PIECE, dtype=np.int64),
@@ -610,7 +618,7 @@ def swept_bytes(members: int, samples: int) -> int:
     """The host's bytes of one model in sweeps ``_WHILE_JOINING``, where both sweeps have its columns of weights, image and residuals."""
     per_member = _QUANTITIES + len(("log_scale", "squares")) + len(_WHILE_ENTERING)
     per_sample = len(_WHILE_JOINING) * len(("masks", "residuals")) + 2 * len(("weights", "image", "carried"))
-    return np.dtype(np.float64).itemsize * (per_member * members + per_sample * samples)
+    return np.dtype(np.float64).itemsize * (per_member * members + per_sample * samples) + np.dtype(np.uint8).itemsize * members
 
 
 def _joined(parts: Sequence[Part]) -> Part:
@@ -630,9 +638,10 @@ def _joined(parts: Sequence[Part]) -> Part:
 
 class PieceSweeps:
     """Sweeps of the models of ``parts`` over ``source``'s genotypes, their laws and residuals kept from one to the next, with
-    ``device_sweep.PanelSweeps``' calls. ``group``, ``sign``, ``class_index``: each member's column, its sign there and its prior class."""
+    ``device_sweep.PanelSweeps``' calls. ``group``, ``sign``: each member's column and its sign there. ``covariates`` [n, columns]: those of all models that
+    ever share these genotypes."""
 
-    def __init__(self, source: Any, group: np.ndarray, sign: np.ndarray, class_index: np.ndarray, covariates: np.ndarray, parts: Sequence[Part]) -> None:
+    def __init__(self, source: Any, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, parts: Sequence[Part]) -> None:
         self._pieces = parts[0].pieces[0]
         if any(own.key != self._pieces.key for part in parts for own in part.pieces):
             raise ValueError("models that share a sweep need the same pieces")
@@ -640,9 +649,12 @@ class PieceSweeps:
         members = self._pieces.members
         self._tables = _tables(source, self._pieces)
         self._rows, self._signs = np.asarray(group, dtype=np.int64)[members], np.asarray(sign, dtype=np.float64)[members]
-        self._classes = np.asarray(class_index, dtype=np.int64)[members]
         self._covariates = np.ascontiguousarray(covariates, dtype=np.float64)
-        self._basis = np.ascontiguousarray(column_space(self._covariates)[0])
+        self._counts = np.array([own.shape[0] for own in self._models.columns], dtype=np.int64)
+        shape = self.model_count, int(self._counts.max())
+        self._owns, self._factors = np.full(shape, -1, dtype=np.int64), np.zeros((*shape, shape[1]))
+        for model, (own, factor) in enumerate(zip(self._models.columns, self._models.factors)):
+            self._owns[model, : own.shape[0]], self._factors[model, : own.shape[0], : own.shape[0]] = own, factor
         self._weights = np.ascontiguousarray(np.square(self._models.masks).T)
         self._image = np.zeros(self._weights.shape)
 
@@ -669,8 +681,8 @@ class PieceSweeps:
             if np.isnan(held[_VARIANCE]).all():
                 own = slice(model, model + 1)
                 launch(
-                    _begin_laws, np.zeros(1, dtype=np.int64), self._classes, state.squares[model][None], state.log_scale[model][None], state.log_density[own],
-                    state.grid[own], state.node_counts[own], self._noise[own], held[None],
+                    _begin_laws, np.zeros(1, dtype=np.int64), state.classes[model][None], state.squares[model][None], state.log_scale[model][None],
+                    state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own], held[None],
                 )
 
     def step(self, start: int, tile: Any) -> None:
@@ -683,7 +695,7 @@ class PieceSweeps:
             rows = self._rows[here] - start
             if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
                 raise ValueError("a block's tile is not where the sweep's pieces place it")
-            self._sweep_piece(number, here, self._tables.of(number, tile.host_codes, rows, self._basis))
+            self._sweep_piece(number, here, self._tables.of(number, tile.host_codes, rows))
         self._next += count
 
     def end(self) -> tuple[np.ndarray, np.ndarray]:
@@ -705,12 +717,12 @@ class PieceSweeps:
         numbers = np.unique(np.searchsorted(self._pieces.bounds, wide, side="right") - 1).tolist()
         if not numbers:
             return 0.0
-        nodes, steps = state.node_counts[model], np.zeros(self._classes.shape[0])
+        nodes, steps = state.node_counts[model], np.zeros(state.held[model].shape[1])
 
         def look(at: int) -> float:
             here = slice(*self._pieces.bounds[numbers[at] : numbers[at] + 2])
             return _look(
-                self._tables.made[numbers[at]].table, self._signs[here], state.squares[model][here], self._classes[here], state.log_scale[model][here],
+                self._tables.made[numbers[at]].table, self._signs[here], state.squares[model][here], state.classes[model][here], state.log_scale[model][here],
                 state.log_density[model, :, :nodes], state.grid[model, :, :nodes], noise, state.held[model][:, here], tolerance, steps[here],
             )
 
@@ -723,11 +735,11 @@ class PieceSweeps:
         """How much F falls as the piece ``number`` goes its ``steps``; where F would rise it goes back, to the last digits."""
         here, state, one, noise = slice(*self._pieces.bounds[number : number + 2]), self._models, np.array([model]), self._noise[model]
         genotypes, own, steps = self._tables.made[number], slice(model, model + 1), steps[None, here]
-        squares, log_scale, laid = self._side_by_side([model], here)
+        classes, squares, log_scale, laid = self._side_by_side([model], here)
         held = laid[0]
         products = self._signs[here] * genotypes.codes.back(np.ascontiguousarray(self._carried[:, one]), self._sums[one])[genotypes.record, 0]
         laws, first, last, turns = laid.copy(), np.zeros(1, dtype=np.int64), np.array([held.shape[1]]), np.arange(held.shape[1])[None]
-        prior = first, self._classes[here], squares, log_scale, state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own]
+        prior = first, classes, squares, log_scale, state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own]
         launch(_shorten, first, turns, first, last, *prior, laid, steps, laws)
         change = laws[0] - held
         linear = np.sum(change[_KL] + 0.5 * squares[0] / noise * change[_VARIANCE] - steps[0] * products / noise)
@@ -738,10 +750,10 @@ class PieceSweeps:
         state.held[model][:, here] = laws[0]
         return fell
 
-    def _side_by_side(self, models: Sequence[int], here: slice) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """``models``' squares, log scales and laws of one piece's members, with the members last."""
-        squares, log_scale, held = (np.stack([values[model][..., here] for model in models]) for values in (self._models.squares, self._models.log_scale, self._models.held))
-        return squares, log_scale, held
+    def _side_by_side(self, models: Sequence[int], here: slice) -> tuple[np.ndarray, ...]:
+        """``models``' classes, squares, log scales and laws of one piece's members, with the members last."""
+        state = self._models
+        return tuple(np.stack([values[model][..., here] for model in models]) for values in (state.classes, state.squares, state.log_scale, state.held))
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         count, laid = here.stop - here.start, self._side_by_side(range(self.model_count), here)
@@ -758,7 +770,7 @@ class PieceSweeps:
             held[:, here] = own
 
     def _advance(
-        self, here: slice, genotypes: _Genotypes, models: np.ndarray, begins: np.ndarray, ends: np.ndarray, laid: tuple[np.ndarray, np.ndarray, np.ndarray],
+        self, here: slice, genotypes: _Genotypes, models: np.ndarray, begins: np.ndarray, ends: np.ndarray, laid: tuple[np.ndarray, ...],
     ) -> np.ndarray:
         """The members ``begins`` to ``ends`` in each of ``models``' turns go together, their laws in ``laid`` (``_side_by_side``). Returns the part of its way
         that each went, 0 where it did not move."""
@@ -767,8 +779,8 @@ class PieceSweeps:
         products = genotypes.codes.back(np.ascontiguousarray(self._carried[:, chosen]), self._sums[chosen])
         turns = np.ascontiguousarray(np.stack([state.pieces[model].turns[here] for model in models]))
         steps, laws, sums = np.zeros(shape), np.empty((shape[0], _QUANTITIES, shape[1])), np.empty((models.size, 4))
-        squares, log_scale, held = laid
-        prior = models, self._classes[here], squares, log_scale, state.log_density, state.grid, state.node_counts, self._noise
+        classes, squares, log_scale, held = laid
+        prior = models, classes, squares, log_scale, state.log_density, state.grid, state.node_counts, self._noise
         launch(_walk, products, genotypes.record, self._signs[here], genotypes.table, turns, begins, ends, *prior, held, steps, laws, sums)
         curvature = self._move_by(genotypes, here, models, steps) / self._noise[models]
         change, square, foreseen, size = sums.T
@@ -798,8 +810,10 @@ class PieceSweeps:
         )
         genotypes.codes.accumulate(row_sums(genotypes.record, self._signs[here], np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
         tasks, sums, curvature = -(-image.shape[0] // _SAMPLES), np.empty(models.size), np.empty(models.size)
-        across, parts = np.empty((tasks, self._covariates.shape[1], models.size)), np.empty((tasks, 2, models.size))
-        launch(_move, image, carried, weights, self._covariates, self._models.factors[models], across, parts, curvature, sums)
+        owns = self._owns[models]
+        across, parts = np.empty((tasks, owns.shape[1], models.size)), np.empty((tasks, 2, models.size))
+        shared = np.where((owns == owns[0]).all(axis=0), owns[0], -1)
+        launch(_move, image, carried, weights, self._covariates, shared, owns, self._counts[models], self._factors[models], across, parts, curvature, sums)
         self._sums[models] = sums
         if not whole:
             self._carried[:, models] = carried
@@ -813,7 +827,7 @@ class PieceSweeps:
         """Each of ``MOMENTS`` of ``models`` after the last sweep, [members, M]."""
         found, held = {}, self._models.held[models]
         for name, quantity in zip(MOMENTS, (_MEAN, _VARIANCE, _SHIFT), strict=True):
-            found[name] = np.empty((self._classes.shape[0], len(held)))
+            found[name] = np.empty((self._pieces.members.shape[0], len(held)))
             for column, own in enumerate(held):
                 found[name][self._pieces.members, column] = own[quantity]
         return found

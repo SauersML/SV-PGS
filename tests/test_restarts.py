@@ -71,7 +71,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", preempted)
     with pytest.raises(RuntimeError, match="preempted mid-EB"):
         fit(tmp_path / "first", "work")
-    assert there(tmp_path / "first") == ["model0/stage0"]
+    assert there(tmp_path / "first") == ["model0/stage0", "model0/stage0-0"]  # the group's and the trait's own
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
     bring(tmp_path / "second", remote)

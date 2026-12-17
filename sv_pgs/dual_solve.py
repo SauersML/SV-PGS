@@ -44,6 +44,7 @@ from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
 from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.shared_covariates import Adjusted
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
@@ -560,7 +561,8 @@ class DualGaussian:
 
     A model is a quantitative trait on a training set: `training` (n, M) is 1 on its training rows, `targets` is
     (n, M) (a target off its model's rows is never read, so it may be missing: NaN, as in cohort.Cohort.targets), and
-    the covariates are profiled out in its metric W = training / sigma^2.
+    the covariates are profiled out in its metric W = training / sigma^2. They are (n, k), or a model's own among those of others that
+    are fitted beside it (``shared_covariates.Adjusted``).
 
     ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
     W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's
@@ -570,6 +572,7 @@ class DualGaussian:
 
     def __init__(self, *, source: DualTileSource, training: Any, targets: Any, covariates: Any, sample_weights: Any = None) -> None:
         array_module = source.array_module
+        self.adjusted = covariates if isinstance(covariates, Adjusted) else Adjusted.alone(covariates)
         broker = current_broker()
         if broker is not None and array_module is np:
             # Its own host arrays for its lifetime, charged to the shared ledger before they are formed (on a device the
@@ -584,7 +587,7 @@ class DualGaussian:
             raise ValueError("every target on a model's training rows must be finite.")
         # Zero weight times a missing target is NaN, not zero: the rows off the mask take target 0.
         self.targets = array_module.where(self.training == 0.0, 0.0, targets)
-        self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
+        self.covariates = array_module.asarray(self.adjusted.own, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
         self.training_counts = to_host(self.training.sum(axis=0))
         self.count = PassCount()
