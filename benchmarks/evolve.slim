@@ -203,6 +203,6 @@ s1 1000000 late() {
 	rows = sapply(kept, "e = applyValue.getValue('effects'); paste(applyValue.id, applyValue.position, applyValue.getValue('kind'), applyValue.getValue('size'), -applyValue.selectionCoeff / 2, e, LAST - applyValue.originTick, sep=',');");
 	writeFile(FOLDER + "/mutations.csv", c(lines, rows));
 	sim.treeSeqOutput(FOLDER + "/evolved.trees");
-	catn("done after " + format("%.0f", clock("mono")) + " s, peak " + format("%.0f", usage("peak")) + " MB");
+	catn("done after " + format("%.0f", clock("mono")) + " s, peak " + format("%.0f", usage("rss_peak")) + " MB");
 	sim.simulationFinished();
 }
