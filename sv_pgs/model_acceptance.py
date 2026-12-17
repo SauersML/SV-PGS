@@ -108,6 +108,7 @@ def failures(refusals: Sequence[str], model_count: int) -> list[str]:
 
 
 def require_scorable(model) -> None:
-    codes = unscorable_codes(acceptance(model.certificate, model.refusals))
+    decision = acceptance(model.certificate, model.refusals)
+    codes = unscorable_codes(decision)
     if codes:
-        raise InputError(f"Model cannot be scored: {', '.join(codes)}")
+        raise InputError(f"Model cannot be scored: {'; '.join(i['detail'] for i in decision['issues'] if i['code'] in codes)}")
