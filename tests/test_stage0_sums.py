@@ -45,11 +45,11 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     assert len(statistics.tie_map.kept_indices) < len(statistics.active_rows)
     # The squared Grams' sums, as the EB start squares them.
     for block in range(ld.block_count):
-        square = ld.read_gram(block).astype(np.float64)
+        square = ld.block(block).projected_gram.astype(np.float64)
         square *= square
         assert np.array_equal(ld.square_columns(block), square.sum(axis=0)) and ld.square_sum(block) == float(square.sum())
         if ld.has_adjacent(block):
-            coupling = ld.read_adjacent(block).astype(np.float64)
+            coupling = ld.adjacent_block(block).astype(np.float64)
             coupling *= coupling
             assert np.array_equal(ld.adjacent_square_rows(block), coupling.sum(axis=1))
             assert np.array_equal(ld.adjacent_square_columns(block), coupling.sum(axis=0))

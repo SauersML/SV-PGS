@@ -12,12 +12,11 @@ import pytest
 from sv_pgs import training_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, packed_bytes, sampled
 from tests.budgets import cpu_budget, cuda_budget
-from tests.stores import BLOCK_CAP, TRAINING, all_codes, trait_request, trait_store, write_store
+from tests.stores import TRAINING, all_codes, trait_request, trait_store, training_statistics, write_store
 from tests.test_dosage_store import _two_half_dosage
 from tests.test_store_block_source import BLOCK_ROWS, WORKSPACE_BYTES, _bits, _budget
 
@@ -189,10 +188,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path) -> Non
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(TRAINING, dtype=np.int64)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, codes.candidates), training, np.column_stack([np.ones(TRAINING), covariate[training]]), targets[training, None],
-        cpu_budget(), BLOCK_CAP, tmp_path / "ld",
-    )
+    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
     one, two = (stage2_source(codes, statistics, budget, WORKSPACE_BYTES) for budget in (cuda_budget(1 << 33, host_bytes=1 << 31), cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)))
     assert two.fill()
     right = np.random.default_rng(8).standard_normal((two.variant_count, 2))

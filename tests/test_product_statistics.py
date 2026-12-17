@@ -1,14 +1,14 @@
-"""Stage 0 from products alone (``sv_pgs.product_statistics``) against Stage 0 from Grams and against dense algebra."""
+"""Stage 0 from products alone (``sv_pgs.product_statistics``) against dense algebra."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from sv_pgs import product_statistics
+from sv_pgs import full_data_fit, product_statistics
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.product_statistics import PROBES, _borders, _copies, compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
@@ -36,38 +36,72 @@ def _problem(root: Path, seed: int):
     return DosageStore.open(root), training, covariates, rng.standard_normal((TRAINING, 2))
 
 
-def test_products_give_the_statistics_of_the_grams(tmp_path: Path) -> None:
+def _dense(store: DosageStore, training: np.ndarray, covariates: np.ndarray, targets: np.ndarray) -> SimpleNamespace:
+    """Stage 0 by dense algebra on the codes, in whole numbers as far as they go: N = n S - u u' of every pair of records, a record's
+    representative the first of its chromosome with N_jk^2 = N_jj N_kk."""
+    signed = store.read_codes(0, store.n_variants)[:, training].astype(np.int64) - 127
+    sums = signed.sum(axis=1)
+    pairs = TRAINING * (signed @ signed.T) - np.outer(sums, sums)
+    active = np.flatnonzero(np.diag(pairs) > 0)
+    pairs = pairs[np.ix_(active, active)]
+    variances = np.diag(pairs)
+    chromosome = np.searchsorted(store.chromosome_starts, active, side="right") - 1
+    copies = (np.square(pairs) == np.outer(variances, variances)) & (chromosome[:, None] == chromosome)
+    first = np.argmax(copies, axis=1)
+    kept, reduced = np.unique(first, return_inverse=True)
+    means, scales = sums[active] / TRAINING, np.sqrt(variances.astype(np.float64)) / TRAINING
+    design = ((signed[active[kept]] - means[kept, None]) / scales[kept, None]).T
+    basis = np.linalg.qr(covariates)[0]
+    projected, outcome = (values - basis @ (basis.T @ values) for values in (design, targets))
+    return SimpleNamespace(
+        active_rows=active, means=means, scales=scales, block_of_reduced=chromosome[kept], kept_indices=kept,
+        original_to_reduced=reduced, signs=np.sign(pairs[np.arange(active.shape[0]), first]), cross=design.T @ covariates,
+        gram=projected.T @ projected, score=projected.T @ outcome, target_square=np.sum(np.square(outcome), axis=0),
+    )
+
+
+def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
-    rows = np.arange(store.n_variants)
-    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "products", 1, cpu_budget(), WORKSPACE)
-    # one block a chromosome in both, so that both look for copies among the same records
-    expected = compute_genotype_statistics(DosageStoreTileSource(store, rows), training, covariates, targets, cpu_budget(), 320, tmp_path / "grams")
-    assert found.ld.block_count == expected.ld.block_count == 3
+    codes = TrainingCodes(store, np.arange(store.n_variants), training)
+    found = compute_product_statistics(store, codes, covariates, targets, tmp_path / "products", 1, cpu_budget(), WORKSPACE)
+    expected = _dense(store, training, covariates, targets)
+    assert found.ld.block_count == 3  # one a chromosome, so copies are looked for in all of it
     for name in ("active_rows", "means", "scales", "block_of_reduced"):
         np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
     for name in ("kept_indices", "original_to_reduced", "signs"):
-        np.testing.assert_array_equal(getattr(found.tie_map, name), getattr(expected.tie_map, name))
-    copies = found.tie_map.original_to_reduced.shape[0] - found.tie_map.kept_indices.shape[0]
-    assert copies > 80 and np.any(found.tie_map.signs < 0.0)
-    np.testing.assert_allclose(found.ld.ld_diagonal(), expected.ld.ld_diagonal(), rtol=1e-6)  # the Grams' is float32
-    for index in range(3):
-        mine, theirs = found.ld.block(index), expected.ld.block(index)
-        assert mine.projected_gram is None and not found.ld.has_adjacent(index)
-        np.testing.assert_allclose(mine.projected_score, theirs.projected_score, atol=1e-9)
-        np.testing.assert_allclose(mine.covariate_cross, theirs.covariate_cross, atol=1e-9)
-    signed = store.read_codes(0, store.n_variants)[:, training].astype(np.int64) - 127
+        np.testing.assert_array_equal(getattr(found.tie_map, name), getattr(expected, name))
+    assert expected.active_rows.shape[0] - expected.kept_indices.shape[0] > 80 and np.any(expected.signs < 0)
+    np.testing.assert_allclose(found.ld.ld_diagonal(), np.diag(expected.gram) / TRAINING, rtol=1e-10)
+    blocks = [found.ld.block(index) for index in range(3)]
+    np.testing.assert_array_equal(np.concatenate([block.reduced_columns for block in blocks]), np.arange(expected.kept_indices.shape[0]))
+    np.testing.assert_allclose(np.concatenate([block.projected_score for block in blocks]), expected.score, atol=1e-9)
+    np.testing.assert_allclose(np.concatenate([block.covariate_cross for block in blocks]), expected.cross, atol=1e-9)
 
     # E (G w)_j^2 = ||G e_j||^2 over all records, and the sum over the probes varies by 2 tr G^4
-    chosen = found.tie_map.kept_indices
-    design = (signed[found.active_rows[chosen]] - found.means[chosen, None]) / found.scales[chosen, None]
-    gram = design @ (np.eye(TRAINING) - covariates @ np.linalg.pinv(covariates)) @ design.T
     sizes = np.concatenate([found.ld.square_columns(index) for index in range(3)])
-    square = gram @ gram
-    assert abs(sizes.sum() - np.trace(square)) < 4.0 * np.sqrt(2.0 * np.sum(square * square) / PROBES)
+    square = expected.gram @ expected.gram
+    spread = np.sqrt(2.0 * np.sum(square * square) / PROBES)
+    assert abs(sizes.sum() - np.trace(square)) < 4.0 * spread
     assert sum(found.ld.square_sum(index) for index in range(3)) == pytest.approx(sizes.sum())
     # each record's own estimate is its size times a chi-square of PROBES degrees over PROBES
     ratio = sizes / np.diag(square)
     assert 0.2 < ratio.min() and ratio.max() < 3.0
+
+    # what the empirical Bayes starts from: a copy's prior variance goes to its representative, and only the squares are estimates
+    offset = np.random.default_rng(32).normal(scale=0.5, size=expected.active_rows.shape[0])
+    weights = np.bincount(expected.original_to_reduced, np.exp(offset))
+    weighted = expected.gram @ (weights[:, None] * expected.gram)
+    weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
+    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
+    starts = full_data_fit.moment_starts(found, SimpleNamespace(log_variance_offset=offset))
+    assert len(starts) == targets.shape[1]
+    for moments, target_square, score in zip(starts, expected.target_square, expected.score.T):
+        assert abs(moments.pop("gram_square") - np.trace(square)) < 4.0 * spread
+        assert abs(moments.pop("weighted_square") - np.trace(weighted)) < 4.0 * weighted_spread
+        assert moments == pytest.approx(dict(
+            target_square=target_square, residual_dimension=TRAINING - 4, score_square=score @ score, gram_trace=np.trace(expected.gram),
+            weighted_diagonal=weights @ np.diag(expected.gram),
+        ), rel=1e-6)
     store.close()
 
 
