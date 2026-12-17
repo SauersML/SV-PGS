@@ -227,6 +227,78 @@ def keep_rounds(folder: Path) -> None:
     full_data_fit._timed_hyperparameters = resumed
 
 
+def keep_orders() -> dict:
+    """The search for other solutions of the fits that follow keeps every place its solves reached: the main fixed point, the ridge
+    start's and each order's, each distinct one once by the search's own test (within the draws' resolution of one another)."""
+    from sv_pgs import full_data_fit
+
+    search, found = full_data_fit._mode_mixture, {}
+
+    def recorded(main, *given, **named):
+        kind, reached = type(main), []
+        begin, solve = kind.__init__, kind._solved
+
+        def begun(oracle, *arguments, order_seed=None, **keywords):
+            begin(oracle, *arguments, order_seed=order_seed, **keywords)
+            oracle.told_order = order_seed
+
+        def solved(oracle, hyperparameters, solving):
+            done = solve(oracle, hyperparameters, solving)
+            reached.append((oracle.told_order, (oracle.mean[:, 0].copy(), oracle.residual[0].copy(), float(oracle.elbo[0])) if 0 in done else None))
+            return done
+
+        states, places = [(main.mean[:, 0].copy(), main.residual[0].copy(), float(main.elbo[0]))], []
+        kind.__init__, kind._solved = begun, solved
+        try:
+            whole = search(main, *given, **named)
+        finally:
+            kind.__init__, kind._solved = begin, solve
+        for order, state in reached:
+            if state is None:
+                places.append((order, -1))
+                continue
+            for index, other in enumerate(states):
+                if main._move_square(state[0] - other[0], state[1] - other[1], 0) / float(main.noise[0]) <= 1.0 / main.draw_count:
+                    break
+            else:
+                index = len(states)
+                states.append(state)
+            places.append((order, index))
+        found.update(places=places, means=np.array([state[0] for state in states]), elbo=[state[2] for state in states], variance=np.array(main.variance[:, 0]), draws=main.draw_count)
+        return whole
+
+    full_data_fit._mode_mixture = recorded
+    return found
+
+
+def orders_on(found: dict, model, codes, test: np.ndarray, clean, score: np.ndarray, genetic: np.ndarray, outcome: np.ndarray, out: Path) -> None:
+    """An ORDERS line: where each order ended, each solution's ELBO, and the covariances of their scores in the held-out people, as they
+    are and beyond the covariates. ``like_the_package`` checks the scores made here: the scored model's, against the scorer's."""
+    scoring = model.scoring[0]
+    rows, vectors = np.asarray(scoring.store_rows), np.vstack([found["means"], np.asarray(scoring.coefficients)])
+    scores, within = np.zeros((len(vectors), test.size)), np.zeros(test.size)
+    for start in range(0, rows.size, 4096):
+        part = slice(start, start + 4096)
+        # The store's values are its codes less 127.
+        values = (codes[rows[part]][:, test].astype(np.float64) - 127.0 - scoring.signed_means[part, None]) / scoring.signed_scales[part, None]
+        scores += vectors[:, part] @ values
+        within += found["variance"][part] @ np.square(values)
+    *_solutions, whole = scores
+    scores = scores[:-1] - scores[:-1].mean(axis=1, keepdims=True)
+    beyond, truth = np.array([clean(values) for values in scores]), clean(genetic)
+    digits = lambda values: [float(f"{value:.6g}") for value in np.ravel(values)]
+    upper = np.triu_indices(len(scores))
+    line = {
+        "people": int(test.size), "draws": int(found["draws"]), "place": found["places"], "elbo": [value - found["elbo"][0] for value in found["elbo"]], "within": float(within.mean()),
+        "like_the_package": float(np.corrcoef(whole, score)[0, 1]), "size_against_the_package": float(whole.std() / score.std()),
+        "covariance": digits((scores @ scores.T / test.size)[upper]), "covariance_beyond": digits((beyond @ beyond.T / test.size)[upper]),
+        "truth_beyond": digits(beyond @ truth / test.size), "truth_variance_beyond": float(np.mean(truth**2)), "trait_beyond": digits(beyond @ clean(outcome) / test.size), "trait_variance_beyond": float(np.mean(clean(outcome) ** 2)),
+    }
+    (out / "orders.json").write_text(json.dumps(line))
+    np.savez(out / "orders.npz", scores=scores)
+    print("ORDERS", json.dumps(line), flush=True)
+
+
 def watch_saddles() -> None:
     """Where the curvature's solves meet a direction u with u'R u < 0, the fixed point is a saddle of the ELBO in the means. Its
     line then has the least Ritz value, the variants that carry u with their variance times omega, and the ELBO after
@@ -299,7 +371,7 @@ def watch_saddles() -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None, every_order: bool = False) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
@@ -408,6 +480,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     if orders is not None:
         whole = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: whole(*given, **(named | {"mode_orders": orders}))
+    reached = keep_orders() if every_order else None
     spent: dict[str, list] = {}
 
     def clocked(name, work):
@@ -452,6 +525,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     np.savez(out / "result.npz", score=score, coefficients=model.hyperparameters[0].coefficients, log_smoothing=model.hyperparameters[0].log_smoothing)
     (out / "report.json").write_text(json.dumps(report))
     print("REPORT", json.dumps(report), flush=True)
+    if reached is not None:
+        orders_on(reached, model, np.load(folder / "cohort" / "codes.npy", mmap_mode="r"), test, clean, score, traits["genetic"][test], targets[test], out)
 
 
 def planned(file: Path):
@@ -500,6 +575,7 @@ if __name__ == "__main__":
     fitting.add_argument("--seed-model", type=Path)
     fitting.add_argument("--orders", type=int, help="orders the search for other modes tries (all 64 where it is left out); the model then says that its search was short")
     fitting.add_argument("--cases", type=float, help="the share of people with the disease, for --trait binary (0.15 where it is left out)")
+    fitting.add_argument("--keep-orders", action="store_true", help="say where each order of the search for other solutions ended, and how the solutions' scores vary together")
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -507,6 +583,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases, given.keep_orders)
     else:
         compare(given.left, given.right)
