@@ -457,7 +457,7 @@ def test_the_slope_over_frequency_is_learned_at_the_top_of_its_evidence(tmp_path
     offsets, start = log_variance - log_variance.max(), oracle_of([0, 1])
     found = frequency_slopes(
         gaussian=start.gaussian, statistics=statistics, offsets=offsets, log_genotype_variance=log_variance, start_noise=start.noise,
-        draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=[None, None],
+        highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=[None, None],
     )
 
     def evidence(slopes) -> np.ndarray:
