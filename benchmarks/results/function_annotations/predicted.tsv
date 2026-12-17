@@ -1,18 +1,16 @@
-quantity	expected	low	high
-relative gain in r2 of the true prior, exact, 10,000 people, heritability 5%, SVs like their elements	0.06	0.03	0.12
-relative gain in r2 of the best prior from the annotations, exact, same traits	0.04	0.015	0.09
-relative gain in r2 of the true prior, exact, SVs with ten times the variance	0.09	0.04	0.18
-relative gain in r2 of the best prior from the annotations, exact, SVs with ten times the variance	0.06	0.02	0.13
-relative gain in r2 of the SVs' part, best prior from the annotations, SVs with ten times the variance	0.12	0.03	0.3
-gain of the annotations over the gain of the true prior, exact	0.65	0.45	0.85
-gain in Africans over the gain in Europeans, trained on Europeans, best prior from the annotations	1.5	1.0	2.5
-relative gain in r2 of the engine with the annotations, 10,000 people, every weight tried	0.02	0.0	0.05
-change in r2 of the engine with useless annotations	-0.0005	-0.001	0.0002
-relative gain in r2 of the engine with the annotations, 200 cases	0.0	-0.02	0.03
-relative gain in r2 of the engine with the annotations, 1,000 cases	0.01	-0.01	0.04
-relative gain in r2 of the engine with the annotations, 5,000 cases	0.02	0.0	0.05
-relative gain in r2 of the engine with the three annotations, every weight tried	0.015	0.0	0.04
-relative gain in r2 of the engine with all SVs in one class, no annotations, every weight tried	0.04	0.0	0.12
-relative gain in r2 of the SVs' class where the three annotations are given already, every weight tried	0.03	0.0	0.1
-relative gain in r2 of a density that changes with length, no annotations	0.025	-0.005	0.08
-relative gain in r2 of a density that changes with length where the three annotations are given already	0.02	-0.005	0.07
+scenario	heritability	trained	people	scored	measure	what	predicted	commit	low	high
+share	0.05	all	10000	all	r2 per r2_base	exact, true prior - exact, averages	0.06	dd9e21c6	0.03	0.12
+share	0.05	all	10000	all	r2 per r2_base	exact, annotations - exact, averages	0.04	dd9e21c6	0.015	0.09
+share, SVs tenfold	0.05	all	10000	all	r2 per r2_base	exact, true prior - exact, averages	0.09	dd9e21c6	0.04	0.18
+share, SVs tenfold	0.05	all	10000	all	r2 per r2_base	exact, annotations - exact, averages	0.06	dd9e21c6	0.02	0.13
+share, SVs tenfold	0.05	all	10000	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	0.12	dd9e21c6	0.03	0.3
+share	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.02	dd9e21c6	0.0	0.05
+share	0.05	all	10000	all	r2	every weight tried, useless - every weight tried, none	-0.0005	dd9e21c6	-0.001	0.0002
+share, 200 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.0	dd9e21c6	-0.02	0.03
+share, 1000 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.01	dd9e21c6	-0.01	0.04
+share, 5000 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.02	dd9e21c6	0.0	0.05
+share	0.05	all	10000	all	r2 per r2_base	every weight tried, three annotations - every weight tried, none	0.015	dd9e21c6	0.0	0.04
+share	0.05	all	10000	all	r2 per r2_base	every weight tried, class of SVs - every weight tried, none	0.04	dd9e21c6	0.0	0.12
+share	0.05	all	10000	all	r2 per r2_base	every weight tried, three annotations and class of SVs - every weight tried, three annotations	0.03	dd9e21c6	0.0	0.1
+share	0.05	all	10000	all	r2 per r2_base	density by length, none - main, none	0.025	0f792f8b	-0.005	0.08
+share	0.05	all	10000	all	r2 per r2_base	density by length, three annotations - main, three annotations	0.02	0f792f8b	-0.005	0.07
