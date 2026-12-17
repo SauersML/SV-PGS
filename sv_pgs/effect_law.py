@@ -74,6 +74,12 @@ def nodes_of(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Node
                  np.stack([acts, none, none, none]), np.stack([none, acts, along, ~acts]))
 
 
+def second_moment(law: Nodes) -> np.ndarray:
+    """What a law expects of an effect's square, per standard deviation that the covariates leave [records]."""
+    acting, other = (float(np.exp(law.log_weight + law.log_variance)[nodes].sum()) for nodes in (law.acts, ~law.acts))
+    return np.exp(law.log_scale) * (law.acting * acting + (1.0 - law.acting) * other)
+
+
 def pieces_of(stretches: int) -> int:
     """How many pieces each of so many stretches gives slopes of its own."""
     return max(PIECES, int(np.ceil(ENOUGH / stretches)))
@@ -277,6 +283,27 @@ class Update:
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
         return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
                 "near": int(near.sum()), "drops": self.drops}
+
+
+@dataclass(frozen=True)
+class SavedLaw:
+    """What a fit keeps of its learned law, by start. ``numbers`` [starts, numbers] are ``TRAIT`` and then what each of the ``columns``, by name, adds to the log odds of acting and to the log
+    variance; ``matters`` [starts, columns] is each column's chance to matter, and ``factors`` [starts, columns, 3] what it does to the log of the expected variance per unit, with the ends of its
+    95 % interval. They hold for columns less these ``means`` over these ``spreads``, and for scales less this ``level`` (``annotation_design.LawColumns``)."""
+
+    starts: np.ndarray
+    columns: np.ndarray
+    means: np.ndarray
+    spreads: np.ndarray
+    level: np.ndarray
+    numbers: np.ndarray
+    matters: np.ndarray
+    factors: np.ndarray
+
+    @classmethod
+    def none(cls) -> SavedLaw:
+        """Of a fit whose law was given: no start."""
+        return cls(np.zeros(0, dtype="U1"), np.zeros(0, dtype="U1"), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros((0, len(TRAIT))), np.zeros((0, 0)), np.zeros((0, 0, 0)))
 
 
 def factors(found: dict) -> np.ndarray:

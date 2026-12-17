@@ -20,7 +20,7 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -34,6 +34,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import SampledDraws
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
@@ -49,7 +50,7 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v11"
+MODEL_FORMAT = "svpgs-model v12"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
@@ -153,7 +154,7 @@ class FittedModel:
     covariate_columns: BoolArray
     scoring: tuple[ScoringModel, ...]
     noise_variance: F64Array
-    hyperparameters: tuple[MixtureHyperparameters, ...]
+    hyperparameters: tuple[MixtureHyperparameters | SavedLaw, ...]
     certificate: Mapping[str, F64Array]
     fit_counts: Mapping[str, int]
     refusals: tuple[str, ...]
@@ -194,7 +195,7 @@ class FittedModel:
 
     @property
     def converged(self) -> BoolArray:
-        """Per model, whether its fit met its own stopping criterion and left no penalty weight untried. Where False, the
+        """Per model, whether its fit met its own stopping criterion and left no penalty weight untried, or whether the law it learned from samples has settled. Where False, the
         model is the best state the fit reached."""
         return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
@@ -212,7 +213,7 @@ class FittedModel:
                 LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
                 continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
-            if not converged:
+            if not converged and self.certificate["penalty_weights"][index]:  # there was a search
                 notes = [what_was_left(self.certificate, index), *notes]
             notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own if not converged else own + SIZE_OPEN)]
             if converged and not notes:
@@ -288,8 +289,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         for name, values in scoring.posterior_draws.arrays().items():
             arrays[f"scoring/{index}/{_DRAW_LAW_PREFIX}/{name}"] = values
     for index, hyperparameters in enumerate(model.hyperparameters):
-        arrays[f"hyperparameters/{index}/coefficients"] = hyperparameters.coefficients
-        arrays[f"hyperparameters/{index}/log_smoothing"] = hyperparameters.log_smoothing
+        arrays |= {f"hyperparameters/{index}/{field.name}": getattr(hyperparameters, field.name) for field in fields(hyperparameters)}
     for name, values in model.certificate.items():
         arrays[f"certificate/{name}"] = np.asarray(values)
     metadata = {
@@ -345,6 +345,11 @@ def load_model(path: str | Path) -> FittedModel:
         raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error
 
 
+def _law(arrays: Mapping[str, np.ndarray], index: int) -> MixtureHyperparameters | SavedLaw:
+    kind = SavedLaw if f"hyperparameters/{index}/numbers" in arrays else MixtureHyperparameters
+    return kind(**{field.name: arrays[f"hyperparameters/{index}/{field.name}"] for field in fields(kind)})
+
+
 def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     if metadata.get("format") != MODEL_FORMAT:
         raise InputError(f"{directory} is not a {MODEL_FORMAT!r} model (its format is {metadata.get('format')!r}); fit it again with this version.")
@@ -374,13 +379,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
         covariate_columns=arrays["covariate_columns"],
         scoring=scoring,
         noise_variance=arrays["noise_variance"],
-        hyperparameters=tuple(
-            MixtureHyperparameters(
-                coefficients=arrays[f"hyperparameters/{index}/coefficients"],
-                log_smoothing=arrays[f"hyperparameters/{index}/log_smoothing"],
-            )
-            for index in range(len(scoring))
-        ),
+        hyperparameters=tuple(_law(arrays, index) for index in range(len(scoring))),
         certificate={name.removeprefix("certificate/"): values for name, values in arrays.items() if name.startswith("certificate/")},
         fit_counts=metadata["fit_counts"],
         refusals=tuple(metadata["refusals"]),

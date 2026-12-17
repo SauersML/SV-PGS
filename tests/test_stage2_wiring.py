@@ -66,9 +66,20 @@ def _one_trait(root: Path):
     return store, covariate, targets[:, None], (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
 
 
+def _above_median(values: np.ndarray) -> np.ndarray:
+    """A yes/no trait of each column: who lies above its median."""
+    return (values > np.median(values, axis=0)).astype(np.float64)
+
+
+def _one_disease(root: Path):
+    """``_one_trait`` as a yes/no trait."""
+    store, covariate, targets, training = _one_trait(root)
+    return store, covariate, _above_median(targets), training
+
+
 @pytest.fixture
 def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
+    """Every yes/no fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
     def ended(prior, starts, oracle, working_bytes, tolerance, passes, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
@@ -78,7 +89,7 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    samples = store.n_samples
+    targets, samples = _above_median(targets), store.n_samples
     training = np.arange(samples) < samples * 4 // 5
     original_gaussian = stage2_wiring.DualGaussian
     fitted_sample_counts = []
@@ -96,7 +107,7 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     path_gain, engine_log = prior_search._path_gain, prior_search.log
     patch_engine(monkeypatch, "_path_gain", lambda prior, start, end, move: (events.append(start), path_gain(prior, start, end, move))[1])
     patch_engine(monkeypatch, "log", lambda message: (events.append(message), engine_log(message))[1])
-    model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path))
+    model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path, trait_types=(TraitType.BINARY,)))
     assert model.certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
     # predicts more than the state's error; otherwise x polishes first (``fit_hyperparameters``' plan). Here the
@@ -135,7 +146,7 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     store.variant_table.annotations["sv_length"] = np.exp(np.random.default_rng(9).uniform(0.0, np.log(1e5), store.n_variants))
-    _fit(store, covariate, targets[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4)
+    _fit(store, covariate, _above_median(targets)[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4, trait_types=(TraitType.BINARY,))
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
 
 
@@ -160,7 +171,7 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
     with threadpool_limits(3, user_api="blas"):
         assert set(blas_threads()) == {3}
         with contextlib.nullcontext() if ends == "fitted" else pytest.raises(_Stopped):
-            _fit(store, covariate, targets[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4)
+            _fit(store, covariate, _above_median(targets)[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4, trait_types=(TraitType.BINARY,))
         assert inside and all(set(threads) == {1} for threads in inside)
         assert set(blas_threads()) == {3}
 
@@ -540,18 +551,18 @@ def test_traits_that_hold_far_more_than_their_leases_are_fitted_with_fewer_at_on
     monkeypatch.setattr(memory_broker, "process_bytes", lambda: len(fitting) * unnamed["bytes"])
     monkeypatch.setattr(memory_broker, "usable_host_bytes", lambda: 1 << 40)
 
-    def holding(real=stage2_wiring.fit_empirical_bayes, **arguments):
+    def holding(*arguments, real=stage2_wiring.fit_from_samples, **keywords):
         with lock:
             fitting.append(1)
         try:
-            fit = real(**arguments)
+            fit = real(*arguments, **keywords)
             beside.append(len(fitting))
             return fit
         finally:
             with lock:
                 fitting.pop()
 
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", holding)
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", holding)
     roomy = _fit(store, covariate, targets, training, tmp_path / "roomy", 3, budget=cpu_budget(4 << 30))
     assert "4 side by side" in "".join(capfd.readouterr()) and not fitting
     beside.clear()
@@ -580,7 +591,7 @@ def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records
         raise MemoryError("seen (stub)")
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
-    _fit(store, covariate, np.where(counted, trait, np.nan)[:, None], counted[:, None], tmp_path / "work", 5)
+    _fit(store, covariate, np.where(counted, _above_median(trait), np.nan)[:, None], counted[:, None], tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
     (prior, own), = seen
     assert prior.log_variance_offset.shape == own.offsets.shape == (np.count_nonzero(varying),)
     np.testing.assert_array_equal(own.places, np.arange(np.count_nonzero(varying)))
@@ -602,7 +613,7 @@ def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_t
     one = dataclasses.replace(cuda_budget(80 * 10**9, host_bytes=10**12), cpu_threads=16)
     four = dataclasses.replace(cuda_budget(80 * 10**9, 80 * 10**9, 40 * 10**9, 80 * 10**9, host_bytes=10**12), cpu_threads=16)
     told, shared, alone = (stage2_wiring.forecast(size, 3, 1, budget) for budget in (one, four, cpu_budget(10**12)))
-    assert told[0] == "100,000 people, 1,000,000 records, 3 traits; genotypes 25.0 GB"
+    assert told[0] == "100,000 people, 1,000,000 records, 3 yes/no traits; genotypes 25.0 GB"
     assert told[1].startswith("on the graphics card: ") and "On 16 processors: " in told[1] and shared[1].startswith("on 4 graphics cards, ") and alone[1].startswith("all of it runs on ")
     needed = float(re.search(r"and (\d+\.\d) GB of the graphics card's memory$", told[2])[1])
     assert "80.0 GB on the card" in told[3] and "at least 40.0 GB on each card" in shared[3] and "card" not in alone[2] + alone[3]
@@ -612,19 +623,19 @@ def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_t
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """Three traits on three training sets. The search of the first has no room (a stub), and the second has no more people than covariates: both are
+    """Three traits on three training sets. The first has no room (a stub), and the second has no more people than covariates: both are
     failed, each with its reason, and the third is fitted."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     few = np.arange(store.n_samples) < 2
     training = np.column_stack([~few, few, np.arange(store.n_samples) >= 10])
-    engine = stage2_wiring.fit_empirical_bayes
+    engine = stage2_wiring.fit_from_samples
 
-    def watched(**arguments):
-        if np.asarray(arguments["gaussian"].targets).shape[0] == store.n_samples - 2:
+    def watched(gaussian, *arguments, **keywords):
+        if np.asarray(gaussian.targets).shape[0] == store.n_samples - 2:
             raise MemoryError("no room (stub)")
-        return engine(**arguments)
+        return engine(gaussian, *arguments, **keywords)
 
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", watched)
     fitted = _fit(store, covariate, np.column_stack([trait] * 3), training, tmp_path / "work", 5)
     room, people, none = failures(fitted.certificate.refusals, 3)
     assert "no room (stub)" in room and "no residual degrees of freedom" in people and not none
@@ -659,22 +670,22 @@ def test_too_little_memory_in_one_fit_ends_the_request_and_keeps_the_finished_on
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.column_stack([np.arange(store.n_samples) >= 5, np.arange(store.n_samples) >= 10])
     keep = {"restart": tmp_path / "restart", "identity": {"store": "made up"}}
-    engine, begun = stage2_wiring.fit_empirical_bayes, []
+    engine, begun = stage2_wiring.fit_from_samples, []
 
     def watched(room: bool):
-        def fit(**arguments):
-            people = np.asarray(arguments["gaussian"].targets).shape[0]
+        def fit(gaussian, *arguments, **keywords):
+            people = np.asarray(gaussian.targets).shape[0]
             begun.append(people)
             if people == store.n_samples - 10 and not room:
-                raise TooLittleMemory("the curvature needs 90.0 GB")
-            return engine(**arguments)
+                raise TooLittleMemory("the chains need 90.0 GB")
+            return engine(gaussian, *arguments, **keywords)
         return fit
 
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched(room=False))
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", watched(room=False))
     with pytest.raises(TooLittleMemory, match="90.0 GB"):
         _fit(store, covariate, np.column_stack([trait] * 2), training, tmp_path / "work", 5, **keep)
     assert begun == [store.n_samples - 5, store.n_samples - 10]
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched(room=True))
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", watched(room=True))
     fitted = _fit(store, covariate, np.column_stack([trait] * 2), training, tmp_path / "work", 5, **keep)
     assert set(begun[2:]) == {store.n_samples - 10} and all(scoring.store_rows.size for scoring in fitted.scoring)
 
@@ -754,7 +765,7 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
     store, covariates, targets = _founder_segments(tmp_path / "store")
     training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
     budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
-    fitted = _fit(store, covariates, targets, training, tmp_path / "work", 4, budget=budget)
+    fitted = _fit(store, covariates, _above_median(targets), training, tmp_path / "work", 4, budget=budget, trait_types=(TraitType.BINARY,) * 3)
     # The searches run in processes of their own, so only what they print is here.
     plans = [int(plan) for plan in re.findall(r"eb outer: model \d+ plan (\d+):", "".join(capfd.readouterr()))]
     assert plans and max(plans) <= 9 + 2 * prior_search.EB_STALL_TRIALS
@@ -784,13 +795,14 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     """Three traits on two training sets: beside the others of its training set each model has the fit it has alone, up to the
     last digits of the products they share."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
+    model_targets = _above_median(model_targets)
+    together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5, trait_types=(TraitType.BINARY,) * 6)
     lines: list[str] = []
     engine_log = prior_search.log
     patch_engine(monkeypatch, "log", lambda message: (lines.append(message), engine_log(message))[1])
     for model in (1, 4):  # another trait on each training set
         lines.clear()
-        alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
+        alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5, trait_types=(TraitType.BINARY,))
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
         assert joint.posterior_draws.key == single.posterior_draws.key
@@ -817,11 +829,12 @@ def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypat
     """The second of two traits on the same people has no certified start, or its search for the prior or its refit on a finer lattice
     raises (stubs). The first has the fit it has alone. The second says why it has none, or keeps the best state it had, uncertified."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    targets, rows = model_targets[:, [0, 2]], training[:, [0, 2]]
+    targets, rows = _above_median(model_targets)[:, [0, 2]], training[:, [0, 2]]
     engine, learn = stage2_wiring.fit_empirical_bayes, full_data_fit._timed_hyperparameters
+    second = stage2_wiring.BernoulliSites.start(targets[:, 1], rows[:, 1]).response[rows[:, 1]]
 
     def stub(stage: str, gaussian) -> None:
-        if stage == failing and np.array_equal(np.asarray(gaussian.targets)[:, 0], targets[rows[:, 1], 1]):
+        if stage == failing and np.array_equal(np.asarray(gaussian.targets)[:, 0], second):
             raise np.linalg.LinAlgError("the test's stub")
 
     def fitting(**arguments):
@@ -836,8 +849,8 @@ def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypat
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", learning)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda prior, *arguments: tilted_laws.LatticeCheck(float(failing == "refit" and prior.grid_size < 80), 0.0, 0.0, 0.5))
-    together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
-    alone = _fit(store, covariate, targets[:, [0]], rows[:, [0]], tmp_path / "alone", 5)
+    together = _fit(store, covariate, targets, rows, tmp_path / "together", 5, trait_types=(TraitType.BINARY,) * 2)
+    alone = _fit(store, covariate, targets[:, [0]], rows[:, [0]], tmp_path / "alone", 5, trait_types=(TraitType.BINARY,))
     np.testing.assert_allclose(together.scoring[0].coefficients, alone.scoring[0].coefficients, rtol=1e-6, atol=1e-9)
     reasons = [[reason for reason in together.certificate.refusals if reason.startswith(f"model {model}: ")] for model in range(2)]
     assert not any("the test's stub" in reason for reason in reasons[0]) and any("the test's stub" in reason for reason in reasons[1])
@@ -850,7 +863,8 @@ def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path,
     """A fit that ends with the outer criterion unmet and the remaining gain unmeasured is not made again: its own state comes
     back, bit for bit the one a fit that met it returns, and the gate reads the unmet criterion."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    met = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "met", 5)
+    model_targets, kind = _above_median(model_targets), (TraitType.BINARY,)
+    met = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "met", 5, trait_types=kind)
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[bool] = []
 
@@ -868,7 +882,7 @@ def test_a_fit_that_misses_its_criterion_is_returned_as_it_ended(tmp_path: Path,
         return dataclasses.replace(fit, certified=np.zeros_like(fit.certified), search=search)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", missing)
-    missed = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "missed", 5)
+    missed = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "missed", 5, trait_types=kind)
     assert calls.count(False) == 1
     np.testing.assert_array_equal(missed.scoring[0].coefficients, met.scoring[0].coefficients)
     parts = fit_model.certificate_parts(missed.certificate, 1)
@@ -949,7 +963,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
     A failed quadratic does the same; certified refits still advance until their lattice check
     passes. The modes are searched once, at the fit that is kept."""
-    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    store, covariate, targets, training = _one_disease(tmp_path / "store")
 
     engine = stage2_wiring.fit_empirical_bayes
     fits, nodes, searched = [], [], []
@@ -977,7 +991,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", check)
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
     assert len(nodes) == (3 if refit == "certified" else 2)
     # Refinement bisects midpoint cells without shrinking their integration interval.
     assert nodes[1] == 2 * nodes[0]
@@ -1002,7 +1016,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
 
 def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """The fit on the finer lattice has no room (a stub). The coarser fit doesn't stand in for it, or the memory that is free would choose the result."""
-    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    store, covariate, targets, training = _one_disease(tmp_path / "store")
     engine, nodes = stage2_wiring.fit_empirical_bayes, []
 
     def fitting(**arguments):
@@ -1013,7 +1027,7 @@ def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytes
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *_arguments: tilted_laws.LatticeCheck(1.0, 0.0, 0.0, 0.5))
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
     assert nodes[1] == 2 * nodes[0]
     (reason,) = failures(fitted.certificate.refusals, 1)
     assert "no room (stub)" in reason and not fitted.scoring[0].store_rows.size
@@ -1024,7 +1038,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
     ones settle; the certificate counts the stage and its reasons name it. The model is converged only where the last
     stage ``tries`` every weight: one it left untried could gain anything."""
-    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    store, covariate, targets, training = _one_disease(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
 
@@ -1047,7 +1061,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: tilted_laws.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
     assert certificate.prior_settled[0] and certificate.outer_criterion_met[0] == tries and certificate.open_stages[0] == (gives_up is not None)

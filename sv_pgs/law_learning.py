@@ -133,8 +133,9 @@ class Starts:
     piece without any own is no stretch."""
 
     def __init__(self, trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> None:
-        main, (start, chain) = trait.main, np.divmod(np.arange(count * chains), chains)
-        self.trait, self.count, self._each, self._columns, self._base = trait, count, chains, columns, base
+        start, chain = np.divmod(np.arange(count * chains), chains)
+        self.trait, self.count, self._each, self._columns, self._base, self._seed = trait, count, chains, columns, base, seed
+        self.laws: list[effect_law.Nodes] = []
         self.noise, self.seconds, stretches = np.full(count, trait.noise), 0.0, trait.stretches
         self.stretches, self._pieces = list(stretches.values()), list(stretches)
         sets, broker, members, self._counted = 2 * start + 2 * chain // chains, current_broker(), trait.own.size, trait.counted
@@ -143,11 +144,31 @@ class Starts:
         self._total, self._visits = np.zeros((count, 2, members)), np.zeros(members)
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}
-        alone = None if trait.labels is None else self._about(np.zeros(self._counted.size))
-        self.moving = PieceChains(
-            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main, alone), count * chains)], names=np.column_stack([start, chain]),
-            sets=sets, passes=passes, before=passes // _BEFORE, numbers=NUMBERS, seed=seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
+        self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
+
+    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet."""
+        main, count = self.trait.main, self.count
+        alone = None if self.trait.labels is None else self._about(np.zeros(self._counted.size))
+        return PieceChains(
+            main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main, alone), len(names))], names=names,
+            sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
         )
+
+    def copied(self, chains: int, passes: int) -> PieceChains:
+        """So many ``chains`` that go on from where these stand, under the same laws: as many copies of each, with random numbers of their own. Their sums are in two sets, one for each half of the
+        chains of every start, so that no chain has copies in both."""
+        copies, rest = divmod(chains, self.count * self._each)
+        if not copies or rest:
+            raise ValueError(f"{chains} chains aren't as many copies of each of {self.count * self._each}")
+        origin = np.repeat(np.arange(self.count * self._each), copies)
+        (start, chain), held = np.divmod(origin, self._each), self.moving.held()
+        # No number that one of these chains has: the random numbers go by it.
+        number = self._each + copies * chain + np.arange(chains) % copies
+        moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes)
+        moving.laws.update(self.moving.laws)
+        moving.go_on(held["residuals"][origin], 0, held.get("about"), effect=held["effect"][origin])
+        return moving
 
     def _about(self, score: np.ndarray) -> Reference:
         return about(self.trait.labels, self.trait.main.gaussian.adjusted.own, score, self._counted)
@@ -161,6 +182,7 @@ class Starts:
 
     def hold(self, laws: Sequence[effect_law.Nodes]) -> None:
         """Each start's chains draw from its law from now on."""
+        self.laws = list(laws)
         for start, law in enumerate(laws):
             scale = np.where(self.trait.own, law.log_scale - np.log(self.trait.left), NO_EFFECT)
             self.moving.laws[start] = Law(law.log_weight[None], law.log_variance[None], scale, acting=law.acting, acts=law.acts, rates=law.rates, stretches=law.stretches)
@@ -305,6 +327,15 @@ def learned(
         found = list(pool.map(effect_law.Update.found, updates))
     seconds = round(on_the_way.seconds, 1)
     return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, on_the_way.ways, strict=True)], starts.means()
+
+
+def under(main: Any, moment: MomentStart, law: effect_law.Nodes, places: I64Array | None = None, *, seed: int) -> Starts:
+    """The chains of a measured trait whose law is given: as many as learn one, after as many reads of all genotypes. ``main``, ``moment`` and ``places``: ``learn``'s."""
+    side = Starts(Trait.of(main, moment.noise, places), np.zeros((law.acting.size, 0)), law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
+    side.hold([law])
+    for _read in range(ROUNDS // SHARE + 1):
+        side.read()
+    return side
 
 
 def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
