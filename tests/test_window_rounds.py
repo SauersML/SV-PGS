@@ -31,6 +31,8 @@ def _by_panels(oracle):
 def test_rounds_end_where_the_sweeps_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: float, window: int) -> None:
     monkeypatch.setattr(window_rounds, "_SHARED", shared)
     monkeypatch.setattr(window_rounds, "WINDOW", window)
+    if shared > 1.0:  # then no record may be exact either: the windows' matrix would not be positive definite (``_SHARED``)
+        monkeypatch.setattr(window_rounds, "_WIDE", np.inf)
     build, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     ends = []
     for panels in (True, False):
