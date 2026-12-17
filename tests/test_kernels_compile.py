@@ -14,8 +14,9 @@ from sv_pgs.compute_budget import _load_cuda_wheels
 
 CARDS = {60: "P100", 70: "V100", 80: "A100", 90: "H100"}
 # The numbers each file is compiled for: a fit's smallest and largest.
-CONSTANTS = {
+CONSTANTS: dict[str, list[dict[str, int]]] = {
     "chain": [dict(WIDTH=1024, STRETCHES=1, NODES=136), dict(WIDTH=256, STRETCHES=8, NODES=1)],
+    "codes": [{}],
     "genotypes": [dict(COVARIATES=1), dict(COVARIATES=40)],
     "small": [{}],
     "solves": [dict(WIDE=64), dict(WIDE=512)],

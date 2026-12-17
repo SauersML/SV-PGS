@@ -391,20 +391,21 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
 
 def _stage0(
     store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, units: Path, store_key: str, seed: int,
+    budget: ComputeBudget, workspace_bytes: int,
 ) -> Unit:
     """The group's Stage 0 unit in ``units`` (``_fit_group``), made (``product_statistics``) where there is none of these inputs. Its facts are
     the store's content, the candidate records, the training rows, covariates and targets in their order, the host's threads, since the
-    products' last digits go by them, the random columns' ``seed`` and Stage 0's version."""
+    products' last digits go by them, or 0 for a card's products, the random columns' ``seed`` and Stage 0's version."""
     unit = Unit(units / "stage0", facts({
         "store": store_key, "candidates": codes.candidates, "training": codes.columns, "covariates": covariates, "targets": targets,
-        "threads": numba.get_num_threads(), "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
+        "threads": numba.get_num_threads() if budget.device_kind == "cpu" else 0, "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
     }))
     if unit.record() is not None:
         log("stage2 wiring: Stage 0 reused from its restart unit")
         return unit
     log(f"stage2 wiring: making Stage 0: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, budget, workspace_bytes))
     return unit
 
 
@@ -501,7 +502,9 @@ def _fit_group(
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
-    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY))
+    # Beside the genotypes, the block source's workspace and the fit's dense per-block jobs are live together: each gets half.
+    share = (budget.working_bytes - codes.nbytes) // 2
+    stage0 = _stage0(store, codes, covariates, store_targets, units, store_key, _seed(seed, _STAGE0_KEY), budget, share)
     statistics = load_statistics(stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("every candidate record is monomorphic on these training rows")
@@ -533,8 +536,6 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    # Beside the genotypes, the block source's workspace and the fit's dense per-block jobs are live together: each gets half.
-    share = (budget.working_bytes - codes.nbytes) // 2
     source = stage2_source(codes, statistics, budget, share)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
@@ -737,9 +738,9 @@ def fit_models(
     ``restart``/model<first> and goes once its models are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
-    # Stage 0 runs on the processors; Stage 2's reads are sharded over the devices by LD block (``stage2_source``).
+    # Stage 0 runs on the first device; Stage 2's reads are sharded over all of them by LD block (``stage2_source``).
     stage2_devices = f"CUDA devices {', '.join(str(device) for device in budget.device_ids)}" if budget.device_kind == "cuda" else "the CPU"
-    log(f"stage2 wiring: Stage 0 runs on the CPU, Stage 2's reads run on {stage2_devices}")
+    log(f"stage2 wiring: Stage 0 runs on {'the first of ' if len(budget.device_ids) > 1 else ''}{stage2_devices}, Stage 2's reads run on {stage2_devices}")
     if THREADS_STARTED_TOO_EARLY and budget.device_kind != "cuda":
         log("this fit may be many times slower beside other programs: Numba's threads were running before sv_pgs was imported, and compute "
             "while they wait for each other. Restart the session and import sv_pgs before anything runs on Numba's threads")

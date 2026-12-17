@@ -127,9 +127,9 @@ def _count(line, counts):
 
 
 @compiled(parallel=True, nogil=True)
-def _plan(tile, columns, kind, base, named, homozygotes, sums, squares):
+def _plan(tile, columns, kind, base, named, homozygotes, fractions, sums, squares):
     """Each row's kind, its most frequent code, how many people its list names (-1 with a missing code), its people with 0 and with 2
-    copies, and the sums of its signed codes and their squares, among the people ``columns``."""
+    copies and with a fraction, and the sums of its signed codes and their squares, among the people ``columns``."""
     people = columns.shape[0]
     for row in numba.prange(tile.shape[0]):
         line, counts = np.empty(people, np.uint8), np.empty((_FOUR, MISSING_CODE + 1), np.int64)
@@ -152,7 +152,7 @@ def _plan(tile, columns, kind, base, named, homozygotes, sums, squares):
             kind[row], named[row] = _BYTE, 0
         if counts[0, MISSING_CODE]:
             named[row] = -1
-        base[row], sums[row], squares[row] = most, total, square
+        base[row], fractions[row], sums[row], squares[row] = most, broken, total, square
         homozygotes[row, 0], homozygotes[row, 1] = counts[0, 0], counts[0, MAXIMUM_CODE]
 
 
@@ -228,7 +228,8 @@ class _Growing:
 
 class PackedCodes:
     """The codes [records, people] of a store's records, packed; put a tile at a time, in any order, before any is read. Beside each
-    record are the ``sums`` and ``squares`` of its signed codes and how many people have 0 and 2 copies (``homozygotes``)."""
+    record are the ``sums`` and ``squares`` of its signed codes and how many people have 0 and 2 copies (``homozygotes``) and no whole number
+    of them (``fractions``)."""
 
     def __init__(self, records: int, people: int) -> None:
         self.people = int(people)
@@ -236,7 +237,7 @@ class PackedCodes:
         self.kind, self.base = np.zeros(records, dtype=np.uint8), np.zeros(records, dtype=np.uint8)
         self.first, self.lists = np.zeros(records, dtype=np.int64), np.zeros((records, 2), dtype=np.int64)
         self.sums, self.squares = np.zeros(records, dtype=np.int64), np.zeros(records, dtype=np.int64)
-        self.homozygotes = np.zeros((records, 2), dtype=np.int64)
+        self.homozygotes, self.fractions = np.zeros((records, 2), dtype=np.int64), np.zeros(records, dtype=np.int64)
 
     @classmethod
     def of(cls, signed: NDArray[np.int8]) -> PackedCodes:
@@ -252,7 +253,7 @@ class PackedCodes:
 
     @property
     def nbytes(self) -> int:
-        return sum(values.nbytes for values in (*self.arrays, self.sums, self.squares, self.homozygotes))
+        return sum(values.nbytes for values in (*self.arrays, self.sums, self.squares, self.homozygotes, self.fractions))
 
     def most(self, records: int) -> int:
         """The bytes that ``records`` more can add at the most: a byte a person each, in whole cache lines."""
@@ -264,7 +265,7 @@ class PackedCodes:
             raise ValueError(f"{tile.shape} codes don't hold {self.people} people for the records from {start} of {self.kind.size}")
         put, tile, named = slice(start, start + tile.shape[0]), np.ascontiguousarray(tile), np.empty(tile.shape[0], dtype=np.int64)
         kind, base = self.kind[put], self.base[put]
-        launch(_plan, tile, columns, kind, base, named, self.homozygotes[put], self.sums[put], self.squares[put])
+        launch(_plan, tile, columns, kind, base, named, self.homozygotes[put], self.fractions[put], self.sums[put], self.squares[put])
         if np.any(named < 0):
             raise ValueError(f"record {start + int(np.argmin(named))} has a code above {MAXIMUM_CODE} (missing)")
         lengths = -(-self.people * kind.astype(np.int64) // _BYTE)
