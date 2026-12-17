@@ -51,7 +51,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('all_of_us.py', 'CKD_EPI_2021_SCALE'): ('spec', frozenset({142.0}), 'CKD-EPI 2021 creatinine equation (Inker et al. 2021, NEJM 385:1737)'),
     ('all_of_us.py', 'CKD_EPI_2021_UPPER_EXPONENT'): ('spec', frozenset({-1.2}), 'CKD-EPI 2021 creatinine equation (Inker et al. 2021, NEJM 385:1737)'),
     ('all_of_us.py', 'CKD_EPI_2021_AGE_FACTOR'): ('spec', frozenset({0.9938}), 'CKD-EPI 2021 creatinine equation (Inker et al. 2021, NEJM 385:1737)'),
-    ('all_of_us.py', 'build_all_of_us_measurement_targets'): ('definitional', frozenset({0.25, 0.75}), 'quartiles of a metadata summary'),
+    ('all_of_us.py', 'measurement_targets'): ('definitional', frozenset({0.25, 0.75}), 'quartiles of a metadata summary'),
     ('all_of_us.py', 'MINIMUM_REPORTED_PARTICIPANTS'): ('spec', frozenset({21}), 'All of Us Data and Statistics Dissemination Policy: no count of 1 to 20'),
     ('all_of_us.py', '_age_on'): ('derived', frozenset({7, 365.25}), 'only the birth year is released, so July 1 (month 7) is the unbiased birthday; 365.25-day Julian year'),
     ('cli.py', 'run'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),

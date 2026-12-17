@@ -76,7 +76,7 @@ from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store
 from all_of_us.store import store_inputs
 from benchmarks.bench_real import aou_compare, aou_ldpred2
 from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables, stage2_wiring
-from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
+from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, chromosome_number, encode_dosage_milli
@@ -400,7 +400,7 @@ class _FakeBigQuery:
         self.disease, self.measurement = disease, measurement
 
     def query(self, sql: str, job_config):
-        rows = self.measurement if sql == build_all_of_us_measurement_sql() else self.disease
+        rows = self.measurement if sql == measurement_sql() else self.disease
         return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in rows])
 
 
