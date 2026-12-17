@@ -125,3 +125,9 @@ def test_the_step_is_where_the_level_changes():
     version = held(**{commit: {study: [fit(r2, seconds=seconds)] for study in of} for commit, r2, seconds in (("a", 0.5, 5.0), ("b", 0.5, 9.0), ("c", 0.2, 9.0))})
     trees = dict.fromkeys("abc", "")
     assert "from b to c" in compare.blamed(version, trees, of, False) and "from a to b" in compare.blamed(version, trees, of, True)
+
+
+def test_a_signal_that_no_version_finds_is_counted_by_itself():
+    of = [(compare.STRONG, 1), (compare.STRONG, 2)]
+    version = held(base={of[0]: [fit(0.01)], of[1]: [fit(0.6)]}, new={of[0]: [fit(0.02)], of[1]: [fit(0.01)]})
+    assert [(pair.lost, pair.unseen) for pair in compare.pairs(version, "base", "new", of)] == [((0, 0), 1), ((0, 1), 0)]
