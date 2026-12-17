@@ -144,7 +144,7 @@ def tables(folder: Path) -> dict[str, str]:
     for row in read_table(folder / "fits.tsv", COLUMNS):
         rounds = [int(seconds) for seconds in row["round_seconds"].split(",") if seconds]
         after = {f"after_round_{count}": str(sum(rounds[:count])) if len(rounds) >= count else "" for count in (1, 5)}
-        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if row[f"seconds_{part}"] else "" for part in ("curvature", "means", "rest")}
+        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if rounds and row[f"seconds_{part}"] else "" for part in ("curvature", "means", "rest")}
         made.append({**row, **after, **shares, "after_the_last": str(sum(rounds)) if rounds else ""})
     return {"summary.tsv": table_text(SUMMARY, made)}
 
