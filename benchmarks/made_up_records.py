@@ -37,6 +37,8 @@ BY_DRUG, WITH_PROCEDURE = 0.3, 0.1
 """The shares of a disease's cases with one diagnosis and its drug, and with a procedure, where the definition knows any."""
 EXCLUDED, AMBIGUOUS, DRUG_WITHOUT_DISEASE = 0.01, 0.003, 0.01
 IN_HOSPITAL, PREGNANT, GROSS_ERROR = 0.1, 0.05, 0.003
+READINGS = 3.5
+"""Readings of each measured trait a person, on average, before those outside the records are dropped."""
 IN_WINDOW = 0.02
 """The share of people with a record that opens one of a measured trait's clinical windows, for each window."""
 ENROLLED = 0.6
@@ -164,7 +166,7 @@ def write_records(
     for name, level in levels.items():
         rule = phenotypes.trait_named(name)
         value_at, noise, units, effect = LEVELS[name]
-        people = np.repeat(everyone, rng.poisson(3.5, count))
+        people = np.repeat(everyone, rng.poisson(READINGS, count))
         after = rng.integers(0, 12 * 365, people.size)
         values = value_at(level, female)[people] + noise * rng.normal(size=people.size)
         if rule.treatment is not None and effect is not None:
