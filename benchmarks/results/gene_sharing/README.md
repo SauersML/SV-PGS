@@ -56,6 +56,12 @@ From searches on 16 December 2026, abstracts and excerpts only:
 - **Scored** in all held-out people, by ancestry group, and in those who carry a variant that breaks one of the genes, apart for variants
   without a carrier in training.
 
+**A second set of genes.** All traits of a design share one draw of 100 genes. Its few common genes weigh in every one of them, and more
+traits don't average that out. For the main case, realistic strength and rho 0.7, a second set of genes is therefore drawn, with as many
+traits as the first. Both are shown side by side. If the differences between the scores agree within two standard errors they are pooled.
+If not, the spread between the two sets is the uncertainty that is given, not the one over traits. This was written on 16 December 2026
+while the first fits were running, before anybody had read a gain.
+
 ## The rule, fixed before the first trait
 
 Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over 32 traits per case at the
