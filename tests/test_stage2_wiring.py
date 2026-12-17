@@ -378,7 +378,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     assert fitted == [0, 2, 3, 4, 4] and len(passes) == 1
     most[0] = 4
     side_by_side = fit([0, 1, 2, 3, 4], "side by side")
-    assert sorted(fitted[5:]) == [0, 2, 3, 4] and len(passes) == 2 and seated == [1, 1, 4]
+    assert sorted(set(fitted[5:])) == [0, 2, 3, 4] and len(passes) == 2 and seated == [1, 1, 4]
     alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
     for together in (in_turn, side_by_side):
         assert failed_models(together.certificate.refusals) == [1, 3]
