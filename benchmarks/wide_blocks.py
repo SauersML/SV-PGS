@@ -3,6 +3,7 @@
     uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK > passes.tsv
     uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 8 > orders.tsv
     uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 3 --together > together.tsv
+    uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 3 --few > few.tsv
 
 A pass goes through the records in blocks. A block starts from exact products x'W e, updates its members in order for some rounds, each step
 corrected by a Gram, and then moves e by the true genotypes. So the Gram has no part where every step is zero. ``own`` is each trait's X'WX;
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numba
@@ -30,6 +32,8 @@ from sv_pgs.mean_field import law_moments, node_terms
 
 SIZE = Size(training=20_000, test=1_000, records=20_000, chromosomes=1, megabases=7.0, causal=200, heritability=0.3)
 CASES = (0.5, 0.1, 0.02, 0.005)
+MANY, FEW = replace(SIZE, training=60_000), (0.01, 0.003, 0.001)
+"""Diseases with few cases among more people: their weights leave few people that count, so blocks far apart correlate more by chance."""
 ANCESTRY = (0.2, 1.5)
 """The standard deviation of the covariates' part of the liability: mild, and so strong that the weights follow ancestry and age."""
 NODES = 138
@@ -41,6 +45,7 @@ METHODS = (
 ORDERED = ((1_024, "common", 1, 1), (1_024, "common", 1, 8), (1_024, "common", 4, 1), (1_024, "common", 4, 8))
 FAR = ((1_024, "common", 4, 1, 1), (1_024, "common", 4, 1, 2), (1_024, "common", 4, 1, 4), (1_024, "common", 4, 1, 8), (1_024, "common", 1, 1, 1), (1_024, "common", 1, 1, 4))
 """The same, and how many blocks from places far apart step before e moves."""
+FAR_FEW = ((1_024, "common", 1, 1, 1), (1_024, "common", 1, 1, 2), (1_024, "common", 1, 1, 4))
 MOST = 400
 SETTLED = 3e-6
 """The change of the fitted values in a pass, as a share of them, that ends a run."""
@@ -48,15 +53,15 @@ NEAR = (1e-2, 1e-3, 1e-4)
 COLUMNS = ("order", "cases", "covariates", "weights_cv", "block", "gram", "rounds", "beside", "together", "passes", "objective", "test_r2", *(f"passes_to_{near:g}" for near in NEAR), "objective_above_reference", "apart_from_reference", "rises", "shorter", "largest_curvature_ratio", "seconds")
 
 
-def cohort(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def cohort(size: Size, work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Standardized genotypes [record, person] in float32, covariates with a constant, and the genetic value; then new people's genotypes, on the
     same scale, and their genetic value."""
-    simulate(SIZE, 1, work)
+    simulate(size, 1, work)
     people = np.load(work / "people.npz")
     training = people["training"]
     codes = np.load(work / "codes.npy", mmap_mode="r")
-    genotypes, fresh = np.empty((SIZE.records, SIZE.training), dtype=np.float32), np.empty((SIZE.records, SIZE.test), dtype=np.float32)
-    for start in range(0, SIZE.records, 1_000):
+    genotypes, fresh = np.empty((size.records, size.training), dtype=np.float32), np.empty((size.records, size.test), dtype=np.float32)
+    for start in range(0, size.records, 1_000):
         rows = codes[start : start + 1_000].astype(np.float32) / CODES_PER_ALLELE
         rows -= rows[:, training].mean(axis=1, keepdims=True)
         rows /= np.maximum(rows[:, training].std(axis=1, keepdims=True), 1e-6)
@@ -66,11 +71,11 @@ def cohort(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, 
     return genotypes, covariates, genetic[training], fresh, genetic[~training]
 
 
-def traits(covariates: np.ndarray, genetic: np.ndarray) -> tuple[np.ndarray, np.ndarray, list[tuple[float, float]]]:
+def traits(covariates: np.ndarray, genetic: np.ndarray, shares: tuple[float, ...]) -> tuple[np.ndarray, np.ndarray, list[tuple[float, float]]]:
     """Each trait's weights and working residual [trait, person] at the logistic fit of the covariates and the genetic value."""
     rng, names, weights, residuals = np.random.default_rng(3), [], [], []
     for spread in ANCESTRY:
-        for share in CASES:
+        for share in shares:
             pull = covariates[:, 1:] @ rng.normal(size=covariates.shape[1] - 1)
             liability = genetic + spread * (pull - pull.mean()) / pull.std() + np.sqrt(1.0 - SIZE.heritability) * rng.normal(size=genetic.size)
             label = (liability > np.quantile(liability, 1.0 - share)).astype(float)
@@ -261,9 +266,11 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("--orders", type=int, default=0, help="random orders for the methods of ORDERED, instead of every method once")
     parser.add_argument("--together", action="store_true", help="the methods of FAR over the random orders")
+    parser.add_argument("--few", action="store_true", help="the methods of FAR_FEW, for diseases with few cases among 60,000 people")
     given = parser.parse_args()
-    genotypes, covariates, genetic, fresh, truth = cohort(given.work)
-    weights, residuals, names = traits(covariates, genetic)
+    genotypes, covariates, genetic, fresh, truth = cohort(MANY if given.few else SIZE, given.work)
+    weights, residuals, names = traits(covariates, genetic, FEW if given.few else CASES)
+    far = FAR_FEW if given.few else FAR if given.together else ()
     problem = Problem(genotypes, covariates, weights, residuals)
     print("\t".join(COLUMNS), flush=True)
     placed, rng = np.arange(SIZE.records), np.random.default_rng(7)
@@ -271,13 +278,13 @@ def main() -> None:
         if given.orders:
             blocks = [rng.permutation(np.arange(first, min(first + 1_024, SIZE.records))) for first in range(0, SIZE.records, 1_024)]
             # The short last block stays last, so that every block still holds neighbours; blocks that step together have to stay far apart.
-            wanted = np.concatenate(blocks if given.together else [blocks[number] for number in (*rng.permutation(len(blocks) - 1), len(blocks) - 1)])
+            wanted = np.concatenate(blocks if far else [blocks[number] for number in (*rng.permutation(len(blocks) - 1), len(blocks) - 1)])
             back = np.empty_like(placed)
             back[placed] = np.arange(placed.size)
             problem.reorder(back[wanted])
             placed = wanted
         reference = None
-        for method in FAR if given.together else ORDERED if given.orders else METHODS:
+        for method in far or (ORDERED if given.orders else METHODS):
             block, kind, rounds, beside, *_ = method
             found = problem.run(*method)
             reference = reference or found

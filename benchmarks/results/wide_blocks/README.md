@@ -30,6 +30,26 @@ whole fit.
 `passes.tsv` has one order of the records, `orders.tsv` five random ones for one round and four for four rounds. The second run was planned with eight orders and ended at its
 time limit.
 
+## Can several blocks step before the residual moves?
+
+On a card the arrays of people cross the memory after every block, which costs more than the products themselves. In `together.tsv` 1, 2, 4 or 8 blocks step from the same
+residual, each with its own correlation, and it then moves once for all of them. The blocks lie as far apart on the 7 megabases as they can. Three random orders of the records
+inside the blocks, eight traits each; where the true curvature is above the foreseen one, a trait's step is shortened to a length that can't raise its objective.
+
+| Rounds | Blocks together | Passes to within .001, mean (slowest trait of each order) | Objective against one block: same / better / worse, mean | r2 in new people against one block (standard error) |
+|---|---|---|---|---|
+| 4 | 1 | 10.6 (14, 34, 15) | | |
+| 4 | 2 | 10.0 (14, 32, 16) | 12 / 10 / 2, -4.9 | +.003 (.003) |
+| 4 | 4 | 11.5 (17, 35, 14) | 5 / 14 / 5, -6.8 | +.006 (.003) |
+| 4 | 8 | 12.7 (20, 29, 20) | 7 / 15 / 2, -6.8 | -.007 (.007) |
+| 1 | 1 | 20.2 (82, 54, 48) | | |
+| 1 | 4 | 22.0 (84, 63, 56) | 8 / 9 / 7, -3.4 | +.004 (.002) |
+
+- **Four blocks together cost about a tenth more passes** and end in better solutions more often than in worse ones. No step of any run raised an objective.
+- **Eight are too many for 20,000 people:** one order took 119 passes until everything stood still, against 39 with one block. What unrelated records correlate by chance grows
+  with records over people, so 100,000 people should bear more; that isn't tested.
+- Expected before the run: as many passes within 10 % for two and four blocks, up to 20 % more for eight, and no systematic difference in the objective. The last was wrong.
+
 ## What came out
 
 - **No block ever made an objective worse.** The largest curvature ratio was 1.66.
