@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit
-from sv_pgs.band_solve import BandFactor, inverse_form
+from sv_pgs.band_solve import BandFactor, ThinPreparation, inverse_form, inverse_forms
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
@@ -85,6 +85,87 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
     resolved = np.finfo(np.float64).eps * count * np.max(np.abs(spectrum)) / np.min(np.abs(spectrum))
     assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= max(tolerance, resolved)
     assert products < count
+
+
+def _weighed_design(generator: np.random.Generator, samples: int, width: int, blocks: int) -> tuple[np.ndarray, np.ndarray, list[slice]]:
+    """Columns in LD that runs past the blocks, the people's weights of a trait, and the blocks."""
+    count = width * blocks
+    design = generator.standard_normal((samples, count))
+    for column in range(1, count):
+        design[:, column] = 0.95 * design[:, column - 1] + np.sqrt(1.0 - 0.95**2) * design[:, column]
+    return design, generator.gamma(2.0, 0.5, samples), [slice(block * width, (block + 1) * width) for block in range(blocks)]
+
+
+@pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
+@pytest.mark.parametrize("over", ["block", "all"])
+@pytest.mark.parametrize("directions", [0, 1, 12, 40])
+def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense_one(directions: int, over: str, wider: int) -> None:
+    """The directions are of the people without weights, R of a trait whose weights differ, and some records' posteriors are wider than their
+    likelihoods. M is built here from its definition."""
+    generator = np.random.default_rng(6)
+    design, weights, spans = _weighed_design(generator, 300, 40, 8)
+    count, noise = design.shape[1], 0.7
+    people = [np.linalg.qr(design[:, span] @ generator.standard_normal((40, directions)))[0] for span in spans]
+    loadings = [(design[:, span].T @ basis).astype(np.float32) for span, basis in zip(spans, people)]
+    groups = [[block] for block in range(8)] if over == "block" else [list(range(8))]
+    middles = []
+    for members in groups:
+        beside = np.hstack([people[block] for block in members])
+        middles.append((members, beside.T @ (weights[:, None] * beside) / noise))
+    gram = design.T @ (weights[:, None] * design) / noise
+    omega, precision = np.diagonal(gram).copy(), 100.0 * np.exp(generator.normal(size=count))
+    pairs = (np.arange(wider) * 53)[:, None] + np.arange(2)
+    precision[pairs] = -0.5 * omega[pairs]
+    preparation = ThinPreparation(loadings, middles, precision, omega)
+    held = np.zeros((count, count))
+    for members, middle in middles:
+        rows = np.concatenate([np.arange(spans[block].start, spans[block].stop) for block in members])
+        joined = np.zeros((rows.size, middle.shape[0]))
+        for index, block in enumerate(members):
+            joined[index * 40 : (index + 1) * 40, index * directions : (index + 1) * directions] = loadings[block]
+        held[np.ix_(rows, rows)] = joined @ middle @ joined.T
+    share = np.sqrt(np.minimum(1.0, omega / np.maximum(np.diagonal(held), 1e-300)))
+    held *= share[:, None] * share[None, :]
+    diagonal = np.abs(precision) + omega
+    matrix = held + np.diag(np.maximum(diagonal - np.diagonal(held), np.finfo(np.float32).eps * diagonal))
+    np.testing.assert_allclose(np.diagonal(matrix), diagonal, rtol=1e-6)
+    inverse = preparation.solve(np.eye(count))
+    size = np.sqrt(np.diagonal(np.linalg.inv(matrix)))
+    np.testing.assert_allclose(inverse / size[:, None] / size, np.linalg.inv(matrix) / size[:, None] / size, atol=1e-9)
+    np.testing.assert_allclose(inverse, inverse.T, atol=1e-13 * np.max(np.abs(inverse)))
+    total = np.diag(precision) + gram
+    assert (np.linalg.eigvalsh(total)[0] < 0.0) == (wider > 0)
+    right = np.sqrt(diagonal)[:, None] * generator.standard_normal((count, 5))
+    dense = right.T @ np.linalg.solve(total, right)
+    form, _rank, products = inverse_form(lambda values: total @ values, preparation.solve, right, 1e-8)
+    assert np.linalg.norm(form - dense) <= 1e-7 * np.linalg.norm(dense)
+    if directions == 40 and over == "all" and not wider:  # as many as a block has records, and weights that vary by .7 of their mean
+        bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8)[2]
+        assert 2 * products <= bare, (products, bare)
+
+
+def test_several_forms_share_their_products_and_are_each_its_own() -> None:
+    """One is singular: that is its answer, and the others' stay what they are alone, to the last digit."""
+    generator = np.random.default_rng(8)
+    count = 60
+    totals = [np.diag(np.logspace(0, decades, count)) + (lambda noise: noise @ noise.T / count)(generator.standard_normal((count, count))) for decades in (0, 2, 4)]
+    totals.insert(1, np.diag(np.concatenate([[0.0], np.ones(count - 1)])))
+    rights = [generator.standard_normal((count, columns)) for columns in (2, 3, 1, 4)]
+    problems = [(lambda values, total=total: values / np.maximum(np.diagonal(total), 1.0)[:, None], right, 1e-8) for total, right in zip(totals, rights)]
+    rights[1][:, 0] = np.eye(count)[:, 0]
+    calls: list[list[int]] = []
+
+    def product(asked: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+        calls.append(sorted(asked))
+        return {index: totals[index] @ values for index, values in asked.items()}
+
+    answers = inverse_forms(product, problems)
+    assert isinstance(answers[1], np.linalg.LinAlgError)
+    for index in (0, 2, 3):
+        form, rank, products = inverse_form(lambda values: totals[index] @ values, *problems[index])
+        np.testing.assert_array_equal(answers[index][0], form)
+        assert answers[index][1:] == (rank, products) and sum(index in asked for asked in calls) == products
+    assert len(calls) == max(sum(index in asked for asked in calls) for index in range(4)) and calls[0] == [0, 1, 2, 3]
 
 
 def test_a_singular_precision_has_no_form() -> None:

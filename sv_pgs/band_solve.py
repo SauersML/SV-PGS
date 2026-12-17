@@ -12,11 +12,11 @@ than its likelihood, and two such variants in high LD leave R negative along the
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Generator, Sequence
 
 import numba
 import numpy as np
-from scipy.linalg import blas, lapack
+from scipy.linalg import blas, lapack, solve_triangular
 
 from sv_pgs._typing import F64Array
 from sv_pgs.host_kernels import _blas, cross, product as dense_product, promoted_product, solve_lower
@@ -90,23 +90,60 @@ class BandFactor:
         return self.scale[:, None] * values
 
 
-def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> tuple[F64Array, int, int]:
-    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank and the products it took: ``product`` is P -> R P
-    and ``solve`` a positive definite preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to
-    T'|R|^-1 T (|R| in M's metric: the form itself where R is positive definite) in every direction, or where a step changes
-    less than float64 resolves: its rounding times the spread of M^-1 R's eigenvalues, which over five orders of magnitude can
-    be all there is to have.
+class ThinPreparation:
+    """M^-1 for M = diag(d) + N K N', close to R = diag(t) + Xp'Xp / sigma^2 for a trait whose metric may weigh each person: N [records, r]
+    are the records' loadings on a few directions Z of the people (``thin_factors``), made once for a cohort, and K = Z'Z / sigma^2 in
+    the trait's metric. ``middles`` holds each K with the LD blocks it goes over: beyond one block it carries LD that no band
+    reaches. d is R's own diagonal, |t| in t's place (the module's docstring), less what the directions hold of it: a record
+    that goes with no other loses nothing, however few the directions.
 
-    Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so the form
-    is C'(H^-1)_11 C. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no breakdown. A column
-    that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding into
-    errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the least
-    |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly touch
-    can hide a smaller one.
+    By Woodbury M^-1 = d^-1 - d^-1 N H N' d^-1 with H = K - K Q (I + Q'K Q)^-1 Q'K and N'd^-1 N = Q Q'. H is formed once, so a solve is
+    one product with N and one back, over the records and not the people, and symmetric to rounding."""
 
-    The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
-    magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
-    are kept, and each new one is made orthogonal to all."""
+    def __init__(self, loadings: Sequence[np.ndarray], middles: Sequence[tuple[Sequence[int], F64Array]], precision: F64Array, omega: F64Array) -> None:
+        diagonal = np.abs(precision) + omega
+        if not np.all(diagonal > 0.0):
+            raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no preparation")
+        edges = np.cumsum([0, *(part.shape[0] for part in loadings)])
+        self.loadings, self.spans = loadings, [slice(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:])]
+        self.inverse, self.weight, self.reduced = np.empty_like(diagonal), np.empty_like(diagonal), []
+        for members, middle in middles:
+            starts = np.cumsum([0, *(loadings[block].shape[1] for block in members)])
+            within = [slice(int(a), int(b)) for a, b in zip(starts[:-1], starts[1:])]
+            across, roots = np.empty_like(middle), []
+            for block, own in zip(members, within):
+                span, part = self.spans[block], np.asarray(loadings[block], dtype=np.float64)
+                held = np.einsum("ij,ij->i", dense_product(part, middle[own, own]), part)
+                # Weighed otherwise than where they were made, the directions can say more of a record than there is of it.
+                share = np.minimum(1.0, omega[span] / np.maximum(held, np.finfo(np.float64).tiny))
+                kept = np.maximum(diagonal[span] - share * held, np.finfo(np.float32).eps * diagonal[span])
+                self.inverse[span], self.weight[span] = 1.0 / kept, np.sqrt(share) / kept
+                scaled = part * np.sqrt(share / kept)[:, None]
+                lengths, axes = np.linalg.eigh(cross(scaled, scaled))
+                roots.append(axes * np.sqrt(np.maximum(lengths, 0.0)))
+                across[:, own] = dense_product(middle[:, own], roots[-1])
+            inner = np.vstack([cross(root, across[own]) for root, own in zip(roots, within)])
+            inner[np.diag_indices_from(inner)] += 1.0
+            left = solve_triangular(np.linalg.cholesky(inner), across.T, lower=True, check_finite=False)
+            reduced = middle - cross(left, left)
+            self.reduced.append((members, within, 0.5 * (reduced + reduced.T)))
+
+    def solve(self, right: F64Array) -> F64Array:
+        """M^-1 right (records x r)."""
+        if not right.shape[1]:  # BLAS takes no operand without columns
+            return np.zeros(right.shape)
+        scaled, values = self.weight[:, None] * right, self.inverse[:, None] * right
+        for members, within, reduced in self.reduced:
+            sums = np.vstack([promoted_product(self.loadings[block], scaled[self.spans[block]], transposed=True) for block in members])
+            sums = dense_product(reduced, sums)
+            for block, own in zip(members, within):
+                span = self.spans[block]
+                values[span] -= self.weight[span][:, None] * promoted_product(self.loadings[block], sums[own])
+        return values
+
+
+def _form_steps(solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> Generator[F64Array, F64Array, tuple[F64Array, int, int]]:
+    """``inverse_form`` without its products: yields each P, is sent R P, and returns what ``inverse_form`` does."""
     blocks: list[tuple[F64Array, F64Array]] = []
 
     def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
@@ -136,7 +173,7 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     link, products = np.zeros((rank, 0)), 0
     while True:
         blocks.append((block, direction))
-        image = product(direction)
+        image = yield direction
         products += 1
         own = cross(direction, image)
         across = np.hstack([np.zeros((link.shape[0], ritz.shape[0] - link.shape[1])), link])
@@ -157,6 +194,56 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
                 return scale.T @ form @ scale, rank, products
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
+
+
+def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> tuple[F64Array, int, int]:
+    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank and the products it took: ``product`` is P -> R P
+    and ``solve`` a positive definite preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to
+    T'|R|^-1 T (|R| in M's metric: the form itself where R is positive definite) in every direction, or where a step changes
+    less than float64 resolves: its rounding times the spread of M^-1 R's eigenvalues, which over five orders of magnitude can
+    be all there is to have.
+
+    Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so the form
+    is C'(H^-1)_11 C. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no breakdown. A column
+    that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding into
+    errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the least
+    |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly touch
+    can hide a smaller one.
+
+    The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
+    magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
+    are kept, and each new one is made orthogonal to all."""
+    (answer,) = inverse_forms(lambda asked: {0: product(asked[0])}, [(solve, right, tolerance)])
+    if isinstance(answer, np.linalg.LinAlgError):
+        raise answer
+    return answer
+
+
+def inverse_forms(
+    product: Callable[[dict[int, F64Array]], dict[int, F64Array]], problems: Sequence[tuple[Callable[[F64Array], F64Array], F64Array, float]],
+) -> list[tuple[F64Array, int, int] | np.linalg.LinAlgError]:
+    """``inverse_form`` of several problems (their ``solve``, ``right`` and ``tolerance``) that advance together, so that a pass over
+    the genotypes serves all of them: ``product`` takes P by problem and gives R P, each with its problem's R. One that has ended is
+    in no later product. A singular R is that problem's answer, the error itself, and ends no other."""
+    steps = [_form_steps(*problem) for problem in problems]
+    answers: list[Any] = [None] * len(steps)
+    asked: dict[int, F64Array] = {}
+
+    def advance(index: int, image: F64Array | None) -> None:
+        asked.pop(index, None)
+        try:
+            asked[index] = steps[index].send(image)
+        except StopIteration as ended:
+            answers[index] = ended.value
+        except np.linalg.LinAlgError as error:
+            answers[index] = error
+
+    for index in range(len(steps)):
+        advance(index, None)
+    while asked:
+        for index, image in product(dict(asked)).items():
+            advance(index, image)
+    return answers
 
 
 def mean_field_curvature(
