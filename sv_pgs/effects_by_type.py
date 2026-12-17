@@ -2,7 +2,7 @@
 of small variants, how few variants hold most of it, and how effects change with frequency and length.
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
-(``draw_laws``); ``Finding`` holds its median over the draws and their 5% and 95% points. The learned prior is not read: its
+(``draw_laws``); ``Finding`` holds its estimate and the draws' 5% and 95% points. The learned prior is not read: its
 variance is no estimate of heritability (docs/model.md). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
@@ -243,7 +243,7 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
 
 @dataclass(frozen=True)
 class Finding:
-    """One quantity of one group: its median over the draws, the ends of its interval at LEVEL, and what that says."""
+    """One quantity of one group: its estimate from the draws, the ends of its interval at LEVEL, and what that says."""
 
     estimate: float
     low: float
@@ -278,12 +278,18 @@ def verdict(quantity: str, low: float, high: float) -> str:
     return UNKNOWN if low <= below and high >= above else "about the same" if low > below and high < above else "not clear"
 
 
+ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_per_variant")
+"""The quantities whose estimate is the mean over the draws. The means of the shares still add up to 1, and none is low only because its draws are
+lopsided. A ratio, a slope or a count keeps the median, because a few extreme draws would decide its mean."""
+
+
 def finding(quantity: str, draws: F64Array) -> Finding:
-    """The quantity's median and interval over its ``draws``; NaN where a draw has no value."""
+    """The quantity's estimate (``ADDED_UP``) and interval over its ``draws``; NaN where a draw has no value."""
     if not np.all(np.isfinite(draws)):
         return Finding(np.nan, np.nan, np.nan, "")
     low, middle, high = np.quantile(draws, [(1.0 - LEVEL) / 2.0, 0.5, (1.0 + LEVEL) / 2.0], method="weibull")
-    return Finding(float(middle), float(low), float(high), verdict(quantity, float(low), float(high)))
+    estimate = draws.mean() if quantity in ADDED_UP else middle
+    return Finding(float(estimate), float(low), float(high), verdict(quantity, float(low), float(high)))
 
 
 def drawn(
@@ -367,7 +373,7 @@ def effect_report(
             cases = np.nan if prevalence is None else float(prevalence[place])
             size = 1.0 if np.isnan(cases) else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases))
         else:
-            cases, size = np.nan, 1.0 / np.sqrt(np.median(covariance.sum(axis=(0, 1))) + noise_variance[place])
+            cases, size = np.nan, 1.0 / np.sqrt(np.mean(covariance.sum(axis=(0, 1))) + noise_variance[place])
         counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
         for (group, quantity), draws in quantities(tally, covariance, size).items():
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):

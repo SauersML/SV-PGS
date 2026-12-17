@@ -1,0 +1,239 @@
+"""A yes/no trait's likelihood in four numbers a record (``yes_no_terms``), and the chains that draw from it, against sums and walks over the people themselves."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from scipy.optimize import minimize_scalar
+
+from sv_pgs import single_precision, yes_no_terms
+from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.compiled import compiled
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
+from sv_pgs.piece_sweeps import Pieces, entering
+from sv_pgs.shared_covariates import Adjusted
+from sv_pgs.yes_no_terms import Asked, about, terms_of
+from tests.test_piece_chains import read
+from tests.test_piece_sweeps import Source
+
+
+@pytest.mark.parametrize("cases", [0.2, 0.01])
+def test_a_records_own_curve_is_the_sum_over_its_people(cases: float) -> None:
+    """Called genotypes of rare and common alleles, and dosages of common ones, for people whose chances differ. As far out as 12 nats."""
+    rng, people = np.random.default_rng(4), 50_000
+    side = np.where(rng.random(people) < 0.3, 1.0, 0.0)
+    odds = np.log(cases / (1.0 - cases)) + 0.7 * side + 0.3 * rng.standard_normal(people)
+    labels, covariates = (rng.random(people) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64), np.column_stack([np.ones(people), side])
+    alleles = rng.binomial(2, np.array([0.002, 0.02, 0.4])[:, None], (3, people))
+    blurred = np.clip(alleles[1:] + 0.15 * rng.standard_normal((2, people)), 0.0, 2.0)
+    codes = np.rint(np.concatenate([alleles, blurred]) * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    reference = about(labels, covariates, 0.3 * side, np.ones(people, dtype=bool))
+    assert np.max(np.abs(covariates.T @ reference.pull)) < 1e-4
+    terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes, Asked.about(reference, covariates))
+    root = np.sqrt(reference.weights)[:, None] * covariates @ reference.factor
+    for record, own in enumerate((codes - codes.mean(axis=1)[:, None]) / codes.std(axis=1)[:, None]):
+        weighted = np.sqrt(reference.weights) * own
+        square = weighted @ weighted - np.square(root.T @ weighted).sum()
+        np.testing.assert_allclose([terms.square[record], terms.pull[record]], [square, own @ reference.pull / np.sqrt(square)], rtol=1e-6)
+        middle = own @ reference.weights / reference.weights.sum()
+        share = square / (reference.weights @ np.square(own - middle))
+        for far in (-4.0, -1.5, 0.4, 1.5, 4.0):
+            step = far / np.sqrt(square) * (own - middle)
+
+            def height(constant: float, step: np.ndarray = step) -> float:
+                return float((np.log1p(reference.chance * np.expm1(constant + step)) - reference.chance * (constant + step)).sum())
+
+            exact = share * minimize_scalar(height, bracket=(-0.1, 0.1)).fun
+            assert abs(yes_no_terms._lost(far, terms.bend[record], terms.share[record], 1.0) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
+
+
+def test_heights_in_single_precision_are_those_in_double() -> None:
+    far = np.linspace(-40.0, 40.0, 161, dtype=np.float32)
+    heights, lines, powers, exponents = (np.empty(far.size, dtype=kind) for kind in (np.float32, np.float32, np.float32, np.int32))
+    for bend, square in ((1e-3, 1.0), (0.02, 1.0), (-0.3, 1.0), (1.0, 0.4), (-1.0, 0.002)):
+        for share in (1e-6, 0.01, 0.5):
+            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights, lines, powers, exponents)
+            exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
+            np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=2e-3, err_msg=str((bend, share)))
+            slope, curvature = yes_no_terms._leaning(2.0, bend, share, square)
+            assert abs(yes_no_terms._peak(slope, bend, share, square) - 2.0) < 1e-6
+            above, here, below = (yes_no_terms._lost(2.0 + step, bend, share, square) for step in (1e-3, 0.0, -1e-3))
+            np.testing.assert_allclose([slope, curvature], [(above - below) / 2e-3, (above + below - 2.0 * here) / 1e-6], rtol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("cases", "carriers", "chance"), [(200, 1_000, 0.01), (0, 200, 0.01), (6, 20, 0.05), (2, 5, 0.0005), (5, 5, 0.0005), (5, 10, 0.001), (30, 1_000, 0.001), (60, 6_000, 0.01), (950, 1_000, 0.2), (40, 40, 0.01)],
+)
+@pytest.mark.parametrize("variance", [0.05, 2.0, 9.0])
+def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance: float, variance: float) -> None:
+    """Carriers who all have the same chance: far more cases than expected, none, and hardly any expected, all about log odds without the record's own effect."""
+    square = carriers * chance * (1.0 - chance)
+    curve = np.empty((4, 1))
+    yes_no_terms.in_units(np.array([[(cases - carriers * chance) / np.sqrt(square)], [1.0 / np.sqrt(square)], [chance]]), curve)
+    spread = variance * square / curve[3, 0]
+    assert spread > yes_no_terms.NARROW
+    peak = yes_no_terms._peak(*curve[:, 0])
+    far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(0.0, peak, *curve[:, 0], spread))
+    line = np.concatenate([-far[:0:-1], far]).astype(np.float32)
+    heights, lines, powers, mass = (np.empty(line.size, dtype=np.float32) for _ in range(4))
+    yes_no_terms._wide_masses(far, apart, far.size - 1, np.zeros(1), np.array([spread]), np.zeros((0, 1)), np.zeros((0, 1)), mass, np.empty((0, line.size), dtype=np.float32))
+    pull, bend, share, size = curve[:, 0].astype(np.float32)
+    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights, lines, powers, np.empty(line.size, dtype=np.int32))
+    effect = np.linspace(-1.0, 1.0, 800_001) * (12.0 * np.sqrt(variance) + 15.0)
+    exact = cases * effect - carriers * np.log1p(chance * np.expm1(effect)) - 0.5 * np.square(effect) / variance
+    exact = np.logaddexp.reduce(exact) + np.log((effect[1] - effect[0]) / np.sqrt(2.0 * np.pi * variance))
+    assert abs(np.logaddexp.reduce(heights.astype(np.float64) + mass) - exact) < 0.05
+
+
+def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:
+    values = np.concatenate([np.linspace(-80.0, 80.0, 4_001), np.geomspace(1e-12, 1.0, 400), -np.geomspace(1e-12, 1.0, 400)]).astype(np.float32)
+    found = values.copy()
+    single_precision._growths(found, np.empty_like(found))
+    np.testing.assert_allclose(found, np.expm1(values.astype(np.float64)), rtol=1e-6)
+    values = np.concatenate([np.linspace(-0.5, 3.0, 4_001), np.geomspace(1e-12, 1e34, 2_000)]).astype(np.float32)
+    found = values.copy()
+    single_precision._logarithms(found, np.empty_like(found), np.empty(found.size, dtype=np.int32))
+    np.testing.assert_allclose(found, np.log1p(values.astype(np.float64)), rtol=5e-7, atol=1e-30)
+
+
+@compiled(error_model="numpy")
+def _law(value, log_weight, variance):
+    return np.log(np.exp(log_weight - 0.5 * value * value / variance).sum())
+
+
+@compiled(error_model="numpy")
+def _walked(alleles, design, people, cases, log_weight, variance, rates, stretches, reach, pairs, sweeps, seed):
+    """Random walks of the effects per allele, of what one of two linked records takes from the other, of trades between them, and of the covariates' slopes, every group of like people looked at in every step.
+    ``pairs``: two records, and 1, or -1 where one is like the other's negative.
+    In two halves: the effects' means, and the slopes of the evidence in the numbers of the law."""
+    np.random.seed(seed)
+    records, groups = alleles.shape
+    effect, height, burn, found = np.zeros(records), np.zeros(groups), sweeps // 5, np.zeros((2, 1 + rates.shape[0], records))
+    height += np.log(cases.sum() / (people.sum() - cases.sum()))
+    for turn in range(sweeps):
+        for place in range(records + design.shape[0] + 2 * pairs.shape[0]):
+            way, change = np.zeros(records), 0.0
+            width = 0.2 if np.random.random() < 0.3 else 2.0
+            step = width * np.random.standard_normal()
+            if place < records:
+                way[place] = reach[place] * step
+            elif place >= records + design.shape[0]:
+                one, other, sign = pairs[(place - records - design.shape[0]) // 2]
+                if (place - records - design.shape[0]) % 2:
+                    way[one], way[other] = reach[one] * step, -sign * reach[one] * step
+                else:
+                    way[one], way[other] = sign * effect[other] - effect[one], sign * effect[one] - effect[other]
+            moved = design[place - records] * (reach[place] * step) if records <= place < records + design.shape[0] else np.zeros(groups)
+            for record in range(records):
+                if way[record] != 0.0:
+                    moved = moved + way[record] * alleles[record]
+                    change += _law(effect[record] + way[record], log_weight[record], variance[record]) - _law(effect[record], log_weight[record], variance[record])
+            for g in range(groups):
+                if moved[g] != 0.0:
+                    change += cases[g] * moved[g] - people[g] * (np.log1p(np.exp(height[g] + moved[g])) - np.log1p(np.exp(height[g])))
+            if np.log(np.random.random()) < change:
+                height += moved
+                effect += way
+        if turn >= burn:
+            half = 2 * (turn - burn) // (sweeps - burn)
+            found[half, 0] += effect
+            for record in range(records):
+                chances = np.exp(log_weight[record] - 0.5 * effect[record] ** 2 / variance[record])
+                for number in range(rates.shape[0]):
+                    of_node = rates[number] + 0.5 * stretches[number] * (effect[record] ** 2 / variance[record] - 1.0)
+                    found[half, 1 + number, record] += (chances * of_node).sum() / chances.sum()
+    return found / ((sweeps - burn) / 2)
+
+
+NAMES = ("200 of 1,000", "its near copy", "0 of 200", "its near copy", "200 of 1,000 alone", "0 of 200 alone", "6 of 20", "common", "linked to it", "common alone", "6 of 20 negated")
+
+
+def few_cases() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """100,000 people of two ancestries with 1.5 and .4 % cases beside those that rare alleles make, about 1 % in all: (alleles [records, people], cases, covariates). The last member is the record
+    before the common ones, negated."""
+    rng, people = np.random.default_rng(8), 100_000
+    side = np.arange(people) < 30_000
+    labels, alleles, free = rng.random(people) < np.where(side, 0.015, 0.004), np.zeros((10, people), dtype=np.int64), rng.permutation(people)
+    sets = np.split(free[: 1_000 + 200 + 1_000 + 200 + 20], np.cumsum([1_000, 200, 1_000, 200]))
+    for record, carriers, ill in zip((0, 2, 4, 5, 6), sets, (200, 0, 200, 0, 6), strict=True):
+        alleles[record, carriers], labels[carriers] = 1, np.arange(carriers.size) < ill
+    alleles[1], alleles[3] = alleles[0], alleles[2]
+    for record, carriers, others in ((1, sets[0], free[5_000:5_050]), (3, sets[1], free[6_000:6_010])):
+        alleles[record, rng.choice(carriers, others.size, replace=False)], alleles[record, others] = 0, 1
+    alleles[7:] = rng.binomial(2, 0.3, (3, people))
+    alleles[8] = np.where(rng.random(people) < 0.8, alleles[7], alleles[8])
+    return alleles, labels.astype(np.float64), np.column_stack([np.ones(people), side])
+
+
+def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
+    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read."""
+    alleles, labels, covariates = few_cases()
+    codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    means, scales, everybody = codes.mean(axis=1), codes.std(axis=1), np.ones(labels.size, dtype=bool)
+    group, sign, members = np.array([*range(10), 6]), np.array([1.0] * 10 + [-1.0]), 11
+    deviation, chances, variances = (scales / CODES_PER_DOSAGE)[group], np.array([0.9, 0.07, 0.03]), np.array([1e-5, 0.05, 2.0])
+    rates, stretches = np.array([[0.0, 1.0, 1.0], [0.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
+    pieces, reference = Pieces([np.arange(members)]), about(labels, covariates, np.zeros(labels.size), everybody)
+    none = np.zeros((members, 1))
+    part = entering(
+        pieces, masks=np.sqrt(reference.weights)[None], residuals=reference.residuals(covariates, reference.predictor[None]), columns=np.arange(2), factors=[reference.factor],
+        classes=np.zeros(members, dtype=np.int64), log_density=np.log(chances)[None, None], grid=np.log(variances)[None, None], log_scale=2.0 * np.log(deviation)[:, None], squares=none, mean=none, shift=none,
+    )
+    chains = PieceChains(
+        Source(), group, sign, [Adjusted.alone(covariates)], [chains_of(part, count)], names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3,
+        numbers=2, yes_no={0: reference},
+    )
+    chains.laws[0] = chains.laws[0]._replace(rates=rates, stretches=stretches)
+    problem, states = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 10)]}, []
+    for turn in range(200 + reads):
+        if turn in (20, 100, 180):
+            chains.write_about(0, about(labels, covariates, chains.predictors(0).mean(axis=0), everybody))
+        if turn == 200:
+            chains.restart()
+        read(chains, problem, np.ones(count))
+        if turn >= 200:
+            states.append(chains.states() / deviation)
+    averages = chains.averages()
+    # The predictors that the residuals stand for are those of the effects, but for the covariates' part.
+    design = (codes - means[:, None])[group] * sign[:, None] / scales[group][:, None]
+    left = chains.predictors(0) - chains.states().astype(np.float64) @ design
+    left -= left @ np.linalg.qr(covariates)[0] @ np.linalg.qr(covariates)[0].T
+    assert np.max(np.abs(left)) < 1e-2
+    own = np.concatenate([alleles, -alleles[6:7]])
+    kinds, which = np.unique(np.concatenate([own, covariates.T.astype(np.int64)]), axis=1, return_inverse=True)
+    people, cases = np.bincount(which.ravel()).astype(np.float64), np.bincount(which.ravel(), weights=labels)
+    square = np.square(own - own.mean(axis=1)[:, None]) @ (labels.mean() * np.ones(labels.size))
+    error = 1.0 / np.sqrt(square)
+    log_weight, variance = np.tile(np.log(chances) - 0.5 * np.log(variances), (members, 1)), np.tile(variances, (members, 1))
+    halves = _walked(
+        kinds[:members].astype(np.float64), kinds[members:].astype(np.float64), people, cases, log_weight, variance, rates, stretches, np.concatenate([np.minimum(error, 2.0), [0.05, 0.1]]),
+        np.array([[0, 1, 1], [2, 3, 1], [7, 8, 1], [6, 10, -1]]), sweeps, 5,
+    )
+    halves[:, 0] /= error
+    return {
+        "mean": averages[:, SUMS.index("mean")] / deviation / error, "exact": halves.mean(axis=0)[0], "halves": halves[:, 0],
+        "slopes": averages[:, len(SUMS) :], "exact slopes": halves.mean(axis=0)[1:], "halves of the slopes": halves[:, 1:], "states": np.array(states) / error,
+    }
+
+
+def visits_apart(states: np.ndarray) -> np.ndarray:
+    """How many of the ``states`` [turns, chains, members] in a row count as one independent one: twice the sum of their correlations, up to where the sum of two in a row isn't above 0."""
+    away = states - states.mean(axis=(0, 1))
+    size, found = np.square(away).mean(axis=(0, 1)), np.ones(states.shape[2])
+    for member in range(states.shape[2]):
+        for lag in range(1, len(states) // 2, 2):
+            pair = sum(float((away[: -(lag + more), :, member] * away[lag + more :, :, member]).mean()) for more in (0, 1)) / size[member]
+            if pair <= 0.0:
+                break
+            found[member] += 2.0 * pair
+    return found
+
+
+def test_chains_have_the_posterior_of_the_people_s_likelihood() -> None:
+    """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy."""
+    found = compared()
+    for mean, exact, halves, bar in ((found["mean"], found["exact"], found["halves"], 0.12), (found["slopes"], found["exact slopes"], found["halves of the slopes"], 0.05)):
+        apart = np.abs(mean.mean(axis=0) - exact)
+        noise = np.sqrt(mean.var(axis=0, ddof=1) / len(mean) + np.square(halves[0] - halves[1]) / 4.0)
+        assert np.max(noise) < bar, dict(zip(NAMES, noise.T.round(3).tolist()))
+        assert np.max(apart) < bar, dict(zip(NAMES, apart.T.round(3).tolist()))

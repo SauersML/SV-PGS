@@ -2,13 +2,19 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.stats import norm
 
 from benchmarks.averages import learn_on_genotypes
 from benchmarks.averages.card_law import CardStarts
+from benchmarks.compare_commits import beyond
+from sv_pgs import effect_law
+from sv_pgs.dosage_store import DosageStore
+from sv_pgs.piece_chains import SUMS
 from tests.stores import SAMPLES, TRAINING, trait_store
 
 ACTING = 15
@@ -23,26 +29,38 @@ def cohort(tmp_path_factory: pytest.TempPathFactory) -> Path:
     spread = np.concatenate([store.read_codes(0, count)]).astype(np.float64).std(axis=1) / 127.0
     store.close()
     np.savez(folder / "people.npz", training=np.arange(SAMPLES) < TRAINING, covariates=covariate[:, None])
-    np.savez(folder / "traits.npz", made_up=target, genetic_made_up=genetic)
+    # Three people in ten have the disease, those with the largest values. An effect of 1 on the value moves the chance of it by the density of the value there.
+    ill = target > np.quantile(target, 0.7)
+    np.savez(folder / "traits.npz", made_up=target, genetic_made_up=genetic, ill=ill.astype(np.float64), genetic_ill=genetic, slope_ill=norm.pdf(norm.isf(0.3)) / target.std())
     np.savez(folder / "records.npz", kind=np.random.default_rng(6).integers(0, 7, count), sv_length=np.full(count, 60))
     (folder / "laws").mkdir()
     share = ACTING / count
     np.savez(
-        folder / "laws" / "made_up.true.npz", share=np.array([[1.0 - share, share]]), kind=np.zeros(count, dtype=np.int64), variance=np.array([0.0, 1.0]),
+        folder / "laws" / "made_up.true.npz", unit="liability", share=np.array([[1.0 - share, share]]), kind=np.zeros(count, dtype=np.int64), variance=np.array([0.0, 1.0]),
         scale=np.full(count, 0.5 / (ACTING * np.square(spread).mean())),
     )
+    shutil.copy(folder / "laws" / "made_up.true.npz", folder / "laws" / "ill.true.npz")
     return folder
 
 
-def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), "made_up", "--rounds", "25/2", "--truth"])
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], trait: str) -> None:
+    learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), trait, "--rounds", "25/2", "--truth"])
     found = [json.loads(line.split(maxsplit=3)[3]) for line in capsys.readouterr().out.splitlines() if line.startswith("LEARNED")]
-    assert len(found) == 2 and all((tmp_path / f"made_up.{name}.npz").exists() for name in ("few", "wide"))
+    assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "wide"))
     for own in found:
-        assert own["with the true law"]["r2"] > 0.5, own
+        assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
         for reached in (own, own["from the last rounds"]):
             assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
-        assert abs(own["way"][-1]["noise"] - 0.5) < 0.15, own
+        assert abs(own["way"][-1]["noise"] - (0.5 if trait == "made_up" else 1.0)) < 0.15, own
+    with DosageStore.open(cohort / "store") as store:
+        codes, people = store.read_codes(0, store.n_variants).astype(np.float64), np.load(cohort / "people.npz")
+    outside = ~people["training"]
+    genetic = beyond(people["covariates"][outside], np.load(cohort / "traits.npz")["genetic_made_up"][outside])
+    # Both starts' chains are in the means under the true law, and each start's r2 is that of its own.
+    for name, r2, bar in (("few", found[0]["r2"], 1e-3), ("wide", found[1]["r2"], 1e-3), ("true", found[0]["with the true law"]["r2"], 0.03)):
+        score = beyond(people["covariates"][outside], np.load(tmp_path / "means" / f"{trait}.{name}.npz")["mean"] @ codes[:, outside])
+        assert abs(np.corrcoef(score, genetic)[0, 1] ** 2 - r2) < bar, name
 
 
 def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path) -> None:
@@ -62,6 +80,32 @@ def test_a_trait_starts_beside_others_as_it_does_alone(cohort: Path) -> None:
     for together, first, second in zip(*found, strict=True):
         assert together.shape == (2,) and together[0] != together[1]
         np.testing.assert_allclose(together, np.concatenate([first, second]), rtol=1e-6)
+
+
+def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Path) -> None:
+    done = []
+
+    def work(engine: learn_on_genotypes.Engine) -> None:
+        _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+        starts, beside = (learn_on_genotypes.Starts(engine, columns, base, 2, 4, 10, 3) for _own in range(2))
+        moved, parts = range(0, len(engine.stretches), 2), effect_law.pieces_of(len(engine.stretches))
+        for own in (starts, beside):
+            own.hold_at([effect_law.start(name, engine.levels[0], columns.shape[1]) for name in ("few", "wide")])
+        starts.read(moved, keep=True)
+        engine.main.gaussian.source.together(learn_on_genotypes.one_read, (beside.moving, np.repeat(beside.noise, 4), moved, None))
+        assert "sums" not in vars(starts.moving) and not starts.moving.visits.any()
+        averages, slopes = beside.moving.averages().reshape(2, 2, -1, engine.rows.size), starts.slopes(moved, parts)
+        for start in range(2):
+            for place, rows in enumerate(engine.stretches[piece] for piece in moved):
+                expected = averages[start][:, len(SUMS) :, rows]
+                expected[:, 0] -= beside.moving.laws[start].acting[rows]
+                np.testing.assert_array_equal(slopes[start][place], effect_law.slopes_of(expected, columns[rows], parts))
+                np.testing.assert_array_equal(starts._total[start][:, rows], averages[start][:, SUMS.index("mean"), rows])
+        done.append(True)
+
+    with learn_on_genotypes.opened(cohort, cohort / "store", "made_up") as problem:
+        learn_on_genotypes.on_genotypes(problem, 1, work)
+    assert done
 
 
 @pytest.mark.cuda

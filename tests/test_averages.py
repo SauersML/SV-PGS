@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people, solvers
+from sv_pgs import effect_law
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -124,8 +125,8 @@ def test_the_evidence_along_a_walk_is_the_sum_over_unlinked_records():
 
     def exact(law: learn_law.Law) -> float:
         chance, middle, width, small = law
-        variance = np.exp(np.column_stack([small, middle[:, None] + width * learn_law.SPREAD])) + noises[0] / people
-        weight = np.column_stack([1.0 - chance, chance[:, None] * learn_law.SHARES])
+        variance = np.exp(np.column_stack([small, middle[:, None] + width * effect_law.SPREAD])) + noises[0] / people
+        weight = np.column_stack([1.0 - chance, chance[:, None] * effect_law.SHARES])
         return float(np.log((weight * np.exp(-0.5 * np.square(scores / people)[:, None] / variance) / np.sqrt(variance)).sum(axis=1)).sum())
 
     for at in places[1:]:
@@ -140,7 +141,7 @@ def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
     numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.5, -1.0, 0.3, 0.8])
     omega, shift = rng.uniform(2e3, 5e4, count), rng.normal(0.0, 400.0, count)
     base = rng.normal(0.0, 0.5, count)
-    nodes, law = learn_law.nodes_of(numbers, columns, base), learn_law.each(numbers, columns, base)
+    nodes, law = effect_law.nodes_of(numbers, columns, base), learn_law.each(numbers, columns, base)
     slopes, _field, _mean = learn_law.sampled(np.diag(omega).astype(np.float32), shift, omega, 1.0, *law, np.zeros((0, 2), dtype=np.int64), np.zeros(count), 2, 0, 1)
     seen = np.exp(nodes.log_scale[:, None] + nodes.log_variance) * omega[:, None]
     share = seen / (1.0 + seen)
@@ -177,16 +178,16 @@ def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
                                            '"frequency": {"odds": [0.0, 0.1], "variance": [0.0, 0.15]}, "in_exon": {"odds": [1.5, 0.5], "variance": [0.0, 0.1]}}}')
     known, no = learn_law.known_of(tmp_path / "known.json", "one", names), np.nan
     np.testing.assert_array_equal(known, [[-6.0, no, 0.5, no, 0.0, 2.0, 1.5, 0.0, 0.1, 0.0], [0.8, no, 0.2, no, 0.1, 0.3, 0.5, 0.15, 0.2, 0.1]])
-    update = learn_law.Update("few", 2e-6, 3, 4, 8, 1, known=known)
+    update = effect_law.Update("few", 2e-6, 3, 4, 8, 1, known=known)
     # The acting records still have all of the expected variance, and a trait without a word about it has the prior of a trait on its own.
     np.testing.assert_allclose(np.exp(update.centre[1] + 0.5 * np.exp(2.0 * 0.5)) / (1.0 + np.exp(6.0)), 2e-6)
-    alone = learn_law.Update("few", 2e-6, 3, 4, 8, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
-    np.testing.assert_array_equal(alone.centre, learn_law.Update("few", 2e-6, 3, 4, 8, 1).centre)
+    alone = effect_law.Update("few", 2e-6, 3, 4, 8, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
+    np.testing.assert_array_equal(alone.centre, effect_law.Update("few", 2e-6, 3, 4, 8, 1).centre)
     # With every column known the posterior is one normal distribution.
     root = rng.normal(size=(10, 10))
     matrix, linear, centre = root @ root.T, rng.normal(0.0, 5.0, 10), update.centre
     precision = np.array([0.8, 3.0, 0.2, 3.0, *known[1, 4:]]) ** -2.0
-    found = learn_law.posterior(matrix, linear, centre, 4000, 1, known[1])
+    found = effect_law.posterior(matrix, linear, centre, 4000, 1, known[1])
     np.testing.assert_allclose(found.mean, np.linalg.solve(matrix + np.diag(precision), linear + precision * centre))
     np.testing.assert_allclose(found.draws.std(axis=0), np.sqrt(np.diag(np.linalg.inv(matrix + np.diag(precision)))), rtol=0.06)
     assert (found.matters == 1.0).all()
@@ -198,7 +199,7 @@ def test_the_level_is_the_mean_of_what_the_products_allow():
     for above in (-150.0, 0.0, 60.0, 2000.0):
         log = -0.5 * np.square((grid - above) / error)
         weight = np.exp(log - log.max())
-        np.testing.assert_allclose(learn_law.level_of(above, 5000.0, 1e4) * 5000.0 * 1e4, (weight @ grid) / weight.sum(), rtol=1e-3)
+        np.testing.assert_allclose(effect_law.level_of(above, 5000.0, 1e4) * 5000.0 * 1e4, (weight @ grid) / weight.sum(), rtol=1e-3)
 
 
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
@@ -208,16 +209,16 @@ def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     matrix = root.T @ root
     linear = matrix @ (centre + np.array([0.3, -0.4, 0.2, 0.0, 1.2, 0.35, 0.8, 0.35]))
     pull, total, weight, matters = linear - matrix @ centre, np.zeros(8), 0.0, np.zeros(2)
-    prior = np.concatenate([[0.0], np.log(learn_law.MATTERS)])
-    for first, one in enumerate(learn_law.WIDTHS):
-        for second, other in enumerate(learn_law.WIDTHS):
-            precision = np.concatenate([learn_law.PRIOR_SPREAD**-2.0, np.tile(np.array([one, other]) ** -2.0, 2)])
+    prior = np.concatenate([[0.0], np.log(effect_law.MATTERS)])
+    for first, one in enumerate(effect_law.WIDTHS):
+        for second, other in enumerate(effect_law.WIDTHS):
+            precision = np.concatenate([effect_law.PRIOR_SPREAD**-2.0, np.tile(np.array([one, other]) ** -2.0, 2)])
             covariance = np.linalg.inv(matrix + np.diag(precision))
             count = (first > 0) + (second > 0)
             height = prior[first] + prior[second] + np.log([1 / 3, 1 / 6, 1 / 3][count]) + 0.5 * (np.log(precision).sum() + np.linalg.slogdet(covariance)[1] + pull @ covariance @ pull)
             own = np.exp(height - 0.5 * pull @ np.linalg.solve(matrix, pull))
             weight, total, matters = weight + own, total + own * (covariance @ pull), matters + own * np.array([first > 0, second > 0])
-    found = learn_law.posterior(matrix, linear, centre, 8000, 1)
+    found = effect_law.posterior(matrix, linear, centre, 8000, 1)
     np.testing.assert_allclose(found.mean, centre + total / weight, atol=0.02)
     np.testing.assert_allclose(found.matters, matters / weight, atol=0.03)
     np.testing.assert_allclose(found.draws.mean(axis=0), found.mean, atol=0.12)
