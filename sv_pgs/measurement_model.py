@@ -79,13 +79,10 @@ def group_measurement_model(cohort_dosage_variance: NDArray, reported_reliabilit
 def pooled_measurement_model(
     models: Sequence[MeasurementModel], cohort_dosage_mean: NDArray, cohort_dosage_variance: NDArray, group_counts: NDArray
 ) -> MeasurementModel:
-    """The one model the fit uses over store records, from one model per ancestry group.
-
-    ``cohort_dosage_mean`` and ``cohort_dosage_variance`` are [records, groups], the stored columns' moments in each
-    group's fitted samples, and ``group_counts`` the fitted samples per group. With w_g = n_g / n, a column's cohort
-    variance is sum_g w_g (V_g + (mu_g - mu)^2), its residual variance sum_g w_g v_g, and r^2 the first's share of their
-    sum. A group with no fitted samples contributes nothing.
-    """
+    """The one model the fit uses over store records, from one per ancestry group. ``cohort_dosage_mean`` and
+    ``cohort_dosage_variance`` are [records, groups], the stored columns' moments in each group's fitted samples. With w_g = n_g / n
+    a column's cohort variance is sum_g w_g (V_g + (mu_g - mu)^2), its residual variance sum_g w_g v_g, and r^2 the first's share
+    of their sum."""
     counts = np.asarray(group_counts, dtype=np.float64)
     means = np.asarray(cohort_dosage_mean, dtype=np.float64)
     variances = np.asarray(cohort_dosage_variance, dtype=np.float64)
