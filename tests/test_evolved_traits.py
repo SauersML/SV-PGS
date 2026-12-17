@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from benchmarks.evolve import power_of
-from benchmarks.evolved_traits import Design, People, law_of
+from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, by_type, law_of
 
 
 def test_power_of_finds_the_power_of_the_effects_it_was_given():
@@ -44,3 +44,13 @@ def test_the_sampler_agrees_with_every_configuration_summed():
         whole, mean = whole + chance, mean + chance * effects
     found = np.mean([design.posterior(outcome, 1.0, weights, variances, seed)[0] for seed in range(4)], axis=0)
     np.testing.assert_allclose(found, mean / whole, atol=0.004)
+
+
+def test_squared_effects_are_added_up_by_type_and_frequency():
+    records = {"kind": np.array([0, 0, 2, 4]), "frequency": np.array([0.4, 0.6, 0.002, 0.05])}
+    people = People(np.zeros((4, 1), dtype=np.uint8), records, {"trait": np.array([1.0, 2.0, 3.0, 4.0])}, {}, {}, np.zeros(1), 1, np.zeros((1, 2)), {})
+    found = by_type(people, "trait", {"mean": np.zeros(4), "square": np.ones(4)})
+    bins = len(FREQUENCY_BINS) + 1
+    assert set(found) == {"records", "true", "square", "true_variance", "square_variance"}
+    assert (found["records"][bins - 1], found["true"][bins - 1], found["true_variance"][bins - 1]) == (2, 5, pytest.approx(5 * 0.48))
+    assert (found["true"][bins], found["square"][2 * bins + 3], sum(found["records"])) == (9, 1, 4)

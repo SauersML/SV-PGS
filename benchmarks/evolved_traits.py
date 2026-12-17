@@ -439,6 +439,20 @@ def facts(people: People, name: str) -> dict[str, object]:
     return told
 
 
+TYPES = ("snv", "indel", "sv_deletion", "sv_insertion", "sv_duplication")
+
+
+def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> dict[str, list[float]]:
+    """For each of ``TYPES`` and each class of ``FREQUENCY_BINS``: the records, and the sums of their squared effects per allele, the true ones and
+    those expected (``square`` after the data, ``prior`` before them). ``_variance``: the same with each record's 2p(1 - p), its share of the
+    genetic variance without LD."""
+    records = people.records
+    group, spread = types_of(records["kind"]) * (len(FREQUENCY_BINS) + 1) + bins_of(records["frequency"]), 2 * records["frequency"] * (1 - records["frequency"])
+    values = {"true": np.square(people.effects[name])} | {part: per_record[part] for part in ("square", "prior") if part in per_record}
+    values |= {f"{part}_variance": value * spread for part, value in values.items()} | {"records": np.ones(group.size)}
+    return {part: [float(f"{total:.5g}") for total in np.bincount(group, value, len(TYPES) * (len(FREQUENCY_BINS) + 1))] for part, value in values.items()}
+
+
 def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None) -> Iterator[dict[str, object]]:
     """Every score of every trait of one region: one line for each."""
     from benchmarks.methods import fit_and_score
@@ -500,6 +514,8 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                     line["scored"] = {label: {"r2": float(np.corrcoef(truth[group == place], score[group == place])[0, 1] ** 2) if score[group == place].std() > 0 else 0.0} for place, label in enumerate(GROUPS)}
                 else:
                     line["scored"] = judged(people, name, effects, bool(cases))
+                if per_record:
+                    line["by_type"] = by_type(people, name, per_record)
                 if keep is not None and per_record:
                     np.savez_compressed(keep / f"{folder.name}_{job['name']}_{name}_{method}.npz", **{key: values.astype(np.float32) for key, values in per_record.items()})
             except Exception as error:  # a fit that fails is a result
@@ -590,6 +606,21 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
             yield about | {"scored": label, "sv_share": facts[group]["sv_share"], "genetic_variance": facts[group]["variance"], **{name: scored.get(name) for name in ("r2", "slope", "r2_svs", "r2_others")}}
 
 
+EFFECT_COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "method", "type", "frequency", "records", "true", "square", "prior", "true_variance", "square_variance", "prior_variance")
+
+
+def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
+    """A row of ``effects.tsv`` for each fit, type and class of frequency that has records (``by_type``)."""
+    edges = ("0", *map(str, FREQUENCY_BINS), "0.5")
+    for line in lines:
+        if "by_type" in line:
+            about = {name: value for name, value in next(rows([line])).items() if name in EFFECT_COLUMNS and name != "records"}
+            for place, count in enumerate(line["by_type"]["records"]):
+                kind, bin_ = divmod(place, len(FREQUENCY_BINS) + 1)
+                if count:
+                    yield about | {"type": TYPES[kind], "frequency": f"{edges[bin_]}-{edges[bin_ + 1]}"} | {part: values[place] for part, values in line["by_type"].items()} | {"records": int(count)}
+
+
 def table(arguments: argparse.Namespace) -> None:
     from benchmarks.summarize import FITS, table_text
 
@@ -598,7 +629,9 @@ def table(arguments: argparse.Namespace) -> None:
         for text in path.read_text().splitlines():
             line = json.loads(text)
             lines[line["plan"], line["region"], line["trait"], line["method"], line["commit"]] = line  # a fit made again at the same commit replaces the first
-    arguments.out.write_text(table_text((*FITS, *OWN_COLUMNS), rows([lines[key] for key in sorted(lines, key=str)])))
+    chosen = [lines[key] for key in sorted(lines, key=str)]
+    (arguments.out / "fits.tsv").write_text(table_text((*FITS, *OWN_COLUMNS), rows(chosen)))
+    (arguments.out / "effects.tsv").write_text(table_text(EFFECT_COLUMNS, effect_rows(chosen)))
 
 
 def main() -> None:
@@ -617,9 +650,9 @@ def main() -> None:
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
     command.add_argument("--out", type=Path)
     command.set_defaults(run=fit)
-    command = commands.add_parser("table", help="the fits as fits.tsv")
+    command = commands.add_parser("table", help="the fits as fits.tsv and effects.tsv")
     command.add_argument("fits", type=Path, nargs="+")
-    command.add_argument("--out", type=Path, required=True)
+    command.add_argument("--out", type=Path, required=True, help="an existing folder")
     command.set_defaults(run=table)
     arguments = parser.parse_args()
     arguments.run(arguments)
