@@ -245,9 +245,9 @@ def swept(products: Products, law: Law, effect: np.ndarray, noise: float, burn: 
     return found, means, float(np.clip(variance - explained.sum() / products.people, 0.05 * variance, variance))
 
 
-def means_of(products: Products, law: Law, rounds: int, seed: int, pool: ThreadPoolExecutor) -> np.ndarray:
-    """The effects' means with the law held, per code."""
-    effect, noise, total = np.zeros(len(products.gram)), products.square / products.people, np.zeros(len(products.gram))
+def means_of(products: Products, law: Law, rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
+    """The effects' means with the law held, per code; ``start`` holds the first effects, none if not given."""
+    effect, noise, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), products.square / products.people, np.zeros(len(products.gram))
     for turn in range(rounds):
         _slopes, means, noise = swept(products, law, effect, noise, 0, 10, seed + 1000 * turn, pool)
         if turn >= rounds // 5:
@@ -279,6 +279,13 @@ def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweep
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
             way.append({"round": turn, "promised": round(gain, 2), "noise": round(noise, 5), "numbers": np.round(numbers[:4], 2).tolist()})
     return {"numbers": np.mean(late, axis=0), "covariance": np.linalg.inv(np.mean(exact, axis=0) + np.diag(prior)), "widths": spread, "way": way, "seconds": round(time.perf_counter() - began, 1)}
+
+
+def offsets(gram: np.ndarray, spread: np.ndarray, left: np.ndarray) -> np.ndarray:
+    """What the package adds to every record's log variance per standard deviation, where a standard deviation is what the covariates leave of it."""
+    offset = placed(np.sqrt(spread)) + np.log(np.maximum(left, 1e-12) / np.maximum(spread, 1e-12))
+    offset[np.diag(gram) <= 0.0] = STILL
+    return offset
 
 
 def log_normal(place: float, width: float, offset: np.ndarray) -> Law:
@@ -391,9 +398,7 @@ def main() -> None:
     began = time.perf_counter()
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
     gram, columns = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
-    left = np.load(given.cohort / "spreads.npz")["left"]
-    offset = placed(np.sqrt(spread)) + np.log(np.maximum(left, 1e-12) / np.maximum(spread, 1e-12))  # here a standard deviation is what the covariates leave of it
-    offset[np.diag(gram) <= 0.0] = STILL
+    offset = offsets(gram, spread, np.load(given.cohort / "spreads.npz")["left"])
     diagonal = np.diag(gram).astype(np.float64)
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
     print("READ", gram.shape[0], "records", f"{time.perf_counter() - began:.0f} s", flush=True)
