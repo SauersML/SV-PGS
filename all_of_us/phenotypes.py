@@ -1159,19 +1159,33 @@ LAB_ANALYTE_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
 _Definition = TypeVar("_Definition", DiseaseDefinition, MeasurementDefinition)
 
 
-def _named(definitions: Sequence[_Definition], name: str, kind: str) -> _Definition:
-    """The one of ``definitions`` called ``name``, by its canonical name or an alias, whatever the case, spaces and hyphens."""
+def _is_called(definition: DiseaseDefinition | MeasurementDefinition, name: str) -> bool:
+    """Whether ``name`` is the definition's canonical name or an alias, whatever the case, spaces and hyphens."""
     def plain(text: str) -> str:
         return text.strip().lower().replace("-", "_").replace(" ", "_")
 
+    return plain(name) in map(plain, (definition.canonical_name, *definition.aliases))
+
+
+def _named(definitions: Sequence[_Definition], name: str, kind: str) -> _Definition:
     for definition in definitions:
-        if plain(name) in map(plain, (definition.canonical_name, *definition.aliases)):
+        if _is_called(definition, name):
             return definition
     raise ValueError(f"no {kind} is called {name!r}; there are: {', '.join(sorted(definition.canonical_name for definition in definitions))}")
 
 
 def disease_named(name: str) -> DiseaseDefinition:
     return _named(DISEASE_DEFINITIONS, name, "disease")
+
+
+def disease_of(entry: str | Mapping[str, Any]) -> DiseaseDefinition:
+    """The disease an entry of a run config's ``diseases`` names, or the one it defines, as the wide screen's are: ``{name,
+    snomed_codes, sex}``, ``sex`` only where the disease has one. No disease or trait defined here may have its name."""
+    if isinstance(entry, str):
+        return disease_named(entry)
+    if taken := [definition.canonical_name for definition in (*DISEASE_DEFINITIONS, *MEASUREMENT_DEFINITIONS) if _is_called(definition, entry["name"])]:
+        raise ValueError(f"the run config defines a disease {entry['name']!r}, which is {taken[0]} already: name that one, or give yours another name.")
+    return _screen_disease(entry["name"], *entry["snomed_codes"], sex=entry.get("sex"))
 
 
 def trait_named(name: str) -> MeasurementDefinition:
@@ -1393,6 +1407,15 @@ def disease_parameters(definition: DiseaseDefinition) -> dict[str, tuple[str, An
         "case_procedure_snomed_codes": ("STRING", list(definition.case_procedure_snomed_codes)),
         "case_procedure_cpt4_codes": ("STRING", list(definition.case_procedure_cpt4_codes)),
     }
+
+
+def diagnosis_codes_sql() -> str:
+    """Those of a disease's diagnosis codes that ``disease_sql`` finds a concept by."""
+    return f"""SELECT DISTINCT concept_code
+  FROM `{_workspace_name("WORKSPACE_CDR")}.concept`
+  WHERE vocabulary_id = 'SNOMED'
+    AND standard_concept = 'S'
+    AND concept_code IN UNNEST(@case_snomed_codes)"""
 
 
 def measurement_sql() -> str:
@@ -1710,6 +1733,14 @@ def _rows(client: bigquery.Client, query: _Query) -> Iterator[dict[str, Any]]:
     """The query's rows, one dict at a time, as BigQuery pages them in."""
     sql, parameters = query
     return (dict(row.items()) for row in client.query(sql, job_config=query_config(parameters)).result())
+
+
+def check_diagnosis_codes(definition: DiseaseDefinition, client: bigquery.Client) -> None:
+    """Refuse a disease with a diagnosis code the CDR has no concept of: its cases would be missing, or counted as controls, unseen."""
+    codes = {"case_snomed_codes": disease_parameters(definition)["case_snomed_codes"]}
+    found = {row["concept_code"] for row in _rows(client, (diagnosis_codes_sql(), codes))}
+    if unknown := [code for code in definition.case_snomed_codes if code not in found]:
+        raise ValueError(f"the CDR has no standard SNOMED concept with the code {', '.join(unknown)}")
 
 
 def _statement(sql: str) -> str:
