@@ -243,21 +243,9 @@ def true_start(prior: ScaleMixturePrior, log_variance: np.ndarray, causal: np.nd
 
 @contextlib.contextmanager
 def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]) -> Iterator[None]:
-    """The engine with its class densities learned from ``start(prior, mean variance)``. A yes/no trait starts at its densities. A
-    quantitative one would first learn one log-normal: this start replaces that whole stage."""
-    begun: list[ScaleMixturePrior] = []
-
-    def first(prior, mean_variance) -> MixtureHyperparameters:
-        begun.append(prior)
-        return start(prior, float(mean_variance))
-
-    def densities(prior, mean_variances, *_engine) -> list[MixtureHyperparameters]:
-        return [first(prior, mean_variance) for mean_variance in mean_variances]
-
-    with replaced(full_data_fit, required=False, initial_hyperparameters=first, fit_place=densities):
+    """The engine with its class densities learned from ``start(prior, mean variance)``, in place of its first stage's log-normal."""
+    with replaced(full_data_fit, fit_place=lambda prior, mean_variances, *_engine: [start(prior, float(mean_variance)) for mean_variance in mean_variances]):
         yield
-    if not begun:
-        raise RuntimeError("the engine never asked for a start: this arm's was not used")
 
 
 @contextlib.contextmanager
