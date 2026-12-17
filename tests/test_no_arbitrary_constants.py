@@ -69,7 +69,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('phenotype_measurement.py', 'READING_ROUNDINGS'): ('derived', frozenset({8}), "a recorded value's rounded float64 operations before the model (unit conversion, a same-day mean's sum and division), each at most half an ulp, with margin; Higham 2002 section 2.2"),
     ('fit.py', '_fit_models'): ('unit', frozenset({3600.0}), 'seconds per hour'),
     ('measurement.py', '_group_code_moments'): ('definitional', frozenset({256}), 'the 256 values of an 8-bit store code, the square lookup table'),
-    ('progress.py', 'QUIET_SECONDS'): ('definitional', frozenset({120.0}), "when a silent stretch is reported in the log; no fit reads it"),
     ('scale_mixture_ep.py', '_spend_pass'): ('definitional', frozenset({10}), "a log line at every tenth of a plan's passes; no fit reads it"),
     ('phase_timer.py', 'GB'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('bucket.py', 'COMPOSE_SOURCES'): ('spec', frozenset({32}), "Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)"),
