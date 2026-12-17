@@ -2,7 +2,7 @@
 they lie.
 
 The samples are taken in blocks of a size set by a core's second-level cache, never by the number of threads, and the blocks'
-sums are added in one order, so a sweep is the same to the bit on any number of threads. Up to ``_FEW`` models go straight from the
+sums are added in one order, so a sweep is the same to the bit on any number of threads. Up to ``_FOUR`` models go straight from the
 codes, each the same to the bit whichever share its sweep; more go as matrix products, each the same but for rounding. No kernel raises for a value: a model
 whose sums overflow or divide by zero gets infinities or NaN in its own totals, and the models swept with it are untouched.
 """
@@ -15,7 +15,7 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import PANEL
-from sv_pgs.host_kernels import _FEW, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
+from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 
@@ -94,7 +94,7 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
         mask, residual, step = masks[model], residuals[model], scaled[model]
         if moving.shape[0]:
             line[:] = -centre[model]
-            for four in range(0, moving.shape[0], _FEW):
+            for four in range(0, moving.shape[0], _FOUR):
                 p, q = codes[place[moving[four]], low:high], codes[place[moving[min(four + 1, last_moving)]], low:high]
                 r, s = codes[place[moving[min(four + 2, last_moving)]], low:high], codes[place[moving[min(four + 3, last_moving)]], low:high]
                 _add4(line, p, q, r, s, step[four], step[four + 1], step[four + 2], step[four + 3], 0.0)
@@ -104,11 +104,11 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
                 residual[i] -= mask[i] * line[i]
         if coming.shape[0]:
             totals[model] = _weigh(mask, residual, line)
-            for four in range(0, coming.shape[0], _FEW):
+            for four in range(0, coming.shape[0], _FOUR):
                 p, q = codes[place[coming[four]], low:high], codes[place[coming[min(four + 1, last_coming)]], low:high]
                 r, s = codes[place[coming[min(four + 2, last_coming)]], low:high], codes[place[coming[min(four + 3, last_coming)]], low:high]
                 products = _project4(p, q, r, s, line)
-                for member in range(four, min(four + _FEW, coming.shape[0])):
+                for member in range(four, min(four + _FOUR, coming.shape[0])):
                     partials[model, member] = products[member - four]
 
 
@@ -156,7 +156,7 @@ def _panel_step(
         block = np.int64(task)
         low = block * size
         high = min(low + size, samples)
-        if models <= _FEW:
+        if models <= _FOUR:
             _few_models(
                 codes, place, moving, coming, scaled, centre, covariate_steps, covariates[:, low:high], low, high, masks[:, low:high], residuals[:, low:high],
                 partials[:, block], totals[:, block],
@@ -233,7 +233,7 @@ class CpuPanelKernels:
 
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
         """As ``CudaPanelKernels.panel_step``, with every moment and ELBO piece of the members ``projected``."""
-        (launch if residuals.shape[0] <= _FEW else _launch_blas)(
+        (launch if residuals.shape[0] <= _FOUR else _launch_blas)(
             _panel_step, codes.codes, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
             device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.base,
             state.conditional, state.steps, state.covariate_steps, state.mean, state.variance, state.shift, state.third, state.fourth, state.pieces,
