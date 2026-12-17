@@ -448,6 +448,8 @@ class Stage:
     """The penalty weights no plan of this stage or an earlier one was free to move."""
     bounds: list[float]
     """The bound on the log evidence (the ELBO) at the stage's prior."""
+    evidence: list[float]
+    """What the engine compares two ends of a search by (``ended_at``): that bound less the penalty, or V where it is certified and lower."""
 
 
 @contextlib.contextmanager
@@ -467,12 +469,13 @@ def learning_watched() -> Iterator[list[Stage]]:
         tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
         return step
 
-    def watched(prior, starts, oracle, *arguments) -> list[OuterFit]:
+    def watched(prior, starts, oracle, working_bytes, tolerance, *arguments) -> list[OuterFit]:
         started = time.time()
-        fits = learn(prior, starts, oracle, *arguments)
+        fits = learn(prior, starts, oracle, working_bytes, tolerance, *arguments)
         untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
-        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo]))
+        evidence = [float(oracle.ended_at(model, fit, tolerance)) for model, fit in enumerate(fits)]
+        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo], evidence))
         return fits
 
     def begun(**arguments):
@@ -560,7 +563,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },
-                "bounds": [stage.bounds[index] for stage in stages],
+                "bounds": [stage.bounds[index] for stage in stages], "evidence": [stage.evidence[index] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
