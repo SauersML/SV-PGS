@@ -13,6 +13,7 @@
 - ``exact_evidence_one_density`` and ``exact_evidence_by_class``: under the densities with the highest exact evidence, one for all
   or one for the SVs and one for the others, there with the true fall of the variance with the frequency. The two chains start the search
   from the true densities and from a flat one, so where they agree the start doesn't matter.
+- ``exact_under_one_density_best_start``: under the prior of that fit among ``STARTS`` whose criterion ended highest.
 
     python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm one_density --train 10000 --scenarios sv_10_often \
         --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
@@ -52,6 +53,9 @@ STEP, REACH, NOTHING = 0.25, 6.0, -40.0
 """The lattice of ``FAMILIES`` in log variance: its spacing, how far it goes past the true effects' variances on both sides, and where no effect lies below them."""
 ROUND = 10
 """Sweeps between two steps of ``highest_evidence``."""
+STARTS = ("one_density", "one_density_true_start", "one_density_sparse_start")
+BEST_START = "one_density_best_start"
+"""Not a fit of its own: the one of ``STARTS``, the same model begun at different places, that ended with the highest criterion."""
 START_STRENGTH = 10.0
 """``LEARNING`` starts from effects that explain so many times what the noise leaves of one, and holds this for as likely as two effects do."""
 SEEN = 1e-14
@@ -70,8 +74,15 @@ PARTS = {
     "every weight of the default prior tried before a fit may end": ("full_all_tried", "full"),
     "the same, and the SVs in a class of their own": ("full_sv_class", "full"),
     "the SVs in a class of their own, every weight tried in both": ("full_sv_class", "full_all_tried"),
+    "one density, step (a): the family can't express the true prior": (BEST, "exact_best_one_density"),
+    "one density, step (b): the data can't tell which member it is": ("exact_best_one_density", "exact_evidence_one_density"),
+    "one density, step (c): the bound's maximum isn't the evidence's": ("exact_evidence_one_density", f"{UNDER}{BEST_START}"),
+    "one density, step (d): the search ends before the bound's maximum": (f"{UNDER}{BEST_START}", f"{UNDER}{FIT}"),
+    "SVs in their own class, step (b): the data can't tell which member it is": (BEST, "exact_evidence_by_class"),
+    "SVs in their own class, steps (c) and (d): the bound and the search": ("exact_evidence_by_class", f"{UNDER}full_sv_class"),
 }
-"""What is made right, and the two scores whose difference it is."""
+"""What is made right, and the two scores whose difference it is. The steps (a) to (d) add up to what the learned prior loses
+under the exact posterior; the family with the SVs in their own class holds the true prior, so it has no step (a)."""
 STRENGTHS = {"below 3": (0.0, 3.0), "3 to 10": (3.0, 10.0), "10 to 30": (10.0, 30.0), "3 to 30": (3.0, 30.0), "30 and above": (30.0, np.inf)}
 
 
@@ -112,6 +123,19 @@ def best_in_family(trait: dict[str, np.ndarray], varies: np.ndarray, structural:
     return {"log_density": np.log(np.maximum(density, 1e-300)), "class_index": classes, "log_scale": level, "nodes": nodes, "deviation": np.ones(varies.size), "rows": np.arange(varies.size)}
 
 
+def fit_folder(fits: Path, arm: str, people: int, name: str) -> Path | None:
+    """Where a fit of this trait is, if it has kept its prior; for ``BEST_START`` only when all of ``STARTS`` have, and a fit
+    that ended without a finite criterion isn't chosen."""
+    folders = [fits / f"{one}_truth_all_n{people}" / name for one in (STARTS if arm == BEST_START else (arm,))]
+    if not all((folder / "prior.npz").exists() for folder in folders):
+        return None
+    if len(folders) == 1:
+        return folders[0]
+    ended = {folder: json.loads((folder / "result.json").read_text())["criterion"][-1] for folder in folders}
+    finite = {folder: value for folder, value in ended.items() if value is not None}
+    return max(finite, key=finite.__getitem__) if finite else None
+
+
 def exact(args: argparse.Namespace) -> None:
     cohort = Cohort.open(args.cohort, "truth", args.people)
     names = [f"{trait}_s{seed}" for trait in args.traits for seed in args.seeds]
@@ -124,11 +148,11 @@ def exact(args: argparse.Namespace) -> None:
     print(f"{cohort.training.size} people, {len(gram)} records: products done", flush=True)
 
     def prior_of(method: str, name: str) -> dict[str, np.ndarray] | None:
-        path = args.fits / f"{method.removeprefix(UNDER)}_truth_all_n{args.people}" / name / "prior.npz"
-        if not path.exists():
-            print(f"{method} {name}: no fit", flush=True)
+        folder = fit_folder(args.fits, method.removeprefix(UNDER), args.people, name)
+        print(f"{method} {name}: {folder.parent.name if folder else 'no fit'}", flush=True)
+        if folder is None:
             return None
-        prior = dict(np.load(path))
+        prior = dict(np.load(folder / "prior.npz"))
         rows = prior["rows"]
         if rows.tobytes() not in parts:
             parts[rows.tobytes()] = gram if np.array_equal(rows, np.arange(len(gram))) else gram[np.ix_(rows, rows)]

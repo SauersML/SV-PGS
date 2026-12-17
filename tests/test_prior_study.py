@@ -1,5 +1,6 @@
 """The traits of the prior study come from the prior they claim, and the oracle's prior is that prior."""
 
+import itertools
 import json
 import sys
 
@@ -432,6 +433,34 @@ def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(
     assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
     assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
     assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
+
+
+def test_the_best_start_is_the_fit_with_the_highest_last_criterion(tmp_path):
+    from benchmarks.prior_study.medium_svs import BEST_START, STARTS, fit_folder
+
+    def ended(arm, *criterion):
+        folder = tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "result.json").write_text(json.dumps({"criterion": criterion}))
+        np.savez(folder / "prior.npz")
+        return folder
+
+    first, second = ended(STARTS[0], 9.0, -5.0), ended(STARTS[1], 1.0, -4.0)
+    assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") is None  # one start is missing
+    assert fit_folder(tmp_path, STARTS[0], 600, "sv_30_h0.5_s0") == first
+    ended(STARTS[2], 20.0, None)
+    assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") == second
+    ended(STARTS[0], None), ended(STARTS[1], None)
+    assert fit_folder(tmp_path, BEST_START, 600, "sv_30_h0.5_s0") is None
+
+
+def test_the_four_steps_add_up_to_what_the_learned_prior_loses():
+    from benchmarks.prior_study.medium_svs import BEST, PARTS, UNDER
+
+    for family, start, end in (("one density", BEST, f"{UNDER}one_density"), ("SVs in their own class", BEST, f"{UNDER}full_sv_class")):
+        steps = [scores for part, scores in PARTS.items() if part.startswith(f"{family}, step")]
+        assert steps[0][0] == start and steps[-1][1] == end
+        assert all(before[1] == after[0] for before, after in itertools.pairwise(steps))
 
 
 @pytest.mark.parametrize("by_class", [False, True])
