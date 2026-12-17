@@ -20,7 +20,9 @@ from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE, MISSING_CODE
-from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
+
+SIGNED_CODE_OFFSET = 127
+"""``s = code - SIGNED_CODE_OFFSET`` lies in [-127, 127] for every stored code."""
 
 _BYTE = 8
 """The bits of a byte, and the kind of a record with a byte a person; the kinds 0 and 2 are the other forms."""

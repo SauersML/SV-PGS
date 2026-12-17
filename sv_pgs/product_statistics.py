@@ -2,8 +2,7 @@
 
 A fit whose every product reads the samples needs no LD on disk. What it needs, the active records with their means and scales,
 which of them are copies of another, their products with the covariates and targets, and the sizes of the Gram's columns for the
-start of the empirical Bayes, takes about n (k + T + 2 PROBES) products a record. The Grams of
-``genotype_statistics.compute_genotype_statistics`` take n times the block's width.
+start of the empirical Bayes, takes about n (k + T + 2 PROBES) products a record.
 
 - A block at a time, X_b' times the covariates, the targets and one random column, and the copies (``_copies``). The packed codes come
   with their moments, exact integers.
@@ -12,7 +11,7 @@ start of the empirical Bayes, takes about n (k + T + 2 PROBES) products a record
   in LD with, near or far.
 
 The blocks are cut at a fixed width, never inside a group that stays together. Nothing here depends on where they are cut but the copies:
-a record is a copy only of one in its own block, as in the pass with Grams.
+a record is a copy only of one in its own block.
 
 The products are made where the fit makes its own (``StoreGenotypeBlockSource``), on the processors or on a card. The borders, the copies
 and the random columns are the processors' in both, so both find the same records with the same means and scales. Their scores differ by
@@ -37,7 +36,6 @@ from sv_pgs.dosage_store import MAXIMUM_CODE, DosageStore
 from sv_pgs.genotype_statistics import (
     ChromosomeSummary, DosageStoreTileSource, GenotypePassSummary, GenotypeSufficientStatistics, _assemble_statistics, _BlockSummary, _LdGramWriter,
 )
-from sv_pgs.ld_partition import cut_allowed_from_groups
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_codes import PackedCodes, room, stretch
 from sv_pgs.phase_timer import timing
@@ -68,7 +66,7 @@ def _product(codes, first, second, people):
 
 def _borders(groups: NDArray[np.int64], width: int) -> NDArray[np.int64]:
     """Block borders at most ``width`` records apart, none inside a group; a wider group is a block of its own."""
-    allowed = np.flatnonzero(cut_allowed_from_groups(groups))
+    allowed = np.flatnonzero(np.concatenate([[True], groups[1:] != groups[:-1], [True]]))
     borders = [0]
     while borders[-1] < groups.shape[0]:
         last = int(np.searchsorted(allowed, borders[-1] + width, side="right")) - 1

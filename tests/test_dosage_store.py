@@ -30,7 +30,7 @@ from sv_pgs.dosage_store import (
     write_column,
     write_dosage_store,
 )
-from sv_pgs.genotype_buffers import FLOAT32_EXACT_ROWS, INT32_EXACT_ROWS, SIGNED_CODE_OFFSET
+from sv_pgs.packed_codes import SIGNED_CODE_OFFSET
 from tests.budgets import cpu_budget
 from tests.stores import INNER_ROWS, SHARD_ROWS, write_store
 
@@ -339,19 +339,8 @@ def test_a_forked_child_compresses_with_its_own_threads(tmp_path: Path) -> None:
     assert np.array_equal(read_back, codes)
 
 
-def test_stage0_accumulation_bounds_are_exact_and_tight() -> None:
-    """|s| <= 127 for every stored code, so int32 sums of s_i s_j are exact over INT32_EXACT_ROWS
-    samples and fp32 sums over FLOAT32_EXACT_ROWS, and one more sample breaks each."""
+def test_a_stored_code_less_its_offset_fits_int8_with_both_signs() -> None:
     assert encode_dosage_milli(np.array([0, 2000])).tolist() == [127 - SIGNED_CODE_OFFSET, 127 + SIGNED_CODE_OFFSET]
-    worst_product = SIGNED_CODE_OFFSET * SIGNED_CODE_OFFSET
-    integer_products = np.full(INT32_EXACT_ROWS + 1, worst_product, dtype=np.int32)
-    integer_running = np.add.accumulate(integer_products, dtype=np.int32)
-    assert int(integer_running[INT32_EXACT_ROWS - 1]) == worst_product * INT32_EXACT_ROWS
-    assert int(integer_running[INT32_EXACT_ROWS]) != worst_product * (INT32_EXACT_ROWS + 1)
-    float_products = np.full(FLOAT32_EXACT_ROWS + 1, worst_product, dtype=np.float32)
-    float_running = np.add.accumulate(float_products, dtype=np.float32)
-    assert float(float_running[FLOAT32_EXACT_ROWS - 1]) == worst_product * FLOAT32_EXACT_ROWS
-    assert float(float_running[FLOAT32_EXACT_ROWS]) != worst_product * (FLOAT32_EXACT_ROWS + 1)
 
 
 def test_an_array_is_one_shard_by_default_and_round_trips(tmp_path: Path) -> None:

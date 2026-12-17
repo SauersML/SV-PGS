@@ -1,92 +1,22 @@
-"""Stage 0: the single phenotype-independent pass over the 8-bit dosage store.
-
-Each chromosome streams once, in variant order, as tiles of half a block. For every
-tile the device buffer (``genotype_buffers``)
-
-1. uploads and lays out the codes (``s = code - 127``, the pass's samples),
-2. multiplies the tile's profile samples against the previous ``cap - 1`` variants and turns
-   the band into fixed-point pair weights, the LD each cut position would separate.
-
-``ld_partition.OnlineBlockPartitioner`` solves the minimum-cost block partition online and
-releases each block as soon as its boundaries are certain; the buffer then computes the
-block's exact Gram, sums and cross-products from the rows it still holds. Chromosome
-ends are always cuts, so chromosomes are independent: with several devices each takes whole
-chromosomes (longest first, onto the least-loaded device) with its own read-ahead thread and
-a double-buffered upload, so reading, uploading and computing overlap.
-
-Per block the pass forms exact integers over its n samples,
-
-    S = sum_i s_i s_i^T,    u = sum_i s_i,
-
-and, against the chromosome's previous block, A = sum_i s_i^(previous) s_i^T (the buffer keeps
-that block's rows one block longer for it). Standardization happens once, in fp64, from ``N = n S - u u^T``
-(exact int64; ``|N| <= 127^2 n^2``, so its fp64 value is exact below n = 747,000):
-``X^T X = n R`` with ``R = N / sqrt(diag N diag N^T)`` for the model's population-sd
-standardized columns. The 1/127 of ``DS = (s + 127) / 127`` cancels.
-"""
+"""What Stage 0 (``product_statistics``) keeps of the genotypes of one training set, and its files."""
 
 from __future__ import annotations
 
-import contextvars
 import json
 import threading
-import time
-from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
-from functools import cached_property
 from pathlib import Path
-from types import ModuleType
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
-from sv_pgs.column_space import column_space
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.data import TieMap
-from sv_pgs.genotype_buffers import HostGenotypeBuffer, SampleLayout, build_sample_layout, host_buffer_bytes
-from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_allowed_from_groups
+from sv_pgs.ld_partition import LdBlockBoundaries
 from sv_pgs.memory_broker import begin
-from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.tie_map import tie_map_from_representatives
-
-LAG_BLOCKS = 2
-"""Blocks a boundary decision may trail the stream before ``force_cut`` commits one. It sets the
-retained buffer, ``(LAG_BLOCKS + 3) * cap + tile_rows`` rows (one of them the last emitted block,
-kept for the next block's adjacent Gram), and never depends on the hardware."""
-
-BLOCK_CAP_STEP = 256
-
-_HOST_TILES = 2
-"""Host tiles in flight: while tile ``i`` computes, tile ``i + 1`` uploads and tile ``i + 2`` is
-read, which is all the overlap the pipeline has; a deeper ring only buffers read jitter."""
-
-
-class GenotypeTileSource(Protocol):
-    """Variant-major 8-bit dosage codes, one chromosome at a time. Must be thread-safe
-    across chromosomes: each device reads its own."""
-
-    @property
-    def sample_count(self) -> int: ...
-
-    def chromosomes(self) -> Sequence[str]: ...
-
-    def variant_count(self, chromosome: str) -> int: ...
-
-    def unsplittable_groups(self, chromosome: str) -> NDArray[np.int64]:
-        """Per variant: adjacent variants with equal ids (one bubble or repeat locus) share a block."""
-        ...
-
-    def read_rows(self, chromosome: str, start: int, stop: int, out: NDArray[np.uint8]) -> None:
-        """Fill ``out`` (``stop - start`` rows) with the codes ``[variants, samples]`` of ``start..stop``."""
-        ...
-
-    def store_rows(self, chromosome: str) -> NDArray[np.int64]:
-        """The store row of each variant the chromosome streams."""
-        ...
 
 
 class _VariantGroups(Protocol):
@@ -99,24 +29,14 @@ class DosageCodeStore(Protocol):
     chromosomes: tuple[str, ...]
     chromosome_starts: NDArray[np.int64]
     variant_table: _VariantGroups
-    reader_threads: int
-
-    @property
-    def n_samples(self) -> int: ...
 
     @property
     def n_variants(self) -> int: ...
 
-    def read_codes(self, start: int, stop: int, sample_indices: NDArray | None = None, out: NDArray[np.uint8] | None = None) -> NDArray[np.uint8]: ...
-
 
 class DosageStoreTileSource:
-    """The candidate rows of a dosage store, one chromosome at a time, as Stage 0 streams them.
-
-    Every sample is read (the sample layout selects and groups the training columns on the
-    device). Adjacent candidates with the same ``group_first`` (bubble, same-POS set,
-    duplicate group or repeat locus) are never cut apart.
-    """
+    """The candidate rows of a dosage store by chromosome. Adjacent candidates with the same ``group_first`` (bubble, same-POS set,
+    duplicate group or repeat locus) are never cut apart."""
 
     def __init__(self, store: DosageCodeStore, candidate_rows: NDArray[np.int64]) -> None:
         rows = np.asarray(candidate_rows, dtype=np.int64)
@@ -130,134 +50,14 @@ class DosageStoreTileSource:
             if np.any(chromosome_of_row == index)
         }
 
-    @cached_property
-    def _reader(self) -> StoreRowReader:
-        return StoreRowReader(self._store)
-
-    @property
-    def sample_count(self) -> int:
-        return self._store.n_samples
-
     def chromosomes(self) -> list[str]:
         return list(self._rows)
-
-    def variant_count(self, chromosome: str) -> int:
-        return int(self._rows[chromosome].shape[0])
 
     def unsplittable_groups(self, chromosome: str) -> NDArray[np.int64]:
         return np.asarray(self._store.variant_table.group_first, dtype=np.int64)[self._rows[chromosome]]
 
     def store_rows(self, chromosome: str) -> NDArray[np.int64]:
         return self._rows[chromosome]
-
-    def read_rows(self, chromosome: str, start: int, stop: int, out: NDArray[np.uint8]) -> None:
-        finish(self._reader.start(self._rows[chromosome][start:stop], out))
-
-
-class GenotypeBuffer(Protocol):
-    """One device's genotype buffer (``genotype_buffers.HostGenotypeBuffer``)."""
-
-    array_module: ModuleType
-
-    def context(self) -> Any: ...
-
-    def host_tile(self, tile_rows: int) -> NDArray[np.uint8]: ...
-
-    def stage_tile(self, codes: NDArray[np.uint8], staging_index: int) -> None: ...
-
-    def release_staged_tile(self, staging_index: int) -> None: ...
-
-    def load_staged_tile(self, staging_index: int, rows: int, slot: int) -> None: ...
-
-    def check_codes(self) -> None: ...
-
-    def pair_weights(
-        self, window_slot: int, tile_slot: int, tile_rows: int, maximum_distance: int
-    ) -> tuple[NDArray[np.int64], NDArray[np.int64]]: ...
-
-    def block_statistics(self, slot: int, rows: int) -> tuple[Any, Any, Any]: ...
-
-    def cross_block_gram(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> Any: ...
-
-    def parallel_rows(self, function: Callable[[int, int], None], rows: int) -> None: ...
-
-    def to_host(self, array: Any) -> NDArray: ...
-
-    def cross_products(self, slot: int, rows: int) -> Any: ...
-
-    def move_rows(self, source_slot: int, target_slot: int, rows: int) -> None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class BlockStatistics:
-    """Exact statistics of the variants ``[start, stop)`` of one chromosome (source order).
-
-    Arrays live in ``array_module`` (NumPy, or CuPy on the buffer's device): ``gram`` ``(width, width)``, int32 with at most
-    ``genotype_buffers.INT32_EXACT_ROWS`` samples, else int64 (``SampleLayout.gram_dtype``); ``sums`` ``(width,)`` int64;
-    ``cross_products`` ``(width, columns)`` float64 ``sum_i s_i y_i^T``, or ``None``. ``previous_gram``
-    ``(previous width, width)``, of the Gram's dtype, is the exact Gram against the chromosome's previous block
-    ``[previous_start, start)``; both are ``None`` for a chromosome's first block.
-    """
-
-    chromosome: str
-    start: int
-    stop: int
-    sample_count: int
-    sums: Any
-    gram: Any
-    cross_products: Any
-    array_module: ModuleType = np
-    previous_start: int | None = None
-    previous_gram: Any = None
-
-    @property
-    def width(self) -> int:
-        return self.stop - self.start
-
-
-@dataclass(frozen=True, slots=True)
-class GenotypePassPlan:
-    """Sizes of one pass: every block has at most ``block_cap`` variants."""
-
-    block_cap: int
-    tile_rows: int
-    capacity_rows: int
-
-
-def plan_genotype_pass(block_cap: int) -> GenotypePassPlan:
-    """Tiles of half a block (a multiple of 64 variants) and the retained buffer they need.
-
-    A tile's band costs ``(cap + tile) * tile`` products and each tile pays a fixed launch and
-    synchronization cost, so half a block keeps the band within 1.5x its minimum while halving
-    the per-tile overhead that bounds the pass on fast GPUs.
-    """
-    if block_cap < 64:
-        raise ValueError("the LD block cap must be at least 64 variants")
-    tile_rows = max(64, block_cap // 2 // 64 * 64)
-    return GenotypePassPlan(block_cap=block_cap, tile_rows=tile_rows, capacity_rows=(LAG_BLOCKS + 3) * block_cap + tile_rows)
-
-
-def largest_block_cap(available_bytes: int, bytes_for_cap: Callable[[int], int]) -> int:
-    """The largest block cap (a multiple of ``BLOCK_CAP_STEP``) whose working set fits.
-
-    ``bytes_for_cap`` must grow with the cap (``genotype_buffers.host_buffer_bytes``).
-    """
-    if bytes_for_cap(BLOCK_CAP_STEP) > available_bytes:
-        raise MemoryError(
-            f"{available_bytes / 1e9:.2f} GB cannot hold the working set of a {BLOCK_CAP_STEP}-variant "
-            f"LD block ({bytes_for_cap(BLOCK_CAP_STEP) / 1e9:.2f} GB)"
-        )
-    low = BLOCK_CAP_STEP
-    while bytes_for_cap(2 * low) <= available_bytes:
-        low *= 2
-    high = 2 * low
-    while high - low > BLOCK_CAP_STEP:
-        middle = (low + high) // 2 // BLOCK_CAP_STEP * BLOCK_CAP_STEP
-        if bytes_for_cap(middle) <= available_bytes:
-            low = middle
-        else:
-            high = middle
-    return low
 
 
 @dataclass(slots=True)
@@ -273,233 +73,6 @@ class ChromosomeSummary:
 class GenotypePassSummary:
     chromosomes: dict[str, ChromosomeSummary] = field(default_factory=dict)
     seconds: float = 0.0
-
-
-def assign_chromosomes(variant_counts: dict[str, int], device_count: int) -> list[list[str]]:
-    """Longest chromosome first onto the least-loaded device (ties: lowest device, source order)."""
-    loads = [0] * device_count
-    assignment: list[list[str]] = [[] for _ in range(device_count)]
-    for chromosome in sorted(variant_counts, key=lambda name: -variant_counts[name]):
-        device = min(range(device_count), key=lambda index: (loads[index], index))
-        assignment[device].append(chromosome)
-        loads[device] += variant_counts[chromosome]
-    return assignment
-
-
-class _AnotherDeviceFailed(Exception):
-    """Raised on a device thread between tiles once another device has failed; that device's error is reported."""
-
-
-def _check_running(stop: threading.Event) -> None:
-    if stop.is_set():
-        raise _AnotherDeviceFailed
-
-
-def _run_on_devices(
-    source: GenotypeTileSource,
-    buffers: Sequence[GenotypeBuffer],
-    work: Callable[[GenotypeBuffer, str, threading.Event], None],
-) -> None:
-    """Run ``work(buffer, chromosome, stop)`` for every chromosome, one thread per buffer.
-
-    The first device to fail sets ``stop``, which ``work`` checks between tiles (``_check_running``), so the others end soon; its
-    error is raised once every thread has returned."""
-    counts = {chromosome: source.variant_count(chromosome) for chromosome in source.chromosomes()}
-    failures: list[BaseException] = []
-    stop = threading.Event()
-
-    def device_worker(buffer: GenotypeBuffer, chromosomes: list[str]) -> None:
-        try:
-            for chromosome in chromosomes:
-                work(buffer, chromosome, stop)
-        except _AnotherDeviceFailed:
-            return
-        except BaseException as error:
-            failures.append(error)
-            stop.set()
-
-    # Each worker runs in its own copy of this thread's context: a new thread starts with an empty one, where the fit's
-    # memory scope (``memory_broker.current_broker``) is unset and its reads would go unbudgeted.
-    workers = [
-        threading.Thread(target=contextvars.copy_context().run, args=(device_worker, buffer, chromosomes), name=f"stage0-device-{index}")
-        for index, (buffer, chromosomes) in enumerate(zip(buffers, assign_chromosomes(counts, len(buffers))))
-    ]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join()
-    if failures:
-        raise failures[0]
-
-
-class _TileStream:
-    """Tiles of one chromosome, read ahead on a thread and uploaded one tile ahead.
-
-    ``current`` is the staged tile ``(start, stop, staging_index)``; once it is loaded,
-    ``advance`` frees its host tile and stages the next, so the upload of tile ``i + 1`` and
-    the read of tile ``i + 2`` overlap the computation on tile ``i``.
-    """
-
-    def __init__(self, source: GenotypeTileSource, chromosome: str, buffer: GenotypeBuffer, tile_rows: int) -> None:
-        self._source = source
-        self._chromosome = chromosome
-        self._buffer = buffer
-        count = source.variant_count(chromosome)
-        self._bounds = ((start, min(start + tile_rows, count)) for start in range(0, count, tile_rows))
-        self._reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"stage0-read-{chromosome}")
-        self._reads: deque[tuple[int, int, NDArray[np.uint8], Future[None]]] = deque()
-        for _ in range(_HOST_TILES):
-            self._read_next(buffer.host_tile(tile_rows))
-        self._staging = 0
-        self._stage_next()
-
-    def _read_next(self, host: NDArray[np.uint8]) -> None:
-        bounds = next(self._bounds, None)
-        if bounds is not None:
-            start, stop = bounds
-            read = self._reader.submit(
-                contextvars.copy_context().run, self._source.read_rows, self._chromosome, start, stop, host[: stop - start]
-            )
-            self._reads.append((start, stop, host, read))
-
-    def _stage_next(self) -> None:
-        self.current: tuple[int, int, int] | None = None
-        if not self._reads:
-            self._reader.shutdown()
-            return
-        start, stop, self._host, read = self._reads.popleft()
-        read.result()
-        self._buffer.stage_tile(self._host[: stop - start], self._staging)
-        self.current = (start, stop, self._staging)
-
-    def advance(self) -> None:
-        """Call once the current tile is loaded."""
-        self._buffer.release_staged_tile(self._staging)
-        self._read_next(self._host)
-        self._staging = 1 - self._staging
-        self._stage_next()
-
-
-def run_genotype_pass(
-    source: GenotypeTileSource,
-    layout: SampleLayout,
-    buffers: Sequence[GenotypeBuffer],
-    plan: GenotypePassPlan,
-    sink: Callable[[BlockStatistics, GenotypeBuffer], None],
-) -> GenotypePassSummary:
-    """Stream every chromosome of ``source`` once and hand each finished block to ``sink``.
-
-    ``sink(block, buffer)`` runs on the block's device thread inside ``buffer.context()``, so
-    it may keep working on the device arrays (``buffer.parallel_rows`` spreads row panels over
-    the device); calls from different devices overlap, so it must be thread-safe. Blocks of
-    one chromosome arrive in order.
-    """
-    if layout.store_width != source.sample_count:
-        raise ValueError("the sample layout does not match the store's sample count")
-    started = time.monotonic()
-    summary = GenotypePassSummary()
-    summary_lock = threading.Lock()
-
-    def chromosome_work(buffer: GenotypeBuffer, chromosome: str, stop: threading.Event) -> None:
-        result = _run_chromosome(source, layout, buffer, plan, chromosome, sink, stop)
-        with summary_lock:
-            summary.chromosomes[chromosome] = result
-
-    _run_on_devices(source, buffers, chromosome_work)
-    summary.seconds = time.monotonic() - started
-    return summary
-
-
-def _run_chromosome(
-    source: GenotypeTileSource,
-    layout: SampleLayout,
-    buffer: GenotypeBuffer,
-    plan: GenotypePassPlan,
-    chromosome: str,
-    sink: Callable[[BlockStatistics, GenotypeBuffer], None],
-    stop: threading.Event,
-) -> ChromosomeSummary:
-    started = time.monotonic()
-    variant_count = source.variant_count(chromosome)
-    groups = np.asarray(source.unsplittable_groups(chromosome), dtype=np.int64)
-    if groups.shape[0] != variant_count:
-        raise ValueError(f"{chromosome}: {groups.shape[0]} unsplittable group ids for {variant_count} variants")
-    partitioner = OnlineBlockPartitioner(cut_allowed_from_groups(groups), plan.block_cap)
-    maximum_distance = plan.block_cap - 1
-    stream = _TileStream(source, chromosome, buffer, plan.tile_rows)
-    boundaries = [0]
-    forced = 0
-    base = 0
-
-    def emit(cuts: list[int]) -> None:
-        for cut in cuts:
-            start = boundaries[-1]
-            sums, gram, cross = buffer.block_statistics(start - base, cut - start)
-            previous_start = boundaries[-2] if len(boundaries) > 1 else None
-            previous_gram = None
-            if previous_start is not None:
-                if previous_start < base:
-                    raise RuntimeError(f"{chromosome}: the rows of the block at {previous_start} left the buffer before its successor")
-                previous_gram = buffer.cross_block_gram(previous_start - base, start - previous_start, start - base, cut - start)
-            with buffer.context():
-                sink(
-                    BlockStatistics(
-                        chromosome=chromosome,
-                        start=start,
-                        stop=cut,
-                        sample_count=layout.sample_count,
-                        sums=sums,
-                        gram=gram.astype(layout.gram_dtype, copy=False),
-                        cross_products=cross,
-                        array_module=buffer.array_module,
-                        previous_start=previous_start,
-                        previous_gram=None if previous_gram is None else previous_gram.astype(layout.gram_dtype, copy=False),
-                    ),
-                    buffer,
-                )
-            boundaries.append(cut)
-
-    while stream.current is not None:
-        _check_running(stop)
-        start, tile_stop, staging = stream.current
-        rows = tile_stop - start
-        while tile_stop - base > plan.capacity_rows:
-            # the last emitted block stays: the next block's adjacent Gram needs its rows
-            keep = boundaries[-2] if len(boundaries) > 1 else 0
-            if keep > base:
-                buffer.move_rows(keep - base, 0, start - keep)
-                base = keep
-            else:
-                emit(partitioner.force_cut())
-                forced += 1
-        buffer.load_staged_tile(staging, rows, start - base)
-        stream.advance()
-        window_start = max(0, start - maximum_distance)
-        row_weights, column_weights = buffer.pair_weights(window_start - base, start - base, rows, maximum_distance)
-        buffer.check_codes()
-        partitioner.add_pair_weights(window_start, row_weights, start, column_weights)
-        emit(partitioner.advance(tile_stop - maximum_distance))
-    emit(partitioner.finish())
-    seconds = time.monotonic() - started
-    log(
-        f"stage0 {chromosome}: {variant_count:,} variants in {len(boundaries) - 1:,} LD blocks "
-        f"(cap {plan.block_cap}, {forced} forced cuts) in {seconds:.1f}s"
-    )
-    return ChromosomeSummary(
-        chromosome=chromosome,
-        boundaries=np.asarray(boundaries, dtype=np.int64),
-        cut_costs=partitioner.cut_costs.copy(),
-        forced_cuts=forced,
-        seconds=seconds,
-    )
-
-
-_UNIT_ROUNDOFF = float(np.finfo(np.float64).eps) / 2.0
-TIE_CORRELATION_SCREEN = 1.0 - 6.0 * _UNIT_ROUNDOFF / (1.0 - 6.0 * _UNIT_ROUNDOFF)
-"""An exact tie has ``|r| = 1``. ``N_jk`` is an exact integer in fp64, and the correlation rounds six
-times after it (a square root and a reciprocal per column, then two products), so a tie keeps
-``|r| >= 1 - gamma_6`` (Higham's ``gamma_n = n u / (1 - n u)``). Pairs at or above it are tested for
-an exact tie in integer arithmetic."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,7 +99,7 @@ _LD_ARRAYS = {
     "cross": ("ld_covariate_cross.f64", np.float64),
     "diagonal": ("ld_diagonal.f64", np.float64),
     "adjacent": ("ld_adjacent.f32", np.float32),
-    # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
+    # The fit's sums over each block's Grams, taken while Stage 0 holds them, so that no later step
     # reads the Grams for them: its squared Gram's column sums and squared coupling's row and column sums (the EB start, ``moment_starts``).
     "square_columns": ("ld_square_columns.f64", np.float64),
     "adjacent_square_rows": ("ld_adjacent_square_rows.f64", np.float64),
@@ -756,14 +329,6 @@ def _names(record: Any) -> list[str]:
 
 
 @dataclass(frozen=True, slots=True)
-class _Projection:
-    covariate_count: int
-    column_sums: NDArray[np.float64]
-    covariate_gram_pseudo_inverse: NDArray[np.float64]
-    covariate_target: NDArray[np.float64]
-
-
-@dataclass(frozen=True, slots=True)
 class _BlockSummary:
     """Host results of one block: per streamed row, and ties among its active rows."""
 
@@ -775,285 +340,8 @@ class _BlockSummary:
     reduced_count: int
 
 
-def _exact_ties(
-    candidates: NDArray[np.int64], block: BlockStatistics, active_index: NDArray[np.int64], buffer: GenotypeBuffer
-) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
-    """Representative (lowest index) and sign of every active column.
-
-    ``candidates`` are active-index pairs whose fp64 ``|r|`` passed the screen; a pair is an
-    exact tie iff ``N_jk^2 = N_jj N_kk`` with ``N = n S - u u^T``, decided in Python integers
-    (the product exceeds int64).
-    """
-    width = active_index.shape[0]
-    representative = np.arange(width, dtype=np.int64)
-    sign = np.ones(width, dtype=np.float32)
-    if candidates.shape[0] == 0:
-        return representative, sign
-    count = block.sample_count
-    rows = active_index[candidates]
-    xp = block.array_module
-    grams = buffer.to_host(block.gram[xp.asarray(rows[:, 0]), xp.asarray(rows[:, 1])]).tolist()
-    first_diagonal = buffer.to_host(block.gram[xp.asarray(rows[:, 0]), xp.asarray(rows[:, 0])]).tolist()
-    second_diagonal = buffer.to_host(block.gram[xp.asarray(rows[:, 1]), xp.asarray(rows[:, 1])]).tolist()
-    sums = buffer.to_host(block.sums)
-    for (first, second), (first_row, second_row), gram, first_square, second_square in zip(
-        candidates.tolist(), rows.tolist(), grams, first_diagonal, second_diagonal
-    ):
-        first_sum, second_sum = int(sums[first_row]), int(sums[second_row])
-        cross = count * gram - first_sum * second_sum
-        if cross * cross != (count * first_square - first_sum * first_sum) * (count * second_square - second_sum * second_sum):
-            continue
-        root_first, root_second = representative[first], representative[second]
-        if root_first == root_second:
-            continue
-        merged_sign = sign[first] * sign[second] * (1.0 if cross > 0 else -1.0)
-        low, high = min(root_first, root_second), max(root_first, root_second)
-        members = representative == high
-        sign[members] *= merged_sign
-        representative[members] = low
-    return representative, sign
-
-
-@dataclass(frozen=True, slots=True)
-class _AdjacentState:
-    """What the next block's adjacent Gram needs of a projected block, on its device."""
-
-    chromosome: str
-    start: int
-    kept: Any
-    sums: Any
-    inverse_root: Any
-    loading: Any
-
-
-def _project_block(
-    block: BlockStatistics, projection: _Projection, buffer: GenotypeBuffer, previous: _AdjacentState | None
-) -> tuple[_BlockSummary, dict[str, NDArray], dict[str, float], _AdjacentState]:
-    """Standardize, find exact ties, drop inactive and tied columns and project out the
-    covariates on the block's device; return the host summary, the projected arrays, the
-    block's scalar sums and what the chromosome's next block needs for its adjacent Gram
-    (``previous`` is this block's).
-
-    ``N = n S - u u^T`` is formed in fp64, where every term is an integer below 2^53 and so
-    exact; the ``width^2`` work runs as row panels through ``buffer.parallel_rows``.
-
-    The fit's sums over the stored Grams (``_LD_ARRAYS``) are taken here, from the float32 Grams as they are written and while the
-    device holds the block, so that their reader (``full_data_fit.moment_starts``) need not read
-    every Gram from disk again.
-    """
-    xp = block.array_module
-    count = block.sample_count
-    width = block.width
-    sums = block.sums.astype(xp.float64)
-    diagonal = xp.diagonal(block.gram).astype(xp.float64)
-    variance_numerator = count * diagonal - sums * sums
-    means = sums / count
-    scales = xp.sqrt(variance_numerator) / count
-    active = variance_numerator > 0
-    active_host = buffer.to_host(active)
-    active_index = np.flatnonzero(active_host)
-    inverse_root = xp.where(active, 1.0 / xp.sqrt(xp.where(active, variance_numerator, 1.0)), 0.0)
-    # One fp64 square serves the block's square passes in turn: the correlation, then the projected Gram and its
-    # coupling to the previous block squared for their sums (a coupling to a wider block gets its own once this one is
-    # freed). It is the one fp64 square the memory estimates count (``host_buffer_bytes``).
-    scratch = xp.empty(width * width, dtype=xp.float64)
-    correlation = scratch.reshape(width, width)
-    screened: list[NDArray[np.int64]] = []
-
-    def correlate(start: int, stop: int) -> None:
-        panel = correlation[start:stop]
-        panel[...] = block.gram[start:stop]
-        panel *= count
-        panel -= sums[start:stop, None] * sums[None, :]
-        panel *= inverse_root[start:stop, None]
-        panel *= inverse_root[None, :]
-        above = xp.arange(width)[None, :] > xp.arange(start, stop)[:, None]
-        hits = xp.argwhere((xp.abs(panel) >= TIE_CORRELATION_SCREEN) & above)
-        screened.append(buffer.to_host(hits) + np.array([start, 0]))
-
-    buffer.parallel_rows(correlate, width)
-    pairs = np.concatenate(screened) if screened else np.zeros((0, 2), dtype=np.int64)
-    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
-    position = np.full(width, -1, dtype=np.int64)
-    position[active_index] = np.arange(active_index.shape[0])
-    representative, sign = _exact_ties(position[pairs], block, active_index, buffer)
-    kept = active_index[representative == np.arange(representative.shape[0])]
-    kept_device = xp.asarray(kept)
-    raw_cross = block.cross_products[kept_device]
-    centered = raw_cross - xp.outer(sums[kept_device], xp.asarray(projection.column_sums)) / count
-    standardized = centered * (count * inverse_root[kept_device])[:, None]
-    covariate_cross = standardized[:, : projection.covariate_count]
-    loading = covariate_cross @ xp.asarray(projection.covariate_gram_pseudo_inverse)
-    projected_score = standardized[:, projection.covariate_count :] - loading @ xp.asarray(projection.covariate_target)
-    gram = xp.empty((kept.shape[0], kept.shape[0]), dtype=xp.float32)
-    every_column = kept.shape[0] == width
-
-    def project(start: int, stop: int) -> None:
-        panel = correlation[start:stop] if every_column else correlation[kept_device[start:stop]][:, kept_device]
-        panel *= count
-        panel -= loading[start:stop] @ covariate_cross.T
-        gram[start:stop] = panel
-
-    buffer.parallel_rows(project, kept.shape[0])
-    # nothing after this reads the correlation; its memory serves the squares below
-    del correlation
-
-    def mirror_lower(start: int, stop: int) -> None:
-        """Copy the lower triangle over the upper one (panels write disjoint upper parts),
-        so the stored Gram is exactly symmetric."""
-        gram[start:stop, stop:] = gram[stop:, start:stop].T
-        square = gram[start:stop, start:stop]
-        index = xp.arange(stop - start)
-        square[...] = xp.where(index[:, None] <= index[None, :], square.T, square)
-
-    buffer.parallel_rows(mirror_lower, kept.shape[0])
-    kept_count = int(kept.shape[0])
-    stored_diagonal = xp.diagonal(gram).astype(xp.float64)
-    # The Gram squared in float64 and summed by column and in all, as ``moment_starts`` squares it.
-    square = scratch[: kept_count * kept_count].reshape(kept_count, kept_count)
-    square[...] = gram
-    square *= square
-    square_columns = square.sum(axis=0)
-    totals = {"square_sum": float(square.sum()), "adjacent_square_sum": 0.0}
-    del square
-    # The Gram goes to the host now, where it is written from: a device then holds the square and the coupling but not
-    # the Gram beside them, so its peak stays the correlation's and the Gram's, and a full-width block's sets the pass's.
-    host_gram = buffer.to_host(gram)
-    del gram
-    adjacent = xp.zeros(0, dtype=xp.float32)
-    adjacent_square_rows = adjacent_square_columns = xp.zeros(0, dtype=xp.float64)
-    if block.previous_gram is not None:
-        if previous is None or (previous.chromosome, previous.start) != (block.chromosome, block.previous_start):
-            raise RuntimeError(f"{block.chromosome}: the block at {block.start} arrived without its predecessor's projection")
-        adjacent = xp.empty((previous.kept.shape[0], kept.shape[0]), dtype=xp.float32)
-        kept_sums, kept_inverse_root = sums[kept_device], inverse_root[kept_device]
-
-        def couple(start: int, stop: int) -> None:
-            """The same steps as the block's own Gram, in row panels: standardized correlations, times n, less the
-            covariate part."""
-            rows = previous.kept[start:stop]
-            panel = block.previous_gram[rows][:, kept_device].astype(xp.float64)
-            panel *= count
-            panel -= xp.outer(previous.sums[rows], kept_sums)
-            panel *= previous.inverse_root[rows][:, None]
-            panel *= kept_inverse_root[None, :]
-            panel *= count
-            panel -= previous.loading[start:stop] @ covariate_cross.T
-            adjacent[start:stop] = panel
-
-        buffer.parallel_rows(couple, previous.kept.shape[0])
-        if adjacent.size > scratch.size:
-            del scratch
-            scratch = xp.empty(adjacent.size, dtype=xp.float64)
-        coupling_square = scratch[: adjacent.size].reshape(adjacent.shape)
-        coupling_square[...] = adjacent
-        coupling_square *= coupling_square
-        adjacent_square_rows = coupling_square.sum(axis=1)
-        adjacent_square_columns = coupling_square.sum(axis=0)
-        totals["adjacent_square_sum"] = float(coupling_square.sum())
-        del coupling_square
-    del scratch
-    summary = _BlockSummary(
-        active=active_host,
-        means=buffer.to_host(means),
-        scales=buffer.to_host(scales),
-        representative=representative,
-        sign=sign,
-        reduced_count=int(kept.shape[0]),
-    )
-    arrays = {
-        "score": projected_score,
-        "cross": covariate_cross,
-        "diagonal": stored_diagonal / count,
-        "adjacent": adjacent,
-        "square_columns": square_columns,
-        "adjacent_square_rows": adjacent_square_rows,
-        "adjacent_square_columns": adjacent_square_columns,
-    }
-    state = _AdjacentState(chromosome=block.chromosome, start=block.start, kept=kept_device, sums=sums, inverse_root=inverse_root, loading=loading)
-    return summary, {"gram": host_gram, **{name: buffer.to_host(values) for name, values in arrays.items()}}, totals, state
-
-
-def stage0_block_cap(budget: ComputeBudget, layout: SampleLayout, cross_product_columns: int) -> int:
-    """The largest LD block cap the Stage 0 working set of ``budget`` allows."""
-    def host_bytes(cap: int) -> int:
-        plan = plan_genotype_pass(cap)
-        return host_buffer_bytes(layout, plan.capacity_rows, cap, cross_product_columns, budget.cpu_threads)
-    return largest_block_cap(budget.host_bytes, host_bytes)
-
-
-def compute_genotype_statistics(
-    source: GenotypeTileSource,
-    sample_indices: NDArray[np.int64],
-    covariates: NDArray[np.float64],
-    targets: NDArray[np.float64],
-    budget: ComputeBudget,
-    block_cap: int,
-    out_dir: Path,
-) -> GenotypeSufficientStatistics:
-    """Stage 0 for one training set: one genotype pass, LD blocks, projected LD on disk.
-
-    ``covariates`` ``[n, k]`` (intercept included) and ``targets`` ``[n, T]`` follow
-    ``sample_indices`` (sorted store columns). A variant with one code in every training sample is
-    inactive, an exact test on integer sums; exact duplicate or negated standardized columns within
-    a block collapse into tie groups.
-    """
-    started = time.perf_counter()
-    indices = np.asarray(sample_indices, dtype=np.int64)
-    if indices.ndim != 1 or np.any(np.diff(indices) <= 0):
-        raise ValueError("sample_indices must be sorted, distinct store columns")
-    covariate_matrix = np.asarray(covariates, dtype=np.float64)
-    target_matrix = np.asarray(targets, dtype=np.float64)
-    if covariate_matrix.shape[0] != indices.shape[0] or target_matrix.shape[0] != indices.shape[0]:
-        raise ValueError("covariates and targets must have one row per training sample")
-    sample_side = np.concatenate((covariate_matrix, target_matrix), axis=1)
-    layout = build_sample_layout(indices, source.sample_count)
-    maximum_cap = stage0_block_cap(budget, layout, sample_side.shape[1])
-    if block_cap > maximum_cap:
-        raise MemoryError(f"an LD block cap of {block_cap} exceeds the {maximum_cap} this device's memory allows")
-    plan = plan_genotype_pass(block_cap)
-    store_columns = np.zeros((source.sample_count, sample_side.shape[1]), dtype=np.float64)
-    store_columns[indices] = sample_side
-    covariate_gram = covariate_matrix.T @ covariate_matrix
-    covariate_target = covariate_matrix.T @ target_matrix
-    _, singular, directions = column_space(covariate_matrix)
-    projection = _Projection(
-        covariate_count=covariate_matrix.shape[1],
-        column_sums=sample_side.sum(axis=0),
-        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T,
-        covariate_target=covariate_target,
-    )
-    writer = _LdGramWriter(out_dir, indices.shape[0], target_matrix.shape[1], covariate_matrix.shape[1])
-    summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}
-    summaries_lock = threading.Lock()
-
-    buffers = [HostGenotypeBuffer(layout, plan.capacity_rows, store_columns, worker_count=budget.cpu_threads)]
-    log(f"stage0: block cap {block_cap}, {layout.width:,} laid-out samples")
-
-    previous_states: dict[str, _AdjacentState] = {}
-
-    def sink(block: BlockStatistics, buffer: GenotypeBuffer) -> None:
-        with summaries_lock:
-            previous = previous_states.get(block.chromosome)
-        block_summary, arrays, totals, state = _project_block(block, projection, buffer, previous)
-        writer.append(block.chromosome, block.start, arrays, totals)
-        with summaries_lock:
-            summaries[(block.chromosome, block.start)] = (block.stop, block_summary)
-            previous_states[block.chromosome] = state
-
-    summary = run_genotype_pass(source, layout, buffers, plan, sink)
-    for buffer in buffers:
-        buffer.close()
-    statistics = _assemble_statistics(source, summary, summaries, writer, indices.shape[0], block_cap,
-                                      covariate_gram, projection.covariate_gram_pseudo_inverse,
-                                      int(np.linalg.matrix_rank(covariate_matrix)) if covariate_matrix.shape[1] else 0,
-                                      covariate_target, target_matrix.T @ target_matrix)
-    timing("stage0", time.perf_counter() - started, blocks=statistics.ld.block_count, ld_gb=statistics.ld.stored_bytes / GB, genotype_pass=summary.seconds)
-    return statistics
-
-
 def _assemble_statistics(
-    source: GenotypeTileSource,
+    source: DosageStoreTileSource,
     summary: GenotypePassSummary,
     summaries: dict[tuple[str, int], tuple[int, _BlockSummary]],
     writer: _LdGramWriter,

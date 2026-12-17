@@ -84,7 +84,6 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, chromosome_number, encode_dosage_milli
 from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_linear_predictor
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.store_converter import refalt_digest, tr_loci
 from sv_pgs.units import RECORD, Unit, facts, read_record
@@ -1306,7 +1305,7 @@ def test_a_record_spanning_several_repeats_chains_no_unsplittable_group_past_the
     code = {variant_class: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     classes = np.where(is_tr, code[VariantClass.STR_VNTR_REPEAT], np.where(deletion, code[VariantClass.DELETION], code[VariantClass.SNV]))
     group_first = store_group_first(np.full(positions.shape[0], -1), positions, classes, loci.record_locus)
-    validate_cut_allowed(cut_allowed_from_groups(group_first), 40)
+    assert np.diff(np.flatnonzero(np.diff(group_first, prepend=-1, append=-1))).max() <= 40
     assert np.unique(group_first[is_tr]).shape[0] == 3
 
 
