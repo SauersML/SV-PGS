@@ -2,11 +2,13 @@
 sample-side columns (``cross``, ``product``, ``complement``) and those of stored float32 matrices (``promoted_product``, ``solve_lower``)."""
 from __future__ import annotations
 
+import ctypes
 import math
 import os
+import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, nullcontext
 from functools import cache, cached_property
 from pathlib import Path
@@ -102,15 +104,44 @@ def workers_for(products: int) -> Iterator[None]:
 @contextmanager
 def one_processor_free() -> Iterator[None]:
     """From four processors up, one fewer than the process may use for all that follows Numba's number of threads: the parallel
-    kernels, and the BLAS calls of the band's factor. Their threads wait for each other many times a call, so with one on every
-    processor all of them wait whenever anything else needs one. On 16 processors that factor took 6 s alone, with 16 threads as
-    with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
+    kernels, and BLAS in ``blas_on_every_worker``. Their threads wait for each other many times a call, so with one on every
+    processor all of them wait whenever anything else needs one."""
     workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
     numba.set_num_threads(min(workers, processors - 1) if processors >= 4 else workers)
     try:
         yield
     finally:
         numba.set_num_threads(workers)
+
+
+def _place_blas(places: list[Collection[int]]) -> None:
+    """Lets each thread of an OpenBLAS run on the processors at its number in ``places``; the last is the calling thread."""
+    for library in _blas().lib_controllers:
+        if (place := getattr(library.dynlib, "openblas_setaffinity", None)) is not None:
+            for thread, processors in zip(range(library.num_threads), places):
+                words = max(processors) // 64 + 1
+                mask = sum(1 << processor for processor in processors).to_bytes(8 * words, sys.byteorder)
+                place(ctypes.c_int(thread), ctypes.c_size_t(len(mask)), mask)
+
+
+@contextmanager
+def blas_on_every_worker() -> Iterator[None]:
+    """BLAS on as many threads as Numba has, for a factor of thousands of rows. Where that leaves at most one of the process's
+    processors free, each thread of an OpenBLAS stays on one of its own until the end. They wait for each other many times a call
+    and compute while they wait, so two that the system puts on one processor hold up all the others. With more processors free
+    they stay the system's to place: there is room, and fits that share the processors would all choose the same ones.
+
+    BLAS divides its work by the number of threads, wherever they run, so the numbers are the same."""
+    workers, processors = numba.get_num_threads(), sorted(os.sched_getaffinity(0))
+    alone = 1 < workers <= len(processors) <= workers + 1
+    with _blas().limit(limits=workers, user_api="blas"):
+        try:
+            if alone:
+                _place_blas([{processor} for processor in processors[:workers]])
+            yield
+        finally:
+            if alone:
+                _place_blas([processors] * workers)
 
 
 @cache
