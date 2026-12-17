@@ -13,19 +13,19 @@ more than the solution by itself, and for normal effects bound + T is the eviden
 maximum of the bound J is positive definite all the same, and T is at least zero, for J has ones on its diagonal. Where J has a negative direction the bound
 rises along it: the solution is a saddle, T has no value, and ``LinkedEffects.negative`` counts such directions.
 
-**Members on one record** have correlation one. Two with shares q and b of it are, for all other records, one with (q + b - 2 q b) / (1 - q b), and |J| has the
-factor 1 - q b besides: negative where the bound rises when one of the two takes the effect alone.
+**Members of one window**, a piece of the sweeps, are held exactly, by the table of correlations over all people that the sweeps go by (``piece_sweeps``). Two on
+one record have correlation one there. A trait's own weights change a correlation by no more than chance does.
 
-**Records of one window** are held exactly: ``CohortLinks`` keeps each window's correlations over all people, made once for a cohort and all its traits. A
-trait's own weights change a correlation by no more than chance does.
-
-**LD between windows** is read from the cohort's directions (``thin_factors``): with the loadings n_j = Z'x_j / |x_j| they give the model
-R^ = N Z'Z N' + diag(1 - n_j'Z'Z n_j), whose determinants cost next to nothing. What the windows lose of the model stands for what they lose of R:
+**LD between windows** is read from the cohort's directions (``thin_factors``), orthonormal within a block: with the loadings n_j = Z'x_j / |x_j| they give the
+model R^ = N C N' + diag(1 - n_j'n_j), C = Z'Z, whose determinants cost next to nothing. What the windows lose of the model stands for what they lose of R:
 
     log|J| = L(R) + log|J^| - L(R^),    J^ = D + A R^ A,
 
 L the value that windows alone give (below). Inside a window nothing rests on the model. What the directions leave of a record, 1 - n_j'n_j, goes with no other
-in the model, not even by chance, so L(R^) has J^_P(s) = 1 - A^2 diag(n'n) + s A N N'A: without directions L(R^) and log|J^| are zero, and with all of them R^ is R.
+in the model, not even by chance, so L(R^) has J^_P(s) = 1 - A^2 diag(n'n) + s A N N'A: without directions L(R^) and log|J^| are zero, and with all of them R^
+is R. With d = 1 - A^2 diag(n'n) and G = N'A d^-1 A N, which has no part between blocks,
+
+    log|J^| = log|d| + log|C| + log|C^-1 + G|.
 
 **Records of different windows by chance.** Their other correlations are about n^-1/2, but there are so many that they change log|J| by about (sum a^2)^2 / 2n,
 thousands of nats for a trait on which every record acts. The column spaces of different windows P lie at random to each other, so the X_P (D^-1 A^2)_P X_P' are
@@ -39,35 +39,29 @@ n are the directions of the people that the covariates leave, w_i a trait's weig
 effects leave: 1 / (1 + tau) where all weigh alike.
 
 **The traces.** L is stationary in the tau_P, so an error in them enters squared. A window's trace t_P at any s_P gives tau_P = t_P / kappa_P with
-kappa_P = s_P (1 - t_P / n), taken as the next one. The model's own are the first ones for R. J_P(s) has no fewer negative directions than J_P, for s is at most
-one and A R A has none.
+kappa_P = s_P (1 - t_P / n), taken as the next one. The model's own are the first ones for R. log|J_P(s)| has the slope t_P in log s, and where no a_j^2 is above
+one it bends by no more than t_P, so a move of the s_P that leaves half of sum_P t_P (their moves)^2 within the tolerance needs no new determinant.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Any, Callable, NamedTuple
 
 import numba
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
-from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.memory_broker import to_host
+from sv_pgs.piece_sweeps import _UNIT, Pieces, held_tables
 from sv_pgs.thin_factors import CohortDirections
-
-WINDOW = 1024
-"""The records whose correlations with each other are held: 4 KB a record."""
 
 _SIDE = 64
 """The records that a window's elimination takes at once."""
 
 _STEP = float(np.cbrt(np.finfo(np.float64).eps))
-"""The relative move of s that gives t_P = d log|J_P| / d log s: a central difference is off by about its square, and by the rounding over it."""
+"""The move of log s either way whose two determinants give log|J_P| by their mean and t_P by their difference: both are off by about its square."""
 
 Window = Callable[[float], tuple[float, float, int]]
 """s -> (log|J_P(s)|, t_P, how many negative directions J_P(s) has)."""
@@ -75,148 +69,92 @@ Window = Callable[[float], tuple[float, float, int]]
 
 @dataclass(frozen=True)
 class CohortLinks:
-    """Each window's correlations [window, window] after the covariates, float32, for every trait of a cohort. Window w holds the records ``edges[w]`` to
-    ``edges[w + 1]``, ``squares`` are the records' |x_j|^2, ``free`` the people less the covariates' rank, and ``directions`` carry the LD between windows."""
+    """What every trait of a cohort shares, its members in ``pieces``' order. Window w holds the members ``edges[w]`` to ``edges[w + 1]``, whose correlations are
+    ``tables[w]``, in the sweeps' unit, and whose n_j are ``loadings[w]``, float32. Per chromosome its windows, each with its block's place among the directions,
+    C^-1 and log|C|. ``free``: the people less the covariates' rank."""
 
+    members: I64Array
     edges: I64Array
     tables: tuple[np.ndarray, ...]
-    squares: F64Array
+    loadings: tuple[np.ndarray, ...]
+    chromosomes: tuple[tuple[tuple[tuple[int, slice], ...], F64Array, float], ...]
     free: int
-    directions: CohortDirections
-
-    @property
-    def nbytes(self) -> int:
-        return sum(table.nbytes for table in self.tables) + self.squares.nbytes
-
-    @cached_property
-    def model(self) -> tuple[tuple[np.ndarray, ...], tuple[tuple[tuple[tuple[int, slice], ...], F64Array], ...]]:
-        """The directions' correlations. Per window the n_j [window, r_b], float32, on its block's directions turned by the root of Z_b'Z_b, so that n_i'n_j is
-        what they give two records of a block. And per chromosome its windows, each with its block's rows of C^1/2 [r, r]: n_i'C_ab n_j is what they give a record
-        of block a and one of block b."""
-        loadings, chromosomes, blocks = {}, [], np.cumsum([0, *(part.shape[0] for part in self.directions.loadings)])
-        inverse = np.divide(1.0, np.sqrt(self.squares), out=np.zeros(self.squares.shape), where=self.squares > 0.0)
-        window_block = np.searchsorted(blocks, self.edges[:-1], side="right") - 1
-        for members, middle in self.directions.middles:
-            starts = np.cumsum([0, *(self.directions.loadings[block].shape[1] for block in members)])
-            turn, windows = np.zeros(middle.shape), []
-            for block, first, last in zip(members, starts[:-1], starts[1:]):
-                own = slice(int(first), int(last))
-                root = _root(middle[own, own])
-                turn[own, own] = _root(middle[own, own], inverse=True)
-                for window in np.flatnonzero(window_block == block).tolist():
-                    here = slice(int(self.edges[window]), int(self.edges[window + 1]))
-                    part = self.directions.loadings[block][here.start - blocks[block] : here.stop - blocks[block]]
-                    loadings[window] = (inverse[here, None] * (part @ root)).astype(np.float32)
-                    windows.append((window, own))
-            chromosomes.append((tuple(windows), _root(turn @ middle @ turn)))
-        return tuple(loadings[window] for window in range(len(loadings))), tuple(chromosomes)
 
 
 class LinkedEffects(NamedTuple):
-    """T in nats and each window's part of it, not a number where J has ``negative`` directions, counted window by window, or between windows where none has one."""
+    """T in nats, not a number where J has ``negative`` directions, counted window by window, or between windows where none has one."""
 
     term: float
-    windows: F64Array
     negative: int = 0
 
 
-def cohort_links(source: Any, covariates: Any, directions: CohortDirections) -> CohortLinks:
-    """The links of ``source``'s records (``dual_solve.DualTileSource``), one read. A window ends where a block does."""
-    xp = source.array_module
-    whitener = covariate_whitener(xp, xp.asarray(covariates))
-    basis = xp.asarray(covariates) @ whitener
-    edges, tables, squares = [0], [], []
-    for start, stop, tile in source.blocks():
-        for first in range(0, stop - start, WINDOW):
-            columns = tile.columns(np.arange(first, min(first + WINDOW, stop - start)))
-            columns = columns - _product(xp, basis, _cross(xp, basis, columns))
-            square = xp.sum(columns * columns, axis=0)
-            # A record that the covariates determine has no effect of its own and no correlation.
-            columns = columns * xp.where(square > 0.0, 1.0 / xp.sqrt(xp.where(square > 0.0, square, 1.0)), 0.0)
-            tables.append(np.asarray(to_host(_cross(xp, columns, columns)), dtype=np.float32))
-            squares.append(np.asarray(to_host(square), dtype=np.float64))
-            edges.append(edges[-1] + tables[-1].shape[0])
-    rank = int(np.count_nonzero(np.any(np.asarray(to_host(whitener)) != 0.0, axis=0)))
-    return CohortLinks(np.array(edges, dtype=np.int64), tuple(tables), np.concatenate(squares), int(source.sample_count) - rank, directions)
+def cohort_links(source: Any, covariates: F64Array, pieces: Pieces, record: I64Array, squares: F64Array, free: int, directions: CohortDirections) -> CohortLinks:
+    """The links of members on the ``record`` each, whose |x_j|^2 over all people are ``squares``, by record. The tables are those of the sweeps over ``pieces``."""
+    starts, block = [start for start, _stop in source.block_bounds], np.repeat(np.arange(len(pieces.of_block)), pieces.of_block)
+    lengths = np.sqrt(squares)
+    inverse = np.divide(1.0, lengths, out=np.zeros(lengths.shape), where=lengths > 0.0)
+    loadings = []
+    for own, first, last in zip(block, pieces.bounds[:-1], pieces.bounds[1:]):
+        records = record[pieces.members[first:last]]
+        loadings.append((directions.loadings[own][records - starts[own]] * inverse[records, None]).astype(np.float32))
+    chromosomes = []
+    for members, middle in directions.middles:
+        ends = np.cumsum([0, *(directions.loadings[own].shape[1] for own in members)])
+        places = {own: slice(int(first), int(last)) for own, first, last in zip(members, ends[:-1], ends[1:])}
+        # Directions that two blocks share leave C singular. This much more of each changes log|J^| by its share of the trace of G.
+        joint = middle + np.sqrt(np.finfo(np.float64).eps) * np.eye(middle.shape[0])
+        chromosomes.append((
+            tuple((window, places[own]) for window, own in enumerate(block.tolist()) if own in places), np.linalg.inv(joint), float(np.linalg.slogdet(joint)[1]),
+        ))
+    return CohortLinks(pieces.members, pieces.bounds, held_tables(source, pieces, record, covariates), tuple(loadings), tuple(chromosomes), free)
 
 
-def linked_effects(links: CohortLinks, record: I64Array, shares: F64Array, weights: F64Array | None, tolerance: float) -> LinkedEffects:
-    """T within ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares``, each on its ``record``; ``weights`` are a yes/no trait's of the people."""
-    square, factor = _joined(record, shares, int(links.edges[-1]))
-    parts = [square[first:last] for first, last in zip(links.edges[:-1], links.edges[1:])]
+def linked_effects(links: CohortLinks, shares: F64Array, weights: F64Array | None, tolerance: float) -> LinkedEffects:
+    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares``; ``weights`` are the trait's of the people, 0 for one it leaves out."""
+    parts = np.split(shares[links.members], links.edges[1:-1])
     # The covariates take as large a share of the people at every weight.
     each_weighs = np.ones(1) if weights is None else weights / np.mean(weights)
-
-    loadings, chromosomes = links.model
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
 
-        def alone(windows: list[Window], start: F64Array) -> tuple[F64Array, F64Array, int]:
+        def alone(windows: list[Window], start: F64Array) -> tuple[float, F64Array, int]:
             return _by_windows(pool, windows, start, float(links.free), each_weighs, tolerance)
 
-        inner = list(pool.map(_inner, loadings, parts))
-        whole = list(pool.map(lambda chromosome: _of_chromosome(inner, *chromosome), chromosomes))
+        inner = list(pool.map(_inner, links.loadings, parts))
+        whole = list(pool.map(lambda chromosome: _of_chromosome(inner, *chromosome), links.chromosomes))
         lost, slopes, _negative = alone(list(pool.map(_of_model, inner)), np.zeros(len(parts)))
-        each, slopes, negative = alone([_of_table(table, part) for table, part in zip(links.tables, parts)], slopes)
-    negative += int(np.count_nonzero(factor <= 0.0))
+        held, _slopes, negative = alone([_of_table(table, part) for table, part in zip(links.tables, parts)], slopes)
     negative = negative or sum(count for _value, count in whole)
-    if negative:
-        return LinkedEffects(np.nan, np.full(len(parts), np.nan), negative)
-    # What lies between windows goes to them by their traces.
-    between, total = sum(value for value, _count in whole) - float(np.sum(lost)), float(np.sum(slopes))
-    each += np.add.reduceat(np.log(factor), links.edges[:-1]) + (between * slopes / total if total > 0.0 else 0.0)
-    return LinkedEffects(-0.5 * float(np.sum(each)), -0.5 * each)
-
-
-def _joined(record: I64Array, shares: F64Array, count: int) -> tuple[F64Array, F64Array]:
-    """Each record's share as its members have it together, and the factor of |J| that they bring besides."""
-    order = np.argsort(record, kind="stable")
-    held = record[order]
-    first = np.flatnonzero(np.concatenate([[True], held[1:] != held[:-1]]))
-    place = np.arange(held.size) - np.repeat(first, np.diff(np.append(first, held.size)))
-    square, factor = np.zeros(count), np.ones(count)
-    for turn in range(int(place.max(initial=-1)) + 1):
-        members = order[place == turn]
-        at, own = record[members], shares[members]
-        left = 1.0 - square[at] * own
-        factor[at] *= left
-        # A record whose members have a negative direction among themselves is told by its factor.
-        square[at] = np.where(factor[at] > 0.0, (square[at] + own - 2.0 * square[at] * own) / np.where(left > 0.0, left, 1.0), 0.0)
-    return square, factor
+    return LinkedEffects(np.nan, negative) if negative else LinkedEffects(-0.5 * (held + sum(value for value, _count in whole) - lost))
 
 
 def _by_windows(
     pool: ThreadPoolExecutor, windows: list[Window], slopes: F64Array, people: float, each_weighs: F64Array, tolerance: float,
-) -> tuple[F64Array, F64Array, int]:
-    """L's part for each window, the tau_P n where it is stationary, looked for from ``slopes`` on, and the negative directions of the J_P(s_P)."""
+) -> tuple[float, F64Array, int]:
+    """L, the tau_P n where it is stationary, looked for from ``slopes`` on, and the negative directions of the J_P(s_P)."""
 
-    def at(slopes: F64Array) -> tuple[F64Array, F64Array]:
-        """The s_P, and L without the windows' own determinants, by windows."""
+    def at(slopes: F64Array) -> tuple[F64Array, float]:
+        """The s_P, and L without the windows' own determinants."""
         total = float(np.sum(slopes)) / people
         kappa = float(np.mean(each_weighs / (1.0 + each_weighs * total)))
-        left, apart = 1.0 - kappa * slopes / people, people * float(np.mean(np.log1p(each_weighs * total)))
-        return kappa / left, people * np.log(left) + (apart * slopes / (total * people) if total > 0.0 else 0.0)
+        left = 1.0 - kappa * slopes / people
+        return kappa / left, people * float(np.sum(np.log(left)) + np.mean(np.log1p(each_weighs * total)))
 
-    scales, rest = at(slopes)
+    scales, _rest = at(slopes)
     while True:
         values, traces, negative = (np.array(column) for column in zip(*pool.map(lambda window, scale: window(scale), windows, scales)))
         if np.any(negative):
-            return values, slopes, int(np.sum(negative))
-        slopes = traces / (scales * (1.0 - traces / people))
-        before, own = float(np.sum(values + rest)), scales
+            return np.nan, slopes, int(np.sum(negative))
+        slopes, own = traces / (scales * (1.0 - traces / people)), scales
         scales, rest = at(slopes)
-        # The windows' own determinants at the next s_P, from their traces.
-        each = values + traces * np.log(scales / own) + rest
-        if abs(float(np.sum(each)) - before) <= tolerance:
-            return each, slopes, 0
+        moved = np.log(scales / own)
+        if 0.5 * float(traces @ moved**2) <= tolerance:
+            return float(np.sum(values + traces * moved)) + rest, slopes, 0
 
 
 def _of_table(table: np.ndarray, square: F64Array) -> Window:
     def window(scale: float) -> tuple[float, float, int]:
-        value, negative = _eliminated(_filled(table, square, scale))
-        if negative:
-            return value, 0.0, negative
-        above, below = (_eliminated(_filled(table, square, scale * (1.0 + step)))[0] for step in (_STEP, -_STEP))
-        return value, (above - below) / (2.0 * _STEP), 0
+        (above, more), (below, fewer) = (_eliminated(_filled(table, square, scale * np.exp(step))) for step in (_STEP, -_STEP))
+        return 0.5 * (above + below), (above - below) / (2.0 * _STEP), max(more, fewer)
 
     return window
 
@@ -244,21 +182,13 @@ def _of_model(inner: _Inner) -> Window:
     return window
 
 
-def _of_chromosome(inner: list[_Inner], windows: tuple[tuple[int, slice], ...], root: F64Array) -> tuple[float, int]:
-    """log|J^| over a chromosome and how many negative directions it has (``CohortLinks.model``)."""
-    joint = np.eye(root.shape[1])
-    for window, rows in windows:
-        joint += root[rows].T @ inner[window].square @ root[rows]
+def _of_chromosome(inner: list[_Inner], windows: tuple[tuple[int, slice], ...], inverse: F64Array, logarithm: float) -> tuple[float, int]:
+    """log|J^| over a chromosome and how many negative directions it has (``CohortLinks``)."""
+    joint = inverse.copy()
+    for window, own in windows:
+        joint[own, own] += inner[window].square
     value, fewer = _eliminated(joint)
-    return value + sum(inner[window].value for window, _rows in windows), sum(inner[window].negative for window, _rows in windows) - fewer
-
-
-def _root(square: F64Array, inverse: bool = False) -> F64Array:
-    """The symmetric root of a matrix without negative directions, or its inverse on the directions that rounding leaves."""
-    lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
-    kept = lengths > np.finfo(np.float64).eps * lengths.size * float(np.max(lengths, initial=0.0))
-    powers = np.where(kept, lengths, 1.0) ** (-0.5 if inverse else 0.5) * kept
-    return (axes * powers) @ axes.T
+    return logarithm + value + sum(inner[window].value for window, _own in windows), sum(inner[window].negative for window, _own in windows) - fewer
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -268,7 +198,7 @@ def _filled(table, square, scale):
     root, matrix = np.sqrt(scale * square), np.zeros((count, count))
     for i in range(count):
         for k in range(i):
-            matrix[i, k] = root[i] * root[k] * table[i, k]
+            matrix[i, k] = root[i] * root[k] * _UNIT * table[i, k]
         matrix[i, i] = 1.0 - square[i] + scale * square[i]
     return matrix
 
@@ -304,11 +234,3 @@ def _eliminated(matrix):
                 stop = min(start + 2 * _SIDE, below.shape[0])
                 matrix[last + start :, last + start : last + stop] -= np.dot(below[start:], divided[start:stop].T)
     return total, negative
-
-
-def _product(xp: Any, left: Any, right: Any) -> Any:
-    return host_kernels.product(left, right) if xp is np else left @ right
-
-
-def _cross(xp: Any, left: Any, right: Any) -> Any:
-    return host_kernels.cross(left, right) if xp is np else left.T @ right

@@ -1,11 +1,15 @@
 """The term for linked effects against the dense determinant over all pairs of members, and against the evidence where that is known."""
-from types import SimpleNamespace
+from collections.abc import Iterator
 
 import numpy as np
 import pytest
 
-from sv_pgs import linked_effects
-from sv_pgs.linked_effects import cohort_links
+from sv_pgs import linked_effects, piece_sweeps
+from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.dual_solve import DualTileSource
+from sv_pgs.linked_effects import CohortLinks, LinkedEffects
+from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.thin_factors import CohortDirections
 
 EXACT = 1e-6
@@ -20,32 +24,64 @@ def _records(people: int, count: int, seed: int, linked: float = 0.9) -> np.ndar
     return values
 
 
-def _links(records: np.ndarray, covariates: np.ndarray, blocks: list[int], held: int = 5) -> linked_effects.CohortLinks:
+def _codes(values: np.ndarray) -> np.ndarray:
+    """The values as a store holds them, in signed codes."""
+    return np.clip(np.rint(30.0 * values), -127, 127).astype(np.int8)
+
+
+class Source(DualTileSource):
+    array_module = np
+
+    def __init__(self, codes: np.ndarray, blocks: list[int]) -> None:
+        self.sample_count, self.variant_count = codes.shape
+        self.block_bounds = [(int(stop) - width, int(stop)) for stop, width in zip(np.cumsum(blocks), blocks)]
+        assert self.block_bounds[-1][1] == self.variant_count
+        self._codes, self._means, self._scales = SharedCodes.of(codes.T.copy()), codes.mean(axis=0), codes.std(axis=0)
+
+    def blocks(self) -> Iterator[tuple[int, int, CodeBlockTile]]:
+        for start, stop in self.block_bounds:
+            yield start, stop, CodeBlockTile.from_rows(self._codes, np.arange(start, stop), self._means[start:stop], self._scales[start:stop])
+
+
+def _links(codes: np.ndarray, covariates: np.ndarray, blocks: list[int], held: int = 5, record: np.ndarray | None = None) -> CohortLinks:
     """The cohort's links, with ``held`` directions in each block, all blocks on one chromosome."""
-    edges = np.concatenate([[0], np.cumsum(blocks)])
-    assert edges[-1] == records.shape[1]
-    tiles = [(int(a), int(b), SimpleNamespace(columns=lambda local, a=a: records[:, a + np.asarray(local)])) for a, b in zip(edges[:-1], edges[1:])]
-    source = SimpleNamespace(array_module=np, sample_count=records.shape[0], blocks=lambda: iter(tiles))
-    basis = np.linalg.qr(covariates)[0]
-    columns = records - basis @ (basis.T @ records)
-    parts = [columns[:, a:b] for a, b in zip(edges[:-1], edges[1:])]
+    source, basis, record = Source(codes, blocks), np.linalg.qr(covariates)[0], np.arange(codes.shape[1]) if record is None else record
+    columns = codes / codes.std(axis=0)
+    columns -= basis @ (basis.T @ columns)
+    parts = [columns[:, start:stop] for start, stop in source.block_bounds]
     people = [np.linalg.svd(part, full_matrices=False)[0][:, :held] for part in parts]
     joined = np.hstack(people)
     directions = CohortDirections(tuple((part.T @ own).astype(np.float32) for part, own in zip(parts, people)), ((tuple(range(len(parts))), joined.T @ joined),))
-    return cohort_links(source, covariates, directions)
+    pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
+    return linked_effects.cohort_links(source, covariates, pieces, record, np.sum(columns**2, axis=0), codes.shape[0] - covariates.shape[1], directions)
 
 
-def _dense(records: np.ndarray, covariates: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> float:
-    root = np.ones(records.shape[0]) if weights is None else np.sqrt(weights)
+def _joint(codes: np.ndarray, covariates: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    root = np.ones(codes.shape[0]) if weights is None else np.sqrt(weights)
     basis = np.linalg.qr(root[:, None] * covariates)[0]
-    columns = root[:, None] * records
+    columns = root[:, None] * codes
     columns = columns - basis @ (basis.T @ columns)
     columns = columns[:, record] / np.linalg.norm(columns, axis=0)[record]
-    linked = columns.T @ columns
-    np.fill_diagonal(linked, 0.0)
-    sign, value = np.linalg.slogdet(np.eye(record.size) + np.sqrt(shares)[:, None] * linked * np.sqrt(shares))
+    joint = np.sqrt(shares)[:, None] * (columns.T @ columns) * np.sqrt(shares)
+    joint[np.diag_indices(record.size)] = 1.0
+    return joint
+
+
+def _dense(codes: np.ndarray, covariates: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None) -> float:
+    sign, value = np.linalg.slogdet(_joint(codes, covariates, record, shares, weights))
     assert sign > 0.0
     return -0.5 * float(value)
+
+
+def _rounding(codes: np.ndarray, covariates: np.ndarray, record: np.ndarray, shares: np.ndarray) -> float:
+    """The most that correlations off by half a unit of the tables move T: tr[J^-1 dJ] / 2."""
+    root = np.sqrt(shares)
+    moves = np.abs(np.linalg.inv(_joint(codes, covariates, record, shares))) * root[:, None] * root
+    return 0.25 * piece_sweeps._UNIT * float(np.sum(moves) - np.trace(moves))
+
+
+def _term(links: CohortLinks, shares: np.ndarray, weights: np.ndarray | None = None) -> LinkedEffects:
+    return linked_effects.linked_effects(links, shares, weights, EXACT)
 
 
 def _covariates(people: int) -> np.ndarray:
@@ -54,13 +90,25 @@ def _covariates(people: int) -> np.ndarray:
 
 @pytest.mark.parametrize("tied", [False, True])
 def test_within_one_window_it_is_the_dense_determinant(tied: bool) -> None:
-    records, covariates = _records(400, 120, 1), _covariates(400)
+    codes, covariates = _codes(_records(400, 120, 1)), _covariates(400)
     record = np.sort(np.concatenate([np.arange(120), [4, 4, 90]])) if tied else np.arange(120)
     shares = np.random.default_rng(3).uniform(0.0, 0.95, record.size)
     shares[[1, 3]] = 1.0, 1.02
-    found = linked_effects.linked_effects(_links(records, covariates, [120]), record, shares, None, EXACT)
-    np.testing.assert_allclose(found.term, _dense(records, covariates, record, shares), rtol=0, atol=1e-4)
-    np.testing.assert_allclose(found.windows.sum(), found.term, rtol=0, atol=1e-9)
+    found = _term(_links(codes, covariates, [120], record=record), shares).term
+    assert abs(found - _dense(codes, covariates, record, shares)) < 1e-5 + _rounding(codes, covariates, record, shares) < 0.05
+
+
+def test_the_tables_are_the_sweeps_own_and_made_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", 50)
+    codes, covariates, record = _codes(_records(300, 130, 4)), _covariates(300), np.arange(130)
+    source, pieces = Source(codes, [70, 60]), Pieces([np.arange(70), np.arange(70, 130)])
+    tables = piece_sweeps.held_tables(source, pieces, record, covariates)
+    assert [table.shape[0] for table in tables] == [50, 20, 50, 10] and np.diff(pieces.bounds).tolist() == [50, 20, 50, 10]
+    linked = _joint(codes, covariates, record, np.ones(130))
+    for table, first, last in zip(tables, pieces.bounds[:-1], pieces.bounds[1:]):
+        np.testing.assert_allclose(table * piece_sweeps._UNIT, linked[first:last, first:last], rtol=0, atol=0.5001 * piece_sweeps._UNIT)
+    assert all(again is table or again.base is table.base for again, table in zip(piece_sweeps.held_tables(source, pieces, record, covariates), tables))
+    assert len(source.kept()) == 1
 
 
 def _apart(people: int, windows: int, width: int, seed: int) -> np.ndarray:
@@ -68,40 +116,42 @@ def _apart(people: int, windows: int, width: int, seed: int) -> np.ndarray:
     return np.hstack([_records(people, width, seed + window) for window in range(windows)])
 
 
+@pytest.mark.parametrize("held", [0, 5])
 @pytest.mark.parametrize("level", [0.03, 0.3, 0.7])
-def test_records_of_different_windows_are_linked_by_chance(monkeypatch: pytest.MonkeyPatch, level: float) -> None:
-    monkeypatch.setattr(linked_effects, "WINDOW", 60)
+def test_records_of_different_windows_are_linked_by_chance(monkeypatch: pytest.MonkeyPatch, level: float, held: int) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", 60)
     people, count = 2_000, 1_200
-    records, covariates = _apart(people, 20, 60, 20), _covariates(people)
+    codes, covariates = _codes(_apart(people, 20, 60, 20)), _covariates(people)
     shares = level * np.random.default_rng(5).uniform(0.5, 1.4, count)
-    links = _links(records, covariates, [480, 720])
+    links = _links(codes, covariates, [480, 720], held)
     assert [table.shape for table in links.tables] == [(60, 60)] * 20 and links.free == people - 3
-    found = linked_effects.linked_effects(links, np.arange(count), shares, None, EXACT).term
-    exact = _dense(records, covariates, np.arange(count), shares)
+    found = _term(links, shares).term
+    exact = _dense(codes, covariates, np.arange(count), shares)
     chance = float(shares.sum()) ** 2 / (4.0 * people)
     # A quarter of a nat, and a hundredth of what chance gives alone: how the logarithm itself varies between cohorts, and the theory's next order.
     assert abs(found - exact) < 0.25 + 0.01 * chance
 
 
-def test_more_effects_than_people(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(linked_effects, "WINDOW", 60)
+@pytest.mark.parametrize("held", [0, 5])
+def test_more_effects_than_people(monkeypatch: pytest.MonkeyPatch, held: int) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", 60)
     people, count = 300, 1_800
-    records, covariates, shares = _apart(people, 30, 60, 50), _covariates(people), np.full(1_800, 0.7)
-    links = _links(records, covariates, [count])
-    found = linked_effects.linked_effects(links, np.arange(count), shares, None, EXACT).term
-    exact = _dense(records, covariates, np.arange(count), shares)
+    codes, covariates, shares = _codes(_apart(people, 30, 60, 50)), _covariates(people), np.full(1_800, 0.7)
+    found = _term(_links(codes, covariates, [count], held), shares).term
+    exact = _dense(codes, covariates, np.arange(count), shares)
     np.testing.assert_allclose(found, exact, rtol=0.01)
 
 
-def test_a_trait_s_weights_change_what_chance_gives(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(linked_effects, "WINDOW", 60)
+@pytest.mark.parametrize("held", [0, 5])
+def test_a_trait_s_weights_change_what_chance_gives(monkeypatch: pytest.MonkeyPatch, held: int) -> None:
+    monkeypatch.setattr(piece_sweeps, "PIECE", 60)
     people, count = 3_000, 900
-    records, covariates = _apart(people, 15, 60, 80), _covariates(people)
+    codes, covariates = _codes(_apart(people, 15, 60, 80)), _covariates(people)
     weights = np.exp(1.5 * np.random.default_rng(7).standard_normal(people))
     shares = np.full(count, 0.5)
-    links = _links(records, covariates, [count])
-    exact = _dense(records, covariates, np.arange(count), shares, weights)
-    weighted, plain = (linked_effects.linked_effects(links, np.arange(count), shares, given, EXACT).term for given in (weights, None))
+    links = _links(codes, covariates, [count], held)
+    exact = _dense(codes, covariates, np.arange(count), shares, weights)
+    weighted, plain = (_term(links, shares, given).term for given in (weights, None))
     assert abs(plain - exact) > 10.0
     assert abs(weighted - exact) < 0.1 * abs(plain - exact)
 
@@ -109,10 +159,10 @@ def test_a_trait_s_weights_change_what_chance_gives(monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize("count", [1, 63, 64, 65, 300])
 def test_the_elimination_is_the_determinant_and_counts_what_is_negative(count: int) -> None:
     generator = np.random.default_rng(count)
-    table = np.corrcoef(_records(500, count, 3).T).reshape(count, count).astype(np.float32)
+    table = np.rint(np.corrcoef(_records(500, count, 3).T).reshape(count, count) / piece_sweeps._UNIT).astype(np.int16)
     for wide in (0.5, 2.5):
         square = wide * generator.uniform(0.0, 1.0, count)
-        joint = np.sqrt(0.8 * square)[:, None] * table.astype(np.float64) * np.sqrt(0.8 * square)
+        joint = np.sqrt(0.8 * square)[:, None] * (table * piece_sweeps._UNIT) * np.sqrt(0.8 * square)
         joint[np.diag_indices(count)] = 1.0 - 0.2 * square
         value, negative = linked_effects._eliminated(linked_effects._filled(table, square, 0.8))
         np.testing.assert_allclose(value, np.linalg.slogdet(joint)[1], rtol=0, atol=1e-6)
@@ -120,41 +170,35 @@ def test_the_elimination_is_the_determinant_and_counts_what_is_negative(count: i
 
 
 def test_records_without_a_variance_have_no_part() -> None:
-    records, covariates = _records(400, 120, 1), _covariates(400)
-    links, shares = _links(records, covariates, [120]), np.zeros(120)
-    assert linked_effects.linked_effects(links, np.arange(120), shares, None, EXACT).term == 0.0
+    links, shares = _links(_codes(_records(400, 120, 1)), _covariates(400), [120]), np.zeros(120)
+    assert abs(_term(links, shares).term) < 1e-6
     shares[7] = 0.4
-    assert abs(linked_effects.linked_effects(links, np.arange(120), shares, None, EXACT).term) < 1e-6
+    assert abs(_term(links, shares).term) < 1e-6
 
 
 @pytest.mark.parametrize("together", [0.9, 1.1])
 def test_two_members_that_each_want_the_effect_alone_are_a_saddle(together: float) -> None:
     """|J| = 1 - a_1^2 a_2^2 for two members on one record; below zero the bound rises where one of them takes the effect."""
-    records, covariates = _records(400, 5, 1), _covariates(400)
-    found = linked_effects.linked_effects(_links(records, covariates, [5]), np.array([2, 2]), np.array([1.25, together / 1.25]), None, EXACT)
+    found = _term(_links(_codes(_records(400, 5, 1)), _covariates(400), [5], record=np.array([2, 2])), np.array([1.25, together / 1.25]))
     if together < 1.0:
         assert found.negative == 0
-        np.testing.assert_allclose(found.term, -0.5 * np.log(1.0 - together), rtol=1e-9)
+        np.testing.assert_allclose(found.term, -0.5 * np.log(1.0 - together), rtol=0, atol=1e-5)
     else:
         assert found.negative == 1 and np.isnan(found.term)
 
 
 def test_directions_along_which_the_bound_rises_are_counted() -> None:
-    records, covariates = _records(400, 60, 1, linked=0.95), _covariates(400)
+    codes, covariates = _codes(_records(400, 60, 1, linked=0.95)), _covariates(400)
     shares = np.full(60, 0.1)
     shares[[10, 11, 40, 41]] = 1.6
-    found = linked_effects.linked_effects(_links(records, covariates, [60]), np.arange(60), shares, None, EXACT)
-    basis = np.linalg.qr(covariates)[0]
-    columns = records - basis @ (basis.T @ records)
-    linked = np.corrcoef(columns.T) - np.eye(60)
-    values = np.linalg.eigvalsh(np.eye(60) + np.sqrt(shares)[:, None] * linked * np.sqrt(shares))
+    found, values = _term(_links(codes, covariates, [60]), shares), np.linalg.eigvalsh(_joint(codes, covariates, np.arange(60), shares))
     assert found.negative == np.count_nonzero(values < 0.0) == 2 and np.isnan(found.term)
 
 
 def test_with_normal_effects_the_bound_and_the_term_are_the_evidence() -> None:
     people, count, noise, prior = 400, 120, 0.7, 0.01
-    records, generator = _records(people, count, 2), np.random.default_rng(4)
-    records -= records.mean(axis=0)
+    codes, generator = _codes(_records(people, count, 2)), np.random.default_rng(4)
+    records = (codes - codes.mean(axis=0)) / codes.std(axis=0)
     outcome = records @ (np.sqrt(prior) * generator.standard_normal(count)) + np.sqrt(noise) * generator.standard_normal(people)
     omega = np.sum(records**2, axis=0) / noise
     precision = records.T @ records / noise + np.eye(count) / prior
@@ -164,32 +208,32 @@ def test_with_normal_effects_the_bound_and_the_term_are_the_evidence() -> None:
     bound = -0.5 * people * np.log(2.0 * np.pi * noise) - 0.5 * (rest @ rest / noise + omega @ variance) - divergence
     covariance = noise * np.eye(people) + prior * records @ records.T
     evidence = -0.5 * (people * np.log(2.0 * np.pi) + np.linalg.slogdet(covariance)[1] + outcome @ np.linalg.solve(covariance, outcome))
-    found = linked_effects.linked_effects(_links(records, np.ones((people, 1)), [count]), np.arange(count), variance * omega, None, EXACT).term
+    covariates, shares = np.ones((people, 1)), variance * omega
+    found = _term(_links(codes, covariates, [count]), shares).term
     assert evidence - bound > 5.0
-    np.testing.assert_allclose(bound + found, evidence, rtol=0, atol=1e-3)
+    assert abs(bound + found - evidence) < 1e-5 + _rounding(codes, covariates, np.arange(count), shares) < 0.05
 
 
 @pytest.mark.parametrize("blocks", [[240], [100, 140]])
 def test_the_directions_carry_ld_from_window_to_window(monkeypatch: pytest.MonkeyPatch, blocks: list[int]) -> None:
     """Every window shares two directions of the people with all others, in one block or in two."""
-    monkeypatch.setattr(linked_effects, "WINDOW", 20)
+    monkeypatch.setattr(piece_sweeps, "PIECE", 20)
     people, count, generator = 1_500, 240, np.random.default_rng(9)
     shared = generator.standard_normal((people, 2)) @ generator.standard_normal((2, count))
-    records, covariates = _records(people, count, 6) + 0.7 * shared, _covariates(people)
+    codes, covariates = _codes(_records(people, count, 6) + 0.7 * shared), _covariates(people)
     shares = np.random.default_rng(5).uniform(0.0, 0.8, count)
-    exact = _dense(records, covariates, np.arange(count), shares)
-    found, alone = (linked_effects.linked_effects(_links(records, covariates, blocks, held), np.arange(count), shares, None, EXACT) for held in (30, 0))
-    np.testing.assert_allclose(found.windows.sum(), found.term, rtol=0, atol=1e-9)
+    exact = _dense(codes, covariates, np.arange(count), shares)
+    found, alone = (_term(_links(codes, covariates, blocks, held), shares) for held in (30, 0))
     assert abs(alone.term - exact) > 5.0
     assert abs(found.term - exact) < 0.1 * abs(alone.term - exact)
 
 
 def test_a_direction_between_windows_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two copies of a record in different windows, each with a^2 above one: no window by itself shows the saddle."""
-    monkeypatch.setattr(linked_effects, "WINDOW", 20)
+    monkeypatch.setattr(piece_sweeps, "PIECE", 20)
     records, covariates, shares = _records(1_500, 40, 6, linked=0.3), _covariates(1_500), np.full(40, 0.01)
     records[:, 30] = records[:, 5] + 0.05 * records[:, 30]
     shares[[5, 30]] = 1.3
     for held, negative in ((40, 1), (0, 0)):
-        found = linked_effects.linked_effects(_links(records, covariates, [40], held), np.arange(40), shares, None, EXACT)
+        found = _term(_links(_codes(records), covariates, [40], held), shares)
         assert found.negative == negative and np.isnan(found.term) == bool(negative)

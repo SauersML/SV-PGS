@@ -192,6 +192,24 @@ class _Tables:
         return self._made[piece]
 
 
+def _tables(source: Any, pieces: Pieces) -> _Tables:
+    """The tables of ``pieces``, one set for as long as ``source`` lives."""
+    kept, name = source.kept(), (_Tables, pieces.key)
+    if name not in kept:
+        kept[name] = _Tables(pieces)
+    return kept[name]
+
+
+def held_tables(source: Any, pieces: Pieces, group: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, ...]:
+    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
+    tables, basis, found = _tables(source, pieces), np.ascontiguousarray(column_space(covariates)[0]), []
+    for (start, _stop, tile), count in zip(source.blocks(), pieces.of_block, strict=True):
+        for number in range(len(found), len(found) + count):
+            rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
+            found.append(tables.of(number, tile.host_codes, rows, basis).table)
+    return tuple(found)
+
+
 @compiled(nogil=True, fastmath={"contract"})
 def _exponentials(values, powers):
     """values = e^values for values of at most 0, or not much more. With n the nearest whole number to value / log 2 the rest is at most log 2 / 2, where the terms
@@ -507,10 +525,7 @@ class PieceSweeps:
             raise ValueError("models that share a sweep need the same pieces")
         self._models = _joined(parts)
         members = self._pieces.members
-        kept, name = source.kept(), (_Tables, self._pieces.key)
-        if name not in kept:
-            kept[name] = _Tables(self._pieces)
-        self._tables: _Tables = kept[name]
+        self._tables = _tables(source, self._pieces)
         self._rows, self._signs = np.asarray(group, dtype=np.int64)[members], np.asarray(sign, dtype=np.float64)[members]
         self._classes = np.asarray(class_index, dtype=np.int64)[members]
         self._covariates = np.ascontiguousarray(covariates, dtype=np.float64)
