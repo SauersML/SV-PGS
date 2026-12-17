@@ -8,8 +8,8 @@ is fitted: a study is simulated again from its point and seed. The true effects 
 draws. What is about these people comes from the effects that were drawn; the ratio and the slopes, which are about where
 effects come from, from the law they were drawn from.
 
-FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies, and ``traits.tsv``, a row for each trait with
-the SVs' share and ratio. ``benchmarks/results/variant_effects`` says what is judged and how."""
+FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies, and ``traits.tsv``, rows for each trait with
+its genetic variance and the SVs' share and ratio. ``benchmarks/results/variant_effects`` says what is judged and how."""
 from __future__ import annotations
 
 import argparse
@@ -83,6 +83,7 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
         arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
         fitted, scales = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64)
         del arrays["coefficients"]
+        arrays["weights"] = arrays["weights"] / arrays["weights"].sum(dtype=np.float64)
         law = ProductMixtureDraws.from_arrays({name: values.astype(np.float64) if values.dtype == np.float32 else values for name, values in arrays.items()})
         frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
         layout = Layout.of(variant_types(classes[fitted], length), records["chromosome"][fitted], records["position"][fitted], frequency, length)
@@ -100,7 +101,7 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
             return (codes - codes.mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
 
         tally = drawn_tally(law, size * CODES_PER_ALLELE / scales, layout, records["quality"][fitted], WORKING_BYTES)
-        draws = quantities(tally, drawn_values(law, layout, genotypes, training, WORKING_BYTES))
+        draws = quantities(tally, drawn_values(law, layout, genotypes, training, WORKING_BYTES), size)
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
         values = np.zeros((len(layout.types), training))
@@ -178,7 +179,7 @@ def main() -> None:
     rows.sort()
     arguments.out.mkdir(parents=True, exist_ok=True)
     (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(rows)), encoding="utf-8")
-    chosen = [row._asdict() for row in rows if row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
+    chosen = [row._asdict() for row in rows if row.quantity == "genetic_variance" or row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
     (arguments.out / "traits.tsv").write_text(table(TRAITS, chosen), encoding="utf-8")
     print(f"{len(waiting) - len(failed)} fits read, {len(failed)} failed")
     if failed:
