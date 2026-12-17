@@ -2,7 +2,8 @@
 
 **Answer.** Yes, with the weights and the prior held. Blocks of 1,024 records with one unweighted correlation for all eight traits took 65 passes and ended at the
 same solution as panels of 32 with each trait's own Gram, which took 66. Four rounds in a block halve the passes; the r2 in new people stays the
-same (+.00003, standard error .003, over four orders of the records).
+same (+.00003, standard error .003, over four orders of the records). Four blocks from far apart can step before the residual moves once for all of them: that costs at most a
+tenth more passes, with few cases none, and never raised an objective.
 
 ## The question
 
@@ -48,7 +49,12 @@ inside the blocks, eight traits each; where the true curvature is above the fore
 - **Four blocks together cost about a tenth more passes** and end in better solutions more often than in worse ones. No step of any run raised an objective.
 - **Eight are too many for 20,000 people:** one order took 119 passes until everything stood still, against 39 with one block. What unrelated records correlate by chance grows
   with records over people, so 100,000 people should bear more; that isn't tested.
-- Expected before the run: as many passes within 10 % for two and four blocks, up to 20 % more for eight, and no systematic difference in the objective. The last was wrong.
+- **Diseases with few cases bear it as well** (`few.tsv`): 60,000 people, 1, .3 and .1 % cases, one round. Few people count there, between a sixth and less than a hundredth of all by their weights, so
+  blocks far apart correlate more by chance. Four blocks still took fewer passes to within .001 than one, 13.1 against 15.9 (slowest trait 20 to 23 against 18 to 82), and no
+  objective rose. Of 18 objectives 6 stayed the same, 8 were better and 4 worse, by 2.9 log units better in the mean. The r2 in new
+  people fell from .0133 to .0123, nearly all of it in the traits with 1 and .3 % cases and mild covariates, where the solutions differ; these are three orders of the same people,
+  so that says little. Expected before the run: up to a third more passes.
+- Expected before the first run: as many passes within 10 % for two and four blocks, up to 20 % more for eight, and no systematic difference in the objective. The last was wrong.
 
 ## What came out
 
@@ -64,7 +70,8 @@ inside the blocks, eight traits each; where the true curvature is above the fore
 
 ## What this does not show
 
-Whole fits, in which prior and weights move, haven't been compared. Nothing here ran on a card. 20,000 records are one stretch of a chromosome, and the effects are strong.
+One round a block is what the fits use, although four halve the passes here: in a later run with 60,000 people and twelve traits, one round ended in the solutions of
+the traits' own Grams and four rounds in others, better and worse. Whole fits, in which prior and weights move, haven't been compared. Nothing here ran on a card. 20,000 records are one stretch of a chromosome, and the effects are strong.
 
 ## The command
 
@@ -73,4 +80,9 @@ Whole fits, in which prior and weights move, haven't been compared. Nothing here
     git fetch origin tag experiment/wide_blocks/e7f6aada && git checkout experiment/wide_blocks/e7f6aada
     uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 8 > orders.tsv
 
-27 minutes each on 3 cores of an AMD EPYC 7763, with at most 32 GB; both stop where the time ends and keep the rows they have.
+    git fetch origin tag experiment/wide_blocks/31916431 && git checkout experiment/wide_blocks/31916431
+    uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 3 --together > together.tsv
+    uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 3 --few > few.tsv
+
+The first two: 27 minutes each on 3 cores of an AMD EPYC 7763, with at most 32 GB; both stop where the time ends and keep the rows they have. The others took
+20 minutes on 8 cores of an EPYC 7702 and 11 on 8 of a 7763.
