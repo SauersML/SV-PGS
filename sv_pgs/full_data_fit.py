@@ -1357,6 +1357,13 @@ class _FullDataMeanField:
         self._check_residuals(models)
         return [outcomes[model] for model in models]
 
+    @part("onward")
+    def _onward(self, model: int, tolerance: float) -> float:
+        """How much further the ELBO rises from where ``model``'s last sweep left it, its state moved there if that may be more than the ``tolerance``
+        (``PieceSweeps.onward``). A card's sweeps don't look."""
+        swept = self._swept
+        return swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance) if isinstance(swept.sweeps, PieceSweeps) else 0.0
+
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
     ) -> Generator[None, tuple[float, float, float, float], None]:
@@ -1364,8 +1371,8 @@ class _FullDataMeanField:
         sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded, so the sweeps end. That says nothing about when: a solve is refused at its call's
-        last sweep (``_solved``). The remainder is an estimate, no bound: a solve can end on its way past a saddle, where the
-        gains shrink before they grow again.
+        last sweep (``_solved``). The remainder is an estimate, no bound: on the way past a saddle the gains shrink before they
+        grow again. So a solve ends only where a look beyond (``_onward``) finds no more than the tolerance either, and else goes on from there.
 
         Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
         seem to lose, the state is valued in double. If what they are off by has moved by more than a solve may leave since the last time, in this solve
@@ -1468,6 +1475,12 @@ class _FullDataMeanField:
                     continue
                 self.mean_move[model] += 2.0 * unlike
                 rounding += unlike
+            onward = self._onward(model, tolerance)
+            elbo = self.elbo[model] = value = value + onward
+            if onward > tolerance:
+                # The noise that waits is the best one of the state before.
+                previous_gain, pending_noise = None, None
+                continue
             model_sites = self.sites[model]
             if model_sites is None:
                 return
