@@ -10,6 +10,7 @@ places of the genome they depend on. ``STRENGTHS`` scales what a loss costs.
 from __future__ import annotations
 
 import argparse
+import csv
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -21,8 +22,9 @@ from benchmarks.simulate import recombination_map
 
 SEED = 20261217
 LENGTH = 2_000_000
-BURN_IN = 73_100
-"""Ten times the 7,310 people of the oldest epoch."""
+OLDEST = 7_310
+"""People in the oldest epoch, as in ``evolve.slim``."""
+BURN_IN = 10 * OLDEST
 GROUPS = ("African", "European", "East Asian", "admixed")
 SAMPLE = {"African": 10_000, "European": 35_000, "East Asian": 10_000, "admixed": 10_000}
 SMALL_RATE = 1.4e-8
@@ -114,15 +116,74 @@ def evolved(slim: Path, folder: Path, seed: int, strength: str, burn_in: int) ->
     return last[0]
 
 
+def settled(folder: Path, seed: int) -> dict[str, float]:
+    """Finish the trees of ``folder``: ancestors before the simulation's start, and the mutations that do nothing. Writes ``people.trees``, in which
+    every mutation has a site of its own, and ``sites.npz`` with what each one is; the simulation's own large file goes."""
+    import msprime
+    import pyslim
+    import tskit
+
+    rng = np.random.default_rng([SEED, seed, 1])
+    with open(folder / "recombination.csv") as handle:
+        rows = [(float(row["rate"]), int(row["end"]) + 1) for row in csv.DictReader(handle)]
+    rates = msprime.RateMap(position=[0, *(end for _, end in rows)], rate=[rate for rate, _ in rows])
+    trees = tskit.load(folder / "evolved.trees")
+    trees = pyslim.recapitate(trees, recombination_rate=rates, ancestral_Ne=OLDEST, random_seed=int(rng.integers(1, 2**31))).simplify(filter_populations=False)
+    with open(folder / "elements.csv") as handle:
+        elements = np.array([(int(row["start"]), int(row["end"]) + 1) for row in csv.DictReader(handle)])
+    edges = np.unique(np.concatenate([[0], elements.ravel(), [LENGTH]]))
+    quiet = msprime.RateMap(position=edges, rate=np.where(np.isin(edges[:-1], elements[:, 0]), SILENT, 1.0) * SMALL_RATE)
+    tables = trees.dump_tables()
+    tables.sites.clear()
+    tables.mutations.clear()
+    tables.sites.metadata_schema = tables.mutations.metadata_schema = tskit.MetadataSchema(None)
+    laid = msprime.sim_mutations(tables.tree_sequence(), rate=quiet, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
+    tables = laid.dump_tables()
+    silent = tables.sites.position.copy()
+    with open(folder / "mutations.csv") as handle:
+        known = {int(row["id"]): row for row in csv.DictReader(handle)}
+    states, position, names = [set(filter(None, mutation.derived_state.split(","))) for mutation in trees.mutations()], [], []
+    for mutation, state in zip(trees.mutations(), states):
+        fresh = state - (states[mutation.parent] if mutation.parent != tskit.NULL else set())
+        for name in sorted(int(name) for name in fresh if int(name) in known):
+            position.append(float(trees.site(mutation.site).position) + 0.25 + 0.5 * rng.random())  # between two bases, so no other mutation is there
+            names.append(name)
+            tables.mutations.add_row(site=tables.sites.add_row(position[-1], "0"), node=mutation.node, derived_state="1")
+    tables.mutations.time = np.full(tables.mutations.num_rows, tskit.UNKNOWN_TIME)
+    tables.sort()
+    tables.build_index()
+    tables.compute_mutation_parents()
+    people = tables.tree_sequence()
+    people.dump(folder / "people.trees")
+
+    own, indel = [known[name] for name in names], rng.random(silent.size) < INDEL_SHARE
+    where = np.concatenate([silent, position])
+    order = np.argsort(where)
+    columns = {
+        "position": where, "kind": np.concatenate([np.where(indel, np.where(rng.random(silent.size) < 0.54, 1, 2), 0), [int(row["kind"]) for row in own]]),
+        "size": np.concatenate([np.where(indel, rng.geometric(0.35, silent.size), 0), [int(row["size"]) for row in own]]),
+        "harm": np.concatenate([np.zeros(silent.size), [float(row["harm"]) for row in own]]),
+        **{trait: np.concatenate([np.zeros(silent.size), [float(row[trait]) for row in own]]) for trait in TRAITS},
+    }
+    population = people.tables.nodes.population[people.samples()]
+    copies = people.sample_count_stat([people.samples()[population == place + 1] for place in range(len(GROUPS))], lambda count: count, len(GROUPS), windows="sites", polarised=True, span_normalise=False, strict=False)
+    np.savez_compressed(folder / "sites.npz", copies=np.rint(copies).astype(np.int32), **{name: values[order] for name, values in columns.items()})
+    (folder / "evolved.trees").unlink()
+    return {"sites": where.size, "structural": int(np.sum(columns["kind"] >= 4)), "in_100": int(np.sum(np.minimum(copies[:, 1], 2 * SAMPLE["European"] - copies[:, 1]) >= 0.01 * 2 * SAMPLE["European"]))}
+
+
 def genomes(arguments: argparse.Namespace) -> None:
     def one(seed: int) -> None:
         folder, started = arguments.out / f"{arguments.strength}_{seed}", time.perf_counter()
-        if (folder / "evolved.trees").exists():
+        if (folder / "sites.npz").exists():
             return
         try:
-            print(folder.name, evolved(arguments.slim, folder, seed, arguments.strength, arguments.burn_in), f"{time.perf_counter() - started:.0f} s", flush=True)
+            told = evolved(arguments.slim, folder, seed, arguments.strength, arguments.burn_in)
         except RuntimeError as error:
             print(error, flush=True)
+            return
+        between = time.perf_counter()
+        print(folder.name, told, settled(folder, seed), f"{between - started:.0f} s and {time.perf_counter() - between:.0f} s", flush=True)
 
     with ThreadPoolExecutor(arguments.workers) as pool:
         list(pool.map(one, range(*arguments.seeds)))
