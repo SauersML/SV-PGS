@@ -36,7 +36,7 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
-from sv_pgs.band_solve import InverseForm, ThinPreparation, inverse_form, mean_field_curvature
+from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
@@ -1035,8 +1035,8 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
-    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> InverseForm:
-        """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
+    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
+        """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
         started = time.perf_counter()
         grouped = self.ties.sums(split.weight, right)
@@ -1052,7 +1052,7 @@ class _FullDataMeanField:
         prepared = ThinPreparation(loadings, middles, split.group_precision, group_omega)
         factored = time.perf_counter()
         leases: list[Lease] = []
-        weight, spent, beside = xp.asarray(root[:, model])[:, None], [0.0, 0.0], split.conditional_form(right)
+        weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
 
         def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
             def call(values: F64Array) -> F64Array:
@@ -1070,27 +1070,16 @@ class _FullDataMeanField:
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
-        def members(solving: Callable[[], InverseForm], started: float, factor: float) -> InverseForm:
-            spent[:] = 0.0, 0.0
-            try:
-                solved = solving()
-            finally:
-                for lease in leases:
-                    lease.release()
-                leases.clear()
-            timing(
-                "curvature_form", time.perf_counter() - started, factor=factor, directions=directions, strong=strong, columns=beside.shape[0], rank=solved.rank,
-                products=solved.products, error=solved.error, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
-            )
-
-            def finer(error: float) -> InverseForm:
-                with part("curvature"):
-                    return members(lambda: solved.finer(error), time.perf_counter(), 0.0)
-
-            return solved._replace(form=beside + solved.form, finer=finer)
-
-        directions = self.directions.count
-        return members(lambda: inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance), started, factored - started)
+        try:
+            solved = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
+        finally:
+            for lease in leases:
+                lease.release()
+        timing(
+            "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.count, strong=strong,
+            columns=right.shape[1], rank=solved.rank, products=solved.products, error=solved.error, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
+        )
+        return split.conditional_form(right) + solved.form, solved.error
 
     def _predictor(self, residual: F64Array, model: int) -> F64Array:
         """X m, but for a combination of the covariates, on the model's people from its state's ``residual`` y_P - Xp m: no read of
@@ -1573,23 +1562,19 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> Response:
-            return answered(lambda: mean_field_curvature(
-                moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
-                lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
-            ))
-
-        def answered(solving: Callable[[], Response]) -> Response:
+        def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                answer = solving()
+                answer = mean_field_curvature(
+                    moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
+                    lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                )
             except (np.linalg.LinAlgError, MemoryError) as error:
                 # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
                 if isinstance(error, MemoryError) and self.refreshes == 1:
                     raise
                 raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
             self._responds(model, state.version)
-            finer = answer.finer
-            return answer._replace(finer=None if finer is None else lambda error: answered(lambda: finer(error)))
+            return answer
 
         cavity = Cavity(precision=omega, shift=state.shift)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)

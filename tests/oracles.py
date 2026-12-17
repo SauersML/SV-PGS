@@ -25,7 +25,6 @@ from sv_pgs.scale_mixture_ep import (
     CavityCurvature,
     CavityMoves,
     MixtureHyperparameters,
-    Response,
     ScaleMixturePrior,
     TiltedMoments,
     _line_log_integrals,
@@ -141,10 +140,10 @@ class DenseMoves:
         out[:, : combinations.shape[1]] = weight[:, None] * (self.means @ combinations)
 
 
-def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> Response:
+def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
     """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
     curvature."""
-    return Response(np.zeros((count, count)), 0.0)
+    return np.zeros((count, count)), 0.0
 
 
 def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
@@ -214,10 +213,10 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
 
-    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> Response:
+    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
         mean = np.empty((apart.shape[0], count))
         moves.columns(np.eye(count), np.ones(apart.shape[0]), mean)
-        return Response(mean.T @ apart @ np.linalg.solve(whole, mean), 0.0)
+        return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature
 
