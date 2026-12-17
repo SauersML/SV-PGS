@@ -80,12 +80,14 @@ best. Four reasons are known so far, the largest first.
 1. **It starts from the wrong size of effects and doesn't find the way back.** The fit starts from one size per allele.
   In traits with one size per standardized genotype its curve over frequency has to correct that, but in strong linkage
   disequilibrium (LD) the fit learned this curve in only 1 of 16 traits. It reached 0.514, where the best possible score
-  has 0.630. Once it had to try every part of the prior before it could end, it reached 0.586, better by 0.071 (95%
-  interval 0.053 to 0.090). Starting from the right size gains as much.
-2. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior r2 is 0.31 instead of 0.25 at
-  20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five fits with 5% cases ran away: they learned
-  thousands of times the true variance. Their bound on the evidence is higher than at the true prior, so a better search
-  alone doesn't help them.
+  has 0.630. Told the right size, it reached 0.583, better by 0.069 (95% interval 0.051 to 0.086). No version finds the
+  right size reliably by itself yet. One that had to try every part of the prior seemed to, with 0.586, but 12 of its 16
+  fits returned a state that their search had already left, without proof that it was the best. Where the end of the
+  search was kept, 0.534 remained, a gain of 0.020 that isn't certain (95% interval -0.002 to 0.042).
+2. **On yes/no traits it learns the wrong density of effect sizes.** With the true prior, given in log odds as the fit
+  needs it, r2 is 0.31 instead of 0.25 at 20% cases and 0.13 instead of 0.07 at 5%, of 10,000 people. Two of the five
+  fits with 5% cases ran away: they learned thousands of times the true variance. Their bound on the evidence is higher
+  than at the true prior, so a better search alone doesn't help them.
 3. **SVs have no prior of their own.** A long deletion shares one with all short deletions. In these traits one SV in
   ten has an effect, but only one in 86 of all variants, so the fit wants more evidence for an SV than it should. That
   is the gap between the two columns in the second finding.
@@ -94,15 +96,17 @@ best. Four reasons are known so far, the largest first.
   0.004 ± 0.001, and by up to 0.014 where the annotation says much. It also took 33 seconds instead of 5.
 
 - **How sure:** the loss, the first reason and the last are shown, on 18 traits, 16 traits and 144 problems. The first
-  is as large as this only where effects are as far from the fit's start as in these traits. That the loss is nearly all
-  the prior is shown on 28 traits with an earlier version. The yes/no part is a hint, from five traits of each kind, and
-  so is the SVs' missing prior until [`medium_svs`](../benchmarks/results/medium_svs) is done.
-- **What follows:** a fit should try every part of its prior before it may end. That repairs the first reason and the
-  last, but fewer fits are certified: 3 of 16 in strong LD, instead of 15. It goes into the package if it also helps SVs
-  and harms no other kind of trait ([`prior_untried`](../benchmarks/results/prior_untried)). A prior for SVs alone is
-  being tested too ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). With a few hundred cases, compare with
-  ridge regression before you trust a score. [`error_profile`](../benchmarks/results/error_profile) will measure the
-  same loss on more kinds of trait.
+  costs less in real traits: on the scale where 0 is one size per allele, the fit's start, and -1 one size per
+  standardized genotype, 25 of them were at -0.38 on average (Schoech et al. 2019). That the loss is nearly all the
+  prior is shown on 28 traits with an earlier version. The yes/no part is a hint, from five traits of each kind, and so
+  is the SVs' missing prior until [`medium_svs`](../benchmarks/results/medium_svs) is done.
+- **What follows:** the fit has to learn the size of effects over frequency from its first step, and its search has to
+  keep a part of the prior that it has found to help. Both are being worked on; until then nobody gets the 0.069. Trying
+  every part before a fit may end goes into the package only if it also helps SVs and harms no other kind of trait
+  ([`prior_untried`](../benchmarks/results/prior_untried)). A prior for SVs alone is being tested too
+  ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). With a few hundred cases, compare with ridge regression
+  before you trust a score. [`error_profile`](../benchmarks/results/error_profile) will measure the same loss on more
+  kinds of trait.
 - **Where:** [`ceilings`](../benchmarks/results/ceilings), [`prior_untried`](../benchmarks/results/prior_untried),
   [`prior_unlinked`](../benchmarks/results/prior_unlinked), [`prior_parts`](../benchmarks/results/prior_parts),
   [`error_profile`](../benchmarks/results/error_profile) under "What was known before".
@@ -161,6 +165,8 @@ long. On two traits it ended higher in one and lower in the other, so it stays o
 
 - **A better starting density would repair the loss in strong LD.** It changes nothing. What was wrong is the size of
   the effects at the start.
+- **Trying every part of the prior would win back the loss in strong LD.** It seemed to, by 0.071. Of that 0.020 remain
+  when a fit has to keep the end of its search, and even those aren't certain.
 - **SVs would add more in other ancestries than in the one that trained,** because an SV's effect carries over better
   than its neighbours do. They add less: per unit of their share of the variance 0.18 in admixed Africans against 0.32
   in Europeans. Half of the SV variance there lies in SVs that no European in training carries.
