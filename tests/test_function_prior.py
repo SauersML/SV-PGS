@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import numpy as np
 
-from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, SV_CLASS, classes_for, columns_for, fitted_mean, law, merged, priors
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, SV_CLASS, classes_for, columns_for, criterion_kept, fitted_mean, law, merged, priors
+from sv_pgs import full_data_fit
 
 
 def test_merged_intervals_cover_the_same_bases_and_lie_apart() -> None:
@@ -75,6 +78,15 @@ def test_the_svs_get_a_class_of_their_own_only_where_the_set_says_so() -> None:
     names, structural = np.array(["snv", "deletion", "deletion", "insertion"]), np.array([False, False, True, True])
     np.testing.assert_array_equal(classes_for("few", names, structural), names)
     np.testing.assert_array_equal(classes_for("few, SV class", names, structural), ["snv", "deletion", SV_CLASS, SV_CLASS])
+
+
+def test_a_fits_record_has_the_criterion_of_every_search(monkeypatch) -> None:
+    ends = iter([(-5.0, 0.1, True), (np.nan, np.nan, False)])
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", lambda *_given: [SimpleNamespace(**dict(zip(("evidence", "evidence_error", "certified"), next(ends))))])
+    with criterion_kept() as criterion:
+        for groups in ((), ("sv_length",)):
+            full_data_fit._timed_hyperparameters(SimpleNamespace(annotation_groups=groups), "starts")
+    assert criterion == [{"annotations": 0, "value": -5.0, "error": 0.1, "certified": True}, {"annotations": 1, "value": None, "error": None, "certified": False}]
 
 
 def test_a_fitted_mean_is_the_mean_of_each_group() -> None:

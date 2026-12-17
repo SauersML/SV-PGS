@@ -14,8 +14,10 @@ same traits for the engine, quantitative and yes/no, and ``fit`` fits them with 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from collections import defaultdict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -23,11 +25,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from benchmarks.prior_study.arms import Cohort, accuracy, assess, fit_arm, provenance
+from benchmarks.prior_study.arms import Cohort, accuracy, assess, fit_arm, provenance, replaced
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from benchmarks.prior_study.cohort import MINIMUM_DONOR_COUNT, draw_donors, read_founders, record_fields, table_rows
 from benchmarks.prior_study.tagging import SV, all_counts, blocks, products
 from benchmarks.prior_study.traits import ALPHA, COVARIATE_EFFECTS, STUDY_SEED, ZERO_NODE, save
+from sv_pgs import full_data_fit
 from sv_pgs.annotation_design import annotation_design
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
@@ -309,6 +312,23 @@ def classes_for(name: str, class_names: np.ndarray, structural: np.ndarray) -> n
     return np.where(structural, SV_CLASS, class_names)
 
 
+@contextlib.contextmanager
+def criterion_kept() -> Iterator[list[dict]]:
+    """What the prior's search maximizes, the evidence with its penalties, where each search of one trait ended, in order: also those
+    from a second start, of which the fit keeps one. None where a search ended without it. Two fits' values can be compared."""
+    ends, learn = [], full_data_fit._timed_hyperparameters
+
+    def kept(prior, *arguments, **options):
+        fits = learn(prior, *arguments, **options)
+        for end in fits:
+            value, error = (float(x) if np.isfinite(x) else None for x in (end.evidence, end.evidence_error))
+            ends.append({"annotations": len(prior.annotation_groups), "value": value, "error": error, "certified": bool(end.certified)})
+        return fits
+
+    with replaced(full_data_fit, _timed_hyperparameters=kept):
+        yield ends
+
+
 def fit(args: argparse.Namespace) -> None:
     (annotations, counts), cohort = read_function(args.function), Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all")
     structural = cohort.variants["cls"] == SV
@@ -327,9 +347,10 @@ def fit(args: argparse.Namespace) -> None:
         }
         seen = replace(cohort, table=table, annotations=chosen, legends=legends)
         # A quantitative trait's route is pinned: chosen by a stopwatch, it could differ between two fits that are compared.
-        result, = fit_arm(seen, [folder], "full", "_quantitative_" in folder.name)
+        with criterion_kept() as criterion:
+            result, = fit_arm(seen, [folder], "full", "_quantitative_" in folder.name)
         out.parent.mkdir(parents=True, exist_ok=True)
-        record = {**assess(seen, result), "columns": args.columns, "trained_on": group, **provenance()}
+        record = {**assess(seen, result), "columns": args.columns, "trained_on": group, "criterion": criterion, **provenance()}
         out.write_text(json.dumps(record, indent=1))
         print(json.dumps({name: record.get(name) for name in ("columns", "scenario", "train_count", "trained_on", "r2", "slope", "converged", "untried", "fit_seconds", "peak_rss_gb")}), flush=True)
 
