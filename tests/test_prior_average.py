@@ -434,7 +434,7 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
     np.testing.assert_allclose(posterior.positive, np.mean(posterior.draws > 0.0, axis=1), atol=6.0 * 0.5 / np.sqrt(4_000))
     expected = [np.exp(factor) * prior_second_moment(prior, replace(fitted[1], coefficients=coefficients)) for coefficients, factor in priors.laws]
     np.testing.assert_allclose(posterior.prior_variance, priors.shares @ expected, rtol=1e-12)
-    part = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 8, 13, OwnPlaces(own, prior.log_variance_offset[own]), 1 << 12, None)
+    part = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 8, 13, OwnPlaces(own, prior.log_variance_offset[own]), 1 << 22, None)
     few = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 8, 13, None, 1 << 22, None)
     np.testing.assert_allclose(part.variance[own], few.variance[own], rtol=1e-12)
     assert part.draws.shape == (count, 8) and not part.draws[::2].any() and np.all(part.draws[own] != 0.0)
