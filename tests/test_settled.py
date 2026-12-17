@@ -178,7 +178,7 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
     with learn_on_genotypes.opened(folder, folder / "store", trait) as problem:
 
         def work(engine: learn_on_genotypes.Engine) -> None:
-            _names, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
+            _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [], 0.0)
             labels = engine.values[0] if learn_on_genotypes.yes_or_no(engine.values[0]) else None
             told.append(learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=seed, rounds=rounds, share=share).verdict)
 

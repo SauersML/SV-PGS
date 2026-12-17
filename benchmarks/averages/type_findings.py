@@ -96,7 +96,7 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (_names, columns, base), structural = layout_of(records), columns_of(records, spread, RARE_VARIANCE), records["kind"] >= STRUCTURAL
+    layout, (_design, columns, base), structural = layout_of(records), columns_of(records, spread, RARE_VARIANCE), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)

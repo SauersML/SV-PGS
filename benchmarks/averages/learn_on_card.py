@@ -51,18 +51,18 @@ def main() -> None:
     laws = [(trait, start) for trait in range(given.traits) for start in given.starts]
 
     def work(engine: Engine) -> None:
-        ready, (columns_named, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
+        ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
         cupy, of_law = engine.main.gaussian.source.array_module, np.array([trait for trait, _start in laws])
         starts = CardStarts(engine, values[:, problem.training][of_law], engine.noises[of_law], columns, base, given.chains, given.inner, given.seed, given.beside)
         free, whole = cupy.cuda.runtime.memGetInfo()
         print("READY", json.dumps({
             "commit": commit(), "card": cupy.cuda.runtime.getDeviceProperties(0)["name"].decode(), "records": int(engine.rows.size), "people": engine.people, "outside": int(problem.test.size),
-            "traits": given.traits, "yes_no": given.yes_no, "starts": given.starts, "chains": given.chains, "inner": given.inner, "beside": given.beside, "pieces": len(starts.stretches), "columns": columns_named,
+            "traits": given.traits, "yes_no": given.yes_no, "starts": given.starts, "chains": given.chains, "inner": given.inner, "beside": given.beside, "pieces": len(starts.stretches), "columns": design.names,
             "processors": len(os.sched_getaffinity(0)), "seconds before the chains": round(ready, 1), "seconds to lay out": round(time.perf_counter() - began - ready, 1),
             "card_gb": round((whole - free) / 1e9, 1), "peak_gb": peak(),
         }), flush=True)
         found, late = learned(starts, [start for _trait, start in laws], engine.levels[of_law].tolist(), columns.shape[1], *given.rounds, given.seed)
-        np.savez(given.out, traits=np.array(names), law=of_law, start=np.array([start for _trait, start in laws]), columns=np.array(columns_named), noise=starts.noise,
+        np.savez(given.out, traits=np.array(names), law=of_law, start=np.array([start for _trait, start in laws]), columns=np.array(design.names), noise=starts.noise,
                  **{name: np.stack([one[name] for one in found]) for name in ("numbers", "matters", "matrix", "linear", "linear_error")})
         here = time.perf_counter()
         starts.hold_at([one["numbers"] for one in found])
@@ -72,7 +72,7 @@ def main() -> None:
         for law, (trait, start) in enumerate(laws):
             truth, own = beyond(covariates, genetic[trait, problem.test]), np.stack([[score_beyond(covariates, half) for half in part] for part in scores[:, law]])
             print("LEARNED", names[trait], start, json.dumps({
-                "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5), **learn_law.told(found[law], columns_named),
+                "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5), **learn_law.told(found[law], design.names),
             }), flush=True)
         print("END", json.dumps({"seconds": round(time.perf_counter() - began, 1), "learning": found[0]["seconds"], "means": round(averaging, 1), "peak_gb": peak()}), flush=True)
 

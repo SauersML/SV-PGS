@@ -138,14 +138,14 @@ def main() -> None:
     began, cores = time.perf_counter(), len(os.sched_getaffinity(0))
     with ProcessPoolExecutor(cores, mp_context=multiprocessing.get_context("spawn")) as others, ThreadPoolExecutor(cores) as pool:
         records, spread, listed = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "spreads.npz")["spread"], np.load(given.cohort / "traits.npz").files
-        gram, scores, (names, columns, base) = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "scores.npz"), columns_of(records, spread, RARE_VARIANCE)
+        gram, scores, (design, columns, base) = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "scores.npz"), columns_of(records, spread, RARE_VARIANCE)
         held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
         print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
         for kind in given.kinds:
-            one_kind(given, kind, sorted((name for name in listed if name.rpartition("_")[0] == kind), key=lambda name: int(name.rpartition("_")[2])), gram, scores, names, columns, base, held, others, pool, began)
+            one_kind(given, kind, sorted((name for name in listed if name.rpartition("_")[0] == kind), key=lambda name: int(name.rpartition("_")[2])), gram, scores, design.names, columns, base, held, others, pool, began)
 
 
-def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.ndarray, scores: dict[str, np.ndarray], names: list[str], columns: np.ndarray, base: np.ndarray, held: np.ndarray,
+def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.ndarray, scores: dict[str, np.ndarray], names: Sequence[str], columns: np.ndarray, base: np.ndarray, held: np.ndarray,
              others: ProcessPoolExecutor, pool: ThreadPoolExecutor, began: float) -> None:
     start, traits = time.perf_counter(), [Trait(given.cohort, name) for name in drawn]
     people = int(traits[0].training.sum())
