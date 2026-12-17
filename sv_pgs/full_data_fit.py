@@ -2085,6 +2085,7 @@ def _mode_mixture(
                 np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise),
                 start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
             )
+            oracle.windows = main.windows
             solved = oracle._solved(list(hyperparameters), solving)
             unresolved += oracle.unresolved
             for model in solved:
@@ -2110,6 +2111,7 @@ def _mode_mixture(
             ),
             sites=list(main.sites),
         )
+        ridge.windows = main.windows
         admit(ridge, ridge._solved(list(hyperparameters), searching))
         average = [weighted(model) for model in range(count)]
         del ridge
@@ -2120,6 +2122,7 @@ def _mode_mixture(
             gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), order_seed=component,
             sites=list(main.sites),
         )
+        oracle.windows = main.windows
         solved = oracle._solved(list(hyperparameters), searching)
         unresolved += oracle.unresolved
         admit(oracle, solved)
