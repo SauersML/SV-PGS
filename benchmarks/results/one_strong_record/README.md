@@ -7,8 +7,9 @@ one. Whether a sweep updates the records in pieces of 1,024 or in panels of 32 m
 ordinary traits that hardly shows. [`prior_one_start`](../prior_one_start) found one start to be enough
 without linkage disequilibrium, and left open what happens with it.
 
-**Compared.** 144 data sets, each a function of its seed: 140 people in training and 500 to score, 2,877 records in strong linkage disequilibrium, one of them causal, heritability .2. Four
-versions of the package fit each of them once.
+**Compared.** 144 data sets, each a function of its seed: 140 people in training and 500 to score, 2,877 records, one of them causal, heritability .2. How
+closely neighbouring records are linked is drawn for each data set: not at all, or with a correlation of .7, .95 or .995 before their alleles are drawn from it. Four versions of the
+package fit each of them once.
 
 | `method` | Commit | A sweep updates | The search at each place of the penalty weights starts |
 |---|---|---|---|
@@ -40,6 +41,7 @@ A signal can be found if any of the four has an r2 of at least .1 with the true 
 
 - How later versions do. All four are from before the repair of the evidence V in d5dec3e5, and the package has had its three starts again since 156b8488.
 - Anything about more people, more causal records or yes/no traits.
+- Whether signals are lost more often where records are closely linked. The table doesn't split the data sets by it yet.
 - The speed. The four versions ran beside each other on a busy machine, and with three starts ten of the 144 fits take half of all seconds.
 
 ## Making it again
