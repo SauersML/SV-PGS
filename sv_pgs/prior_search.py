@@ -370,6 +370,9 @@ def _searched_step(
     while not released:
         interior = (weights > lower) & (weights < upper)
         check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance, certifying=certifying)
+        log(f"PROBE check certifying {certifying} better {check.better is not None} gain {check.gain:.4g} floor {check.floor:.3g} decrement {check.decrement:.3g} fold {check.fold:.3g} "
+            f"gradient {np.array2string(check.gradient, precision=3)} laplace {np.array2string(evidence.gradient, precision=3)} error {np.array2string(check.error, precision=2)} "
+            f"curvature {np.array2string(np.diag(check.curvature), precision=3)} folds {np.array2string(check.folds, precision=2)} weights {np.array2string(weights, precision=4)}")
         if band is not None:
             if check.better is None and not check.gain < band[2].gain:
                 # The band move did not lower the weights' Newton decrement (natural monotonicity): it is undone, and
@@ -421,6 +424,11 @@ def _searched_step(
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
                 # gain per move bounds the number of moves by V's range, so the search ends.
                 least = -np.inf if trial is None else trial.value - trial.error
+                _moved = trial_weights - weights
+                log(f"PROBE polish certifying {certifying} length {step_length:.3g} size {np.max(np.abs(_moved)):.3g} rise {step_length * rise:.4g} "
+                    f"actual {np.nan if trial is None else trial.value - evidence.value:.4g} "
+                    f"laplace {np.nan if trial is None else trial.laplace_value - evidence.laplace_value:.4g} by its slope {float(evidence.gradient @ _moved):.4g} "
+                    f"errors {evidence.error:.2g} {np.nan if trial is None else trial.error:.2g} reached {reached - evidence.value:.3g} tolerance {tolerance:.3g}")
                 before = max(evidence.value + evidence.error, reached)
                 if least > before + tolerance:
                     moved = (trial_weights, trial)
