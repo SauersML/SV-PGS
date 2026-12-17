@@ -97,28 +97,17 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     patch_engine(monkeypatch, "log", lambda message: (events.append(message), engine_log(message))[1])
     model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path))
     assert model.certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
-    # predicts more than the state's error; otherwise x polishes first (``fit_hyperparameters``' plan). Here the
-    # second plan predicted 0.007 nats against the state's error 0.011: its trial was refused, and the inner step that followed
-    # was that trial's own move in x. Both choices count: from the learned single variance a fit can certify by polishing alone.
-    planned: dict[str, tuple[float, float]] = {}
-    start = None
-    trials = polished_first = 0
+    # Joint trials start only from places where x is polished. From the learned single variance a fit can certify without one.
+    start, plans = None, 0
     for event in events:
         if not isinstance(event, str):
             start = event
             continue
-        if (found := re.search(r"model (\d+) plan \d+: predicted gain (\S+), remaining (\S+) ", event)) is not None:
-            planned[found.group(1)] = (float(found.group(2)), float(found.group(3)))
-        elif (found := re.search(r"model \d+ polishes before its trial: predicted (\S+) \+ remainder \S+ within the state's error (\S+)$", event)) is not None:
-            polished_first += 1
-            assert float(found.group(1)) <= float(found.group(2)), event
-        elif (found := re.search(r"model (\d+) joint trial at fraction 1 of", event)) is not None and start is not None:
-            predicted, remaining = planned[found.group(1)]
-            trials += 1
-            assert start.polished or start.at_resolution or remaining <= 0.5 / fit_model.DRAW_COUNT or predicted > start.error * (1.0 - 1e-3), event
+        plans += re.search(r"model \d+ plan \d+: predicted gain ", event) is not None
+        if re.search(r"model \d+ joint trial at fraction ", event) is not None and start is not None:
+            assert start.polished, event
             start = None
-    assert trials + polished_first
+    assert plans
     assert model.certificate["budget_unresolved"][0] == 0
     save_model(tmp_path / "model", model)
     loaded = load_model(tmp_path / "model")

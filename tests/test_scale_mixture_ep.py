@@ -1617,12 +1617,9 @@ def test_the_first_trust_region_trial_is_bounded_by_the_cauchy_step():
 
 
 def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weights_too(monkeypatch):
-    """A refused joint step halved at rho-hat tends to (x_k, rho-hat) as the fraction falls, not to the certified state,
-    so where V's formula has no certified value at rho-hat no halving need have one: on the whole-genome fits [real,
-    aou-ws6 snv_indel] a polished state's step had none at fractions 1 to 0.0625, 45 minutes a trial, and halved on to
-    x's resolution. Here every plan's step moves the finite weights down by one (x where the hyper step placed it), and
-    V's formula has no certified value beyond 40% of that move: after one halving at rho-hat the halvings move the
-    weights with x, toward the certified state, and reach a certified value."""
+    """Halved at the step's own weights, a joint step tends to x here at those weights, which need have no value of V either, and x's polish leads
+    back to the same place. Here every plan's step moves the finite weights down by one, and V has no certified value beyond 40% of that move: the
+    whole step and its half have none, and the quarter is judged by one."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), 2.0))
     # From weights 2.0 the fit walks 17 trials outside every basin, before any plan, with no certified rise of V; the
@@ -1658,11 +1655,10 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     trials = [line for line in lines if " joint trial at fraction " in line]
     run = longest = 0
     for line in trials:
-        run = run + 1 if line.endswith(": no certified value") and " (x and weights) " not in line else 0
+        run = run + 1 if line.endswith(": no certified value") else 0
         longest = max(longest, run)
-    # The whole step and one halving at rho-hat (on 11470d5 the polished state's step had 27, to x's resolution).
     assert longest <= 2, "\n".join(trials)
-    assert any(" (x and weights) " in line and line.endswith((": accepted", ": refused")) for line in trials), "\n".join(trials)
+    assert any(line.endswith((": accepted", ": refused")) for line in trials), "\n".join(trials)
 
 
 def test_the_density_sums_to_one_however_large_its_coefficients():
@@ -1783,27 +1779,51 @@ def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credi
     assert not _rises(0.15, 0.2 + 0.09, state(0.09, 0.085), _EVIDENCE_TOLERANCE)
 
 
-def test_a_refused_unmeasured_trial_halves_only_where_its_quadratic_clears_the_state_error():
-    """``_halved_reach``: the halvings of a refused joint step reach at most the quadratic through the state's slope
-    and the whole step's predicted gain, at half the fraction or at the quadratic's peak before it. On LDL's
-    whole-genome fit of small variants [real] the whole step from a state of error 3.75 predicted 4.964 and had no
-    certified end, and its half step realized 3.684, refused on that error after one more fixed point and its
-    curvature. With the slope of x's own Newton step (twice its decrement), or of the whole prediction's straight
-    line, the quadratic reaches under the state's error at half the step, so no halving is tried; a slope well above
-    the prediction (most of the step's gain in its first half) still halves."""
-    from sv_pgs.prior_search import _halved_reach
+def test_v_decides_on_a_step_only_where_x_is_at_its_maximum(monkeypatch):
+    """V's formula stands 3,000 nats too high wherever x isn't at its maximum. V itself is 2 f - 2.5 f^2 at the share f of the way to the weights the plan
+    asks for, which promises 1 at the whole of it, and x starts away from its maximum there. Judged where the plan put x, the whole step was taken. Judged at
+    x's maximum it loses .5, and the quadratic through that and the promise's slope leads to the best share, .4."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    size = start.coefficients.size
 
-    error, predicted = 3.75, 4.964
-    for slope in (2.0 * error, 2.0 * predicted):
-        reach = _halved_reach(slope, predicted, 1.0)
-        assert reach == pytest.approx(0.5 * slope + 0.25 * (predicted - slope))
-        assert reach < error + _EVIDENCE_TOLERANCE
-    assert _halved_reach(20.0, predicted, 1.0) > error + _EVIDENCE_TOLERANCE
-    # The peak where it falls before half the fraction: s^2 / (4 |c|) at f = s / (2 |c|) = 0.25.
-    assert _halved_reach(20.0, -20.0, 1.0) == pytest.approx(2.5)
-    # Each halving's own fraction, and never below zero.
-    assert _halved_reach(2.0 * error, predicted, 0.5) == pytest.approx(0.25 * 2.0 * error + 0.0625 * (predicted - 2.0 * error))
-    assert _halved_reach(-1.0, -2.0, 1.0) == 0.0
+    def top(weights):
+        return start.coefficients + 3.0 * weights[0]
+
+    def height(weights):
+        return 2.0 * weights[0] - 2.5 * weights[0] ** 2
+
+    def left(weights, coefficients):
+        return 0.5 * float(np.sum(np.square(top(weights) - coefficients)))
+
+    def outer_state(_prior, asked, *arguments):
+        decrement = left(asked.log_smoothing, asked.coefficients)
+        above = 3000.0 if decrement > _EVIDENCE_TOLERANCE else 0.0
+        return _stub_state(size, value=height(asked.log_smoothing) - decrement + above, error=decrement + 1e-4, decrement=decrement, offset=0.0)
+
+    def fixed_points(hyperparameters):
+        points = []
+        for asked in hyperparameters:
+            weights, coefficients = asked.log_smoothing, asked.coefficients
+            own = _data_value(prior, coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, weights, coefficients)[0]
+            points.append(_stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=height(weights) - left(weights, coefficients) - own))
+        return points
+
+    def planned(_prior, asked, *arguments, **options):
+        if np.any(asked.log_smoothing):
+            return _stub_step(asked, height(asked.log_smoothing))
+        whole = np.ones_like(asked.log_smoothing)
+        return _stub_step(MixtureHyperparameters(coefficients=top(whole) + 1.0, log_smoothing=whole), 1.0)
+
+    _stub_engine(
+        monkeypatch, outer_state=outer_state, hyper_step=planned,
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, top(weights) - coefficients, left(weights, coefficients)),
+        gradient=lambda _prior, weights, coefficients, *arguments: top(weights) - coefficients,
+    )
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    np.testing.assert_allclose(fit.hyperparameters.log_smoothing, 0.4, atol=1e-3)
+    np.testing.assert_allclose(fit.hyperparameters.coefficients, top(fit.hyperparameters.log_smoothing), atol=0.1)
+    assert fit.certified, fit.refusal
 
 
 def test_the_trust_region_step_takes_the_hard_case_exactly():
@@ -2835,10 +2855,8 @@ def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_vari
 
 @pytest.mark.parametrize("later", [0.3, -0.3], ids=["won and lost again", "refused"])
 def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
-    """Every plan promises .3, and V is 0 wherever x is polished. "Won and lost again": each joint step brings the .3, and the
-    polish from there loses it. "Refused": only the first joint step brings them, for good; every later one loses .3 and is
-    refused, and then a step of x is accepted that changes nothing (100,000 simulated people: six such turns, until the
-    run's time was up). An accepted step gives the search all its trials back, so it went round without end."""
+    """Every plan promises .3, and V is 0 wherever x is polished. "Won and lost again": each joint step brings the .3, and the polish from there loses it,
+    so none stands. "Refused": only the first joint step brings them, for good. Neither search goes round."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
     size, targets, solved = start.coefficients.size, [], []
@@ -2874,7 +2892,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
 
     _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=planned, newton=newton, gradient=lambda *arguments: np.full(size, 1e-6))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert not fit.certified and "no certain rise of V over 8 polished places" in fit.refusal
+    assert not fit.certified
     assert value(fit.hyperparameters.coefficients) == 0.0
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 
