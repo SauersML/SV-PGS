@@ -335,7 +335,7 @@ def one(out: Path, setting: Setting, seeds: range, method: str, commit: str) -> 
             else:
                 with engine_log(parts):
                     found = by_the_package(draw, "oracle" if method == "true_prior" else "full")
-        except (ArithmeticError, ValueError, RuntimeError, TimeoutError, np.linalg.LinAlgError) as error:
+        except Exception as error:  # noqa: BLE001 - whatever ends a fit is its row, and the next ones go on
             found = {"note": f"no score: {type(error).__name__}: {error}"[:200]}
         signal.alarm(0)
         row = {
@@ -373,7 +373,9 @@ def fits(out: Path, methods: dict[str, str], settings: list[Setting], draws: ran
                     continue
                 command = [sys.executable, os.path.abspath(__file__), "one", str(out), "--settings", str(part[1]), "--draws", str(part[0]), str(min(part[0] + 5, draws.stop)), "--methods", f"{method}={commit}"]
                 with (out / "rows" / f"{part[1]}.{method}.{part[0]}.log").open("a") as log:
-                    subprocess.run(["taskset", "-c", ",".join(map(str, mine)), *command], cwd=trees[commit], env=os.environ | threads, check=True, stderr=log)
+                    ended = subprocess.run(["taskset", "-c", ",".join(map(str, mine)), *command], cwd=trees[commit], env=os.environ | threads, stderr=log)
+                if ended.returncode:
+                    print(f"{log.name}: ended with {ended.returncode}, its other draws have no row", file=sys.stderr)
             lanes.put(mine)
 
         list(pool.map(few, itertools.product(range(draws.start, draws.stop, 5), settings)))
