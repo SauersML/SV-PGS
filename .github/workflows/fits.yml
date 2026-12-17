@@ -24,7 +24,7 @@ env:
 jobs:
   fits:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -51,7 +51,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         if: ${{ !cancelled() }}
         with:
           path: kernels
@@ -73,6 +73,13 @@ jobs:
           compare.warm({"main": str(Path.cwd())}, 150)
           print("Both have a score.")
           TWO_FITS
+
+      # After a red run too: compiling them is most of the time a check takes.
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: kernels
+          key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
 
       - name: Run the tests that only read the source
         if: ${{ !cancelled() }}
