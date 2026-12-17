@@ -13,9 +13,11 @@ import pytest
 
 from sv_pgs import fit_journal
 from sv_pgs.dual_solve import DualGaussian
-from sv_pgs.fit_journal import Gone, Journal, OtherCourse, keeping, kept, named, once, pause, recorded, tell
+from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
+from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import encode
+from sv_pgs.side_by_side import side_by_side
 from tests.stores import DRAWS, trait_problem
 from tests.test_binary_streamed import _problem
 
@@ -125,6 +127,51 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
     assert sorted(made) == calculated
 
 
+def _asking(ask: Callable[[int], int]) -> tuple[list[Any], list[int]]:
+    counter, found = _Counter(), []
+
+    def step(number: int) -> np.ndarray:
+        tell(counter, "note", number)
+        if number == 2:
+            raise FloatingPointError("no such step")
+        return np.full(2, 1.0 / (ask(number + 10) + 3))
+
+    for number in range(4):
+        try:
+            found.append(once("step", lambda: step(number), whole=True))
+        except FloatingPointError as error:
+            found.append(str(error))
+        found.append(ask(number))
+        pause()
+    return found, counter.noted
+
+
+def test_a_calculation_in_another_process_goes_on_as_well(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its answers and what it asks for here are in one order, and each side has back what was done to its own values."""
+    made: list[int] = []
+
+    def course() -> tuple[Any, ...]:
+        counter, process = _Counter(), OwnProcess(lambda: 1)
+
+        @recorded
+        def asked(number: int) -> int:
+            made.append(number)
+            tell(counter, "note", number)
+            return number**2
+
+        function, arguments = carried(_asking, (asked,))
+        try:
+            return process.call(function, *arguments), counter.noted
+        finally:
+            process.close()
+
+    expected, calculated = course(), sorted(made)
+    made.clear()
+    found, stops = stopped_at_every_save(tmp_path, course, monkeypatch)
+    assert _bits(found) == _bits(expected) and stops == 4
+    assert sorted(made) == calculated == [0, 1, 2, 3, 10, 11, 13]
+
+
 def test_a_course_that_asks_for_something_else_says_so(tmp_path: Path) -> None:
     def course(name: str) -> Any:
         with keeping(tmp_path, FACTS):
@@ -184,3 +231,23 @@ def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path:
     expected = run()
     found, stops = stopped_at_every_save(tmp_path / "journal", run, monkeypatch, every=EVERY)
     assert stops > 5 and _bits(found) == _bits(expected)
+
+
+def test_fits_side_by_side_go_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search of each is in a process of its own, and a stop ends them all."""
+    problem = trait_problem(tmp_path / "problem", 7)
+
+    def run(folder: str) -> dict[int, Any]:
+        found = {}
+
+        def fit(seed: int, source: Any) -> None:
+            gaussian = DualGaussian(source=source, training=problem.training, targets=problem.targets[:, None], covariates=problem.covariates)
+            with keeping(tmp_path / folder / str(seed), FACTS):
+                found[seed] = problem.fit(gaussian, engine=lambda **given: _fit(**{**given, "seed": seed}))
+
+        side_by_side(problem.source, (13, 14), 2, fit)
+        return {seed: found[seed] for seed in sorted(found)}
+
+    expected = run("undisturbed")
+    found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=5 * EVERY)
+    assert stops > 1 and _bits(found) == _bits(expected)
