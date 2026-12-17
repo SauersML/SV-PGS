@@ -226,6 +226,25 @@ def recipe_records(files: dict[str, Path], recipe: Recipe, workers: int) -> tupl
     return records, donors, founders
 
 
+def genotypes(
+    haplotypes: np.ndarray, cm: np.ndarray, donors: list[str], founders: dict[str, str], proportions: np.ndarray, generations: np.ndarray, rng: np.random.Generator,
+) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+    """People with these expected ancestry proportions and generations since admixture, a batch at a time: its first person, the sums over
+    each one's two haplotypes [people, records] and their realized ancestry. ``haplotypes`` as in ``mosaics``."""
+    ancestry = np.repeat([SUPERPOPS.index(founders[donor]) for donor in donors], 2)
+    donor_columns = [np.flatnonzero(ancestry == index) for index in range(len(SUPERPOPS))]
+    for start in range(0, len(proportions), BATCH):
+        rows = np.zeros((min(BATCH, len(proportions) - start), cm.size), dtype=haplotypes.dtype)
+        realized = np.zeros((rows.shape[0], len(SUPERPOPS)), dtype=np.float32)
+        for index, row in enumerate(rows):
+            for _haplotype in range(2):
+                begins, columns, ancestries = haplotype_path(cm, proportions[start + index], generations[start + index], donor_columns, rng)
+                for begin, stop, column in zip(begins, np.append(begins[1:], cm.size), columns):
+                    row[begin:stop] += haplotypes[column, begin:stop]
+                np.add.at(realized[index], ancestries, np.diff(np.append(cm[begins], cm[-1])) / 2.0)
+        yield start, rows, realized
+
+
 def mosaics(
     haplotypes: np.ndarray, cm: np.ndarray, donors: list[str], founders: dict[str, str], recipe: Recipe,
 ) -> tuple[dict[str, np.ndarray], Iterator[tuple[int, np.ndarray, np.ndarray]]]:
@@ -233,23 +252,7 @@ def mosaics(
     their realized ancestry. ``haplotypes`` [2 * donors, records] holds the donors' alleles, or any other number for each of them."""
     counts = np.array([list(founders.values()).count(superpop) for superpop, _mean, _generations in GROUPS.values()])
     people, proportions, generations = draw_people(recipe.people, counts / counts.sum(), recipe.test_fraction, np.random.default_rng(SEED))
-    ancestry = np.repeat([SUPERPOPS.index(founders[donor]) for donor in donors], 2)
-    donor_columns = [np.flatnonzero(ancestry == index) for index in range(len(SUPERPOPS))]
-
-    def batches() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-        rng = np.random.default_rng(SEED + int(CHROMOSOME.removeprefix("chr")))
-        for start in range(0, recipe.people, BATCH):
-            rows = np.zeros((min(BATCH, recipe.people - start), cm.size), dtype=haplotypes.dtype)
-            realized = np.zeros((rows.shape[0], len(SUPERPOPS)), dtype=np.float32)
-            for index, row in enumerate(rows):
-                for _haplotype in range(2):
-                    begins, columns, ancestries = haplotype_path(cm, proportions[start + index], generations[start + index], donor_columns, rng)
-                    for begin, stop, column in zip(begins, np.append(begins[1:], cm.size), columns):
-                        row[begin:stop] += haplotypes[column, begin:stop]
-                    np.add.at(realized[index], ancestries, np.diff(np.append(cm[begins], cm[-1])) / 2.0)
-            yield start, rows, realized
-
-    return people, batches()
+    return people, genotypes(haplotypes, cm, donors, founders, proportions, generations, np.random.default_rng(SEED + int(CHROMOSOME.removeprefix("chr"))))
 
 
 def build(name: str, folder: Path, workers: int = 8) -> Path:
