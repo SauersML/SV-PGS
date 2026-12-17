@@ -23,7 +23,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -34,21 +34,23 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.band_solve import RANK
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.card_solves import solves_bytes
 from sv_pgs.column_space import CovariateBasis, column_space, covariance_root, covariate_basis
-from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
+from sv_pgs.fit_memory import FitSize, finished_bytes, once_bytes, peak_bytes, places_within, require, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
-from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, memory_scope
+from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, learned_shift, order_bytes, scoring_models, stage0_lattice, state_bytes, state_digest, turn_bytes
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
@@ -59,9 +61,12 @@ from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.thin_factors import CohortDirections
+from sv_pgs.tie_members import TieGroups
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs.warm_seeds import Seed, start_components
+from sv_pgs.wide_sweeps import codes_bytes
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -331,42 +336,60 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     )
 
 
-class _TargetLd:
-    """Stage 0's LD store (``genotype_statistics.LdGramStore``) seen with one of its targets: each block's
-    projected scores are that target's column, and everything else is the store's own."""
-
-    def __init__(self, ld: LdGramStore, target: int) -> None:
-        self._ld = ld
-        self._target = target
-        self.target_count = 1
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._ld, name)
-
-    def block(self, block_index: int) -> ProjectedLdBlock:
-        block = self._ld.block(block_index)
-        return dataclasses.replace(block, projected_score=block.projected_score[:, [self._target]])
-
-
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
-    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts (C'y, y'y and each
-    block's projected scores) selected, every other part, which no target enters, shared."""
+    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
+    no target enters, shared."""
     return dataclasses.replace(
-        statistics, covariate_target=statistics.covariate_target[:, [target]], target_gram=statistics.target_gram[[target]][:, [target]],
-        ld=_TargetLd(statistics.ld, target),
+        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
+        target_gram=statistics.target_gram[[target]][:, [target]],
     )
 
 
-def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int) -> tuple[int, int, int]:
-    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
-    of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
-    first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
-    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
-    further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
-    seats = max(1, min(fits, share // (2 * held)))
-    part = share // seats
-    beside = max(1, min(orders, 1 + (part // 2 - held) // further))
-    return seats, max(min(share, HOST_PIECE_BYTES), part - held - (beside - 1) * further), beside
+class Memory(NamedTuple):
+    """One that models fitted side by side share: the ``share`` that is theirs, a ``piece`` of their sums there, and what a ``model`` holds of
+    it and each further ``order`` of its mode search."""
+
+    share: int
+    piece: int
+    model: int
+    order: int
+
+
+def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
+    return Memory(share, HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders), order_bytes(members, samples, covariates))
+
+
+def host_beside_card(size: FitSize, models: int, orders: int, columns: int, free: int) -> Memory:
+    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for, what all ``models`` but one hold once they are finished, and one
+    curvature with so many ``columns``: it has the room for its turn whatever the fits beside it hold."""
+    taken = unasked_bytes(size) + (models - 1) * finished_bytes(size, orders) + turn_bytes(size.records, size.nodes, columns)
+    return host_memory(max(free - taken, HOST_PIECE_BYTES), size.records, size.people, size.covariates, orders)
+
+
+def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatistics, directions: CohortDirections, columns: int, budget: ComputeBudget) -> Memory:
+    """The card that ``source`` is on, less what the models share there and one curvature with so many ``columns``, the usual number. The genotypes give
+    way: what has no room is sent again for every read. TooLittleMemory where one model has none even with a single column."""
+    ties, people = TieGroups.from_tie_map(statistics.tie_map), statistics.sample_count
+    of_block = np.bincount(np.searchsorted(np.asarray(statistics.ld.block_boundaries), ties.group, side="right") - 1)
+    codes = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE))))
+    shared, least = (codes + solves_bytes(directions, people, count) for count in (columns, 1))
+    model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
+    if free < least + model:
+        raise TooLittleMemory(
+            f"{people:,} people and {ties.member_count:,} records need {(least + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "
+            "are free. With CUDA_VISIBLE_DEVICES= the work runs on the processors"
+        )
+    return Memory(max(free - shared, DEVICE_PIECE_BYTES), DEVICE_PIECE_BYTES, model, model)
+
+
+def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int, int, int]:
+    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models, as many as every one
+    of ``memories`` has room for. A model has its equal part of each for what it holds, its further orders and its work: the first two take
+    no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
+    needs = [memory._replace(model=max(memory.piece, memory.model), order=max(memory.piece, memory.order)) for memory in memories]
+    seats = max(1, min(fits, *(need.share // (2 * need.model) for need in needs)))
+    beside = max(1, min(orders, *(1 + (need.share // seats // 2 - need.model) // need.order for need in needs)))
+    return seats, min(max(min(need.share, need.piece), need.share // seats - need.model - (beside - 1) * need.order) for need in needs), beside
 
 
 def stage2_source(
@@ -389,24 +412,24 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 8}
+UNIT_VERSIONS = {"stage0": 9}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
-def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, genotypes: int, threads: int) -> FitSize:
-    """What decides the memory of fits of ``candidates``, whose packed codes for so many ``people`` take ``genotypes`` bytes."""
+def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, traits: int, genotypes: int, threads: int) -> FitSize:
+    """What decides the memory of fits of ``traits`` on ``candidates``, whose packed codes for so many ``people`` take ``genotypes`` bytes."""
     table = store.variant_table
     return FitSize(
-        people=people, covariates=covariates, genotypes=genotypes, table=table_size(table),
+        people=people, covariates=covariates, traits=traits, genotypes=genotypes, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=threads,
     )
 
 
-def fit_size(store: DosageStore, columns: I64Array, covariates: int, log_reliability: F64Array, budget: ComputeBudget) -> FitSize | None:
-    """``_fit_size`` of fits that train on the people in the ascending store ``columns``, before anything is read but a sample of their genotypes: None
+def fit_size(store: DosageStore, columns: I64Array, covariates: int, traits: int, log_reliability: F64Array, budget: ComputeBudget) -> FitSize | None:
+    """``_fit_size`` of a group's fits that train on the people in the ascending store ``columns``, before anything is read but a sample of their genotypes: None
     where no record can be fitted, and TooLittleMemory where not even the sample has room."""
     candidates = stage0_candidates(store, columns, log_reliability)
     if not candidates.shape[0]:
@@ -415,15 +438,15 @@ def fit_size(store: DosageStore, columns: I64Array, covariates: int, log_reliabi
     reading = read_together(store, candidates.shape[0]) * store.n_samples
     if reading > budget.host_bytes:
         raise TooLittleMemory(f"reading {store.n_samples:,} people's genotypes takes {reading / GB:.1f} GB of memory at a time, and {budget.host_bytes / GB:.1f} GB are free")
-    return _fit_size(store, candidates, columns.shape[0], covariates, held_bytes(store, candidates, columns), budget.cpu_threads)
+    return _fit_size(store, candidates, columns.shape[0], covariates, traits, held_bytes(store, candidates, columns), budget.cpu_threads)
 
 
 def request_size(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, groups: Sequence[I64Array], log_reliability: F64Array, budget: ComputeBudget,
 ) -> FitSize | None:
-    """``fit_size`` of the one of ``groups`` (``model_groups``) with the most people, and the most covariates that any model has."""
+    """``fit_size`` of the one of ``groups`` (``model_groups``) with the most people, and the most covariates that any model and the most traits that any group has."""
     widest = max((training[:, group].any(axis=1) for group in groups), key=np.count_nonzero)
-    return fit_size(store, np.sort(np.asarray(store_columns, dtype=np.int64)[widest]), int(np.sum(covariate_columns, axis=1).max()), log_reliability, budget)
+    return fit_size(store, np.sort(np.asarray(store_columns, dtype=np.int64)[widest]), int(np.sum(covariate_columns, axis=1).max()), max(map(len, groups)), log_reliability, budget)
 
 
 def require_memory(size: FitSize | None, models: int, orders: int, budget: ComputeBudget) -> None:
@@ -462,7 +485,7 @@ def _stage0(
         return unit
     log(f"stage2 wiring: making Stage 0: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, budget, workspace_bytes))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, seed, budget, workspace_bytes))
     return unit
 
 
@@ -565,7 +588,7 @@ def _fit_group(
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
-    size = _fit_size(store, candidates, training_columns.shape[0], covariates.shape[1], codes.nbytes, budget.cpu_threads)
+    size = _fit_size(store, candidates, training_columns.shape[0], covariates.shape[1], count, codes.nbytes, budget.cpu_threads)
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
@@ -611,14 +634,17 @@ def _fit_group(
     directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     lacking = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     missing = [column for column in lacking if now is None or now[genetic[column]]]
-    # On a device one at a time: its memory isn't in ``fit_bytes``.
     seats, room, orders_beside = 1, share, 1
-    if source.array_module is np:
-        orders = MODE_ORDERS if mode_orders is None else mode_orders
-        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1])
-        held = finished + count - len(lacking) + len(missing)
+    orders, held = MODE_ORDERS if mode_orders is None else mode_orders, finished + count - len(lacking) + len(missing)
+    if budget.device_kind == "cpu":
+        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, covariates.shape[1], orders)]
+        seats, room, orders_beside = fit_places(memories, len(missing), orders)
         seats, orders_beside = places_within(size, budget.host_bytes, held, orders, seats, orders_beside)
         log(f"stage2 wiring: these fits take up to {peak_bytes(size, held, orders, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
+    elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
+        columns = RANK + annotations.design.shape[1] + 1
+        memories = [host_beside_card(size, held, orders, columns, current_broker().reclaimable(HOST)), card_memory(source, statistics, directions, columns, budget)]
+        seats, room, orders_beside = fit_places(memories, len(missing), orders)
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -755,7 +781,7 @@ def _fit_group(
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
-    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
+    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, {count} models")
     return results
 
 
