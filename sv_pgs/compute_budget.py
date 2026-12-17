@@ -15,7 +15,7 @@ import os
 import re
 import resource
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -103,6 +103,10 @@ class ComputeBudget:
         if self.device_kind == "cuda":
             return min(self.device_bytes)
         return self.host_bytes
+
+    def on_processors(self) -> ComputeBudget:
+        """This budget without its devices."""
+        return replace(self, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=())
 
     def describe(self) -> str:
         if self.device_kind == "cpu":
