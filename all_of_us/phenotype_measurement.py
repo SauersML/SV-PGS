@@ -90,9 +90,13 @@ EVIDENCE_TOLERANCE = 0.5
 # Each fit's remaining gain: the searches compare spans of evidence to EVIDENCE_TOLERANCE, which fits short of their
 # maxima by at most this much move by at most twice it, half the tolerance.
 FIT_TOLERANCE = EVIDENCE_TOLERANCE / 4
-# What the noise density's tables may take, in bytes. It bounds which fits are tried, so it is part of the model: neither the memory that
-# is free nor the number of threads decides it.
+# What the noise density's tables and one person's level nodes may take, in bytes. They bound which densities are tried, so they are part
+# of the model: neither the memory that is free nor the number of threads decides them. A density that fits its readings needs a few hundred
+# nodes a person (``level_posterior``), a thousandth of that; one that asks for more is a trial step gone far astray.
 LATTICE_BYTES = 1 << 30
+NODE_BYTES = 1 << 26
+# A trial step at which somebody needs more than this many times their present nodes is refused, and a shorter one tried.
+TRIAL_NODES = 8.0
 # The share's average ends on a side where the next weight is below this part of all. Left out, a tail of weight w moves an average
 # by at most sqrt(w) of its posterior standard deviation (Cauchy and Schwarz), here FIT_TOLERANCE of one.
 SHARE_TOLERANCE = FIT_TOLERANCE**2
@@ -198,7 +202,7 @@ def person_tolerance(person_count: int) -> float:
 
 
 class PastMemoryBudget(MemoryError):
-    """A noise-density lattice whose matrices or tables LATTICE_BYTES does not hold."""
+    """A noise-density lattice whose matrices or tables, or a person's level nodes, that LATTICE_BYTES or NODE_BYTES does not hold."""
 
 
 # The rows x K float64 matrices live at once, at most, in the tables (a component's share, its relative slope, its value
@@ -500,11 +504,11 @@ def _certified_step(own, levels, spacings, positions, smooth, near, step, level_
     return certified, needed / certified
 
 
-_DONE, _PAST_TABLES, _NOT_FINITE = range(3)
+_DONE, _PAST_TABLES, _PAST_NODES, _NOT_FINITE = range(4)
 
 
 @compiled(error_model="numpy")
-def _person_posterior(own, person, level_variance, tolerance, searching, tables, grid, summary, own_sums, mass, scatter, level_sums, products):
+def _person_posterior(own, person, level_variance, tolerance, searching, most, tables, grid, summary, own_sums, mass, scatter, level_sums, products):
     """One person's E-step (``level_posterior``), added to their chunk's sums; returns what came of it."""
     step, centre, below, above = grid[0, person], grid[1, person], grid[2, person], grid[3, person]
     near, side = grid[4, person], grid[5, person]
@@ -523,8 +527,12 @@ def _person_posterior(own, person, level_variance, tolerance, searching, tables,
                 highest, centre = total, level
     while True:
         while True:
-            middle = int(max(np.ceil(-_node_place(own, centre - below, centre, smooth, near) / step), 1.0))
-            count = middle + 1 + int(max(np.ceil(_node_place(own, centre + above, centre, smooth, near) / step), 1.0))
+            before = np.ceil(-_node_place(own, centre - below, centre, smooth, near) / step)
+            after = np.ceil(_node_place(own, centre + above, centre, smooth, near) / step)
+            if not before + after + 3.0 <= most:  # nor where one of them isn't a number
+                return _PAST_NODES
+            middle = int(max(before, 1.0))
+            count = middle + 1 + int(max(after, 1.0))
             levels, spacings, logs, positions = np.empty(count), np.empty(count), np.empty(count), np.empty((count, own.shape[0]))
             _place_nodes(own, centre, smooth, near, step, middle, levels, spacings)
             for node in range(count):
@@ -603,11 +611,11 @@ def _person_posterior(own, person, level_variance, tolerance, searching, tables,
                     node_sums[node, feature] += parts[part] * tables.features[cell, part, feature] + parts[3 + part] * tables.features[cell + 1, part, feature]
     if node_sums.shape[1]:
         _louis_sums(weights, node_sums, levels, own.shape[0], level_variance, scatter, level_sums, products)
-    summary[0, person], summary[1, person], summary[2, person], summary[3, person] = log_totals[0], mean, second, float(count)
+    summary[0, person], summary[1, person], summary[2, person] = log_totals[0], mean, second
     # The next step starts halfway in log between this one and the largest certified here, so it grows while the certificate allows
     # and falls back by one more pass when it does not.
     grid[0, person], grid[1, person] = min(np.sqrt(step * certified), certified / (1.0 + tolerance)), mean
-    grid[2, person], grid[3, person], grid[4, person], grid[5, person] = below, above, near, side
+    grid[2, person], grid[3, person], grid[4, person], grid[5, person], grid[6, person] = below, above, near, side, float(count)
     return _DONE
 
 
@@ -646,21 +654,21 @@ def _louis_sums(weights, node_sums, levels, occasion_count, level_variance, scat
 
 @compiled(parallel=True, error_model="numpy")
 def _posterior_kernel(
-    residuals, first, chunks, level_variance, tolerance, searching, tables, grid, summary, occasion_sums, outcome, mass, scatter, level_sums,
-    products,
+    residuals, first, chunks, level_variance, tolerance, searching, most, tables, grid, summary, occasion_sums, outcome, mass, scatter,
+    level_sums, products,
 ):
     for chunk in numba.prange(chunks.shape[0] - 1):
         for person in range(chunks[chunk], chunks[chunk + 1]):
             own = slice(first[person], first[person + 1])
             outcome[person] = _person_posterior(
-                residuals[own], person, level_variance, tolerance, searching, tables, grid, summary, occasion_sums[:, own],
+                residuals[own], person, level_variance, tolerance, searching, most[person], tables, grid, summary, occasion_sums[:, own],
                 mass[chunk], scatter[chunk], level_sums[chunk], products[chunk],
             )
 
 
 class LevelGrid(NamedTuple):
     """Each person's rule in T, the start of their next E-step: the step in u, the centre, the reach below and above it, how
-    near a reading the nodes close up, and whether to try twice (1) or half (-1) of that."""
+    near a reading the nodes close up, whether to try twice (1) or half (-1) of that, and how many nodes the last one had."""
 
     step: F64Array
     centre: F64Array
@@ -668,6 +676,7 @@ class LevelGrid(NamedTuple):
     upper_reach: F64Array
     near: F64Array
     side: F64Array
+    nodes: F64Array
 
 
 @dataclass(frozen=True)
@@ -687,13 +696,12 @@ class LevelPosterior:
     level_covariance: F64Array  # of log tau^2's score with the counts: their derivative in log tau^2
     # Summed over the persons, the products of their expected counts, their occasions and log tau^2's score: K + 2 square.
     score_products: F64Array
-    node_count: F64Array
     grid: LevelGrid
 
 
 def level_posterior(
     residuals: F64Array, first: I64Array, level_variance: float, log_masses: F64Array, variances: F64Array, relative_tolerance: float,
-    start: LevelGrid | None, louis: bool,
+    start: LevelGrid | None, louis: bool, growth: float = np.inf,
 ) -> LevelPosterior:
     """The exact E-step for the persons whose residuals are ``residuals[first[i]:first[i + 1]]``.
 
@@ -708,7 +716,8 @@ def level_posterior(
 
     ``start`` sets only the cost: each side's reach doubles until its tail bound holds, a step above its certified one shrinks to it, and
     d moves by a factor of 2 a call where that needs fewer nodes. Without one a person begins at the likeliest of 0 and their readings,
-    with the smallest d, which then doubles while that needs fewer.
+    with the smallest d, which then doubles while that needs fewer. Where a person needs more nodes than NODE_BYTES holds, or than
+    ``growth`` times those of ``start``, it ends with PastMemoryBudget.
 
     People are taken in about sqrt(n) chunks of equally many occasions, each with its own sums, added in order: the
     result does not depend on the number of workers.
@@ -725,27 +734,31 @@ def level_posterior(
     if start is None:
         curvature = 1.0 / level_variance + occasion_counts * float(np.exp(_log_sum_exp(log_masses - np.log(variances), axis=0)))
         deviation, step, one = 1.0 / np.sqrt(curvature), np.pi / budget, np.ones(persons)
-        begun = np.stack([step * one, 0.0 * one, deviation, deviation, strips[1] * one, one])
+        begun = np.stack([step * one, 0.0 * one, deviation, deviation, strips[1] * one, one, np.inf * one])
     else:
         begun = np.stack(start)
         begun[4] = np.maximum(begun[4], strips[1])
+    # A node holds five numbers, one an occasion and one a component.
+    most = np.minimum(NODE_BYTES / (_FLOAT64_BYTES * (5.0 + occasion_counts + grid_size)), growth * begun[6])
     chunks = np.unique(np.append(np.searchsorted(first, np.linspace(0.0, first[-1], int(np.ceil(np.sqrt(persons))) + 1)[:-1]), persons))
     # The tables' error enters an occasion's log density: together at most a quarter of the persons' own.
     table_tolerance = 0.25 * relative_tolerance * persons / residuals.shape[0]
     while True:
         tables = _noise_tables(log_masses, variances, extent, strips, table_tolerance, louis)
         directions = tables.directions
-        grid, summary, occasion_sums, outcome = begun.copy(), np.empty((4, persons)), np.zeros((2, residuals.shape[0])), np.empty(persons, dtype=np.int64)
+        grid, summary, occasion_sums, outcome = begun.copy(), np.empty((3, persons)), np.zeros((2, residuals.shape[0])), np.empty(persons, dtype=np.int64)
         mass = np.zeros((chunks.shape[0] - 1, *tables.log_density.shape))
         rank, sums = directions.shape[0], chunks.shape[0] - 1
         scatter, level_sums, products = np.zeros((sums, rank, rank)), np.zeros((sums, 1 + rank)), np.zeros((sums, rank + 2, rank + 2))
         launch(
-            _posterior_kernel, residuals, first, chunks, float(level_variance), relative_tolerance, start is None, tables, grid, summary,
+            _posterior_kernel, residuals, first, chunks, float(level_variance), relative_tolerance, start is None, most, tables, grid, summary,
             occasion_sums, outcome, mass, scatter, level_sums, products,
         )
         if not np.any(outcome == _PAST_TABLES):
             break
         extent *= 2.0
+    if np.any(outcome == _PAST_NODES):
+        raise PastMemoryBudget("a person needs more level nodes than allowed")
     if np.any(outcome == _NOT_FINITE):
         raise FloatingPointError("a person's level integral is not finite")
     mass, probabilities = mass.sum(axis=0), tables.probabilities
@@ -762,7 +775,7 @@ def level_posterior(
         log_likelihood=summary[0], level_mean=summary[1], level_second_moment=summary[2], counts=counts, occasion_precision=occasion_sums[0],
         occasion_shift=occasion_sums[1], missing_information=missing, level_information=float(level_sums[0]),
         level_covariance=directions.T @ level_sums[1:], score_products=spread.T @ products.sum(axis=0) @ spread,
-        node_count=summary[3], grid=LevelGrid(*grid),
+        grid=LevelGrid(*grid),
     )
 
 
@@ -934,20 +947,26 @@ class _Model:
     def residuals(self, state: _State) -> F64Array:
         return self.transformed - self.occasions.design @ state.fixed_effects
 
-    def expectation(self, state: _State, louis: bool, start: LevelGrid | None) -> LevelPosterior:
+    def expectation(self, state: _State, louis: bool, start: LevelGrid | None, growth: float = np.inf) -> LevelPosterior:
         return level_posterior(
             self.residuals(state), self.first, state.level_variance, class_log_density(state.prior, state.hyperparameters.coefficients)[0],
-            np.exp(state.prior.log_variance_grid), self.relative_tolerance, start, louis,
+            np.exp(state.prior.log_variance_grid), self.relative_tolerance, start, louis, growth,
         )
 
     def trial(self, state: _State, start: LevelGrid) -> LevelPosterior | None:
-        """The E-step, with Louis' information, at a trial step's end, or None where its level integrals are not finite or
-        a number in it overflows: the point is then rejected, never approximated."""
+        """The E-step, with Louis' information, at a trial step's end, or None where its level integrals are not finite, a number in it
+        overflows, its tables don't fit or somebody needs TRIAL_NODES times their nodes at ``start``: the point is then rejected, never
+        approximated."""
         try:
             with np.errstate(over="raise"):
-                return self.expectation(state, True, start)
-        except FloatingPointError:
+                return self.expectation(state, True, start, TRIAL_NODES)
+        except (FloatingPointError, MemoryError):
             return None
+
+    def begun(self, state: _State) -> LevelPosterior:
+        """The E-step where a climb begins: from the last one's nodes, or from none where the readings' levels lie elsewhere by now."""
+        near = None if self.grid is None else self.trial(state, self.grid)
+        return self.expectation(state, True, None) if near is None else near
 
     def log_likelihood(self, expectation: LevelPosterior) -> float:
         return float(expectation.log_likelihood.sum())
@@ -1045,7 +1064,7 @@ class _Model:
         """
         allowed = _allowed(state.prior, log_smoothing)
         state = self._with_density(state, allowed @ (allowed.T @ state.hyperparameters.coefficients), log_smoothing)
-        expectation = self.expectation(state, True, self.grid)
+        expectation = self.begun(state)
         previous, damping, least, again, evidence = np.inf, 0.0, 1.0 / self.occasions.values.shape[0], False, self.evidence(state, expectation)
         while True:
             base = self.penalized(state, expectation)
@@ -1076,7 +1095,7 @@ class _Model:
                 refined = self._refined(state, expectation)
                 if refined.prior.grid_size == state.prior.grid_size:
                     return state, expectation
-                state, expectation, previous, damping = refined, self.expectation(refined, True, expectation.grid), np.inf, 0.0
+                state, expectation, previous, damping = refined, self.begun(refined), np.inf, 0.0
                 evidence = self.evidence(state, expectation)
             again = False
 
@@ -1141,7 +1160,8 @@ class _Model:
 
         def at(log_weight: float) -> float:
             if log_weight not in fits:
-                nearest = min(fits, key=lambda known: abs(known - log_weight)) if fits else None
+                # The largest weight is the nearest to the infinite one.
+                nearest = min(fits, key=lambda known: -known if log_weight == np.inf else abs(known - log_weight)) if fits else None
                 origin = start if nearest is None else fits[nearest][0]
                 try:
                     state, expectation = self.converge(origin, np.array([log_weight]))

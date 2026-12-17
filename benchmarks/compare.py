@@ -15,7 +15,8 @@ spread, and then those within the step found, until it is one between neighbours
 The studies come in ``LOOKS`` parts, and after each the answer is one of
 
 - ``no worse``: surely less than the level's margin below, in r2 and in log loss, and no more lost than BASE once all studies with one strong record are in;
-- ``worse``: surely lower r2 or higher log loss, and maybe by more than the margin, or surely more fits that lost a signal or gave no score;
+- ``worse``: surely lower r2 or higher log loss, and maybe by more than the margin, or surely more fits that lost a signal or gave no score. The
+  studies with one strong record and the others are judged apart: together, chance among the others hid that a version had lost 11 signals and its base 2;
 - ``open``: neither, and the next part begins.
 
 "Surely" is a one-sided error of ``ALPHA`` over all looks together, from the spread between seeds: studies of one seed share their people. The margins
@@ -126,6 +127,9 @@ def warm(trees: Mapping[str, str], limit: int) -> None:
     """Each version compiles its loops once, for a measured and a yes/no trait, before many processes need them. One that can't do these two fits is no version to compare."""
     with ThreadPoolExecutor() as pool:
         for commit, line in zip(trees, pool.map(lambda commit: [one(study, {commit: trees[commit]}, 4 * limit) for study in ((STRONG, 1_000), ("few_half_cases", 1))], trees)):
+            for study in line:
+                for fit in study["engines"][commit]:
+                    print(f'{commit} {study["setting"]}: {json.dumps({name: fit[name] for name in ("r2", "converged", "seconds", "why", "log") if name in fit})}', *fit.get("last", []), sep="\n  ", flush=True)
             if broken := [fit["why"] for study in line for fit in study["engines"][commit] if not hunt.scored(fit)]:
                 raise SystemExit(f"{commit} doesn't fit anything: {broken[0]}")
 
@@ -231,11 +235,11 @@ def slowdown(pair: Pair) -> float:
 
 def answer(found: Sequence[Pair], margin: float, strong_left: bool) -> tuple[str, dict[str, str]]:
     """The answer, and that of each measure, with the one of the seconds where they can be compared."""
-    more, fewer = (sum(max(0, sign * (pair.lost[1] - pair.lost[0])) for pair in found) for sign in (1, -1))
-    said = {
-        "r2": judged([(pair.seed, pair.r2[1] - pair.r2[0]) for pair in found if pair.setting != STRONG], margin),
-        "lost": "worse" if binom.sf(more - 1, more + fewer, 0.5) <= ALPHA / LOOKS else "no worse" if more <= fewer and not strong_left else "open",
-    }
+    strong, others = ([pair for pair in found if (pair.setting == STRONG) == of] for of in (True, False))
+    said = {"r2": judged([(pair.seed, pair.r2[1] - pair.r2[0]) for pair in others], margin)}
+    for name, of, left in (("lost", strong, strong_left), ("lost elsewhere", others, False)):
+        more, fewer = (sum(max(0, sign * (pair.lost[1] - pair.lost[0])) for pair in of) for sign in (1, -1))
+        said[name] = "worse" if binom.sf(more - 1, more + fewer, 0.5) <= ALPHA / LOOKS else "no worse" if more <= fewer and not left else "open"
     if losses := [(pair.seed, -pair.log_loss) for pair in found if pair.log_loss is not None]:
         said["log loss"] = judged(losses, margin)
     result = "worse" if "worse" in said.values() else "no worse" if set(said.values()) == {"no worse"} else "open"

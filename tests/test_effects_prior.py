@@ -29,8 +29,8 @@ def test_the_effects_step_reads_the_scales_a_full_data_fit_learned(fitting, monk
     learned: list[tuple[np.ndarray, np.ndarray]] = []
     scoring_models = stage2_wiring.scoring_models
 
-    def recorded(fit, prior, statistics, trait_types, draw_count, seed, records):
-        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed, records)
+    def recorded(fit, prior, statistics, trait_types, draw_count, seed, records, folder):
+        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed, records, folder)
         learned.extend((np.asarray(model.coefficients), log_scale(prior, fit.hyperparameters[index].coefficients)[records]) for index, model in enumerate(models))
         return models
 
@@ -62,6 +62,6 @@ def test_the_effects_step_reads_the_scales_a_full_data_fit_learned(fitting, monk
 
 def test_effect_uncertainty_is_centered_on_the_known_mean():
     model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]),
-                            coefficients=np.array([1.]), posterior_draws=normal_law(np.array([1.02]), np.array([.01]), 64))
+                            coefficients=np.array([1.]), draw_spread=None, posterior_draws=normal_law(np.array([1.02]), np.array([.01]), 64))
     effects = variant_effects(model, np.array([127]), 1 << 20)
     np.testing.assert_allclose(effects.standard_deviation, [np.hypot(.01, .02)])
