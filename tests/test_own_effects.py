@@ -19,12 +19,23 @@ def study(rng, own_size):
     return design, np.einsum("vap,vbp->vab", design, design, dtype=np.float64), outcome - outcome.mean(), effects
 
 
-def test_the_bound_never_falls():
+def test_a_sweep_never_lowers_the_bound():
     design, grams, outcome, _ = study(np.random.default_rng(5), 0.2)
     for effects in (1, 3):
-        _, learned = own_effects.fit(design[:, :effects], grams[:, :effects, :effects], outcome, outcome.size - 1, "test")
-        assert learned["converged"]
-        assert np.diff(learned["bounds"]).min() > -1e-2
+        scales, weights = np.array([1.0, 0.5, 0.5])[:effects], np.array([0.5, 0.2, 0.2, 0.1])
+        residual, means, cavities, bounds = outcome.astype(np.float32), np.zeros((40, effects)), np.empty((40, effects)), []
+        for _ in range(6):
+            spread, bound = own_effects.sweep(design[:, :effects], grams[:, :effects, :effects].copy(), residual, means, 1.0, np.array([0.0, 1e-3, 1e-2, 0.1]), weights, scales, cavities)
+            bounds.append(bound - 0.5 * (float(residual @ residual) + spread))
+        assert np.diff(bounds).min() > -1e-2
+        assert bounds[-1] > bounds[0]
+
+
+def test_the_best_prior_is_a_fixed_point_and_beats_a_fit_that_must_share_effects():
+    design, grams, outcome, _ = study(np.random.default_rng(5), 0.2)
+    shared, own = (own_effects.fit(design[:, :effects], grams[:, :effects, :effects], outcome, outcome.size - 1, "test")[1] for effects in (1, 3))
+    assert shared["converged"] and own["converged"]
+    assert own["bound"] > shared["bound"] + 3
 
 
 def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
