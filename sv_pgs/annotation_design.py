@@ -4,7 +4,9 @@ Record j's raw-unit log prior variance has the term d_j' theta, d_j its row of t
 the level). A group's penalty has a weight that empirical Bayes learns with the rest.
 
 - A continuous annotation is a cubic spline f with knots at the quartiles of its distinct values, penalized by the integral of
-  f''(x)^2 (Wand and Ormerod 2008): one linear column, which the penalty leaves free, and one per direction it acts on.
+  f''(x)^2 (Wand and Ormerod 2008): one linear column, which that penalty doesn't see, and one per direction it acts on. The linear
+  column has a ridge penalty with a weight of its own, which starts at infinity as every weight does. Until the search opens it, the
+  annotation has no effect at all: with allele frequency, the variance per allele is the same at every frequency.
 - A factor (coded by a legend, or with no other values than 0 and 1) has one exchangeable level per distinct value.
 - A missing value is a state of its own: one more column, or one more level.
 
