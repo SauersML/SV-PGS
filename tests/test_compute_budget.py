@@ -178,6 +178,18 @@ def test_a_card_that_cannot_be_used_leaves_the_processors_and_one_line_that_says
     assert len(said) == 1 and "uv sync --extra gpu" in said[0]
 
 
+def test_the_installed_cuda_libraries_are_loaded_each_after_those_it_needs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("cusolver", "cublas", "cublasLt", "nvrtc"):
+        (tmp_path / "nvidia" / name / "lib").mkdir(parents=True)
+        (tmp_path / "nvidia" / name / "lib" / f"lib{name}.so.12").touch()
+    loaded: list[Path] = []
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(compute_budget.ctypes, "CDLL", lambda path, mode: loaded.append(Path(path)))
+    compute_budget._load_cuda_wheels()
+    here = [path.name for path in loaded if tmp_path in path.parents]
+    assert here == ["libnvrtc.so.12", "libcublasLt.so.12", "libcublas.so.12", "libcusolver.so.12"]
+
+
 def _cupy_seeing(device_count: int) -> SimpleNamespace:
     """A CuPy stand-in whose runtime enumerates ``device_count`` devices (a driver that dropped the rest)."""
     runtime = SimpleNamespace(
