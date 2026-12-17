@@ -474,7 +474,7 @@ def _one_by_one(
     shares, parts, stretch_of, offset, design, level, thetas, width, middle, half_range, class_of, exp_grid, lowest, highest, least, begins, slot_of, sparse, any_sparse,
     first_of, density_of, log_densities, found,
 ):
-    """``found`` [part, density]: log Z of the records in ``sparse`` cells, each visiting the nodes itself. The densities of a place are
+    """``found`` [density, part]: log Z of the records in ``sparse`` cells, each visiting the nodes itself. The densities of a place are
     density_of[first_of[place] : first_of[place + 1]]."""
     places, stretches, nodes = lowest.shape[1], middle.shape[0], exp_grid.shape[0]
     for worker in numba.prange(shares.shape[0] - 1):
@@ -509,7 +509,7 @@ def _one_by_one(
                             density = density_of[index]
                             for k in range(nodes):
                                 logs[k] = log_densities[density, class_of[t], k]
-                            found[part, density] += _responsibilities(logs, half, gone, roots, powers, power_bits, share) - 0.5 * high
+                            found[density, part] += _responsibilities(logs, half, gone, roots, powers, power_bits, share) - 0.5 * high
 
 
 @compiled(parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
@@ -1136,13 +1136,14 @@ class LookedUpRecords:
         records = np.concatenate([[0], np.cumsum(at.slot_records * at.sparse)])
         # how many a part's cells hold, its own and its neighbours'
         few = np.maximum(records[at.reach[:, :, 1] + 1] - records[np.minimum(at.reach[:, :, 0], at.reach[:, :, 1] + 1)], 0)
-        found = np.zeros((few.shape[0], log_densities.shape[0]))
+        found = np.zeros((log_densities.shape[0], few.shape[0]))
         launch(
             _one_by_one, self._shared(np.minimum(few, np.diff(self.parts)[:, None]).sum(axis=1)), self.parts, self.stretch_of, self.offset, self.design, self.level,
             self._padded(at.thetas), at.width, self.middle, self.half_range, self.class_of, self.exp_grid, at.lowest, at.highest, at.least, at.begins, at.slot_of,
             at.sparse, few > 0, first_of, asked, log_densities, found,
         )
-        return found.sum(axis=0)
+        # along the rows, so that a density's sum is rounded alike whether it is asked for alone or with others
+        return found.sum(axis=1)
 
     def objective(self, log_density: F64Array, theta: F64Array, hessian_too: bool = True) -> tuple[float, float, float, F64Array, F64Array]:
         """(sum_j log Z_j, the most by which it is off, the sum of its terms' sizes, its gradient and its Hessian); the Hessian zero unless it
