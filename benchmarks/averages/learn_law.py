@@ -575,7 +575,7 @@ def main() -> None:
                 found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share)
                 own, passes = judged(each(found["numbers"], columns, base)), round(1 + (rounds - 1) / share, 1)
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
-                write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""), own[0])
+                write(kept, found, names, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", bend {given.bend:g}" if given.bend != RARE_VARIANCE else ""), own[0])
                 print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "seconds": found["seconds"],
                                                           **told(found, names), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
