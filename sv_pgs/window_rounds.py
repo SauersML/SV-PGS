@@ -64,7 +64,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 class CohortWindows:
     """A cohort's records in windows, made once for all its traits: ``edges`` their bounds in the records, ``loadings`` L [records, r] of every window one after
     the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window), ``squares`` x_j'x_j without the covariates'
-    part, ``left`` the share of it that a record's directions leave, and ``crowding`` a window's links to those that move with it (``_crowding``). ``remainders``: E'e_j over its window for each record that was
+    part, ``left`` the share of it that a record's directions leave, and ``crowding`` a window's links to those that move with it (``_crowding``).
+    ``crossed``: sum_(k != j) (2 L_j'L_k E_jk + E_jk^2) for records of length one, E_jk what the directions leave between records j and k. ``remainders``: E'e_j over its window for each record that was
     wide in some round."""
 
     edges: I64Array
@@ -75,6 +76,7 @@ class CohortWindows:
     squares: F64Array
     left: F64Array
     crowding: F64Array
+    crossed: F64Array
     remainders: dict[int, np.ndarray] = field(default_factory=dict)
 
     @property
@@ -84,15 +86,16 @@ class CohortWindows:
         return tuple(np.concatenate([[0], np.cumsum(sizes)]) for sizes in (widths * self.ranks, self.ranks, before))
 
 
-def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray]:
-    """For a window's columns [people, records]: each record's part in the directions the window keeps, of a record of length one, and the directions
-    [people, r], orthonormal."""
+def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray, F64Array]:
+    """For a window's columns [people, records]: each record's part in the directions the window keeps, of a record of length one, the directions [people, r],
+    orthonormal, and ``CohortWindows.crossed``."""
     sizes = np.sqrt(np.einsum("ij,ij->j", columns, columns))
     columns = columns / np.where(sizes > 0.0, sizes, 1.0)
     values, vectors = np.linalg.eigh(columns.T @ columns)
     kept = values > _SHARED
     roots = np.sqrt(values[kept])
-    return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32)
+    left, squared = (vectors[:, ~kept] ** 2 @ values[~kept] ** power for power in (1, 2))
+    return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32), squared - left**2 - 2.0 * (1.0 - left) * left
 
 
 def _crowding(overlaps: list[np.ndarray]) -> np.ndarray:
@@ -122,8 +125,9 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
     whole, basis = (values @ covariate_whitener(np, values) for values in (covariates, covariates[people]))
     firsts, edges, squares = set(map(int, group_starts)), [0], []
     parts: list[np.ndarray] = []
+    crossed: list[F64Array] = []
 
-    def made(tile: Any, low: int, high: int) -> tuple[np.ndarray, np.ndarray]:
+    def made(tile: Any, low: int, high: int) -> tuple[np.ndarray, np.ndarray, F64Array]:
         columns = np.empty((people.size, high - low))
         for first in range(low, high, _UNPACKED):  # everybody's columns, a few records at a time
             rows = np.arange(first, min(first + _UNPACKED, high))
@@ -138,13 +142,14 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
             squares.append(np.maximum(np.asarray(tile.weighted_column_squares(np.ones((samples, 1))))[:, 0] - np.einsum("ij,ij->i", covered, covered), 0.0))
             with host_kernels._blas().limit(limits=1):
                 found = list(pool.map(lambda piece: made(tile, *piece), zip(bounds[:-1].tolist(), bounds[1:].tolist())))
-                neighbours = [None if start in firsts else before, *(directions for _part, directions in found[:-1])]
+                neighbours = [None if start in firsts else before, *(directions for _part, directions, _crossed in found[:-1])]
                 overlaps += pool.map(
                     lambda pair: np.zeros((0, pair[1].shape[1]), dtype=np.float32) if pair[0] is None else pair[0].T @ pair[1],
-                    zip(neighbours, (directions for _part, directions in found)),
+                    zip(neighbours, (directions for _part, directions, _crossed in found)),
                 )
             before = found[-1][1]
-            parts += [part for part, _directions_of in found]
+            parts += [part for part, _basis, _crossed in found]
+            crossed += [values for _part, _basis, values in found]
             edges += (start + bounds[1:]).tolist()
     chains = np.flatnonzero([not overlap.shape[0] for overlap in overlaps]).tolist() + [len(overlaps)]
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, host_kernels._blas().limit(limits=1):
@@ -154,7 +159,7 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
     loadings = np.concatenate([(part * np.sqrt(square[low:high, None]).astype(np.float32)).ravel() for part, low, high in zip(parts, edges[:-1], edges[1:])])
     windows = CohortWindows(
         np.array(edges), np.array([part.shape[1] for part in parts]), loadings, np.concatenate([overlap.ravel() for overlap in overlaps]),
-        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding,
+        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding, np.concatenate(crossed),
     )
     timing(
         "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.max()),
