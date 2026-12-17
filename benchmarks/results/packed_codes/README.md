@@ -1,8 +1,8 @@
 # How small and how fast do a fit's genotypes get without losing anything?
 
-**Answer.** A million records of 100,000 imputed people take 8 to 9 GB in memory instead of 100, and 4 to 5 GB on the disk. Products with them take .3 to .9 of the time that a
-byte for every person took, a sweep .7 to 1.1 of it, and every bit of the results stays the same. The people are simulated and come from one stretch of 2 Mb. Counting its variants
-below 1% as often as real people have them gives 10 GB instead of 8 to 9.
+**Answer.** That depends on how frequent the variants are. Of 100,000 imputed people, a million records rarer than 1% take 2 to 3 GB in memory and a million more frequent ones 27, where
+both took 100 before; all variants of the simulated panel together take 8 to 9, since three quarters of them are rarer than 1%. For that mixture, products take .3 to .9 of the time they took
+with a byte for every person, a sweep .7 to 1.1 of it, and every bit of the results stays the same.
 
 **Compared.** 100,000 people with the dosages that Beagle gives them from a simulated panel of 12,000, and the panel's own called genotypes. The people are typed at every second record
 ("dense"), as in sequencing, or at one common record in 5,000 bases ("sparse"), as on an array. A dosage has steps of 1/127 in both forms, so packing loses nothing.
@@ -16,15 +16,21 @@ a byte a person.
 | 100,000 people, sparse | 100 | 8.6 | 4.5 |
 | 12,000 called people | 12 | .76 | |
 
-By frequency, dense:
+GB per million records of 100,000 people, by frequency:
 
-| Rarer allele | Records per megabase | Packed, GB per million |
-|---|---|---|
-| below .1% | 4,188 | .5 |
-| .1% to .5% | 2,328 | 2.1 |
-| .5% to 1% | 735 | 6.1 |
-| 1% to 5% | 1,109 | 17 |
-| 5% and more | 1,320 | 35 |
+| Rarer allele | Dense | Sparse | Random errors |
+|---|---|---|---|
+| below .1% | 0.5 | 1.2 | 0.2 |
+| .1% to .5% | 2.0 | 3.4 | 16.1 |
+| .5% to 1% | 6.1 | 8.1 | 97.8 |
+| 1% to 5% | 17.2 | 19.1 | 43.6 |
+| 5% and more | 34.9 | 35.1 | 51.1 |
+| **all below 1%** | 1.6 | 2.6 | 9.0 |
+| **all from 1% up** | 26.8 | 27.5 | 47.4 |
+
+The last column is another simulated set, a million records from `benchmarks/simulate.py` with both rates times 1.88. Half of its records are from 1% up, against a quarter in the panel's, and all of
+it takes 28 GB per million. There each allele is unknown at random, for each person alone, so from 1% up 8% of the dosages have a fraction. After Beagle it is .5 to 2.6%. So the share of
+records from 1% up decides the size, and poor imputation adds to it. A fit counts what its own records need before it begins, and stops there if the memory isn't enough.
 
 Seconds per million records on 63 threads of an EPYC 7763, medians of several runs, in turns a byte, packed, packed, a byte. Both forms' memory was spread over the whole machine, and other
 programs ran on it too.
@@ -54,14 +60,15 @@ On the disk, 100 GB of dense or sparse dosages, 16 threads of an EPYC 7763:
 
 ## What this can't show
 
-- Real people. In this simulation, variants from 1% up are as frequent as in people, but below 1% there are 1.4 times as many ([`simulated_ld`](../simulated_ld)). Counted 1/1.4 times,
-  they give 9.6 GB (dense) and 10.3 GB (sparse) per million records.
+- What a real set takes. Its variants can have other frequencies, above all where only some of them were kept, and its imputation can leave more fractions. In people, variants below
+  1% are fewer than in this simulation, by 1.4 times ([`simulated_ld`](../simulated_ld)); counted so, the panel's take 9.6 GB (dense) and 10.3 GB (sparse) per million records.
+- The times for another mixture. With more records from 1% up they are probably longer; that is not measured.
 - Other stretches of the genome: all records come from one of 2 Mb with little recombination (.8 cM).
 - The time of a whole fit. A sweep here only reads the genotypes; the prior's own work between two reads isn't in it.
 - The disk's speed elsewhere. It was a shared network disk with other users on it.
-- The exact size on the disk. Those records came from an earlier simulation with too few common variants, 8,000 to 15,000 of them over and over, and may compress better than the others here.
+- The exact size on the disk, which depends on the frequencies too. Those records came from an earlier simulation with too few common variants, 8,000 to 15,000 of them over and over, and may compress better than the others here.
 
-`sizes.tsv` has the sizes, `times.tsv` every single product and sweep with a digest of its result, `disk.tsv` every pass over the disk.
+`sizes.tsv` has the sizes, `random_errors.tsv` those of the other set (20,000 of its records), `times.tsv` every single product and sweep with a digest of its result, `disk.tsv` every pass over the disk.
 
 ## Making it again
 
