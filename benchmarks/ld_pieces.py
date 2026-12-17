@@ -326,7 +326,8 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
         apart = lag_far[None, :] - np.arange(start, start + part.shape[0])[:, None] > REACH
         far_sum += float(part[apart].sum(dtype=np.float64))
         far_pairs += float(apart.sum())
-    background = far_sum / far_pairs if far_pairs else 1.0 / size
+    # Subtracted is only what chance gives. The mean of far pairs is reported: in a stretch with long LD it holds some of that, and cuts would cost nothing.
+    background, far = 1.0 / size, far_sum / far_pairs if far_pairs else np.nan
     excess -= np.float32(background)
     costs = cut_costs(excess)
     places = (0.04 * FOUNDERS * (morgans - morgans[0])).astype(np.float32)
@@ -340,7 +341,7 @@ def study(folder: Path, group: str, people: int | None, first: int, count: int, 
         total += float(excess[start : start + CHUNK][(lag > 0) & (lag <= REACH)].sum(dtype=np.float64))
     common = {
         "cohort": folder.parent.name if folder.name == "cohort" else folder.name, "group": group, "people": size, "records": count, "megabases": round(float(position[-1] - position[0]) / 1e6, 2),
-        "centimorgans": round(float(morgans[-1] - morgans[0]), 2), "background_r2_n": round(background * size, 3), "ld_score": round(1 + 2 * total / count, 1),
+        "centimorgans": round(float(morgans[-1] - morgans[0]), 2), "background_r2_n": round(far * size, 3), "ld_score": round(1 + 2 * total / count, 1),
         "rank_correlation_with_map": round(float(spearmanr(costs[1:count], predicted[1:count])[0]), 3), "gaps_in_hotspots": round(float(np.mean(rate > 5.0)), 3),
     }
     print("COHORT", json.dumps(common), f"{time.time() - begun:.0f} s", flush=True)
