@@ -1,9 +1,8 @@
 """Stage 2's genotype blocks, from the codes the fit holds (``training_codes``).
 
 One read visits every LD block once. On the host a tile's products read them where they lie. A device takes signed
-codes: the host unpacks a block into one of two slots while the block before computes, and each slot is uploaded on its own
-stream, so the unpacking of block b + 2, the upload of b + 1 and the products of b overlap. A device that has room keeps every
-block's codes after the first read."""
+codes: it unpacks a block at a time from its own packed genotypes (``packed_genotypes``), which stay there from the first read on as
+far as it has room."""
 
 from __future__ import annotations
 
@@ -16,7 +15,8 @@ from numpy.typing import NDArray
 from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
-from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, meter_device
+from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device
+from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.training_codes import TrainingCodes
@@ -75,7 +75,7 @@ class StoreGenotypeBlockSource:
         self._workspace_bytes = int(workspace_bytes)
         self._samples = codes.people
         self._padded_samples = _aligned(self._samples)
-        widest_block = _aligned(max(rows.shape[0] for rows in self._block_rows))
+        widest_block = _aligned(max((rows.shape[0] for rows in self._block_rows), default=0))
         self._cupy = _try_import_cupy() if budget.device_kind == "cuda" else None
         xp = self._cupy if self._cupy is not None else np
         host_scales = np.asarray(scales, dtype=np.float64)
@@ -84,102 +84,28 @@ class StoreGenotypeBlockSource:
         ]
         self._means = xp.asarray(means, dtype=xp.float64)
         self._scales = xp.asarray(host_scales)
+        self.packed: PackedGenotypes | None = None
         if self._cupy is not None:
-            # Two slots, so that the next block fills while the current one computes; the ledger's allocator meters them.
-            self._signed = [xp.empty((widest_block, self._padded_samples), dtype=xp.int8) for _ in range(2)]
-            self._copy_stream = self._cupy.cuda.Stream(non_blocking=True)
-        # Every block's codes on the device after the first read, a cache of the ledger. Once evicted (``_drop_resident``) the next
-        # read asks for it again, since the peak that evicted it can be one step's own.
-        self._resident: list[Any] | None = None
-        self._resident_complete = False
-        self._evictions = 0
-        self._refused = False
-        self.resident_codes_bytes = sum(_aligned(int(rows.shape[0])) * self._padded_samples for rows in self._block_rows)
-        self._broker = None
-        if self._cupy is not None:
-            device_id = int(self._cupy.cuda.runtime.getDevice())
+            self._signed = xp.empty((widest_block, self._padded_samples), dtype=xp.int8)
+            device_id, broker = int(self._cupy.cuda.runtime.getDevice()), current_broker()
             self._pool = device_pool(device_id)
-            self._broker = current_broker()
-            if self._broker is None or self._pool not in self._broker.meters:
+            if broker is None or self._pool not in broker.meters:
                 # Outside a CUDA scope: this source's own ledger of its device, metered as a scope meters it (no allocator
-                # is routed through it, so only the cache's admission reads it).
-                self._broker = MemoryBroker.from_budget(budget)
-                meter_device(self._broker, self._cupy, device_id)
-
-    def _admit_resident(self) -> bool:
-        """Admit the resident set as a device cache from what the ledger has left (the class docstring)."""
-        if self._cupy is None or self._broker is None:
-            return False
-        lease = self._broker.admit(self._pool, self.resident_codes_bytes, "the resident genotype codes", self._drop_resident)
-        if lease is not None:
-            log(f"resident genotype codes: {self.resident_codes_bytes / 1e9:.1f} GB admitted on {self._pool}{' again' if self._evictions else ''}")
-            self._refused = False
-        elif not self._refused:
-            # Logged once per refusal spell: every read asks again.
-            log(f"resident genotype codes: {self.resident_codes_bytes / 1e9:.1f} GB not admitted on {self._pool}, "
-                f"{self._broker.remaining(self._pool) / 1e9:.1f} GB left: every read uploads them")
-            self._refused = True
-        return lease is not None
-
-    def _drop_resident(self) -> None:
-        """The ledger evicts the resident set: its blocks are freed as their last tile releases them, and the next read
-        asks for it again."""
-        # A paused read and _keep can own this list too; clearing it releases every block except a tile's own.
-        if self._resident is not None:
-            self._resident.clear()
-        self._resident = None
-        self._resident_complete = False
-        self._evictions += 1
-        log(f"resident genotype codes: evicted from {self._pool} (eviction {self._evictions}); the next read uploads the codes and asks again")
-
-    def holds_codes(self) -> bool:
-        """Whether this source's codes are held on its device, or would be at its next read (within what the ledger has
-        left): its reads after the one that fills them then upload nothing.
-
-        What is left is counted as the admission counts it, the pool's free blocks returned first (``remaining``)."""
-        if self._resident is not None:
-            return True
-        return self._cupy is not None and self._broker is not None and self._broker.remaining(self._pool) >= self.resident_codes_bytes
-
-    @property
-    def resident_complete(self) -> bool:
-        """Whether every block's codes are held on the device: every read from here on is a device pass."""
-        return self._resident_complete and self._resident is not None
+                # is routed through it, so only the pieces' admission reads it).
+                broker = MemoryBroker.from_budget(budget)
+                meter_device(broker, self._cupy, device_id)
+            self.packed = PackedGenotypes(self._cupy, broker, codes, np.concatenate([np.zeros(0, dtype=np.int64), *self._positions]), self._offsets)
 
     def fill(self) -> bool:
-        """The read that fills the resident codes, made now where the device would hold them (``holds_codes``) and does
-        not yet hold them whole, so that the fit's first pass is a device pass and the fill can run on every device at
-        once (``device_plan.ShardedDualSource.fill``); whether they are held whole after it. Nothing is done on the host,
-        whose products read the fit's own codes, nor where the ledger would not admit a resident set."""
-        if self._cupy is not None and not self.resident_complete and self.holds_codes():
-            for _block in self.iter_tiles():
-                pass
-        return self.resident_complete
-
-    def _keep(self, block_index: int, slot: int) -> None:
-        """Copy block ``block_index``'s signed codes into the resident set (on the first read), or drop the set if the
-        device cannot hold it after all."""
-        resident = self._resident
-        if resident is None:
-            return
-        rows = _aligned(int(self._block_rows[block_index].shape[0]))
-        try:
-            copy = self._signed[slot][:rows].copy()
-        except self._cupy.cuda.memory.OutOfMemoryError:
-            for lease in [lease for lease in self._broker.leases if lease.evict == self._drop_resident]:
-                lease.release()
-            self._drop_resident()
-            return
-        if self._resident is resident:
-            resident[block_index] = copy
-
-    def _resident_tile(self, block_index: int, codes: Any) -> CodeBlockTile:
-        rows = int(self._block_rows[block_index].shape[0])
-        offset = slice(int(self._offsets[block_index]), int(self._offsets[block_index + 1]))
-        return CodeBlockTile.from_aligned(
-            codes, rows, self._samples, self._means[offset], self._scales[offset],
-            self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
-        )
+        """A read made now, so that the genotypes are on the device before the fit's first pass, on every device at once
+        (``device_plan.ShardedDualSource.fill``); whether all of them stay there. The host's products read the fit's own codes: nothing
+        is done for them."""
+        if self.packed is None:
+            return False
+        for _block in self.iter_tiles() if self.packed.held < self.packed.nbytes else ():
+            pass
+        log(f"resident genotype codes: {self.packed.held / 1e9:.1f} of {self.packed.nbytes / 1e9:.1f} GB stay on {self._pool}")
+        return self.packed.held == self.packed.nbytes
 
     @classmethod
     def from_statistics(
@@ -201,14 +127,9 @@ class StoreGenotypeBlockSource:
     def block_variant_indices(self) -> Sequence[NDArray[np.int64]]:
         return self._block_variant_indices
 
-    def _tile(self, block_index: int, slot: int) -> CodeBlockTile:
-        return self._resident_tile(block_index, self._signed[slot][: _aligned(int(self._block_rows[block_index].shape[0]))])
-
-    def _uploaded(self, block_index: int, slot: int) -> CodeBlockTile:
-        """The block's tile on the codes just uploaded, which join the resident set once each variant's add up to Stage 0's
-        mean of them times the samples, an integer. An exchange of two samples within a variant leaves the sum as it is."""
-        # The tile clears its slot's padding, so the resident copy is made after it.
-        tile = self._tile(block_index, slot)
+    def _check(self, block_index: int, tile: CodeBlockTile) -> None:
+        """Codes that have just come to the device: each variant's add up to Stage 0's mean of them times the samples, an integer. An
+        exchange of two samples within a variant leaves the sum as it is."""
         sums = tile.aligned_codes[: tile.variant_count, : self._samples].sum(axis=1, dtype=np.int64)
         wrong = self._cupy.flatnonzero(sums != self._cupy.rint(tile.means * self._samples))
         if wrong.size:
@@ -217,77 +138,26 @@ class StoreGenotypeBlockSource:
                 f"Stage 0's sums, the first of store row {int(self._block_rows[block_index][int(wrong[0])])}. The copy to the device, its "
                 "memory, or the codes it was given are at fault"
             )
-        self._keep(block_index, slot)
-        return tile
 
     def iter_tiles(self) -> Iterator[tuple[int, CodeBlockTile]]:
         """Yield (block_index, tile) in block order; a device's tile is valid until the next is requested."""
-        if self._cupy is None:
-            for block_index, rows in enumerate(self._positions):
-                offset = slice(int(self._offsets[block_index]), int(self._offsets[block_index + 1]))
-                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self._means[offset], self._scales[offset])
+        spans = [slice(start, stop) for start, stop in zip(self._offsets[:-1].tolist(), self._offsets[1:].tolist())]
+        if self.packed is None:
+            for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
+                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self._means[span], self._scales[span])
             return
-        if self._resident_complete and self._resident is not None:
-            for block_index in range(len(self._block_rows)):
-                resident = self._resident
-                if resident is None:
-                    # Evicted mid-read (``_drop_resident``): the blocks not yet reached are uploaded.
-                    yield from self._iter_uploaded(block_index)
-                    return
-                tile = self._resident_tile(block_index, resident[block_index])
-                del resident
-                yield block_index, tile
-                del tile
-            return
-        if self._resident is None and not self._resident_complete and self._admit_resident():
-            self._resident = [None] * len(self._block_rows)
-        started = time.perf_counter()
-        yield from self._iter_uploaded(0)
-        # The reader's work on the tiles is in this wall time.
-        timing("resident_fill" if self._resident is not None else "uploaded_read", time.perf_counter() - started, gb=self.resident_codes_bytes / GB, pool=self._pool)
-        # only a read that reached every block leaves a complete resident set
-        self._resident_complete = self._resident is not None
-
-    def _iter_uploaded(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The blocks from ``first_block`` on, unpacked and uploaded. The two host slots are a mandatory lease of the host ledger for
-        the read's life."""
-        cupy = self._cupy
-        compute = cupy.cuda.get_current_stream()
-        copied = [cupy.cuda.Event() for _ in range(2)]
-        computed = [cupy.cuda.Event() for _ in range(2)]
-        count = len(self._block_rows)
-        broker = current_broker()
-        lease = None if broker is None else broker.reserve(HOST, sum(int(slot.nbytes) for slot in self._signed), "the block source's upload slots")
-        try:
-            staged = [np.empty(slot.shape, dtype=np.int8) for slot in self._signed]
-
-            def unpack(position: int) -> None:
-                if position < count:
-                    self._codes.signed(self._positions[position], staged[position % 2][: self._positions[position].shape[0]])
-
-            def upload(position: int) -> None:
-                slot, other = position % 2, 1 - position % 2
-                rows = _aligned(int(self._block_rows[position].shape[0]))
-                # The device slot is free once the block that last used it has been computed, the host slot of the block
-                # after this one once its own last upload has run.
-                self._copy_stream.wait_event(computed[slot])
-                self._signed[slot][:rows].set(staged[slot][:rows], stream=self._copy_stream)
-                copied[slot].record(self._copy_stream)
-                copied[other].synchronize()
-                unpack(position + 1)
-
-            unpack(first_block)
-            upload(first_block)
-            for block_index in range(first_block, count):
-                slot = block_index % 2
-                if block_index + 1 < count:
-                    upload(block_index + 1)
-                compute.wait_event(copied[slot])
-                tile = self._uploaded(block_index, slot)
-                yield block_index, tile
-                computed[slot].record(compute)
-        finally:
-            # an upload left behind would read a slot that is gone
-            self._copy_stream.synchronize()
-            if lease is not None:
-                lease.release()
+        started, came = time.perf_counter(), False
+        for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
+            unseen = self.packed.unpack(span.start, span.stop, self._signed[: rows.shape[0]])
+            tile = CodeBlockTile.from_aligned(
+                self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self._means[span], self._scales[span],
+                self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
+            )
+            if unseen:
+                self._check(block_index, tile)
+            yield block_index, tile
+            came |= unseen
+        if came:
+            # The reader's work on the tiles is in this wall time.
+            name = "resident_fill" if self.packed.held == self.packed.nbytes else "uploaded_read"
+            timing(name, time.perf_counter() - started, gb=self.packed.nbytes / GB, pool=self._pool)
