@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import time
 import traceback
 from pathlib import Path
+from typing import Iterator
 
-QUIET_STACK_SECONDS = "SVPGS_QUIET_STACK_SECONDS"
-"""The environment variable that, set, has the driver report where it is after that many seconds without a progress
-line (``sample_quiet_stacks``)."""
+QUIET_SECONDS = 120.0
+"""After this long without a progress line a fit or a run says where it is (``quiet_stacks``)."""
 _PACKAGE = Path(__file__).resolve().parent
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
@@ -48,16 +49,16 @@ def log(message: str) -> None:
     _last_line = time.monotonic()
 
 
-def sample_quiet_stacks(seconds: float) -> threading.Event:
-    """Whenever ``seconds`` pass with no progress line, log where the main thread is (its frames in this package,
-    innermost first, and the innermost frame wherever it is), so a silent stretch shows what ran. Setting the returned
-    event stops the sampling."""
-    main, stop = threading.main_thread().ident, threading.Event()
+@contextlib.contextmanager
+def quiet_stacks(seconds: float = QUIET_SECONDS) -> Iterator[None]:
+    """Inside, whenever ``seconds`` pass with no progress line, log where the caller's thread is (its frames in this package,
+    innermost first, and the innermost frame wherever it is), so a silent stretch shows what ran."""
+    caller, stop = threading.get_ident(), threading.Event()
 
     def watch() -> None:
         while not stop.wait(seconds):
             quiet = time.monotonic() - _last_line
-            frame = sys._current_frames().get(main)
+            frame = sys._current_frames().get(caller)
             if quiet < seconds or frame is None:
                 continue
             stack = traceback.extract_stack(frame)
@@ -67,4 +68,7 @@ def sample_quiet_stacks(seconds: float) -> threading.Event:
             log(f"quiet {quiet:.0f} s; main thread at " + " < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
 
     threading.Thread(target=watch, name="quiet-stacks", daemon=True).start()
-    return stop
+    try:
+        yield
+    finally:
+        stop.set()

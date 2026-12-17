@@ -28,7 +28,7 @@ import weakref
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Any, Callable, Generator, Sequence
+from typing import Any, Callable, Generator, Iterator, Sequence
 
 import time
 
@@ -802,6 +802,13 @@ class _FullDataMeanField:
         """sum_j s_j v_j per group, for member values (p_members x r)."""
         return self.ties.sums(self.sign, values)
 
+    def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
+        """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
+        (n x width) float64 arrays in the working set. Whole panels, so that every panel has the same members whatever the working set."""
+        width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize) // PANEL) * PANEL
+        for start in range(0, count, width):
+            yield start, min(start + width, count)
+
     def _metric(self, metric: tuple | None) -> tuple[DualModels, F64Array]:
         """(the projector, the root weights (n, M)): the current metric's, or a fixed point's own held one."""
         return (self.models, self.root) if metric is None else metric
@@ -1349,9 +1356,10 @@ class _FullDataMeanField:
                     lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                 )
             except (np.linalg.LinAlgError, MemoryError) as error:
-                if isinstance(error, MemoryError):  # says nothing about the trial: with more memory the search would go another way
+                # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
+                if isinstance(error, MemoryError) and self.refreshes == 1:
                     raise
-                raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
+                raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
             self._responds(model, state.version)
             return answer
 
@@ -1830,7 +1838,7 @@ def fit_empirical_bayes(
                 failed = ""
                 try:
                     others, other_fits = solve(base, own, noise, None, model_sites)
-                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                except (FloatingPointError, np.linalg.LinAlgError) as error:
                     taken, failed = np.zeros(gaussian.model_count, dtype=bool), f"; the densities' search from a start of their own failed: {error}"
                     log(f"eb starts: the one from one variance stands alone{failed}")
                     # What it held can be in cycles, and the annotated stage needs the room.

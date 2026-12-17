@@ -52,7 +52,7 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.phase_timer import timing
 from sv_pgs.product_statistics import BLOCKS_READ, block_borders, compute_product_statistics
-from sv_pgs.progress import log
+from sv_pgs.progress import log, quiet_stacks
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes
@@ -718,10 +718,10 @@ def _fit_group(
                 # penalty weight is another weight: nothing has tried it yet.
                 courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
-            except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
-                # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
-                # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
-                # the artifact never reads as a passed check.
+            except (FloatingPointError, np.linalg.LinAlgError) as error:
+                # No fit on the moved lattice: these models keep the fit they have, and each certificate says the quadrature
+                # check that fit failed was never resolved, so the artifact never reads as a passed check. A refit without
+                # room fails them instead: the memory that is free never chooses between two results.
                 finish(fit.search(moving), fit_prior, moving, {
                     model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
                     for model in moving
@@ -884,7 +884,7 @@ def fit_models(
             group_targets = np.asarray(targets[np.ix_(rows, group)], dtype=np.float64)
             # One ledger per group's fit: its host leases and every device allocation.
             try:
-                with memory_scope(budget):
+                with memory_scope(budget), quiet_stacks():
                     group_fits = _fit_group(
                         store,
                         np.asarray(store_columns[rows], dtype=np.int64),

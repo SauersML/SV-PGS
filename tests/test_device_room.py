@@ -1,4 +1,4 @@
-"""Line passes and kernel chunks use current device room and recover from refused allocations on CPU fakes."""
+"""Kernel rows and lines where the device has less room than asked for, on CPU fakes: the pieces stay the same, only what is held changes."""
 from types import SimpleNamespace
 import weakref
 
@@ -9,8 +9,7 @@ from sv_pgs import scale_mixture_ep as engine
 from tests.test_scale_mixture_ep import _problem, _hyperparameters, _WORKING_BYTES
 
 
-@pytest.mark.parametrize("held", [False, True])
-def test_kernel_chunks_retry_and_keep_the_smaller_size_for_later_classes(monkeypatch, held):
+def test_kernel_rows_refused_together_are_formed_a_piece_at_a_time(monkeypatch):
     prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
     scales = engine.log_scale(prior, _hyperparameters(prior, 52).coefficients)
     original = engine._KernelRows
@@ -18,30 +17,24 @@ def test_kernel_chunks_retry_and_keep_the_smaller_size_for_later_classes(monkeyp
 
     def form(scale, grid, precision, shift):
         calls.append(len(scale))
-        # On the held route, let the first class be formed before refusing the second.
-        if len(scale) > 3 and (not held or len(calls) > 1):
+        # The first class's rows are formed before the second's are refused.
+        if len(calls) == 2:
             raise MemoryError("device room fell")
         result = original(scale, grid, precision, shift)
         references.append(weakref.ref(result))
         return result
 
     monkeypatch.setattr(engine, "_KernelRows", form)
-    monkeypatch.setattr(engine, "_device_room", lambda budget: budget)
-    cache = {} if held else None
+    cache = {}
     token = engine._STEP_CACHE.set(cache)
     try:
         chunks = list(engine._kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
-        if held:
-            assert "rows" not in cache
-            assert references[0]() is None
     finally:
         engine._STEP_CACHE.reset(token)
-    assert any(size > 3 for size in calls)
-    accepted = [len(rows) for _, rows, _ in chunks]
-    assert max(accepted) <= 3
-    for position, rows in enumerate(prior.class_rows):
-        np.testing.assert_array_equal(np.concatenate([part for c, part, _ in chunks if c == position]), rows)
-    for _, rows, actual in chunks:
+    assert "rows" not in cache and references[0]() is None
+    assert calls == [calls[0], calls[1]] * 2
+    for (position, rows, actual), expected_rows in zip(chunks, prior.class_rows, strict=True):
+        np.testing.assert_array_equal(rows, expected_rows)
         expected = original(scales[rows], prior.log_variance_grid, cavity.precision[rows], cavity.shift[rows])
         np.testing.assert_array_equal(actual.kernel, expected.kernel)
 
@@ -72,19 +65,20 @@ def test_kernel_rows_too_large_to_hold_together_are_formed_one_class_at_a_time(m
         engine._STEP_CACHE.reset(token)
 
 
-def test_kernel_chunks_propagate_a_one_row_refusal(monkeypatch):
+def test_a_refused_piece_ends_the_pass(monkeypatch):
+    # A smaller piece would be another sum.
     prior, cavity = _problem(variant_count=6, seed=51, node_count=12)
     scales = engine.log_scale(prior, _hyperparameters(prior, 52).coefficients)
     calls = []
 
     def refused(scale, *arguments):
         calls.append(len(scale))
-        raise MemoryError("one row does not fit")
+        raise MemoryError("a piece does not fit")
 
     monkeypatch.setattr(engine, "_KernelRows", refused)
-    with pytest.raises(MemoryError, match="one row"):
+    with pytest.raises(MemoryError, match="a piece does not fit"):
         list(engine._kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
-    assert calls[-1] == 1
+    assert calls == [prior.class_rows[0].size]
 
 
 def _line_problem():
@@ -97,18 +91,10 @@ def _line_problem():
     return arguments, requests
 
 
-def test_lines_refresh_room_each_pass_and_reuse_the_log_buffer_after_a_refusal(monkeypatch):
+def test_lines_take_their_logs_in_the_products_own_memory(monkeypatch):
     arguments, requests = _line_problem()
     expected = engine._lines(*arguments)(requests)
-    attempts, logs, budgets = [], [], []
-    limit = [3]
-
-    class Array(np.ndarray):
-        def __matmul__(self, right):
-            attempts.append(self.shape[0])
-            if self.shape[0] > limit[0]:
-                raise MemoryError("products refused")
-            return np.asarray(self) @ right
+    logs = []
 
     class Device:
         def __getattr__(self, name):
@@ -119,63 +105,9 @@ def test_lines_refresh_room_each_pass_and_reuse_the_log_buffer_after_a_refusal(m
             logs.append(values.shape)
             return np.log(values, out=out)
 
-    original = engine._kernel_terms
-
-    def terms(*args):
-        result = list(original(*args))
-        result[3] = result[3].view(Array)
-        return tuple(result)
-
-    def room(working_bytes):
-        budgets.append(working_bytes)
-        return working_bytes
-
-    monkeypatch.setattr(engine, "_kernel_terms", terms)
-    monkeypatch.setattr(engine, "_device_room", room)
+    monkeypatch.setattr(engine, "grantable", lambda _module, working_bytes, evicting=True: working_bytes)
     with engine.device_scope(Device()):
-        evaluate = engine._lines(*arguments)
-        count = len(budgets)
-        for _ in range(2):
-            actual = evaluate(requests)
-            for column in requests:
-                np.testing.assert_allclose(actual[column], expected[column], rtol=1e-13, atol=1e-13)
-        assert len(budgets) == count + 2
-        limit[0] = 0
-        with pytest.raises(MemoryError, match="products refused"):
-            evaluate(requests)
-    assert logs and max(attempts) > 3 and attempts[-1] == 1
-
-
-def test_lines_retry_without_adding_a_failed_pieces_peak_twice(monkeypatch):
-    arguments, requests = _line_problem()
-    expected = engine._lines(*arguments)(requests)
-    original = engine._column_log_sums
-    calls = []
-
-    def refused_after_peak(products, lost, out):
-        calls.append(products.shape[0])
-        if products.shape[0] > 2:
-            raise MemoryError("log workspace refused")
-        return original(products, lost, out)
-
-    monkeypatch.setattr(engine, "_column_log_sums", refused_after_peak)
-    actual = engine._lines(*arguments)(requests)
-    assert max(calls) > 2
+        actual = engine._lines(*arguments)(requests)
     for column in requests:
         np.testing.assert_allclose(actual[column], expected[column], rtol=1e-13, atol=1e-13)
-
-
-def test_kernel_chunks_use_the_current_room_in_each_pass(monkeypatch):
-    prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
-    scales = engine.log_scale(prior, _hyperparameters(prior, 52).coefficients)
-    row_bytes = engine._ROW_INTERMEDIATES * prior.grid_size * np.dtype(np.float64).itemsize
-    room = [4 * row_bytes]
-    monkeypatch.setattr(engine, "_device_room", lambda budget: room[0])
-    token = engine._STEP_CACHE.set(None)
-    try:
-        for width in (4, 2):
-            room[0] = width * row_bytes
-            chunks = list(engine._kernel_chunks(prior, scales, cavity, _WORKING_BYTES))
-            assert max(len(rows) for _, rows, _ in chunks) == width
-    finally:
-        engine._STEP_CACHE.reset(token)
+    assert logs
