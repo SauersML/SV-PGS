@@ -123,6 +123,11 @@ def read_strata_sites(directory: Path, chromosome: str, complexity_legend: tuple
     )
 
 
+def site_reader(path: Path) -> VCF:
+    """``path``'s records without their people: with no sample kept, the parser skips every genotype."""
+    return VCF(str(path), samples=[])
+
+
 @dataclass(frozen=True, slots=True)
 class RecordSites:
     """Every record's REF, ALT, INFO/SVTYPE (None where absent), |INFO/SVLEN| (NaN where absent), INFO/END (None where
@@ -148,7 +153,7 @@ def read_popped_sites(path: Path, strata: StrataSites) -> RecordSites:
     genetic: list[float] = []
     lengths: list[float] = []
     count = strata.positions.shape[0]
-    reader = VCF(str(path))
+    reader = site_reader(path)
     try:
         for row, record in enumerate(reader):
             if row >= count:
@@ -193,7 +198,7 @@ def read_bubble_paths(path: Path) -> list[list[frozenset[str]]]:
     """
     bubbles: list[list[frozenset[str]]] = []
     previous: int | None = None
-    reader = VCF(str(path))
+    reader = site_reader(path)
     try:
         for record in reader:
             carried = frozenset(part for part in str(record.INFO.get("ID")).replace(",", ":").split(":") if part)
@@ -287,7 +292,7 @@ def read_plain_sites(path: Path, chromosome: str) -> PlainSites:
     ends: list[int | None] = []
     genetic: list[float] = []
     sites = hashlib.md5()
-    reader = VCF(str(path))
+    reader = site_reader(path)
     try:
         for record in reader:
             if len(record.ALT) != 1:

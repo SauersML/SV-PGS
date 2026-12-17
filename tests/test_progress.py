@@ -51,6 +51,41 @@ def _peak_and_held() -> tuple[int, int]:
     return int(peak), int(held)
 
 
+ENDED_STEP = """
+import sys
+import time
+import weakref
+from pathlib import Path
+
+from sv_pgs import progress
+
+
+class Held:
+    pass
+
+
+def long_step():
+    held = Held()
+    seen.append(weakref.ref(held))
+    time.sleep(0.6)
+
+
+seen = []
+progress._QUIET_SECONDS, progress._PACKAGE = 0.4, Path(sys.argv[1]).resolve()
+progress.log("start")
+long_step()
+print("freed" if seen[0]() is None else "held")
+"""
+
+
+def test_a_long_step_named_in_the_log_keeps_nothing_once_it_has_ended(tmp_path) -> None:
+    """The watch once kept the last frame it had looked at, and with it the step's arrays and open files."""
+    (tmp_path / "step.py").write_text(ENDED_STEP)
+    ran = subprocess.run([sys.executable, str(tmp_path / "step.py"), str(tmp_path)], capture_output=True, text=True, check=True)
+    assert "still at step.py" in ran.stderr and "long_step" in ran.stderr
+    assert ran.stdout.strip() == "freed"
+
+
 def test_a_line_shows_a_peak_since_released_and_leaves_mapped_files_out_of_what_is_held(tmp_path) -> None:
     peak, held = _peak_and_held()
     # Enough to pass the process's highest size so far by at least 64 MB, whatever ran before this test. It is a mapping of
