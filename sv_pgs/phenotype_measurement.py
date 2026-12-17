@@ -72,6 +72,7 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     ScaleMixturePrior,
     SmoothingBlock,
+    _log_sum_exp,
     class_log_density,
     halved_lattice,
     relattice,
@@ -89,16 +90,6 @@ _HALF_PRECISION = _EPSILON**0.5
 _LOG_TWO_PI = float(np.log(2.0 * np.pi))
 _GOLDEN = 0.5 * (3.0 - np.sqrt(5.0))
 _FLOAT64_BYTES = 8
-
-
-def _logsumexp(values: F64Array, axis: int) -> F64Array:
-    """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf)."""
-    largest = np.max(values, axis=axis, keepdims=True)
-    shift = np.where(np.isfinite(largest), largest, 0.0)
-    shifted = values - shift
-    np.exp(shifted, out=shifted)
-    with np.errstate(divide="ignore"):
-        return np.squeeze(shift, axis=axis) + np.log(np.sum(shifted, axis=axis))
 
 
 def box_cox(values: F64Array, exponent: float) -> tuple[F64Array, F64Array]:
@@ -250,7 +241,7 @@ def _component_tables(
 
     def exact(squares: F64Array) -> tuple[F64Array, F64Array]:
         terms = log_heights - squares[:, None] * rates
-        value = _logsumexp(terms, axis=1)
+        value = _log_sum_exp(terms, axis=1)
         return value, np.exp(terms - value[:, None])
 
     def interpolated(table: F64Array) -> F64Array:
@@ -639,7 +630,7 @@ def level_posterior(
     """
     persons, grid_size, share = first.shape[0] - 1, variances.shape[0], 0.5 * relative_tolerance
     occasion_counts = np.diff(first)
-    harmonic = float(np.exp(-_logsumexp(log_masses - np.log(variances), axis=0)))
+    harmonic = float(np.exp(-_log_sum_exp(log_masses - np.log(variances), axis=0)))
     widest = np.sqrt(2.0 * np.log(2.0 / share) * level_variance)
     extent = 2.0 * (float(np.max(np.abs(residuals))) + widest)
     if not (level_variance > 0.0 and np.isfinite(extent + harmonic)):
@@ -1082,7 +1073,7 @@ class _Model:
                 log_masses + 0.5 * np.log(rates / np.pi), rates, float(np.max(np.abs(residuals))), _HALF_PRECISION * self.relative_tolerance, self.working_bytes
             )
             launch(_interpolate, residuals, float(np.sqrt(0.5 / rates[0])), 1.0 / spacing, table, log_densities)
-            log_ratio_sum = float(_logsumexp(table[0, 0] - log_densities, axis=0))
+            log_ratio_sum = float(_log_sum_exp(table[0, 0] - log_densities, axis=0))
             bound = np.pi**2 / np.logaddexp(0.0, np.log(2.0) + log_ratio_sum - np.log(EVIDENCE_TOLERANCE))
             nodes = state.prior.log_variance_grid
             if nodes[1] - nodes[0] <= bound:
