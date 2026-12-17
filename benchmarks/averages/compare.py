@@ -88,7 +88,7 @@ def one(task: tuple) -> list[dict]:
         began = time.time()
         path = out / "problems" / f"{name}.{seed}.pickle"
         make = (problems.of_correctness, correctness.SETTINGS[name], seed) if cohort is None else (problems.of_cohort, cohort, f"{name}_s{seed}", people, "full")
-        problem, rest = make[0](*make[1:], False) if label else problems.saved(path, *make, True)
+        problem, rest = make[0](*make[1:]) if label else problems.saved(path, *make)
         widths = (64, 256) if cohort is None else (512, 1024)
         shared = {"setting": name, "seed": seed, "converged": rest["converged"]}
         scored, genetic, svs, genetic_svs = (rest[part] for part in ("scored", "genetic", "svs", "genetic_svs"))
