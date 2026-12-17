@@ -261,7 +261,7 @@ def _yes_no_traits(tmp_path: Path):
     labels = (generator.random((SAMPLES, 2)) < risks).astype(np.float64)
     mask = np.arange(SAMPLES) < TRAINING
     sites = [BernoulliSites.start(labels[:, trait], mask) for trait in range(2)]
-    statistics = training_statistics(store, covariate, np.column_stack([one.response for one in sites]), tmp_path / "ld")
+    statistics = training_statistics(store, covariate, np.column_stack([one.response for one in sites]))
     members = statistics.active_rows.shape[0]
     nodes, floor, top = stage0_lattice(statistics, 0, 1.0 / sites[0].weights[0], np.zeros(members), 0.5 / DRAWS)
     prior = scale_mixture_prior(
