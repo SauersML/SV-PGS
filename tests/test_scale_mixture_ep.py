@@ -3344,24 +3344,28 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     assert fit.certified and fit.fell == pytest.approx(2.998, abs=1e-12)
 
 
-def test_a_fit_can_certify_with_every_annotation_never_tried():
-    """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
-    maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
-    about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
+def test_a_certified_fit_has_asked_every_weight():
+    """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its maximum, and on
+    some of these eight problems nothing is left to gain before that. Then the model has said what each weight promises."""
 
     def fixed_points(prior, cavity, hyperparameters):
         return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
-    ended_so = []
     for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
             [prior], [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
         )
-        infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
-        annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
+        assert not fit.certified or {block.name for block in prior.smoothing_blocks} <= course.tried
+
+
+def test_an_annotation_that_matters_gets_its_weight():
+    # The search with the annotation begins where the one without it ended, so nothing is left to gain while its weight is held at
+    # infinity. Certified there, the fit was 80 nats below the one that lets the annotation in.
+    (alone, annotated), cavity, _effect, _variance = unlinked.problem(2.0, 1.0, 500)
+    given = unlinked.WORKING_BYTES, unlinked.TOLERANCE
+    (before,) = fit_hyperparameters([alone], [initial_hyperparameters(alone)], partial(unlinked.fixed_points, alone, cavity), *given)
+    start = engine.embed_hyperparameters(alone, annotated, before.hyperparameters)
+    (fit,) = fit_hyperparameters([annotated], [start], partial(unlinked.fixed_points, annotated, cavity), *given)
+    assert np.isfinite(fit.hyperparameters.log_smoothing[-1]) and fit.step.evidence > before.step.evidence + 50.0
