@@ -55,22 +55,30 @@ stay in the table.
 
 So the 900 s show that the same trait takes the same path twice. They say little about a trait or a size that nobody has fitted.
 
-**100,000 people: 3,730 s predicted (2,700 to 5,100), 13,658 s observed. The prediction failed.** Reading and curvature came out as predicted. The prior
-and the search for other solutions took far longer, and the whole fit was done twice. It did not converge.
+**100,000 people: 3,730 s predicted (2,700 to 5,100), 13,658 s observed. The prediction failed, and the run was not what the package does by itself.**
+Its script had forced the route over the LD band. Left alone, a fit of this size works on the genotypes, where one pass takes a quarter of the time (1.07 s against 4.4 s, 84a23460).
+Reading and curvature came out as predicted. The prior and the search for other solutions took far longer, and the whole fit was done twice.
 
-| | predicted | observed |
+| band forced | predicted | observed |
 |---|---|---|
 | reading and LD | 260 | 260 |
 | curvature | 1,750 (1,300 to 2,400) | 1,986 |
 | prior | 650 (400 to 1,000) | 5,107 |
 | search for other solutions | 810 (500 to 1,400) | 3,091 |
-| the whole fit a second time | not foreseen | 2,740 |
+| the whole fit a second time, on the genotypes | not foreseen | 2,740 |
 
 - *The prior* made nine plans instead of four or five, and they cost more: 283 s each without annotations, 1,135 s each with them, instead of 150 s.
-  Two of those with annotations took 3,370 s together.
 - *The search for other solutions* made about 355 solves instead of 65. Why is unknown.
-- *The second fit:* the finished one would have been rejected, so the model was fitted once more on the genotypes. That one was not accepted as converged either.
-- *Slow factors* cost at most 387 s, measured against 30 times the quickest one.
+- *The second fit* is what the package does by itself. With reading it takes 3,057 s: 317 s up to the first round, 1,186 s of rounds (curvature 883, prior 235,
+  means 67) and 1,554 s of search for other solutions. It opened none of the prior's penalty weights, and 8 of 16 were never tried, so its prior was cheap.
+
+**Why the first fit was rejected.** Its search stopped without a certificate, because the trials could not be judged.
+- *Without annotations* it stopped at a remaining gain of .49 nats; .0078 is allowed. Its last trials promised .026 nats and were known to .08 at best.
+- *With annotations* all 8 states it tried had no certified value. At three small steps the evidence rose, but a line integral missed its tolerance. Then a plan promised 1,829 nats
+  and went a hundred times too far.
+- In both stages together 13 states had no certified value, 9 of them because of a line integral and 4 because of the determinant.
+- *The second fit was no better.* It ended .83 nats below the best place of the rejected one; the two routes themselves differ by .23 at the same start. Its search for other solutions ended unresolved as well, and that
+  alone would have rejected it.
 
 The commit is older than several repairs of the search, so today's code may take another path. The fit had been predicted from four rounds, because no finished
 fit of this size gave a path. Three assumptions carried it:
