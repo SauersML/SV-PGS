@@ -196,22 +196,22 @@ extern "C" __global__ void draw(
                     float reached = whole;
                     #pragma unroll
                     for (int apart = 1; apart < 32; apart *= 2) {
-                        const float before = __shfl_up_sync(0xFFFFFFFFu, reached, apart);
-                        if (lane >= apart) reached += before;
+                        const float lower = __shfl_up_sync(0xFFFFFFFFu, reached, apart);
+                        if (lane >= apart) reached += lower;
                     }
                     #pragma unroll
                     for (int apart = 16; apart > 0; apart /= 2) {
                         one += __shfl_xor_sync(0xFFFFFFFFu, one, apart);
                         two += __shfl_xor_sync(0xFFFFFFFFu, two, apart);
                     }
-                    const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place] * all, before = reached - whole;
+                    const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place] * all, below = reached - whole;
                     const int chosen = __ffs(__ballot_sync(0xFFFFFFFFu, reached >= target)) - 1;
                     __syncwarp();  // every lane has read what one of them now writes
                     if (lane == chosen) {
                         int pick = (NODES - 1 - lane) / 32;  // the lane's last
                         #pragma unroll
                         for (int own = LANE_NODES - 1; own >= 0; --own)
-                            if (before + upto[own] >= target) pick = own;
+                            if (below + upto[own] >= target) pick = own;
                         const float drawn = z * share[pick] + sqrtf(share[pick]) * given[place];
                         m[place] = drawn;
                         nodes[place] = (unsigned char)(pick * 32 + lane);
