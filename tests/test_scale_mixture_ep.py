@@ -2488,7 +2488,8 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
 
 def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch):
     """V reads 1 where a move arrives and 0 when the place is read again, so every move between two places is a certain rise
-    over the last reading. The search ends all the same, with the weights' gain as it was measured."""
+    over the last reading. The step back from the second place falls for certain nowhere, so it is taken; it does not lower the
+    weights' decrement, so it is undone, and the search ends at the second place with the gain that was measured there."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
     count, size = len(prior.smoothing_blocks), start.coefficients.size
@@ -2517,7 +2518,7 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None)
     monkeypatch.setattr(engine, "_corrected", lambda *arguments: reading(0.0))
     step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert len(checks) == 2 and step.stationarity_gain == 1.0
+    assert len(checks) == 3 and step.stationarity_gain == 1.0
     np.testing.assert_array_equal(step.hyperparameters.log_smoothing, here + 0.5)
 
 
