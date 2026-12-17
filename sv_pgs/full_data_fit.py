@@ -77,6 +77,7 @@ from sv_pgs.scale_mixture_ep import (
     log_scale,
     moment_start,
     noise_gain,
+    tilted_moments,
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -873,8 +874,8 @@ class _FullDataMeanField:
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         return max(1, grantable(self.gaussian.array_module, self.working_bytes) // column_bytes)
 
-    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array, Any]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``), and X m.
+    def _predictor_moments(self, model: int, law: tuple[F64Array, F64Array] | None = None) -> tuple[F64Array, F64Array, Any]:
+        """A binary model's E eta_i and Var eta_i under q, or under the effects' means and variances ``law``, on its training rows (0 elsewhere), and X m.
 
         With U = C F (F F' = (C'WC)^+), E eta = X m + U U'W (z - X m), and a group's column less its weighted regression on
         the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
@@ -887,14 +888,15 @@ class _FullDataMeanField:
         (``_group_columns``)."""
         rows, sites = self.training[:, model] > 0.0, self.sites[model]
         assert sites is not None
+        effects, spreads = (self.mean[:, model], self.variance[:, model]) if law is None else law
         xp = self.gaussian.array_module
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
-        variances = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
+        variances = np.bincount(self.ties.group, weights=spreads, minlength=self.ties.group_count)
         moment = np.eye(held.shape[1])
         for start, stop in self.gaussian.source.block_bounds:
             moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
-        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(self.mean[:, model])))
+        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(effects)))
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
@@ -1547,9 +1549,38 @@ class _FullDataMeanField:
             self._restore_state(state, model)
             self._held[model] = (hyperparameters, state, point)
 
+        held_value = float(self.elbo[model]) - offset
+
+        def rise(other: MixtureHyperparameters) -> float:
+            """How far E is expected to stand at ``other`` above this fixed point, its noise held: one read, no solve.
+
+            With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
+            of Xp'Xp / sigma^2 off its diagonal and o = D'OD, the ELBO at the moved laws stands F - o / 2 higher, and a binary model's by what its log
+            likelihood there is above its sites besides. E rises by that at least. A quantitative model's effects give way where o > 0: of quadratics
+            of precision 1 / v_j the best share of the moves loses o a / 2 (a + o), a = sum_j D_j^2 / v_j."""
+            with np.errstate(over="ignore", invalid="ignore"):
+                moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
+                move, beyond, sites = moved.mean - state.mean, 0.0, state.sites
+                if sites is None:
+                    image = self._image(move[:, None], model, metric)
+                    self.gaussian.count.note(1, "expected-rise")
+                    self.passes += 1
+                    self.model_passes[model] += 1
+                else:
+                    restore()  # the predictor is read in this point's metric, where the next solve starts
+                    center, spread, _fitted = self._predictor_moments(model, (moved.mean, moved.variance))
+                    if not (np.all(np.isfinite(center)) and np.all(np.isfinite(spread))):
+                        return -np.inf
+                    beyond = float(np.sum(sites.updated(center, spread)[1]))
+                    image = state.residual - self.root[:, model] * (sites.response - center)
+                together = float(np.sum(np.square(image))) / noise - float(omega @ np.square(move))
+                alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
+                gives = alone / (alone + together) if sites is None and together > 0.0 else 1.0
+                return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives + beyond
+
         point = FixedPoint(
             cavity=cavity, curvature=curvature, mean=state.mean, precision_norm=norm, effective_effects=float(self.effective[model]),
-            restore=restore, evidence_offset=offset,
+            restore=restore, evidence_offset=offset, rise=rise,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
