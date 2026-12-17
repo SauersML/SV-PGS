@@ -329,7 +329,7 @@
 "ld/ld_square_columns.f64": ["ff6bf27fc8a3", 380560258.0, 2991346.46],
 "statistics.npz:active_rows": ["b6827087a5f5"],
 "statistics.npz:block_of_reduced": ["f1d3696e06af"],
-"statistics.npz:boundary_block_cap": ["297fc9f463b3"],
+"statistics.npz:boundary_block_cap": ["3830faf5bb9b"],
 "statistics.npz:boundary_block_chromosomes": ["669664766463"],
 "statistics.npz:boundary_block_starts": ["2d4f23bfdd0b"],
 "statistics.npz:boundary_block_stops": ["84874a8cd2f7"],
