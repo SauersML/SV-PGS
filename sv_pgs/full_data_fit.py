@@ -61,6 +61,7 @@ from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, card_forms, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.scale_mixture_ep import (
+    _log_sum_exp,
     CavityMoves,
     Cavity,
     Course,
