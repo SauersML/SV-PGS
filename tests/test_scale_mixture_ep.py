@@ -855,7 +855,7 @@ def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     matrix = np.eye(3)
     matrix[1, 2] = matrix[2, 1] = np.nan
     with pytest.raises(np.linalg.LinAlgError, match="not finite"):
-        engine._profiled_factor(matrix, np.zeros((3, 0)), engine._UnitPenalty(np.eye(3), np.eye(3), np.zeros((3, 3))))
+        engine._profiled_factor(matrix, np.zeros((3, 0)), engine._UnitPenalty(np.eye(3), np.eye(3), np.eye(3)))
 
 
 @pytest.mark.parametrize("ratio", [1.0, 1e-9, 1e-18, 1e18])
@@ -876,21 +876,7 @@ def test_the_penalty_s_determinant_and_slopes_hold_for_weights_far_apart(ratio):
     np.testing.assert_allclose(unit.shares(stacked, np.eye(3)), [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
 
 
-@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1}), frozenset({0, 3})])
-def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivoted_factorization(infinite):
-    # One more row of zeros changes neither S nor its determinant, and sends the same penalties through the pivoted QR.
-    prior, _cavity = _problem(variant_count=60, seed=39, node_count=12)
-    view, _allowed = _restricted_prior(prior, infinite)
-    size, blocks = view.coefficient_size, view.smoothing_blocks
-    assert view.stacked_factors.shape[0] == view.stacked_factors.shape[1] == size - view.null_basis.shape[1]
-    weights = np.random.default_rng(3).uniform(-25.0, 25.0, len(blocks))
-    longer = replace(view, smoothing_blocks=(*blocks, engine.SmoothingBlock("nothing", np.arange(size), np.zeros((1, size)))))
-    unit, reference = engine._unit_penalty(view, weights), engine._unit_penalty(longer, np.append(weights, 0.0))
-    inside = view.penalized_directions.T
-    assert np.linalg.slogdet(inside @ unit.directions)[1] == pytest.approx(np.linalg.slogdet(inside @ reference.directions)[1], rel=1e-11)
-    every = np.eye(unit.rows.shape[1])
-    np.testing.assert_allclose(unit.shares(view, every), reference.shares(longer, every)[:-1], rtol=1e-9)
-    assert reference.shares(longer, every)[-1] == 0.0
+_exactly = np.vectorize(lambda number: Decimal(float(number)), otypes=[object])
 
 
 def _decimal_log_determinant(matrix):
@@ -902,33 +888,63 @@ def _decimal_log_determinant(matrix):
     return total
 
 
-@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1})])
-@pytest.mark.parametrize("seed", range(4))
-def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infinite, seed):
-    # Against 80 digits. The data's curvatures lie e^-10 to e^10 apart and the weights e^-25 to e^25: B + S formed in x keeps
-    # nothing of B in the directions of the largest weights, and the log-determinant is lost there.
+def _view_with_weights_far_apart(infinite, square, seed):
+    """A prior with the weights in ``infinite`` at infinity and the others e^-25 to e^25. One more row of zeros changes neither S nor
+    its determinant, and sends the same penalties through the pivoted factorization."""
     prior, _cavity = _problem(variant_count=60, seed=39, node_count=8)
     view, _allowed = _restricted_prior(prior, infinite)
-    rng, size, null_basis = np.random.default_rng(seed), view.coefficient_size, view.null_basis
-    weights = rng.uniform(-25.0, 25.0, len(view.smoothing_blocks))
+    weights = np.random.default_rng(seed).uniform(-25.0, 25.0, len(view.smoothing_blocks))
+    if square:
+        assert view.stacked_factors.shape[0] == view.coefficient_size - view.null_basis.shape[1]
+        return view, weights
+    nothing = engine.SmoothingBlock("nothing", np.arange(view.coefficient_size), np.zeros((1, view.coefficient_size)))
+    return replace(view, smoothing_blocks=(*view.smoothing_blocks, nothing)), np.append(weights, 0.0)
+
+
+@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1}), frozenset({0, 3})])
+@pytest.mark.parametrize("square", [True, False])
+def test_the_penalty_is_the_identity_in_its_own_coordinates(infinite, square):
+    view, weights = _view_with_weights_far_apart(infinite, square, 3)
+    unit = engine._unit_penalty(view, weights)
+    with localcontext() as context:
+        context.prec = 60
+        directions = _exactly(unit.directions)
+        stretched = _exactly(np.exp(weights))[view.factor_blocks][:, None] * (_exactly(view.stacked_factors) @ directions)
+        left = np.abs(((_exactly(view.stacked_factors) @ directions).T @ stretched).astype(float) - np.eye(directions.shape[1]))
+    leak = unit.leak(view.null_basis)[:, view.null_basis.shape[1] :]
+    assert np.all(left <= leak + leak.T + leak.T @ leak)
+    other, other_weights = _view_with_weights_far_apart(infinite, not square, 3)
+    every, count = np.eye(directions.shape[1]), view.smoothing_blocks[-1].name == "nothing"
+    shares = unit.shares(view, every)
+    np.testing.assert_allclose(shares[: len(shares) - count], engine._unit_penalty(other, other_weights).shares(other, every)[: len(shares) - count], rtol=1e-9)
+
+
+@pytest.mark.parametrize("infinite", [frozenset(), frozenset({1})])
+@pytest.mark.parametrize("square", [True, False])
+@pytest.mark.parametrize("seed", range(4))
+def test_the_profiled_determinant_and_its_slopes_hold_for_weights_far_apart(infinite, square, seed):
+    # Against 80 digits. The data's curvatures lie e^-10 to e^10 apart and the weights e^-25 to e^25: B + S formed in x keeps
+    # nothing of B in the directions of the largest weights, and the log-determinant is lost there.
+    view, weights = _view_with_weights_far_apart(infinite, square, seed)
+    rng, size, null_basis = np.random.default_rng(100 + seed), view.coefficient_size, view.null_basis
     root = rng.standard_normal((size, size)) * np.exp(rng.uniform(-5.0, 5.0, size))
     curvature = root.T @ root
     curvature = 0.5 * (curvature + curvature.T)
     unit = engine._unit_penalty(view, weights)
     found = engine._profiled_factor(curvature, null_basis, unit)
-    exactly = np.vectorize(lambda number: Decimal(float(number)), otypes=[object])
 
     def reference(rho):
         """log|B + S| - log|N'BN| - log|S|_+, the last as log|S + NN'|."""
-        rows = exactly(np.exp(rho))[view.factor_blocks][:, None] * exactly(view.stacked_factors)
-        penalty, data, free = exactly(view.stacked_factors).T @ rows, exactly(curvature), exactly(null_basis)
+        rows = _exactly(np.exp(rho))[view.factor_blocks][:, None] * _exactly(view.stacked_factors)
+        penalty, data, free = _exactly(view.stacked_factors).T @ rows, _exactly(curvature), _exactly(null_basis)
         return _decimal_log_determinant(data + penalty) - _decimal_log_determinant(free.T @ data @ free) - _decimal_log_determinant(penalty + free @ free.T)
 
     with localcontext() as context:
         context.prec = 80
         exact = reference(weights)
-        assert abs(Decimal(found.log_determinant) - exact) <= Decimal(found.rounding)
-        assert found.rounding < 1e-4
+        error = float(abs(Decimal(found.log_determinant) - exact))
+        print(f"error {error:.2g}, bound {found.rounding:.2g}")
+        assert error <= found.rounding < 1e-4
         slopes = -unit.shares(view, np.eye(unit.rows.shape[1]) - found.penalized_weight)
         for position in range(len(weights)):
             step = np.where(np.arange(len(weights)) == position, 2.0**-10, 0.0)
