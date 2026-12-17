@@ -1,7 +1,7 @@
 """How far a fit's report on types of variants (``sv_pgs.effects_by_type``) can be trusted: each number against the truth of the simulated
 studies of ``benchmarks.drivers``.
 
-    python -m benchmarks.variant_effects KEPT ROWS --out FOLDER --workers 8
+    uv run --with msprime python -m benchmarks.variant_effects KEPT ROWS --out FOLDER --workers 8
 
 KEPT is the folder that ``drivers --keep`` filled with each fit's posterior law and ROWS the file it wrote with ``--out``. No model
 is fitted: a study is simulated again from its point and seed. The true effects go through the same functions as the fit's
@@ -218,6 +218,8 @@ def main() -> None:
             except Exception as error:  # one study that can't be read is named and counted, the others go on
                 failed.append(waiting[done])
                 print(f"FAILED {waiting[done]}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+    if not rows:
+        raise SystemExit(f"none of {len(lines)} fits could be read")
     rows.sort()
     arguments.out.mkdir(parents=True, exist_ok=True)
     (arguments.out / "counts.tsv").write_text(table(COUNTS, counts(studies)), encoding="utf-8")
