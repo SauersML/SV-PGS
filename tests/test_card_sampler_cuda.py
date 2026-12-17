@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from sv_pgs import card_sampler
+from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
+from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Prior, squares
+from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.piece_chains import SUMS
+from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
+from sv_pgs.piece_sweeps import Pieces, entering
+from sv_pgs.shared_covariates import Adjusted
+from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
 from tests.packed import packed_genotypes
+from tests.test_piece_chains import read
+from tests.test_piece_sweeps import Source
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -188,6 +195,69 @@ def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments(a
             assert np.abs(off).max() <= 4.5
             enough = 0.01 if what.startswith("slope") else 0.03 * np.abs(exact).max()
             assert each[:, trait].std(axis=1, ddof=1).max() / np.sqrt(chains) <= enough
+
+
+@pytest.mark.parametrize("acts", (False, True))
+def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bool) -> None:
+    """Six linked records, one with twelve carriers of whom half are cases, for a disease of one person in 25 and for one of three in ten. Some nodes are narrow for all records, some wide for all, and
+    some for a few. Both write the likelihood about no effects."""
+    chains, passes, grid, everybody = 64, 5, np.linspace(-12.0, -1.0, 6), np.ones(PEOPLE, dtype=bool)
+    density, log_scale, classes = np.array([[0.5, 0.2, 0.1, 0.1, 0.06, 0.04], [0.8, 0.1, 0.05, 0.02, 0.02, 0.01]]), np.array([0.4, -0.3, 0.0, 0.6, -0.5, 0.2]), np.arange(6) % 2
+    more = dict(rates=np.array([[0, 0, 1, 1, 1, 1], [0.3, 0, 0, -0.2, 0, 0.1]]), stretches=np.array([[0, 0, 0, 0, 0, 0], [0, 0, 1, 1, 1, 1]]))
+    if acts:
+        more |= dict(acting=np.array([0.3, 0.05, 0.5, 0.9, 0.2, 0.1]), acts=np.arange(6) >= 2)
+    (codes, group, sign, means, scales, covariates, *_measured), rng = _problem(6, 3), np.random.default_rng(9)
+    carriers, tile = np.flatnonzero(codes[-1] != np.bincount(codes[-1] + 127).argmax() - 127), CodeBlockTile(codes, means, scales, np, 1 << 24)
+    assert carriers.size == 12
+    references, rows, curves, expected = [], [], [], []
+    for cases in (0.04, 0.3):
+        odds = np.log(cases / (1.0 - cases)) + 0.6 * covariates[1] + 0.3 * (codes[0] - means[0]) / scales[0]
+        labels = (rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64)
+        labels[carriers] = np.arange(12) % 2
+        reference = about(labels, covariates.T, np.zeros(PEOPLE), everybody)
+        root, curve = np.sqrt(reference.weights), np.empty((len(CURVE), group.size))
+        basis, own = np.linalg.qr((covariates * root).T)[0], (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]) * root
+        terms = terms_of(tile.host_codes, Asked.about(reference, covariates.T)).of(group, sign)
+        in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
+        references.append(reference)
+        rows.append(own - (own @ basis) @ basis.T)
+        curves.append(curve)
+        none = np.zeros((group.size, 1))
+        part = entering(
+            Pieces([np.arange(group.size)]), masks=root[None], residuals=reference.residuals(covariates.T, reference.predictor[None]), columns=np.arange(3), factors=[reference.factor], classes=classes,
+            log_density=np.log(density)[None], grid=np.tile(grid, (1, 2, 1)), log_scale=log_scale[:, None], squares=none, mean=none, shift=none,
+        )
+        host = PieceChains(
+            Source(), group, sign, [Adjusted.alone(covariates.T)], [chains_of(part, chains)], names=np.column_stack([np.zeros(chains, dtype=np.int64), np.arange(chains)]), sets=range(chains),
+            passes=passes, seed=3, numbers=2, yes_no={0: reference},
+        )
+        host.laws[0] = host.laws[0]._replace(**more)
+        for number in range(450):
+            if number == 50:
+                host.restart()
+            read(host, {"tiles": [tile], "bounds": [(0, len(codes))]}, np.ones(chains))
+        expected.append(host.averages())
+    weights, residuals = np.stack([own.weights for own in references]), np.stack([own.residuals(covariates.T, own.predictor[None])[0] for own in references])
+    sampler, _targets = _chains((codes, group, sign, means, scales, covariates, weights, residuals, rows), density, grid, log_scale, chains, **more)
+    peaks = np.array([[yes_no_terms._peak(*own) for own in curve.T] for curve in curves])
+    gains = [max(own[0] * peak - yes_no_terms._lost(peak, *own[1:]) for own, peak in zip(curve.T, of_trait)) for curve, of_trait in zip(curves, peaks)]
+    terms = cupy.asarray(np.stack([curve.T for curve in curves], axis=1), dtype=np.float32)
+    sampler.prior = replace(sampler.prior, likelihoods=Likelihoods(terms, np.abs(peaks).max(axis=1), np.array(gains)))
+    wide = np.stack([np.exp(grid[:, None] + log_scale) * np.sum(own**2, axis=1) / curve[3] > yes_no_terms.NARROW for own, curve in zip(rows, curves)])
+    assert not wide[:, 0].any() and wide[:, -1].all() and np.any(wide.any(axis=2) & ~wide.all(axis=2))
+    for number in range(1_100):
+        if number == 100:
+            sampler.restart()
+        sampler.read(np.ones(TRAITS * chains))
+    found = sampler.averages().reshape(TRAITS, chains, -1, group.size)
+    for trait, (own, theirs) in enumerate(zip(found, expected, strict=True)):
+        for what, of_chain in (("mean", lambda sums: sums[:, 0]), ("second moment", lambda sums: sums[:, 1] + sums[:, 2]), ("slope 0", lambda sums: sums[:, 4]), ("slope 1", lambda sums: sums[:, 5])):
+            one, other = of_chain(own), of_chain(theirs)
+            error = np.hypot(one.std(axis=0, ddof=1), other.std(axis=0, ddof=1)) / np.sqrt(chains)
+            off = (one.mean(axis=0) - other.mean(axis=0)) / np.hypot(error, 1e-4 * np.abs(other.mean(axis=0)).max())
+            print("trait", trait, what, "card", one.mean(axis=0), "processors", other.mean(axis=0), "off in standard errors", off)
+            assert np.abs(off).max() <= 4.5
+            assert error.max() <= (0.01 if what.startswith("slope") else 0.05 * np.abs(other.mean(axis=0)).max())
 
 
 def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_part(monkeypatch: pytest.MonkeyPatch) -> None:

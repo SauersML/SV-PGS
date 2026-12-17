@@ -194,7 +194,8 @@ def annotation_design(
         for name in sorted(annotations) if name not in exclude
     ]
     design = np.column_stack([np.zeros((variant_count, 0)), *(candidate.columns for candidate in candidates)])
-    kept = _screened(_class_centred(design, classes))
+    centred = _class_centred(design, classes)
+    kept = _screened(centred.T @ centred, variant_count)
     groups = []
     stop = 0
     for candidate in candidates:
@@ -207,8 +208,29 @@ def annotation_design(
     return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names[column] for column in kept))
 
 
+_ALWAYS = ("frequency", "SV", "SV length")
+"""The columns that every learned law has, in this order."""
+
+
+def _law_annotation(name: str, values: np.ndarray, rows: I64Array | slice, legend: Sequence[str] | None) -> list[tuple[str, np.ndarray]]:
+    """An annotation's columns at ``rows`` for a learned law, by name: of a factor one for each level but the most common of all ``values``, a missing value
+    being a level; of a quantity its values, the mean of the known ones where it is missing, and then a second column that says where."""
+    if legend is not None:
+        codes = np.asarray(values).astype(np.int64)
+        level = np.where((codes < 0) | (codes >= len(legend)), len(legend), codes)
+        common = int(np.argmax(np.bincount(level, minlength=len(legend) + 1)))
+        own = level[rows]
+        return [(f"{name} {label}", own == code) for code, label in enumerate([*legend, "missing"]) if code != common]
+    values = values[rows]
+    known = np.isfinite(values)
+    if known.all():
+        return [(name, values)]
+    return [(name, np.where(known, values, values[known].mean() if known.any() else 0.0)), (f"{name} missing", ~known)]
+
+
 def law_columns(
-    variance: F64Array, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, annotations: Mapping[str, np.ndarray], bend: float = RARE_VARIANCE,
+    variance: F64Array, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, annotations: Mapping[str, np.ndarray],
+    legends: Mapping[str, Sequence[str]], rows: I64Array | slice, bend: float = RARE_VARIANCE,
 ) -> tuple[list[str], F64Array, F64Array]:
     """The columns over which a law of the effects is learned from samples: their names, the columns [records, columns], each less its mean, and every
     record's log scale where all their numbers are 0, the scale's mean being 1.
@@ -219,16 +241,31 @@ def law_columns(
     Var(D): with r^2 in it as well an imputed record would be shrunk twice.
 
     "SV" is the step to a structural variant. "SV length" is the log of its length less the mean of theirs, so that the step keeps its own number,
-    and 0 for every other record and where the length isn't known."""
+    and 0 for every other record and where the length isn't known. After these three come the ``annotations`` but the length, as ``_law_annotation`` makes
+    them, a factor by its legend in ``legends``; one that is constant or that the columns before it already say is left out.
+
+    ``annotations`` are the whole store's and ``rows`` the places of a trait's records there, whose values everything else holds: so a factor's column is told
+    from the same level in every trait, and columns of one name can be compared."""
     frequency = np.log(variance / np.exp(log_reliability) + bend)
     scale = np.log(variance) + FREQUENCY_SLOPE[0] * frequency
     length, known = np.log(np.maximum(np.asarray(lengths, dtype=np.float64), 1.0)), structural & np.isfinite(lengths)
     length = np.where(known, length - length[known].sum() / max(np.count_nonzero(known), 1), 0.0)
+    found = list(zip(_ALWAYS, (frequency, structural, length)))
     for name, values in annotations.items():
-        if not np.all(np.isfinite(values)):
-            raise ValueError(f"annotation {name!r} has no value for {np.count_nonzero(~np.isfinite(values))} records: a learned law needs one for each")
-    columns = np.stack([values.astype(np.float64) - values.mean() for values in (frequency, structural, length, *annotations.values())], axis=1)
-    return ["frequency", "SV", "SV length", *annotations], columns, scale - np.log(np.exp(scale).mean())
+        if name not in LOG_SCALE_ANNOTATIONS:
+            found.extend((label, column) for label, column in _law_annotation(name, values, rows, legends.get(name)) if column.min() < column.max())
+    columns = np.stack([column.astype(np.float64) - column.mean() for _name, column in found], axis=1)
+    gram = columns.T @ columns
+    # Each column at length 1, so that a level of a few records isn't rounding beside a quantity in large units.
+    size = np.sqrt(np.where(np.diagonal(gram) > 0.0, np.diagonal(gram), 1.0))
+    kept = np.union1d(np.arange(len(_ALWAYS)), _screened(gram / np.outer(size, size), columns.shape[0]))
+    return [found[column][0] for column in kept], np.take(columns, kept, axis=1), scale - np.log(np.exp(scale).mean())
+
+
+def most_law_columns(annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]]) -> int:
+    """The most columns that ``law_columns`` can make of these annotations: of a factor one for each level but one, the missing values being a level, and of a quantity one and where
+    it is missing."""
+    return len(_ALWAYS) + sum(len(legends[name]) if name in legends else 2 for name in annotations if name not in LOG_SCALE_ANNOTATIONS)
 
 
 def smooth_shift_record(
@@ -257,11 +294,10 @@ def smooth_shift_record(
     return "; ".join(parts)
 
 
-def _screened(centred: F64Array) -> I64Array:
-    """The columns kept, in order: one enters when the Gram of the kept columns with it has its least eigenvalue above
-    eps p max(largest, 1), the bound ``scale_mixture_prior`` tests, ``largest`` of the whole design's Gram."""
-    count, size = centred.shape
-    gram = centred.T @ centred
+def _screened(gram: F64Array, count: int) -> I64Array:
+    """The columns kept, in order, from the Gram of all over ``count`` rows: one enters when the Gram of the kept columns with it has its least eigenvalue
+    above eps p max(largest, 1), the bound ``scale_mixture_prior`` tests, ``largest`` of the whole Gram."""
+    size = gram.shape[0]
     largest = float(np.linalg.eigvalsh(gram)[-1]) if size else 0.0
     bound = _EPSILON * count * max(largest, 1.0)
     kept: list[int] = []
