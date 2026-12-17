@@ -17,7 +17,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from sv_pgs.memory_broker import to_host
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, to_host
 
 _SOURCE = r"""
 // One effect's terms at one node: r = 1/(1 + q), q r, v r and a = h^2 v r, with q = v P (an underflowing v gives r = 1, v r = 0).
@@ -409,12 +409,9 @@ def objective_statistics(
     precision: np.ndarray,
     shift: np.ndarray,
     scale_design: np.ndarray,
-    working_bytes: int,
 ) -> tuple[float, np.ndarray, np.ndarray, float]:
     """sum_j log Z_j, its gradient and Hessian in z = (eta_1, ..., eta_C, theta), and sum_j |log Z_j| (host float64),
-    as ``scale_mixture_ep._data_objective`` defines them; chunks of rows are sized from ``working_bytes`` of device memory."""
-    if working_bytes <= 0:
-        raise ValueError("working_bytes must be positive")
+    as ``scale_mixture_ep._data_objective`` defines them, over pieces of rows (``memory_broker.DEVICE_PIECE_BYTES``)."""
     class_count, node_count = log_density.shape
     scale_size = int(scale_design.shape[1])
     scale_span = slice(class_count * node_count, class_count * node_count + scale_size)
@@ -425,7 +422,7 @@ def objective_statistics(
     outers = cupy.zeros((class_count, node_count, node_count), dtype=cupy.float64)
     crosses = cupy.zeros((class_count, node_count, scale_size), dtype=cupy.float64)
     multiprocessors = int(cupy.cuda.Device().attributes["MultiProcessorCount"])
-    chunk = _objective_chunk_rows(working_bytes, node_count, scale_size, multiprocessors)
+    chunk = _objective_chunk_rows(DEVICE_PIECE_BYTES, node_count, scale_size, multiprocessors)
     nodes = _column(cupy, grid, cupy.float64)
     node_exp = cupy.exp(nodes)
     scale_gradient = cupy.zeros(scale_size, dtype=cupy.float64)

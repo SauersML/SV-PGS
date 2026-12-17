@@ -7,8 +7,8 @@
 
 ``fit`` simulates the cohort in WORK unless it is there, checks that it is the one the table's fits had, fits its quantitative
 trait and prints the fit's row, also where the time limit ended it. ``--traits`` fits so many others together instead, with
-``--cases`` diseases that this share of the people has. The fit runs over the summary band with LD blocks at most
-CAP records wide; left to itself it chooses both by the machine's free memory and disk. ``row`` reads the same columns from the
+``--cases`` diseases that this share of the people has. A commit whose fit would choose its route
+and its LD blocks by the machine's clock, memory and disk runs over the summary band, with blocks at most CAP records wide. ``row`` reads the same columns from the
 log of any fit. An unknown value is empty.
 """
 from __future__ import annotations

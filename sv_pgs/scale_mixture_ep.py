@@ -124,7 +124,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
-from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
+from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.progress import log
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -956,10 +956,9 @@ def prior_second_moment(prior: ScaleMixturePrior, hyperparameters: MixtureHyperp
 
 
 def _row_chunks(rows: I64Array, grid_size: int, working_bytes: int) -> Iterator[I64Array]:
-    """Pieces of ``rows`` whose (rows x K) float64 intermediates (``_ROW_INTERMEDIATES`` of them) fit ``working_bytes``."""
-    if working_bytes <= 0:
-        raise ValueError("working_bytes must be positive")
-    chunk = max(1, int(working_bytes) // (_ROW_INTERMEDIATES * np.dtype(np.float64).itemsize * max(grid_size, 1)))
+    """Pieces of ``rows`` whose (rows x K) float64 intermediates (``_ROW_INTERMEDIATES`` of them) are one piece of a sum
+    (``memory_broker.piece_rows``)."""
+    chunk = piece_rows(_DEVICE.get(), _ROW_INTERMEDIATES * np.dtype(np.float64).itemsize * max(grid_size, 1), rows.shape[0], working_bytes)
     for start in range(0, rows.shape[0], chunk):
         yield rows[start : start + chunk]
 
@@ -1137,35 +1136,8 @@ _PASSES_LEFT: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
 
 
 def _device_room(working_bytes: int) -> int:
-    """The bytes a pass may allocate on the fit's device without evicting a cache (``grantable``). Each pass asks again;
-    a refused piece halves."""
-    return max(1, grantable(_DEVICE.get(), working_bytes, evicting=False))
-
-
-def _kernel_pieces() -> Callable:
-    """One pass's kernel chunks, halved after a refusal down to one row, with that limit on every later chunk.
-    A failed formation's arrays leave with its frame before another piece is formed."""
-    limit = None
-
-    def pieces(class_position, rows, form):
-        nonlocal limit
-        start = 0
-        while start < rows.shape[0]:
-            size = rows.shape[0] - start if limit is None else min(limit, rows.shape[0] - start)
-            piece = rows[start:start + size]
-            try:
-                formed = form(piece)
-            except MemoryError:
-                if size == 1:
-                    raise
-                limit = (size + 1) // 2
-                log(f"a kernel chunk of {size} rows was refused; chunks of {limit} rows from here in this pass")
-                continue
-            yield class_position, piece, formed
-            del formed
-            start += size
-
-    return pieces
+    """The bytes that may be held on the fit's device beside a pass's own without evicting a cache (``grantable``)."""
+    return grantable(_DEVICE.get(), working_bytes, evicting=False)
 
 
 @contextlib.contextmanager
@@ -1230,8 +1202,8 @@ def _kernel_chunks(
 ) -> Iterator[tuple[int, I64Array, _KernelRows]]:
     """(class, rows, kernel rows) over every chunk of every class. Within a hyper step, while the cavity, the log scales,
     the lattice and the chunks are the ones they were formed for (a hyper step holds its cavity, and without an
-    annotation design the log scales too), later passes reuse the rows: held only where each class is one chunk and the
-    held rows fit in ``working_bytes`` beside a pass's own (twice their size), so holding them stays inside the budget."""
+    annotation design the log scales too), later passes reuse the rows: held only where they fit in ``working_bytes``
+    beside a pass's own (twice their size), so holding them stays inside the budget. Held or not, the chunks are the same."""
     cache = _STEP_CACHE.get()
     held = None if cache is None else cache.get("rows")
     if (
@@ -1245,7 +1217,7 @@ def _kernel_chunks(
     held = None
     # Without a scale design the records are few (``_condensed``), and every reader of their rows works on the host.
     budget, xp = (_device_room(working_bytes), _DEVICE.get()) if prior.scale_size else (working_bytes, np)
-    chunks = [list(_row_chunks(class_rows, prior.grid_size, budget)) for class_rows in prior.class_rows]
+    chunks = [list(_row_chunks(class_rows, prior.grid_size, grantable(xp, working_bytes))) for class_rows in prior.class_rows]
 
     def form(rows: I64Array) -> _KernelRows:
         # On the fit's device (``device_scope``): the rows' kernel and every per-node quantity live there, and each
@@ -1254,11 +1226,10 @@ def _kernel_chunks(
             xp.asarray(scales[rows]), xp.asarray(prior.log_variance_grid), xp.asarray(cavity.precision[rows]), xp.asarray(cavity.shift[rows])
         )
 
-    # Decide before allocating: even one chunk per class can exceed the budget when several classes are live together.
-    # Reserve a second copy for the pass.
+    # Decided before allocating, with a second copy for the pass.
     held_bytes = _HELD_ARRAYS_PER_ROW_SET * prior.grid_size * scales.dtype.itemsize * sum(rows.size for rows in prior.class_rows)
     key_bytes = scales.nbytes + cavity.precision.nbytes + cavity.shift.nbytes
-    if cache is not None and all(len(pieces) <= 1 for pieces in chunks) and 2 * held_bytes + key_bytes <= budget:
+    if cache is not None and 2 * held_bytes + key_bytes <= budget:
         try:
             formed = [(class_position, rows, form(rows)) for class_position, pieces in enumerate(chunks) for rows in pieces]
         except MemoryError:
@@ -1271,10 +1242,9 @@ def _kernel_chunks(
             )
             yield from formed
             return
-    pieces_of = _kernel_pieces()
     for class_position, pieces in enumerate(chunks):
         for rows in pieces:
-            yield from pieces_of(class_position, rows, form)
+            yield class_position, rows, form(rows)
 
 
 def _condensed(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> tuple[ScaleMixturePrior, Cavity, F64Array]:
@@ -1512,7 +1482,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
     """``_data_objective`` on the host by one fused pass per row (``_objective_rows``) where the log scales move with
     x (an annotation scale design): the held kernel rows (``_kernel_chunks``) are keyed by the scales, so every
     evaluation inside a maximization formed them afresh, 13.5% of an annotated fit plus the derivatives' 14%
-    [real, ENSG00000105612.9]. Chunks' D and G are (rows x (K + 1)), sized by ``working_bytes``, and the Grams are
+    [real, ENSG00000105612.9]. Chunks' D and G are (rows x (K + 1)), one piece each (``memory_broker.piece_rows``), and the Grams are
     BLAS products, as the device kernel's (``engine_kernels.objective_statistics``); so is the rounding bound."""
     grid_size = prior.grid_size
     scale_size = prior.scale_size
@@ -1526,7 +1496,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
     value = magnitude = 0.0
     # Per row: D and G (K + 1 each), the design row and its curvature-scaled copy, and the two outputs.
     row_bytes = np.dtype(np.float64).itemsize * (2 * (grid_size + 1) + 2 * scale_size + 2)
-    chunk = max(1, int(working_bytes) // row_bytes)
+    chunk = piece_rows(np, row_bytes, max(rows.shape[0] for rows in prior.class_rows), working_bytes)
     for class_position, class_rows in enumerate(prior.class_rows):
         mass = density[class_position]
         summed = np.zeros(grid_size)
@@ -1577,6 +1547,8 @@ def _spend_pass() -> None:
         left[0] -= 1
         if left[0] < 0:
             raise PlanTooLong(f"its plan took {PLAN_PASSES} passes over the records (``scale_mixture_ep.PLAN_PASSES``)")
+        if left[0] % (PLAN_PASSES // 10) == 0:
+            log(f"eb plan: {PLAN_PASSES - left[0]:,} of at most {PLAN_PASSES:,} passes over the records")
 
 
 def _data_objective(
@@ -1596,7 +1568,7 @@ def _data_objective(
         class_rows, scales, precision, shift, scale_design = _device_inputs(prior, log_scale(prior, coefficients), cavity)
         value, gradient, hessian, magnitude = engine_kernels.objective_statistics(
             array_module, class_rows, class_log_density(prior, coefficients), scales, prior.log_variance_grid, precision, shift,
-            scale_design, working_bytes,
+            scale_design,
         )
         # The device kernel returns the terms' sizes, not their pieces: the bound is the summation lemma's on K-term
         # log-sum-exps and p terms, (K + 1 + p) eps of the sizes.
@@ -2649,15 +2621,15 @@ def _moving_line_sum(
 ) -> F64Array:
     """sum_j log Z_j(t_s) over rows whose log scale moves along the line, per step (``_lines``): on the fit's device
     the fused tilted kernel (``engine_kernels.tilted_moments``) over (row, step) pairs, each step its own class
-    density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs fit
-    ``working_bytes``."""
+    density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs are one piece
+    (``memory_broker.piece_rows``)."""
     count = steps.shape[0]
     rows = log_scale_rows.shape[0]
     xp = _DEVICE.get() if array_module is None else array_module
     budget = grantable(xp, working_bytes)
     # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs
     # (the host's one output is less).
-    chunk = max(1, budget // (max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize)))
+    chunk = piece_rows(xp, max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize), rows, budget)
     total = np.zeros(count)
     for start in range(0, rows, chunk):
         stop = min(start + chunk, rows)
@@ -2868,21 +2840,18 @@ def _lines(
     held: dict[bytes, list] = {}
 
     def fixed_chunks(key: bytes, fixed: list[I64Array], class_position: int):
-        # Held where two row sets (the held one and a pass's own) fit the device's budget; otherwise each pass forms
-        # them chunk by chunk.
+        # Held where two row sets (the held one and a pass's own) fit the device's room when the lines were made; otherwise each pass
+        # forms them chunk by chunk.
         if key not in held:
             held_bytes = 2 * prior.grid_size * np.dtype(np.float64).itemsize * sum(int(rows.shape[0]) for rows in fixed)
-            held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, budget)] for still in fixed] if 2 * held_bytes <= budget else None
+            held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, grantable(xp, working_bytes))] for still in fixed] if 2 * held_bytes <= budget else None
         if held[key] is not None:
             yield from held[key][class_position]
             return
-        for rows in _row_chunks(fixed[class_position], prior.grid_size, budget):
+        for rows in _row_chunks(fixed[class_position], prior.grid_size, grantable(xp, working_bytes)):
             yield form(rows)
 
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
-        # Each pass sized to the device's room as it is now, not as it was when the lines were made.
-        nonlocal budget
-        budget = _device_room(working_bytes)
         steps_of = {column: np.asarray(steps, dtype=np.float64) for column, steps in requests.items()}
         log_density_of = {}
         totals = {}
@@ -2929,23 +2898,11 @@ def _lines(
                 device_density = xp.asarray(class_density)
                 summed = np.zeros(class_density.shape[0])
                 for rows, peak, exponentials, kernel_rows in fixed_chunks(key, fixed, class_position):
-                    # The rows x steps products and their logs, in pieces of rows that fit the budget.
-                    piece = max(1, budget // (3 * np.dtype(np.float64).itemsize * max(class_density.shape[0], 1)))
-                    start = 0
-                    while start < rows.shape[0]:
-                        stop = min(start + piece, rows.shape[0])
-                        try:
-                            addends = piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start, stop)
-                        except MemoryError:
-                            # Refused though sized to the room (the room fell since): halved, down to one row.
-                            if stop - start == 1:
-                                raise
-                            piece = max(1, (stop - start) // 2)
-                            log(f"a line piece of {stop - start} rows was refused; pieces of {piece} rows from here")
-                            continue
-                        for addend in addends:
+                    # The rows x steps products and their logs.
+                    piece = piece_rows(xp, 3 * np.dtype(np.float64).itemsize * max(class_density.shape[0], 1), rows.shape[0], grantable(xp, working_bytes))
+                    for start in range(0, rows.shape[0], piece):
+                        for addend in piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start, min(start + piece, rows.shape[0])):
                             summed += addend
-                        start = stop
                     summed += rows.shape[0] * density_peak
                 for position, column in enumerate(columns):
                     totals[column] += summed[bounds[position] : bounds[position + 1]]
@@ -3094,16 +3051,11 @@ def _line_log_integrals(
                 pieces_high.append(cuts[1:])
                 pieces_sign.append(np.full(cuts.shape[0] - 1, signs[index]))
             intervals[column] = (np.concatenate(pieces_low), np.concatenate(pieces_high), np.concatenate(pieces_sign))
-            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * prior.density_size * np.dtype(np.float64).itemsize > working_bytes:
-                # The next round's pass would not fit the working budget: ``_lines`` holds every step's class log
-                # densities at once (C x K each, the raw and the normalized), its variants in pieces that fit the
-                # budget, so the integrand is not resolved to the share within what the budget can evaluate, and
-                # subdivision alone would grow the open intervals without end. Charged per variant and step (the
-                # normalizers a pass held whole before ``_lines`` took its rows in pieces), the bound refused every
-                # integral that needed a second interval at 1,206 variants and 1 MiB, and so every correction a
-                # released annotation group needed on draw 2 of the class-length simulation, and it allowed a
-                # whole-genome direction (~1e6 variants) about two intervals per GB of the budget.
-                raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
+            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * prior.density_size * np.dtype(np.float64).itemsize > HOST_PIECE_BYTES:
+                # ``_lines`` holds every step's class log densities at once (C x K each, the raw and the normalized). The
+                # next round's would be more than one piece, thousands of open intervals: subdivision alone would grow
+                # them without end.
+                raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
     return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
@@ -3768,8 +3720,11 @@ def _ascend_evidence(
     radius, projected onto the bounds, and the radius follows the ratio of actual to predicted gain
     (Nocedal and Wright, Algorithm 4.1). A trial's x starts from the first-order predictor
     x_rho + (dx/drho) delta; a trial whose inner answer is not a certified maximum counts as V = -infinity.
-    It stops when the model's predicted gain falls to ``tolerance`` nats, or the radius to half of double
-    precision.
+    It stops when the whole Newton step promises at most ``tolerance`` nats by the model. Once a trial from the current
+    weights was refused, the promise that counts is that of the best step inside the radius: the whole step's stays as it
+    is while refusals shorten the radius, and a climb then ended only at half of double precision, after a dozen
+    trials that could gain nothing, each with its line integrals. Before a refusal the radius says nothing yet: a first
+    step of the gradient's length promises little on a long flat stretch that has much to gain.
     """
     weights = np.clip(start_weights, lower, upper)
     current = start
@@ -3778,18 +3733,19 @@ def _ascend_evidence(
     gradient = current.gradient
     hessian = np.eye(weights.shape[0])
     radius = float(np.linalg.norm(gradient))
+    refused = False
     while True:
         free = ~(((weights <= lower) & (gradient < 0.0)) | ((weights >= upper) & (gradient > 0.0)))
-        if not np.any(free):
+        if not np.any(free) or not radius > 0.0:
             return weights, current
         free_hessian = hessian[np.ix_(free, free)]
-        if 0.5 * float(gradient[free] @ np.linalg.solve(free_hessian, gradient[free])) <= max(tolerance, _EPSILON * current.magnitude):
-            return weights, current
-        # A NaN radius cannot contract to the limit either.
-        if not radius > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))):
-            return weights, current
         step = np.zeros_like(weights)
         step[free] = _trust_region_step(free_hessian, gradient[free], radius)
+        # Before the step is cut at the range's ends: the cut can take one weight's gain away while others have theirs.
+        reach = step[free] if refused else np.linalg.solve(free_hessian, gradient[free])
+        promised = float(gradient[free] @ reach) - 0.5 * float(reach @ free_hessian @ reach)
+        if not promised > max(tolerance, _EPSILON * current.magnitude):
+            return weights, current
         trial_weights = np.clip(weights + step, lower, upper)
         step = trial_weights - weights
         predicted = float(gradient @ step) - 0.5 * float(step @ hessian @ step)
@@ -3802,7 +3758,8 @@ def _ascend_evidence(
         elif ratio > 0.75 and step_norm >= radius * (1.0 - _HALF_PRECISION):
             radius = 2.0 * radius
         # A NaN realized change is no rise (``actual <= 0`` is False on NaN, which accepted it).
-        if trial is None or not actual > 0.0:
+        refused = trial is None or not actual > 0.0
+        if trial is None or refused:
             continue
         trial_gradient = trial.gradient
         gradient_change = gradient - trial_gradient
@@ -3927,6 +3884,7 @@ def _maximize_evidence(
     tolerance: float,
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
+    first_release: bool = False,
 ) -> tuple[F64Array, F64Array, _Evidence]:
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
@@ -3938,6 +3896,10 @@ def _maximize_evidence(
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
     global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
+
+    With ``first_release`` it returns at the first weight it releases, which alone has climbed to its best place. V is a local model about the fixed point,
+    and every release moves x far: searched on, the model promised 422 nats for five released weights together, of which the fit found
+    none, and all five were then held at their edge.
     """
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
@@ -4036,6 +3998,15 @@ def _maximize_evidence(
                     released_once.add(position)
                     infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
                     coefficients = trial[0] @ trial[1].coefficients
+                    if first_release:
+                        # It alone climbs to its best place: a weight can lose to its edge at the centre and win further on.
+                        finite = np.array([index for index in range(len(bounds)) if index not in infinite], dtype=np.int64)
+                        view, allowed = _restricted_prior(prior, infinite)
+                        ends = [np.where(finite == position, end[finite], weights[finite]) for end in (lower, upper)]
+                        weights[finite], evidence = _ascend_evidence(
+                            view, weights[finite], trial[1], cavity, correction, working_bytes, *ends, tolerance, allowed.T @ flat
+                        )
+                        coefficients, moved = allowed @ evidence.coefficients, False
                     break
         if not moved:
             log_smoothing = weights.copy()
@@ -4270,7 +4241,7 @@ def hyper_step(
     their edge: those whose edge the outer loop took on this model's proposal and refused at its own fixed point
     (the same measurement, the other way: on the mean-field test problem the model put a block back at its edge
     from the interior state whose E stood 2.9 nats above the edge's, and the edge lost there by 0.14). With
-    ``release_provisional`` (the outer loop's call), a search that released a block returns at once with an infinite
+    ``release_provisional`` (the outer loop's call), a search returns at the first block it releases, with an infinite
     stationarity gain: the outer loop takes the release at its own fixed point and its next hyper step there searches
     the weights afresh, so the released weights' polish and certificate here would be discarded; a standalone call
     keeps the full certificate.
@@ -4288,7 +4259,8 @@ def hyper_step(
         hyperparameters, log_smoothing=np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
     )
     log_smoothing, coefficients, evidence = _maximize_evidence(
-        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite
+        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite,
+        release_provisional,
     )
     final_infinite = frozenset(int(position) for position in np.flatnonzero(log_smoothing == np.inf))
     final_view, final_allowed = _restricted_prior(prior, final_infinite)
@@ -4397,7 +4369,8 @@ def hyper_step(
             prior, _data_objective(prior, final_allowed @ evidence.coefficients, cavity, working_bytes)
         ) if structural_retry else bounds
         resumed = _maximize_evidence(
-            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite
+            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite,
+            release_provisional,
         )
         if resumed[2].value > evidence.value:
             bounds = resumed_bounds
@@ -4409,6 +4382,8 @@ def hyper_step(
             lower = np.array([bound[0] for bound in bounds])[finite_final]
             upper = np.array([bound[1] for bound in bounds])[finite_final]
             evidence = replace(evidence, coefficients=final_allowed.T @ coefficients)
+            interior = (weights > lower) & (weights < upper)
+            released = release_provisional and bool(np.any(finite_final & ~np.isfinite(hyperparameters.log_smoothing)))
     log_smoothing = log_smoothing.copy()
     log_smoothing[finite_final] = weights
     if released:
@@ -5283,6 +5258,8 @@ def fit_hyperparameters(
         refused_releases[model].add(blocks)
         courses[model].refused.update(names[position] for position in blocks)
         unjudged[model] += max(promised, 0.0)
+        # The budget is for a walk without end. A block is refused once at most.
+        stalled[model] = 0
         hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
         anchors[model], radii[model], displaced[model] = None, None, True
         inner_gains[model] = anchor_gains[model]
