@@ -9,12 +9,12 @@ from typing import Any, Callable, Iterator, Sequence
 
 import numpy as np
 
+from sv_pgs.card_shares import CHUNK, Share, alone, by_chunk
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.packed_genotypes import PackedGenotypes
 
-_CHUNK = 8_192
 _THREADS = 256
 _MOST_DIRECTLY = 3
 """The most columns that a block of threads takes from the packed words, as a power of two: 16 people's values of eight fill half of a thread's registers."""
@@ -24,6 +24,8 @@ _SINGLE_SUMS = 74
 """``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
 _VALUES, _SQUARES, _SQUARES_LOW = 0, 1, 2
 """What ``decode`` writes into the tile (``genotypes.cu``)."""
+_PEAK = 1_024.0
+"""A column's peak in the units of its higher piece (``genotypes.cu``)."""
 _COARSELY, _FINELY, _BRIEFLY = 0, 1, 2
 """How a product's other factor is cut there: in two pieces of 11 bits, whole numbers or each value's own digits, or in one piece."""
 _OF_SQUARES, _OF_MEANS, _OF_COVARIATES = 0, 1, 2
@@ -82,29 +84,32 @@ class People:
 
     A column belongs to the disease ``owner`` names. ``wide`` is the most covariates of any, and the kernels take 0 for those that another one doesn't have: a
     step along them is 0, as they have no part in (C'WC)^+. ``grams`` are the diseases' C'WC, on the host. ``curvatures`` [column] is d'X'WXd, less the
-    covariates' part, of the last step d taken from r."""
+    covariates' part, of the last step d taken from r.
 
-    def __init__(self, cupy: Any, covariates: Sequence[Covariates], weights: Any, residuals: Any, owner: np.ndarray) -> None:
-        people = weights.shape[1]
+    With a ``share`` these are the people of one card. What is summed over people here (``weighted``, ``grams``, ``totals``, ``curvatures`` and the covariates' steps) is
+    everybody's all the same."""
+
+    def __init__(self, cupy: Any, covariates: Sequence[Covariates], weights: Any, residuals: Any, owner: np.ndarray, share: Share | None = None) -> None:
+        self.share = share or alone(weights.shape[1])
         self.wide = max(own.count for own in covariates)
         # Held here too: the kernels go by the ``places``.
         self.covariates = [own.among(self.wide) for own in covariates]
         self.places = cupy.asarray([own.data.ptr for own in self.covariates], dtype=np.uint64)
-        self.weights, self.chunks = weights, -(-people // _CHUNK)
+        self.weights = weights
         self._seat(cupy, residuals, owner)
-        self.weighted, grams = cupy.empty((len(covariates), self.wide)), cupy.empty((len(covariates), self.wide, self.wide))
-        for disease, own in enumerate(self.covariates):
-            design = own[: self.wide].astype(np.float64)
-            weighted = design * weights[disease]
-            self.weighted[disease], grams[disease] = weighted.sum(axis=1), weighted @ design.T
-        self.grams = to_host(grams)
+        sums = [
+            by_chunk(cupy, own[: self.wide], cupy.concatenate([weight[None], own[: self.wide].astype(np.float64) * weight]))
+            for own, weight in zip(self.covariates, weights, strict=True)
+        ]
+        found = self.share.sum_of_chunks(cupy, cupy.stack(sums, axis=1))  # [disease][covariate][the weights and then the covariates times them]
+        self.weighted, self.grams = found[:, :, 0].copy(), to_host(found[:, :, 1:])
         # Of (C'WC)^+: among the people of one disease a covariate can be constant.
-        self.inverses = cupy.asarray(np.linalg.pinv(self.grams, rcond=people * np.finfo(np.float64).eps, hermitian=True))
+        self.inverses = cupy.asarray(np.linalg.pinv(self.grams, rcond=self.share.everybody * np.finfo(np.float64).eps, hermitian=True))
 
     def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
         columns, own = residuals.shape[0], self.wide
         self.residuals, self.owner = residuals, cupy.asarray(owner, dtype=np.int32)
-        self.parts = cupy.empty((columns, residuals.shape[1] // GROUP, 3 + own))
+        self.parts = cupy.empty((columns, max(residuals.shape[1] // GROUP, self.share.chunks[-1].stop), 3 + own))
         self.steps = cupy.empty((columns, own), dtype=np.float32)
         self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
 
@@ -197,15 +202,16 @@ class CardGenotypes:
         arrays = places.words, places.ahead, places.first, places.others, self._records[here], self._rows[here], self._ways[here]
         return here.stop - here.start, math.prod(places.words.shape[1:]), arrays
 
-    def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
-        """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
+    def _product(self, right: Any, columns: int, records: int, back: bool, first: int = 0, last: int | None = None) -> None:
+        """sums [column][.] = right [column][.] times the open block, over the people (``back``), all or those from ``first`` to ``last``, or over the records, both in float16."""
         cublas, handle = self.cupy.cuda.cublas, self.cupy.cuda.device.get_cublas_handle()
         cublas.setStream(handle, self.cupy.cuda.get_current_stream().ptr)
         one, zero = np.ones(1, dtype=np.float32), np.zeros(1, dtype=np.float32)
-        given, made = (self.people, records) if back else (records, self.people)
+        people = (self.people if last is None else last) - first
+        given, made, from_first = (people, records, first * self.tile.itemsize) if back else (records, people, 0)
         cublas.gemmEx(
-            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, columns, given, one.ctypes.data, self.tile.data.ptr, _HALF,
-            self.people, right.data.ptr, _HALF, given, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
+            handle, cublas.CUBLAS_OP_T if back else cublas.CUBLAS_OP_N, cublas.CUBLAS_OP_N, made, columns, given, one.ctypes.data, self.tile.data.ptr + from_first, _HALF,
+            self.people, right.data.ptr + from_first, _HALF, self.people if back else records, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
         )
 
     def products_of_records(self, block: CardBlock) -> tuple[Any, Any]:
@@ -224,15 +230,18 @@ class CardGenotypes:
         self.moved_peaks[:columns], self.centres[:columns] = 0.0, 0.0
         self.move(state)
 
-    def back(self, block: CardBlock | Group, state: People, products: Any, parts: int = 2) -> None:
-        """products [column][record] = X'r of the open block or group, in float64, a strided view's columns too."""
+    def back(self, block: CardBlock | Group, state: People, products: Any, parts: int = 2, spans: Sequence[slice] | None = None) -> None:
+        """products [column][record] = X'r of the open block or group, in float64, a strided view's columns too. With ``spans`` [card] of its records these are the sums over
+        all cards' people at this card's own span, and nothing elsewhere."""
         self.settle(state, parts)
-        self._back(block, state, self.pieces, products, parts)
+        self._back(block, state, self.pieces, products, parts, spans)
 
-    def _back(self, block: CardBlock | Group, state: People, pieces: Any, products: Any, parts: int) -> None:
+    def _back(self, block: CardBlock | Group, state: People, pieces: Any, products: Any, parts: int, spans: Sequence[slice] | None = None) -> None:
         """``back`` for residuals that are cut into ``pieces``."""
         columns, records = state.residuals.shape[0], block.last - block.first
         self._product(pieces, parts * columns, records, True)
+        if spans is not None:
+            state.share.add_up(self.sums[: parts * columns * records].reshape(parts * columns, records), spans)
         kernel("genotypes", "join_records", COVARIATES=state.wide)((-(-records * columns // _THREADS),), (_THREADS,), (
             self.sums, state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products,
             np.int64(products.strides[0] // 8 if products.ndim == 2 else records), np.int32(parts),
@@ -325,11 +334,14 @@ class CardGenotypes:
     def move(self, state: People, again: bool = False, parts: int = 2) -> None:
         """r = r - W X d for the products X d that ``sums`` holds, in the units of ``moved_peaks`` and ``centres``; ``again``, right after a move, only
         for the columns whose peak is not 0."""
-        kernel("genotypes", "move", COVARIATES=state.wide)((state.residuals.shape[0], state.chunks), (_THREADS,), (
-            self.sums, self.moved_peaks, self.centres, state.weights, state.owner, state.places, state.residuals, state.parts, np.int32(self.people),
-            np.int32(state.chunks), np.int32(again), np.int32(parts),
+        columns, (own, chunks), wide = state.residuals.shape[0], (state.share.chunks[state.share.number], state.share.chunks[-1].stop), state.parts.shape[2]
+        by_people = state.parts.ravel()[: columns * chunks * wide].reshape(columns, chunks * wide)
+        kernel("genotypes", "move", COVARIATES=state.wide)((columns, own.stop - own.start), (_THREADS,), (
+            self.sums, self.moved_peaks, self.centres, state.weights, state.owner, state.places, state.residuals, by_people[:, own.start * wide :], np.int32(self.people),
+            np.int32(chunks), np.int32(again), np.int32(parts),
         ))
-        self._covariates_due(state, state.chunks)
+        state.share.hand_round(by_people, [slice(runs.start * wide, runs.stop * wide) for runs in state.share.chunks])
+        self._covariates_due(state, chunks)
 
     def _covariates_due(self, state: People, runs: int) -> None:
         """The covariates' step that the last move leaves due, from its sums over so many ``runs`` of people."""
@@ -342,40 +354,40 @@ class CardGenotypes:
     def squares(self, state: People) -> Iterator[tuple[slice, Any, Any]]:
         """Each group's records, their x'Wx without the covariates' part [record][disease], 0 where the covariates span a record, and the regressions
         [record][disease][covariate] (float32) of their columns on the covariates, both at the weights. The next group writes over them."""
-        cupy, diseases, own, width = self.cupy, state.weights.shape[0], state.wide, self.tile.shape[0]
+        cupy, diseases, own, width, share = self.cupy, state.weights.shape[0], state.wide, self.tile.shape[0], state.share
         self.widen(own)
-        peaks, totals = state.weights.max(axis=1), state.weights.astype(np.float64).sum(axis=1)
-        own_peaks = (peaks[:, None] * cupy.stack([cupy.abs(covariates[:own]).max(axis=1) for covariates in state.covariates])).ravel()
-        first, second, across = cupy.empty(diseases * width), cupy.empty(diseases * width), cupy.empty(diseases * own * width)
+        peaks, largest = (
+            share.total(values, cupy.maximum) for values in (state.weights.max(axis=1), cupy.stack([cupy.abs(covariates[:own]).max(axis=1) for covariates in state.covariates]))
+        )
+        own_peaks, totals = (peaks[:, None] * largest).ravel(), share.sum_of_chunks(cupy, by_chunk(cupy, state.weights, cupy.ones_like(state.weights[:1])))[:, 0]
         out, regressions = cupy.empty((width, diseases)), cupy.empty((width, diseases, own), dtype=np.float32)
         for group in self.groups:
             records = np.int32(group.last - group.first)
-            for found in (first, second, across):
-                found[...] = 0.0
             self.open_group(group)
-            self._weights_back(state, peaks, False, records, first)
-            self._weights_back(state, own_peaks, True, records, across)
+            first, across, second = self._weights_back(state, peaks, False, records), self._weights_back(state, own_peaks, True, records), 0.0
             for what in (_SQUARES, _SQUARES_LOW) if group.dosages else (_SQUARES,):
                 self.open_group(group, what)
-                self._weights_back(state, peaks, False, records, second)
+                second = second + self._weights_back(state, peaks, False, records)
             kernel("genotypes", "square_up", COVARIATES=own)((-(-records // _THREADS), diseases), (_THREADS,), (
                 first, second, across, state.weighted, state.inverses, totals, group.means, group.scales, records, np.int32(diseases), out, regressions,
             ))
             yield slice(group.first, group.last), out[: int(records)], regressions[: int(records)]
 
-    def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32, found: Any) -> None:
-        """found += the open tile times the weights' columns [disease], or [disease][covariate] in one part."""
-        parts = 1 if by_covariate else 2
+    def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32) -> Any:
+        """The open tile times the weights' columns [disease], or [disease][covariate] in one part, summed over all people [column][record], in float64."""
+        parts, found = 1 if by_covariate else 2, self.cupy.zeros((peaks.size, int(records)))
         held = 2 * self.columns // parts
         for start in range(0, peaks.size, held):
             columns = min(held, peaks.size - start)
             kernel("genotypes", "cut_weights", COVARIATES=state.wide)((-(-self.people // _THREADS), columns), (_THREADS,), (
                 state.weights, state.places, peaks, np.int32(start), np.int32(by_covariate), np.int32(self.people), self.pieces,
             ))
-            self._product(self.pieces, parts * columns, int(records), True)
-            kernel("genotypes", "join_sums", COVARIATES=state.wide)((-(-int(records) * columns // _THREADS),), (_THREADS,), (
-                self.sums, peaks, np.int32(start), np.int32(parts), records, np.int32(columns), found,
-            ))
+            for first in range(0, self.people, CHUNK):
+                self._product(self.pieces, parts * columns, int(records), True, first, min(first + CHUNK, self.people))
+                kernel("genotypes", "join_sums", COVARIATES=state.wide)((-(-int(records) * columns // _THREADS),), (_THREADS,), (
+                    self.sums, np.int32(start), np.int32(parts), records, np.int32(columns), found,
+                ))
+        return state.share.total(found) * (peaks.astype(np.float64)[:, None] / _PEAK)
 
     def spread(self, state: People, laws: Callable[[slice], tuple[Any, Any]]) -> Any:
         """The variance of each person's linear predictor [disease][person], in float64, from the effects and the covariates' coefficients: ``laws`` gives

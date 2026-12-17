@@ -5,7 +5,8 @@
 People, genotypes and traits are those of ``benchmarks.card_sweeps``: every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
 kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included, and
-``size and noise`` those between two reads."""
+``size and noise`` those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
+each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it."""
 from __future__ import annotations
 
 import argparse
@@ -13,15 +14,17 @@ import itertools
 import sys
 import time
 from collections import defaultdict
+from typing import Any
 
 import numpy as np
 
-from benchmarks.card_sweeps import CLASSES, NODES, Source, clocked, simulated
+from benchmarks.card_sweeps import CLASSES, NODES, Room, clocked, simulated
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
+from sv_pgs.card_shares import Share, Shares
 from sv_pgs.compute_budget import _cupy
-from sv_pgs.packed_genotypes import GROUP
+from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE
 
 
@@ -39,37 +42,46 @@ def main() -> None:
     parser.add_argument("--learning", action="store_true", help="with a chance to act for each record and trait, and the slopes in four numbers of the law")
     parser.add_argument("--reads", type=int, default=4)
     parser.add_argument("--fractions", type=float, default=0.02)
+    parser.add_argument("--cards", type=int, default=1, help="among which the people are shared")
     given = parser.parse_args()
-    people, padded, stream = given.people, -(-given.people // GROUP) * GROUP, cupy.cuda.get_current_stream()
+    people = given.people
     made = simulated(cupy, people, max(given.traits), given.fractions)
     name = cupy.cuda.runtime.getDeviceProperties(0)["name"].decode()
 
-    def on_card(values: np.ndarray) -> object:
-        placed = cupy.zeros((values.shape[0], padded), dtype=np.float32)
-        placed[:, :people] = cupy.asarray(values)
-        return placed
-
     grid = np.linspace(-18.0, -2.0, NODES)
     density = np.exp(-0.5 * ((grid + 11.0) / 1.5) ** 2) + 0.03 * np.exp(-0.5 * (grid + 7.5) ** 2)
-    adjusting = Covariates(cupy, on_card(made.covariates.T))
-    print("card\trecords\ttraits\tchains\tbeside\tpasses\twhat\trepeat\tseconds", flush=True)
-    for records in given.records:
-        source = Source(cupy, made.codes, records, made.means, made.scales)
-        packed, classes = source.source.packed, cupy.asarray(made.host.integers(0, CLASSES, records), dtype=np.int32)
+    print("card\tcards\trecords\ttraits\tchains\tbeside\tpasses\twhat\trepeat\tseconds", flush=True)
+
+    def work(share: Share) -> None:
+        for records in given.records:
+            timed(share, records)
+
+    def timed(share: Share, records: int) -> None:
+        stream, here = cupy.cuda.get_current_stream(), slice(share.people.start, share.people.stop)
+
+        def on_card(values: np.ndarray) -> object:
+            return cupy.asarray(np.pad(values[:, here], ((0, 0), (0, -len(share.people) % GROUP))), dtype=np.float32)
+
+        order, adjusting = np.arange(records) % made.codes.records, Covariates(cupy, on_card(made.covariates.T))
+        packed = PackedGenotypes(cupy, Room(), made.codes, order, np.array([0, records]), share.people)
+        means, scales, classes = made.means[order], made.scales[order], cupy.asarray(np.random.default_rng(3).integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, np.arange(records), np.ones(records), adjusting, 1, first, beside) for first in (PIECE, PIECE // 2)]
+            layouts = [
+                Layout(cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, 1, first, beside, share) for first in (PIECE, PIECE // 2)
+            ]
             stream.synchronize()
             laid = time.perf_counter() - began
             for traits, passes in itertools.product(given.traits, given.passes):
                 columns = traits * given.chains
 
                 def row(what: str, repeat: int, seconds: float) -> None:
-                    print(f"{name}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
+                    if share.number == 0:
+                        print(f"{name}\t{share.count}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
 
                 row("layouts", 1, laid)
                 owner = np.repeat(np.arange(traits), given.chains)
-                state = People(cupy, [adjusting] * traits, on_card(made.weights[:traits]), on_card((np.sqrt(made.weights) * made.residuals)[owner]), owner)
+                state = People(cupy, [adjusting] * traits, on_card(made.weights[:traits]), on_card((np.sqrt(made.weights) * made.residuals)[owner]), owner, share)
                 for layout in layouts:
                     layout.genotypes.widen(columns)
                 prior = Prior(
@@ -94,10 +106,25 @@ def main() -> None:
                 stream.synchronize()
                 row("size and noise", 1, time.perf_counter() - began)
                 spent: dict[str, float] = defaultdict(float)
-                before = clocked(cupy, spent, card_sampler)
-                seconds = read(sampler)
-                for place, attribute, value in before:
-                    setattr(place, attribute, value)
+                if share.count == 1:
+                    before = clocked(cupy, spent, card_sampler)
+                    seconds = read(sampler)
+                    for place, attribute, value in before:
+                        setattr(place, attribute, value)
+                else:
+                    cross = share.swap
+
+                    def crossing(values: list[Any]) -> list[Any]:
+                        stream.synchronize()
+                        started = time.perf_counter()
+                        came = cross(values)
+                        spent["crossing"] += time.perf_counter() - started
+                        spent["crossing, GB"] += sum(own.nbytes for number, own in enumerate(came) if number != share.number and own is not None) / 1e9
+                        return came
+
+                    share.swap = crossing
+                    seconds = read(sampler)
+                    share.swap = cross
                 row("read, waited for", 1, seconds)
                 for what, own_seconds in sorted(spent.items(), key=lambda pair: -pair[1]):
                     row(what, 1, own_seconds)
@@ -107,6 +134,8 @@ def main() -> None:
                 cupy.get_default_memory_pool().free_all_blocks()
             del layouts
             cupy.get_default_memory_pool().free_all_blocks()
+
+    Shares(cupy, range(given.cards), people).run(work)
 
 
 if __name__ == "__main__":

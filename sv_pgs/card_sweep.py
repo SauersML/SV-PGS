@@ -6,7 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.card_genotypes import CardGenotypes, People
+from sv_pgs.card_genotypes import CardBlock, CardGenotypes, People
+from sv_pgs.card_shares import Share, alone
 from sv_pgs.cuda import kernel
 
 _THREADS = 256
@@ -44,6 +45,16 @@ class Laws:
                 raise ValueError(f"the laws' {field.name} isn't in C order without gaps")
 
 
+def correlate(genotypes: CardGenotypes, block: CardBlock, width: int, stretches: int, share: Share, home: int, table: Any) -> None:
+    """The correlations of the ``block``'s records among all people into the ``table`` [``width``][``width``] of card ``home``, in units of 1 / 32767."""
+    genotypes.open(block)
+    products, sums = (share.total_on(home, values) for values in genotypes.products_of_records(block))
+    if share.number == home:
+        kernel("chain", "correlate", WIDTH=width, STRETCHES=stretches, NODES=1)((-(-width // _THREADS), width), (_THREADS,), (
+            products, sums, np.float64(share.everybody), np.int32(block.last - block.first), table,
+        ))
+
+
 class CardSweeps:
     """The blocks' common correlations, laid out once, and the arrays of a sweep of so many diseases (``seat``).
 
@@ -54,10 +65,7 @@ class CardSweeps:
         self.cupy, self.genotypes, self.width, self.stretches = cupy, genotypes, width, stretches
         self.correlations = [cupy.empty((len(group.blocks), width, width), dtype=np.int16) for group in genotypes.groups]
         for block, found in zip(genotypes.blocks, self.tables, strict=True):
-            genotypes.open(block)
-            kernel("chain", "correlate", WIDTH=width, STRETCHES=stretches, NODES=1)((-(-width // _THREADS), width), (_THREADS,), (
-                *genotypes.products_of_records(block), np.float64(genotypes.counted), np.int32(block.last - block.first), found,
-            ))
+            correlate(genotypes, block, width, stretches, alone(genotypes.counted), 0, found)
         self.seat(1)
 
     @property

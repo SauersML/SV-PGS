@@ -56,15 +56,19 @@ def _piece(start: int, stop: int, groups: int, others: int) -> _Piece:
 
 
 class PackedGenotypes:
-    """The records ``records`` of ``codes`` for the current card, numbered in their order there. No piece crosses one of ``borders``, numbers
-    from 0 to their count. ``starts`` are the pieces' first ones and the count, ``fractions`` each record's codes that are no whole genotype."""
+    """The records ``records`` of ``codes`` for the current card, numbered in their order there, of all people or of these ``people``. No piece crosses one of
+    ``borders``, numbers from 0 to their count. ``starts`` are the pieces' first ones and the count, ``fractions`` each record's codes that are no whole genotype,
+    among all people: every card that has some of them takes a record in the same units."""
 
-    def __init__(self, cupy: Any, broker: MemoryBroker, codes: SharedCodes, records: NDArray[np.int64], borders: NDArray[np.int64]) -> None:
+    def __init__(
+        self, cupy: Any, broker: MemoryBroker, codes: SharedCodes, records: NDArray[np.int64], borders: NDArray[np.int64], people: range | None = None,
+    ) -> None:
         self._cupy, self._broker, self._codes, self._records = cupy, broker, codes, records
-        self.fractions = codes.fractions[records]
+        self._people = range(codes.people) if people is None else people
+        self.fractions, self._between = codes.fractions[records], codes.fractions_among(records, self._people)
         self.starts = np.array([*(first for start, stop in zip(borders[:-1], borders[1:]) for first in range(start, stop, PIECE)), records.size], dtype=np.int64)
-        spans, groups = list(zip(self.starts[:-1].tolist(), self.starts[1:].tolist())), -(-codes.people // GROUP)
-        self._pieces = [_piece(start, stop, groups, int(self.fractions[start:stop].sum())) for start, stop in spans]
+        spans, groups = list(zip(self.starts[:-1].tolist(), self.starts[1:].tolist())), -(-len(self._people) // GROUP)
+        self._pieces = [_piece(start, stop, groups, int(self._between[start:stop].sum())) for start, stop in spans]
         self.nbytes = sum(piece.size for piece in self._pieces)
         self._pool = device_pool(int(cupy.cuda.runtime.getDevice()))
         # Two pieces can be on their way at once: a place each in the host's page-locked memory and, where they can't stay, on the card.
@@ -113,7 +117,10 @@ class PackedGenotypes:
             self._sender, self._sent = cupy.cuda.Stream(non_blocking=True), [cupy.cuda.Event() for _ in self._berths]
         slot = self._last = next(slot for slot in (1 - self._last, self._last) if beside is None or self._guests[slot] is not beside)
         self._sent[slot].synchronize()
-        self._codes.places(self._records[piece.start : piece.stop], piece.within(self._staged[slot]))
+        places, here = piece.within(self._staged[slot]), slice(piece.start, piece.stop)
+        places.first[0] = 0
+        np.cumsum(self._between[here], out=places.first[1:])
+        self._codes.places(self._records[here], places, self._people)
         guest = self._guests[slot]
         if guest is not None:
             guest.leave()
