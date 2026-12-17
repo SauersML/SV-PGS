@@ -109,6 +109,8 @@ def compared(data: object, fit: Callable, first: int, limit: int) -> dict:
 def table(lines: list[dict]) -> str:
     """Per version: traits, r2 and converged, and against ``whole`` on the same traits the seconds and the mean changes, with standard errors over studies:
     of the r2, and for the draws of the share of people whose 90% interval holds the truth and of the learned variance."""
+    if not any(line["arms"].get("whole") for line in lines):
+        return f"no fit in {len(lines)} studies: {next(iter(lines[0]['failed'].values()), '') if lines else ''}"
     changes = [name for name in ("r2", "people_interval", "learned_variance") if any(row.get(name) is not None for line in lines for row in line["arms"].get("whole", []))]
     out = [f"| version | traits | r2 | converged | failed | seconds against whole | largest r2 gain, loss | {' | '.join(changes)} |", "|---" * (7 + len(changes)) + "|"]
     for name in ARMS:
