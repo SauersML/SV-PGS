@@ -1,0 +1,7 @@
+first	second	measure	per
+full_all_tried	full	r2	
+per_genotype	full	r2	
+per_genotype	full_all_tried	r2	
+ridge	full	r2	
+true_prior	full	r2	
+per_genotype	full	criterion	
