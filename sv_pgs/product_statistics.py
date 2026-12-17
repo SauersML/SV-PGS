@@ -161,8 +161,9 @@ def compute_product_statistics(
     rng = np.random.default_rng(seed)
     probe = rng.standard_normal(count)
     operand = np.column_stack([covariates, targets, probe])
-    # A product's rounding: every code counts at most 254 from its commoner homozygote.
-    rounding = 254.0 * (count + 16) * np.finfo(np.float64).eps * float(np.abs(probe).sum())
+    # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |probe|, less half of that
+    # times the probe's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |probe| roundings of eps / 2; this is over twice as much.
+    rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * float(np.abs(probe).sum())
     tiles = DosageStoreTileSource(store, candidates)
     borders = {name: _borders(np.asarray(tiles.unsplittable_groups(name), dtype=np.int64), BLOCK_RECORDS) for name in tiles.chromosomes()}
     firsts = dict(zip(borders, np.cumsum([0, *(cuts[-1] for cuts in borders.values())]).tolist()))
