@@ -464,7 +464,9 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             "noise": float(np.asarray(model.noise_variance).ravel()[0]),
             # The bound under the law the fit ended with, before any average over laws: at the main solution and at the highest, and the penalty on that law,
             # which neither has in it. A version that doesn't write them gives None.
-            "bound": next((tuple(map(float, found)) for found in reversed(re.findall(r"; ELBO (\S+) at the main one, (\S+) at the highest, penalty (\S+)", told))), None)}
+            "bound": next((tuple(map(float, found)) for found in reversed(re.findall(r"; ELBO (\S+) at the main one, (\S+) at the highest, penalty (\S+)", told))), None),
+            # What its linked effects are worth beside that bound at the main solution, and the two together at the best one.
+            "linked": next((tuple(map(float, found)) for found in re.findall(r"on fitted the ELBO is \S+ at the main solution, its linked effects are worth (\S+), and the best solution has (\S+) together", told)), None)}
 
 
 def judged(people: People, name: str, effects: np.ndarray, binary: bool) -> dict[str, dict[str, float]]:
