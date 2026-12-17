@@ -78,7 +78,7 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
     return means, objective
 
 
-def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None):
+def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None, directly=False):
     """The card's laws after so many passes, with each disease's ``turns`` [record][disease] or the records in their own order, with the residuals before and after them and every pass's objective."""
     codes, means, scales, design, covariates, weights, residuals = problem
     squares = np.empty((RECORDS, DISEASES))
@@ -95,6 +95,7 @@ def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None):
     genotypes.arrange([[next(blocks) for _block in range(count)] for count in beside], np.arange(RECORDS), np.ones(RECORDS))
     sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
     sweeps.seat(DISEASES)
+    sweeps.directly = directly
     shape = (RECORDS, DISEASES)
     turns = np.tile((np.arange(RECORDS) % WIDTH)[:, None], DISEASES) if turns is None else turns
     laws = Laws(
@@ -124,13 +125,13 @@ def _drift(problem, start, end, means):
     return np.array(found)
 
 
-@pytest.mark.parametrize(("stretches", "beside"), ((1, (1, 1, 1)), (8, (1, 1, 1)), (1, (2, 1)), (1, (3,))))
-def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, beside: tuple[int, ...]) -> None:
+@pytest.mark.parametrize(("stretches", "beside", "directly"), ((1, (1, 1, 1), False), (8, (1, 1, 1), False), (1, (2, 1), False), (1, (3,), False), (1, (2, 1), True)))
+def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, beside: tuple[int, ...], directly: bool) -> None:
     """Records in runs have several solutions, so ascent from zero can end at another one than the sweeps do. A run goes on from block to block, so
     blocks that step together have more in common here than blocks far apart."""
     problem, passes = _problem(False), 150
     _codes, _means, _scales, design, covariates, weights, residuals = problem
-    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes, beside)
+    sweeps, laws, squares, density, grid, start, end, _objectives = _swept(problem, stretches, passes, beside, directly=directly)
     assert float(sweeps.largest.max()) < 1e-4
     found = laws.mean.get()
     wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, 20, found)
@@ -139,11 +140,12 @@ def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, b
     assert _drift(problem, start, end, found).max() <= 2e-6
 
 
+@pytest.mark.parametrize("directly", (False, True))
 @pytest.mark.parametrize("passes", (1, 50))
-def test_r_stays_the_means_own_beside_a_step_far_larger_than_all_others(passes: int) -> None:
+def test_r_stays_the_means_own_beside_a_step_far_larger_than_all_others(passes: int, directly: bool) -> None:
     """A case alone with an allele: its step per allele is some hundred times the others', which keep fewer digits beside it."""
     problem = _problem(False, rare=True)
-    _sweeps, laws, _squares, _density, _grid, start, end, _objectives = _swept(problem, 1, passes)
+    _sweeps, laws, _squares, _density, _grid, start, end, _objectives = _swept(problem, 1, passes, directly=directly)
     means, scales = laws.mean.get(), problem[2]
     sizes = np.abs(means[:, -1] / scales)
     assert np.all(sizes[RARE] > 30 * np.median(sizes))
@@ -167,10 +169,11 @@ def test_a_disease_s_turns_are_the_order_its_records_are_visited_in(beside: tupl
         assert np.abs(plain[:, disease] - found[:, disease]).max() > 1e-3 * size
 
 
-def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_still_settles() -> None:
+@pytest.mark.parametrize("directly", (False, True))
+def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_still_settles(directly: bool) -> None:
     problem = _problem(True)
     _codes, _means, _scales, design, covariates, weights, residuals = problem
-    sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 1_000)
+    sweeps, laws, squares, density, grid, _start, _end, objectives = _swept(problem, 1, 1_000, directly=directly)
     assert float(sweeps.largest.max()) < 1e-4 and sweeps.shortened[0] > 0
     moves = np.diff(objectives, axis=0)  # from the second pass on: the first one makes the laws
     assert moves.max() <= 1e-3 and np.abs(moves[-1]).max() <= 1e-3

@@ -10,6 +10,9 @@ from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.cuda import kernel
 
 _THREADS = 256
+_DIRECTLY = 12
+"""The most diseases whose products are made from the packed words, without a tile (``cuda/direct.cu``): with more of them the tile's writing and reading are shared
+by enough columns to be repaid."""
 
 
 @dataclass
@@ -83,6 +86,7 @@ class CardSweeps:
         """Room for ``diseases`` in one sweep, their objectives from 0."""
         cupy, width = self.cupy, max(group.last - group.first for group in self.genotypes.groups)
         self.genotypes.widen(diseases)
+        self.directly = diseases <= _DIRECTLY
         self.products, self.steps = cupy.empty(diseases * width), cupy.empty(diseases * width)
         self.sums, self.lengths, self.objective = cupy.empty(4 * diseases), cupy.empty(diseases), cupy.zeros(diseases)
         self.outcomes, self.shortened, self.rises = (cupy.zeros(diseases, dtype=np.int32) for _ in range(3))
@@ -96,7 +100,8 @@ class CardSweeps:
         """One pass over every group, ``rounds`` rounds in each block. A step below ``least`` of its effect's own standard deviation is not passed on
         inside its block. ``objective`` moves by the pass's exact change, and ``largest`` [group][disease] is each group's largest step in such units."""
         for number, group in enumerate(self.genotypes.groups):
-            self.genotypes.open_group(group)
+            if not self.directly:
+                self.genotypes.open_group(group)
             first = np.zeros(state.residuals.shape[0], dtype=np.int32)
             while first.min() < group.last - group.first:
                 last = np.minimum(first + self.together[number], group.last - group.first).astype(np.int32)
@@ -112,7 +117,7 @@ class CardSweeps:
         starts, stops, constants = self.cupy.asarray(first), self.cupy.asarray(last), {"WIDTH": self.width, "STRETCHES": self.stretches, "NODES": laws.density.shape[2]}
         prior = laws.squares[here], laws.log_scale[here], laws.classes[here], laws.density, laws.node_exp, laws.noise
         held = laws.mean[here], laws.variance[here], laws.shift[here], laws.divergence[here]
-        genotypes.back(group, state, self.products)
+        (genotypes.back_directly if self.directly else genotypes.back)(group, state, self.products)
         kernel("chain", "chain", **constants)((count, len(group.blocks)), (_THREADS,), (
             self.products, self.correlations[number], group.places, laws.turns[here], *prior, laws.mean[here], starts, stops, self.walked,
             records, diseases, classes, np.int32(rounds), np.float32(least),
@@ -121,7 +126,7 @@ class CardSweeps:
             self.products, self.walked, group.scales, laws.squares[here], laws.noise, *held, laws.settled, starts, stops, self.proposed, self.divergences,
             self.steps, self.sums, self.largest[number], records, diseases,
         ))
-        genotypes.there(group, self.steps, state)
+        (genotypes.there_directly if self.directly else genotypes.there)(group, self.steps, state)
         warps = -(-count // 32)
         kernel("chain", "judge", **constants)((warps,), (32,), (
             self.sums, state.curvatures, laws.noise, starts, stops, self.objective, self.lengths, self.outcomes, self.shortened, self.rises, genotypes.moved_peaks,
@@ -134,7 +139,10 @@ class CardSweeps:
                 self.products, *prior, *held, laws.settled, starts, stops, state.curvatures, self.lengths, self.outcomes, self.steps, self.proposed,
                 self.divergences, self.objective, records, diseases, classes,
             ))
-            genotypes.move(state, again=True)
+            if self.directly:
+                genotypes.there_directly(group, self.steps, state, again=True)
+            else:
+                genotypes.move(state, again=True)
         kernel("chain", "settle", **constants)((int(records), warps), (32,), (
             self.outcomes, self.lengths, self.steps, starts, stops, laws.squares[here], self.proposed, self.divergences, *held, records, diseases,
         ))

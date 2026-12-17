@@ -36,25 +36,28 @@ def _card(codes, groups, columns, borders=(), stays=True):
     return card
 
 
-def _run(codes, covariates, weights, residuals, steps, owner, borders=(), stays=True):
+def _run(codes, covariates, weights, residuals, steps, owner, borders=(), stays=True, directly=False):
     card = _card(codes, (1,) * len(codes), len(owner), borders, stays)
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals), owner)
     card.begin(state)
     products, curvatures = [], []
-    for block, step in zip(card.blocks, steps):
+    back, there = (card.back_directly, card.there_directly) if directly else (card.back, card.there)
+    for group, step in zip(card.groups, steps):
         out = cupy.empty((len(owner), WIDTH))
-        card.open(block)
-        card.back(block, state, out)
+        if not directly:
+            card.open_group(group)
+        back(group, state, out)
         products.append(out.get())
-        card.there(block, cupy.asarray(step), state)
+        there(group, cupy.asarray(step), state)
         curvatures.append(state.curvatures.get())
-    card.back(card.blocks[-1], state, out)
+    back(card.groups[-1], state, out)
     return [block.dosages for block in card.blocks], products, curvatures, out.get(), state.residuals.get()
 
 
-def test_the_products_are_the_dense_ones() -> None:
+@pytest.mark.parametrize("directly", (False, True))
+def test_the_products_are_the_dense_ones(directly: bool) -> None:
     codes, covariates, weights, residuals, steps = _problem()
-    kept, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER)
+    kept, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER, (50,), directly=directly)
     assert kept == [False, True]
     designs = [(part - part[:, :PEOPLE].mean(axis=1, keepdims=True)) / part[:, :PEOPLE].std(axis=1, keepdims=True) for part in codes]
     for column, disease in enumerate(OWNER):
@@ -75,19 +78,20 @@ def test_the_products_are_the_dense_ones() -> None:
         np.testing.assert_allclose(left[column], residual, atol=1e-5 * np.abs(residual).max())
 
 
-@pytest.mark.parametrize("stays", (True, False))
-def test_genotypes_in_other_pieces_or_sent_anew_each_time_give_the_same_bits(stays: bool) -> None:
+@pytest.mark.parametrize(("borders", "stays", "directly"), (((5, WIDTH - 1, WIDTH + 40), True, False), ((5, WIDTH - 1, WIDTH + 40), False, False), ((), False, True)))
+def test_genotypes_in_other_pieces_or_sent_anew_each_time_give_the_same_bits(borders: tuple[int, ...], stays: bool, directly: bool) -> None:
     problem = _problem()
-    here, there = _run(*problem, OWNER), _run(*problem, OWNER, (5, WIDTH - 1, WIDTH + 40), stays)
+    here, there = _run(*problem, OWNER, directly=directly), _run(*problem, OWNER, borders, stays, directly)
     for one, other in zip((*here[1], *here[2], here[3], here[4]), (*there[1], *there[2], there[3], there[4]), strict=True):
         np.testing.assert_array_equal(other, one)
 
 
-def test_a_column_alone_has_the_same_bits() -> None:
+@pytest.mark.parametrize("directly", (False, True))
+def test_a_column_alone_has_the_same_bits(directly: bool) -> None:
     codes, covariates, weights, residuals, steps = _problem()
-    codes = [codes[0], codes[0]]
-    together = _run(codes, covariates, weights, residuals, steps, OWNER)
-    alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3])
+    codes = codes if directly else [codes[0], codes[0]]
+    together = _run(codes, covariates, weights, residuals, steps, OWNER, directly=directly)
+    alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3], directly=directly)
     for one, other in zip((*together[1], *together[2], together[3], together[4]), (*alone[1], *alone[2], alone[3], alone[4])):
         np.testing.assert_array_equal(one[2], other[0])
 
