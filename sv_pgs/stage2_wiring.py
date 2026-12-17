@@ -297,9 +297,9 @@ def require_memory(size: FitSize | None, orders: int, budget: ComputeBudget) -> 
 
 
 def kept_orders(orders: int, binary: bool) -> int:
-    """The orders whose solutions a model weighs together, and so has their moves over the people at once. A yes/no trait has them at its fitted prior and again over the variances of each of the two
-    priors it is averaged over."""
-    return 3 * (2 + orders) - 2 if binary else orders
+    """The orders whose solutions a model weighs together, and so has their moves over the people at once. Every trait has them at its fitted prior and again over the variances of each of the
+    seven priors that one of the compared averages is over (``full_data_fit.ARM``)."""
+    return 8 * (2 + orders) - 2
 
 
 def _share(budget: ComputeBudget, size: FitSize) -> int:
