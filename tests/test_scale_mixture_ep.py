@@ -684,6 +684,38 @@ def test_v_is_charged_the_error_its_integrals_reached_not_the_one_asked_for():
         assert charged < 0.25 * tolerance
 
 
+@pytest.mark.parametrize("open_weights", ((4, 5), (1, 5), (2, 3), (0, 3)))
+def test_v_is_never_above_what_the_data_can_gain(open_weights):
+    """V is the log of a mean of exp(E) over priors, so it is at most the largest E, and no prior gains more than the best effects do in likelihood, l' Lambda^-1 l / 2. Here
+    all the density's mass lies on variances the data can't see: E is 0, no effect moves, and the cavities held at that place promise five times what correlated
+    columns can give together. Two weights are so small that V's lines run far out from there."""
+    generator = np.random.default_rng(1)
+    variant_count, people, nodes = 60, 300, np.linspace(np.log(1e-12), np.log(0.5), 12)
+    position = generator.uniform(-1.0, 1.0, variant_count)
+    prior = scale_mixture_prior(
+        class_index=(generator.random(variant_count) < 0.35).astype(np.int64), log_variance_offset=np.log(generator.uniform(0.3, 1.0, variant_count)),
+        annotation_design=np.column_stack([(generator.random(variant_count) < 0.4).astype(float), position, position**2, position**3]),
+        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)), AnnotationGroup(columns=np.array([1, 2, 3]), penalty=np.eye(3))),
+        nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    columns = generator.standard_normal((people, variant_count)) + 1.5 * np.repeat(generator.standard_normal((people, variant_count // 10)), 10, axis=1)
+    columns = (columns - columns.mean(axis=0)) / columns.std(axis=0)
+    effects = np.where(generator.random(variant_count) < 0.1, generator.normal(0.0, 0.2, variant_count), 0.0)
+    outcome = columns @ effects + generator.standard_normal(people)
+    likelihood, linear = columns.T @ columns, columns.T @ (outcome - outcome.mean())
+    spacing = nodes[1] - nodes[0]
+    place = engine.log_normal_hyperparameters(prior, nodes[0] - 3.0 * spacing, 0.3 * spacing)
+    weights = np.full(len(prior.smoothing_blocks), np.inf)
+    weights[list(open_weights)] = -3.15, -10.03
+    cavity, moments = dense_mean_field(prior, place.coefficients, likelihood, linear, np.zeros(variant_count), _WORKING_BYTES)
+    correction = engine.curvature_correction(prior, place.coefficients, cavity, dense_mean_field_curvature(likelihood, moments), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    evidence = _data_value(prior, place.coefficients, cavity, _WORKING_BYTES)
+    assert abs(evidence) < 1e-6, "no effect at all"
+    state = engine._outer_state(prior, replace(place, log_smoothing=weights), _stub_point(prior, cavity, evidence_offset=0.0), correction, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    # No value at all would be an answer as well.
+    assert state is None or state.value <= 0.5 * float(linear @ np.linalg.solve(likelihood, linear)) + state.error + _EVIDENCE_TOLERANCE
+
+
 def test_the_kronrod_rule_is_quadpacks():
     # The embedded Gauss rule is the 7-point Gauss-Legendre rule, and the 15-point Kronrod rule integrates every
     # polynomial of degree 22 exactly (3 n + 1 for n = 7).
