@@ -7,11 +7,8 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.gatksv_source import GatksvBlock, MISSING_QUALITY
-from sv_pgs.gatksv_store_rows import (
+from all_of_us.gatksv_source import GatksvBlock, MISSING_QUALITY
+from all_of_us.gatksv_store_rows import (
     GatksvRows,
     ImputedSvRecords,
     PairEvidence,
@@ -22,7 +19,10 @@ from sv_pgs.gatksv_store_rows import (
     gatksv_sites,
     one_to_one,
 )
-from sv_pgs.sv_pairs import MINIMUM_PAIRING_Z, SvSites, candidate_pairs
+from all_of_us.sv_pairs import MINIMUM_PAIRING_Z, SvSites, candidate_pairs
+from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.config import VariantClass
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 _SAMPLE_COUNT = 20_000
 _ONE_GROUP = np.zeros(_SAMPLE_COUNT, dtype=np.int64)

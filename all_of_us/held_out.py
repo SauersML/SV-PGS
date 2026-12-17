@@ -10,16 +10,11 @@ from typing import Any, Callable, Iterable, Mapping, Sequence, TypeAlias
 import numpy as np
 from scipy import stats
 
+from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
 from all_of_us.effects import CONFIDENCE_LEVEL, with_interval
-from all_of_us.people import Cohort
-from all_of_us.run import Run
-from sv_pgs import held_out_comparison
-from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.all_of_us import reportable_count, reportable_partition
-from sv_pgs.artifact import cohort_digest
-from sv_pgs.held_out_comparison import residualized
-from sv_pgs.output_tables import (
+from all_of_us.held_out_comparison import residualized
+from all_of_us.output_tables import (
     HETEROGENEITY,
     META_ANALYSIS,
     PAIRED_DIFFERENCES,
@@ -31,6 +26,11 @@ from sv_pgs.output_tables import (
     number_text,
     shown_counts,
 )
+from all_of_us.people import Cohort
+from all_of_us.phenotypes import reportable_count, reportable_partition
+from all_of_us.run import Run
+from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.artifact import cohort_digest
 
 LOGGER = logging.getLogger(__name__)
 

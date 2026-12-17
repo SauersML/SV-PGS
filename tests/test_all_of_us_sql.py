@@ -19,7 +19,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from sv_pgs.all_of_us import (
+from all_of_us.phenotypes import (
     DISEASE_DEFINITIONS,
     DiseaseDefinition,
     LabCriterion,
@@ -46,7 +46,7 @@ WORKING_BYTES = 1 << 28
 def _identity_transform_fit(monkeypatch) -> None:
     """The occasion model at the identity transform, for tests of the SQL feeding it (the exponent's search is
     tested in tests/test_all_of_us_phenotypes.py)."""
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, working_bytes))
 
 DATASET = "aou_workspace.cdr_dataset"
 
@@ -478,7 +478,7 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
             "level_mean": np.zeros(persons), "reliability": np.full(persons, 0.5),
         })()
 
-    monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", stand_in)
+    monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
     rows = cdr.measurement_rows(egfr)
     training_rows, summary = measurement_targets(egfr, rows, WORKING_BYTES)
     # A skipped sex at birth is not guessed: the eGFR is not one value, so the trait leaves the person out.
