@@ -318,6 +318,148 @@ binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_400, repeated - effects_
 binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_400, repeated - effects_noise_prior_400	1	-3.3					0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	-0.002591					0		3a8b2712
 binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	-18.9					0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	package	5	0.073177	0.039495		385.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	package	5	9.4446	8.3752		385.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	package	5	436.86	100.9		385.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_10	5	0.078523	0.042991		0.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_10	5	0.84012	0.19195		0.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_10	5	0.46	0.024495		0.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_25	5	0.076346	0.041663		1.2	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_25	5	0.93958	0.24199		1.2	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_25	5	1.14	0.04		1.2	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_50	5	0.078801	0.043002		2.3	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_50	5	0.9321	0.23459		2.3	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_50	5	2.24	0.08124		2.3	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_100	5	0.078982	0.042643		4.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_100	5	0.91836	0.22161		4.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_100	5	4.52	0.1772		4.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_200	5	0.078631	0.042312		9.4	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_200	5	0.92108	0.22222		9.4	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_200	5	9.04	0.36139		9.4	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_400	5	0.077689	0.041661		18.8	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_400	5	0.93424	0.22728		18.8	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_400	5	18.04	0.72014		18.8	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_800	5	0.077772	0.041844		37.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_800	5	0.9285	0.2261		37.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_800	5	36.04	1.4271		37.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_1600	5	0.077996	0.041941		75.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_1600	5	0.92728	0.22343		75.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_1600	5	72.18	2.8542		75.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_400_with_intervals	5	0.077689	0.041661		16.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_400_with_intervals	5	0.93424	0.22728		16.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_400_with_intervals	5	16.22	0.72622		16.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	first_solution	5	0.071998	0.038909		0	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	first_solution	5	9.4408	8.376		0	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	first_solution	5	0	0		0	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_from_first_solution_100	5	0.077239	0.04146		4.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_from_first_solution_100	5	0.92378	0.22221		4.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_from_first_solution_100	5	4.08	0.14629		4.1	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_from_first_solution_400	5	0.077342	0.041559		15.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_from_first_solution_400	5	0.92406	0.22188		15.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_from_first_solution_400	5	15.66	0.66678		15.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_variance_100	5	0.074834	0.040076		5.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_noise_variance_100	5	0.7948	0.14325		5.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_noise_variance_100	5	5.78	0.27821		5.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_variance_400	5	0.075477	0.04038		19.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_noise_variance_400	5	0.77604	0.20792		19.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_noise_variance_400	5	20.3	1.0724		19.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_variance_1600	5	0.075432	0.040314		78.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_noise_variance_1600	5	0.81966	0.20358		78.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_noise_variance_1600	5	78.78	2.4022		78.6	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_prior_400	5	0.076362	0.040748		27.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_noise_prior_400	5	0.63737	0.26151		27.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_noise_prior_400	5	28.28	1.0832		27.5	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_prior_1600	5	0.06874	0.036901		87.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	slope	effects_noise_prior_1600	5	0.66378	0.26649		87.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	seconds	effects_noise_prior_1600	5	87.72	2.5257		87.7	0.6	0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_10 - package	5	0.0053454	0.0079561				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_100 - package	5	0.0058048	0.0074866				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_1600 - package	5	0.0048184	0.0066722				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_200 - package	5	0.0054536	0.0070783				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_25 - package	5	0.0031681	0.0082858				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_400 - package	5	0.0045113	0.0060199				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_400_with_intervals - package	5	0.0045113	0.0060199				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_50 - package	5	0.0056239	0.008915				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_800 - package	5	0.0045945	0.0066672				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_from_first_solution_100 - package	5	0.0040619	0.0061587				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_from_first_solution_400 - package	5	0.0041641	0.0060819				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_prior_1600 - package	5	-0.004437	0.011763				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_prior_400 - package	5	0.0031844	0.0018677				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_variance_100 - package	5	0.0016568	0.0054934				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_variance_1600 - package	5	0.0022541	0.0040943				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	effects_noise_variance_400 - package	5	0.0022998	0.0049168				0		3a8b2712
+binary_5	0.05	all	10000	all	all	r2	first_solution - package	5	-0.0011796	0.0011796				0		3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	package	3	0.11807	0.051711		273.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	package	3	1.3586	0.43916		273.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	package	3	283.77	56.026		273.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_10	3	0.12746	0.056202		0.4	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_10	3	0.9736	0.2096		0.4	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_10	3	0.43333	0.033333		0.4	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_25	3	0.12366	0.054571		1.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_25	3	1.1383	0.29938		1.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_25	3	1.1	0.057735		1.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_50	3	0.12785	0.056102		2.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_50	3	1.1274	0.28103		2.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_50	3	2.1333	0.088192		2.1	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_100	3	0.12759	0.055646		4.2	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_100	3	1.0948	0.26771		4.2	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_100	3	4.3	0.20817		4.2	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_200	3	0.12679	0.055268		8.5	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_200	3	1.0965	0.27278		8.5	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_200	3	8.6	0.43589		8.5	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_400	3	0.12508	0.05444		16.9	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_400	3	1.116	0.28304		16.9	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_400	3	17.167	0.87623		16.9	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_800	3	0.1255	0.054558		33.8	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_800	3	1.1109	0.2761		33.8	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_800	3	34.3	1.7214		33.8	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_1600	3	0.1258	0.054716		67.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_1600	3	1.1068	0.2727		67.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_1600	3	68.7	3.4429		67.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_400_with_intervals	3	0.12508	0.05444		15.5	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_400_with_intervals	3	1.116	0.28304		15.5	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_400_with_intervals	3	15.2	0.6245		15.5	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	first_solution	3	0.11611	0.051074		0	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	first_solution	3	1.3522	0.43407		0	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	first_solution	3	0	0		0	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_from_first_solution_100	3	0.12437	0.054214		4	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_from_first_solution_100	3	1.0986	0.27491		4	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_from_first_solution_100	3	3.9	0.15275		4	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_from_first_solution_400	3	0.12469	0.054232		15.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_from_first_solution_400	3	1.1015	0.27062		15.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_from_first_solution_400	3	15.2	0.55678		15.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_variance_100	3	0.12109	0.051662		5.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_noise_variance_100	3	0.96607	0.063975		5.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_noise_variance_100	3	5.6667	0.31798		5.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_variance_400	3	0.12189	0.052259		19.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_noise_variance_400	3	0.93977	0.29217		19.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_noise_variance_400	3	19.333	0.70553		19.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_variance_1600	3	0.12173	0.052214		78.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_noise_variance_1600	3	1.0049	0.26268		78.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_noise_variance_1600	3	77.5	2.797		78.6	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_prior_400	3	0.12286	0.053082		27.2	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_noise_prior_400	3	0.9574	0.30945		27.2	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_noise_prior_400	3	27.7	1.6073		27.2	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_prior_1600	3	0.11049	0.048457		87.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	slope	effects_noise_prior_1600	3	0.98713	0.32004		87.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	seconds	effects_noise_prior_1600	3	87.833	4.5616		87.7	1	2	2 not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_10 - package	3	0.0093878	0.013797				2	2 effects_10: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_100 - package	3	0.0095134	0.012984				2	2 effects_100: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_1600 - package	3	0.0077282	0.011682				2	2 effects_1600: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_200 - package	3	0.0087228	0.012336				2	2 effects_200: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_25 - package	3	0.0055891	0.01487				2	2 effects_25: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_400 - package	3	0.0070083	0.010546				2	2 effects_400: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_400_with_intervals - package	3	0.0070083	0.010546				2	2 effects_400_with_intervals: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_50 - package	3	0.0097796	0.01559				2	2 effects_50: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_800 - package	3	0.0074271	0.011702				2	2 effects_800: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_from_first_solution_100 - package	3	0.006298	0.010885				2	2 effects_from_first_solution_100: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_from_first_solution_400 - package	3	0.0066228	0.010695				2	2 effects_from_first_solution_400: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_prior_1600 - package	3	-0.0075845	0.02116				2	2 effects_noise_prior_1600: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_prior_400 - package	3	0.004787	0.0025626				2	2 effects_noise_prior_400: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_variance_100 - package	3	0.0030213	0.0098906				2	2 effects_noise_variance_100: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_variance_1600 - package	3	0.0036583	0.0072431				2	2 effects_noise_variance_1600: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	effects_noise_variance_400 - package	3	0.0038207	0.0087682				2	2 effects_noise_variance_400: not converged and package: not converged	3a8b2712
+binary_5	0.05	all	10000	all	converged	r2	first_solution - package	3	-0.001966	0.001966				2	2 first_solution: not converged and package: not converged	3a8b2712
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	package	6	0.52464	0.013631		399.85		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	slope	package	6	1.037	0.022373		399.85		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	package	6	345.48	78.993		399.85		0		930eabbb
