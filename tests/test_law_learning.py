@@ -13,7 +13,6 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, stage0_lattice
 from sv_pgs.law_learning import CHAINS, NUMBERS, PASSES, STARTS, Learned, Starts, Trait, learn
 from sv_pgs.piece_chains import SUMS
-from sv_pgs.piece_sweeps import _Tables, shares_of
 from sv_pgs.scale_mixture import MomentStart, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -130,12 +129,10 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
     starts.hold_at([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS])
     starts.read()
     learning, sampling, alone = starts.moving, *(starts.copied(len(STARTS) * CHAINS, PASSES) for _copy in range(2))
-    table, = learning._by_weights
-    assert table is not learning._tables and sampling._by_weights[0] is table
-    assert sampling._links is learning._links and np.shares_memory(sampling._load, learning._load) and np.shares_memory(sampling._left, learning._left)
-    alone._by_weights, alone._links = [_Tables(alone._pieces, shares_of(made.training.astype(np.float64)))], {}
-    alone._load, alone._left = np.zeros_like(learning._load), np.empty_like(learning._left)
+    alone._beside = []
     for chains in (sampling, alone):
         chains.read(np.repeat(starts.noise, CHAINS))
+    own, = learning._weighed
+    assert own.tables is not learning._tables and sampling._weighed == [own] and alone._weighed != [own]
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())

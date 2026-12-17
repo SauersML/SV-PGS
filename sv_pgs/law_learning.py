@@ -5,7 +5,7 @@ start has a law of its own and several chains, and all chains are columns of the
 their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no sampling error in it. The noise of
 a start is what its chains leave of the trait on average.
 
-A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains of a start write that likelihood about the same log odds: at first the
+A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains write that likelihood about the same log odds: at first the
 covariates' alone, and after a twentieth of the rounds, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
 from __future__ import annotations
 
@@ -174,10 +174,13 @@ class Starts:
         return about(self.trait.labels, self.trait.main.gaussian.adjusted.own, score, self._counted)
 
     def turn(self) -> None:
-        """The likelihood of a yes/no trait is written anew, about the mean log odds of each start's chains as they stand. That of a measured trait is the same about any."""
+        """The likelihood of a yes/no trait is written anew, about the mean log odds of all chains as they stand. One for all starts, so its people have one weight each and a piece one table. That of a
+        measured trait is the same about any."""
         began = time.perf_counter()
-        for start in range(0 if self.trait.labels is None else self.count):
-            self.moving.write_about(start, self._about(self.moving.predictors(start).mean(axis=0)))
+        if self.trait.labels is not None:
+            reference = self._about(np.mean([self.moving.predictors(start).mean(axis=0) for start in range(self.count)], axis=0))
+            for start in range(self.count):
+                self.moving.write_about(start, reference)
         self.seconds += time.perf_counter() - began
 
     def hold(self, laws: Sequence[effect_law.Nodes]) -> None:
