@@ -136,11 +136,6 @@ CHANGES: dict[str, tuple[str, Callable[[Given, np.random.Generator], Given]]] = 
 }
 
 
-def as_drawn(draw: correctness.Draw) -> Given:
-    position = 1 + 2000 * np.arange(draw.is_sv.size, dtype=np.int64)
-    return Given(dosage=draw.dosage, is_sv=draw.is_sv, position=position, covariates=draw.covariates[:, 1:], traits=draw.trait[:, None])
-
-
 def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     """The other people's scores and their posterior standard deviations by the public fit, and what the fit says of itself."""
     from sv_pgs.artifact import load_model, save_model
@@ -188,7 +183,8 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
 def one(out: Path, setting: str, seed: int) -> None:
     """A draw's fits in this process, each change against the fit as it is."""
     draw = correctness.drawn(correctness.SETTINGS[setting], seed)
-    given = as_drawn(draw)
+    position = 1 + 2000 * np.arange(draw.is_sv.size, dtype=np.int64)
+    given = Given(dosage=draw.dosage, is_sv=draw.is_sv, position=position, covariates=draw.covariates[:, 1:], traits=draw.trait[:, None])
     true = draw.effects @ draw.dosage[:, correctness.TRAINED :]
     base, deviation, said = scored(given)
     rows = []

@@ -169,12 +169,13 @@ _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSE
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
-of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
+of V (no step accepted into a certified state: ``fit_hyperparameters``), nor, where V has no value, a rise of the penalized
+evidence above the walk's highest by more than the tolerance, before it ends where it is, uncertified. The
 loop's own endings do not bound a walk outside every basin: the whole-genome arms reached plans 2-5 after 2-4 h of
 EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
+and its test, whose fixed points don't say what the evidence is, raises the budget. It is also the number of polished places in a row that a search may plan from while V
 stays within their errors of the place it last rose to."""
 PLAN_PASSES = 50_000
 """The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
@@ -328,6 +329,8 @@ class HyperStep:
     resolve: Callable[[float, "CurvatureCorrection"], "HyperStep | None"] | None = None
     # Local numerical diagnostic for approximate evidence, not a joint log-normalizer error bound.
     evidence_error: float = 0.0
+    # The weights for which V had a value at a finite place in this step's search (``_maximize_evidence``).
+    tried: frozenset[int] = frozenset()
 
 
 # ------------------------------------------------------------------ the lattice
@@ -2967,9 +2970,19 @@ def _lines(
     return values
 
 
+def _rising(prior: ScaleMixturePrior, log_smoothing: F64Array, directions: F64Array) -> BoolArray:
+    """Per direction, whether the local model rises along it without end: the penalty's and C's curvature together are below zero by more than their
+    rounding, and the data's part is bounded above."""
+    if prior.anchor is None:
+        return np.zeros(directions.shape[1], dtype=bool)
+    curvature = _penalty_matrix(prior, log_smoothing) + prior.anchor.matrix
+    size = np.abs(directions)
+    return np.sum(directions * (curvature @ directions), axis=0) < -_EPSILON * np.sum(size * (np.abs(curvature) @ size), axis=0)
+
+
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
+) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array, float]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
@@ -2984,6 +2997,13 @@ def _line_log_integrals(
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
     two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either. A second hill that
     lies wholly between two nodes breaks the assumption unseen: one of width .2 at 5.25, a sixth of the integral, is missed.
+    With a direction's nodes comes the Gaussian's mass outside the range they cover.
+
+    Where the local model rises without end (``_rising``), the integral over the whole line is infinite, and its nodes gave any number
+    up to e^709: V stood thousands of nats too high, and a fit that moved there called every later place worse [sim-only]. The model says
+    nothing about the place it rises to. The integral is taken over x's own basin, on each side up to the lowest node, where the objective
+    has fallen furthest before it rises. A cut there can miss about the height at that node times the distance to the next one, and that is
+    part of the error. Where the nodes past the lowest one add no more than the target, the first round stands with what they add as error.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3022,6 +3042,7 @@ def _line_log_integrals(
     logs, reached = np.full(count, np.nan), np.zeros(count)
     settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
     open_, first_round = list(range(count)), True
+    rising, outside, missed = _rising(prior, log_smoothing, directions), np.zeros(count), np.zeros(count)
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3051,11 +3072,6 @@ def _line_log_integrals(
                 estimates = kronrod_value * halves
                 total = done_value[column] + float(np.sum(estimates))
                 total_error = done_error[column] + float(np.sum(error))
-            if not np.isfinite(total + total_error):
-                # The objective along this line rises past the maximum's value by more than double precision holds, at
-                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
-                # freed weight), and subdivision would take a nan error for "unsettled" without end.
-                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             if first_round:
                 with np.errstate(over="ignore", invalid="ignore"):
                     heights = (evaluated[column] - value).reshape(points.shape)
@@ -3068,12 +3084,33 @@ def _line_log_integrals(
                     by_height = ~(np.abs(far - near) <= np.abs(far_height - near_height))
                     far, near = np.where(by_height, far_height, far), np.where(by_height, near_height, near)
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
+                if rising[column]:
+                    # The nodes go inwards: the lowest one's neighbour before it is the next one out.
+                    lowest = np.argmin(heights, axis=1)
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        beyond = sum(float(whole[side, :place] @ kronrod[:place] * halves[side]) for side, place in enumerate(lowest))
+                    if np.any(lowest) and not (beyond <= tolerance * total and total_error <= tolerance * total):
+                        cut = np.flatnonzero(lowest)
+                        ends = np.zeros(2)
+                        ends[cut] = points[cut, lowest[cut]]
+                        missed[column] = float(np.exp(heights[cut, lowest[cut]]) @ _FIRST_STEPS[lowest[cut] - 1])
+                        outside[column] = _GAUSSIAN_INTEGRAL * float(np.sum(np.exp(log_ndtr(-_FIRST_STEPS[lowest[cut]]))))
+                        done_value[column] -= outside[column]
+                        intervals[column] = (ends, np.ones(2), signs)
+                        still_open.append(column)
+                        continue
+                    missed[column] = beyond
+            if not np.isfinite(total + total_error):
+                # The objective along this line rises past the maximum's value by more than double precision holds, at
+                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
+                # freed weight), and subdivision would take a nan error for "unsettled" without end.
+                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
             node_weights = (halves[:, None] / np.square(points))[None] * np.stack([kronrod, gauss])[:, None, :]
             node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
                 settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
-                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
+                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), (total_error + missed[column]) / total
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
@@ -3108,11 +3145,12 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
+    return logs, reached, [
+        (np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1), float(left)) for rule, left in zip(settled_rules, outside)
+    ]
 
 
-# One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
-# the edge comparisons re-evaluate the models they came from (gene 1: 9 of 31 corrections repeated an earlier one bit
+# One hyper step's exact repeats are answered once: the edge comparisons re-evaluate the models they came from (gene 1: 9 of 31 corrections repeated an earlier one bit
 # for bit [real, tk-closedform]). Keyed by the bytes of every input; held in the step's ``_STEP_CACHE``, so they end
 # with the step, and dropped when the cavity changes within it.
 
@@ -3314,9 +3352,11 @@ def _correction_slopes(
     error cancels in the central difference).
 
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
-    rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
-    rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
-    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
+    rule is then one smooth function of rho, so its error's slope is left and not its error over h. The step h = (3 e / s)^(1/3)
+    balances the truncation h^2 s / 6 against e / h (s the scale of V's derivatives), e what the sides are known to: rounding at
+    first (eps times the objective's magnitude a line), and from then on what the lines' second differences show above h^2 s. Directions
+    nearly as flat as rounding turn by more than rounding from one place to the next. A longer step is taken while the error is
+    above what was asked and the new step at least doubles the old, up to 1, over which a penalty grows e-fold. The slope the rule leaves is estimated by the embedded Gauss
     rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
     certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
     positive definite there), a fold lies within the step, no s bounds V's derivatives, and the slope is unmeasured: a
@@ -3342,8 +3382,8 @@ def _correction_slopes(
     if base is None:
         return slopes, errors
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
-        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
+    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array, float]]) -> F64Array | None:
+        """Each line's correction a step ``length`` along one weight, by the base's nodes: Kronrod's row, then Gauss's."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
@@ -3352,15 +3392,15 @@ def _correction_slopes(
                 return None
             # An eigenvector comes with either sign, and the two half-lines have their own nodes.
             directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
+            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule, _outside) in enumerate(rules)})
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            sums = sum(
-                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule) in enumerate(rules)
-            )
-        return sums if np.all(np.isfinite(sums)) else None
+            corrections = np.array([
+                np.log1p((rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) - outside) / _GAUSSIAN_INTEGRAL)
+                for column, (steps, rule, outside) in enumerate(rules)
+            ]).reshape(-1, 2).T
+        return corrections if np.all(np.isfinite(corrections)) else None
 
     missed = np.inf
     while True:
@@ -3369,16 +3409,24 @@ def _correction_slopes(
             rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
         except FloatingPointError:
             break
-        left = np.zeros(count_weights)
+        left, still = np.zeros(count_weights), total(int(inside[0]), 0.0, rules)
         for position in inside:
-            step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
-            ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
-            if ends[0] is None or ends[1] is None:
-                slopes[position], errors[position] = 0.0, np.inf
-                continue
-            slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-            slopes[position], left[position] = slope, abs(slope - by_gauss)
-            errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
+            slopes[position], errors[position], noise, step = 0.0, np.inf, count * floor, 0.0
+            while True:
+                longer = min(max(float(np.cbrt(3.0 * noise / scale[position])), limit), 1.0)
+                if errors[position] <= targets[position] or not longer > 2.0 * step:
+                    break
+                step = longer
+                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
+                if still is None or ends[0] is None or ends[1] is None:
+                    break
+                slope, by_gauss = np.sum(ends[0] - ends[1], axis=1) / (2.0 * step)
+                # The lines' noises are independent: their root sum of squares is what their sum is known to, and one sum can hide it.
+                bends = (ends[0] + ends[1] - 2.0 * still)[0]
+                noise = max(max(abs(float(np.sum(bends))), float(np.linalg.norm(bends))) - step**2 * scale[position], count * floor)
+                error = abs(slope - by_gauss) + step**2 * scale[position] / 6.0 + noise / step
+                if error < errors[position]:
+                    slopes[position], left[position], errors[position] = slope, abs(slope - by_gauss), error
         excess = float(np.max(left[inside] / np.asarray(targets)[inside]))
         if excess <= 1.0 or excess >= missed or share <= floor:
             break
@@ -3519,7 +3567,7 @@ def _evidence(
     tolerance: float,
     maximize: bool = True,
     screen: float | None = None,
-) -> _Evidence | None:
+) -> _Evidence | float | None:
     """``_evidence_once``, each distinct input once per cavity (and per correction, held by identity: one per hyper step)."""
     return _repeated(
         "evidence", cavity, (*_prior_digest(prior), log_smoothing, start, working_bytes, tolerance, maximize, screen),
@@ -3530,14 +3578,14 @@ def _evidence(
 def _evidence_once(
     prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float, maximize: bool = True,
     screen: float | None = None,
-) -> _Evidence | None:
+) -> _Evidence | float | None:
     """V(rho) with the total curvature B, and its exact rho-gradient; x_rho re-maximized from ``start``. None when x_rho is not a strict maximum of the objective V integrates, i.e. B + S is not
     positive definite there (such a point is never accepted, and its V never reported).
 
     With ``maximize`` false, V's formula is taken at ``start`` itself (an outer state's own x, ``_outer_state``): its
     error then carries x's own decrement there, as the inner maximizer's share does.
 
-    With ``screen`` (a release trial's, ``_best_certified``), None where the Laplace V at x_rho is at or below it,
+    With ``screen`` (a release trial's, ``_certified_evidence``), the Laplace V at x_rho alone where it is at or below the screen,
     before its rho-gradient is formed (a failing trial never reads it). The screen is read at x_rho itself, never
     at an earlier iterate through the inner error bound: that bound is first order in x's remaining move, and on
     ENSG00000274602.5 [real] the tightened iterate's V lay 0.45 nats above a first iterate's V plus its bound (the
@@ -3639,7 +3687,7 @@ def _evidence_once(
     total_covariance = profiled_total.inverse
     evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
     if screen is not None and evidence_value <= screen:
-        return None
+        return float(evidence_value)
     # V's own rho-gradient: W_B = (B + S)^-1 - N (N'(B + S)N)^-1 N' carries both determinants' dependence on rho,
     # through S directly and through x_rho in A(x_rho) (C is held), with dx/drho_i = -(-H)^-1 lambda_i S_i x.
     total_weight = profiled_total.weight
@@ -3763,7 +3811,6 @@ def _ascend_evidence(
     lower: F64Array,
     upper: F64Array,
     tolerance: float,
-    flat_start: F64Array,
 ) -> tuple[F64Array, _Evidence]:
     """Trust-region quasi-Newton ascent of V(rho) inside [lower, upper], from a certified evidence ``start``.
 
@@ -3796,7 +3843,7 @@ def _ascend_evidence(
         trial_weights = np.clip(weights + step, lower, upper)
         step = trial_weights - weights
         predicted = float(gradient @ step) - 0.5 * float(step @ hessian @ step)
-        trial = _certified_evidence(prior, trial_weights, current.coefficients + current.responses @ step, cavity, correction, working_bytes, tolerance, flat_start)
+        trial = _certified_evidence(prior, trial_weights, current.coefficients + current.responses @ step, cavity, correction, working_bytes, tolerance)
         actual = -np.inf if trial is None else trial.value - current.value
         ratio = actual / predicted if predicted > 0.0 else -np.inf
         step_norm = float(np.linalg.norm(step))
@@ -3817,107 +3864,37 @@ def _ascend_evidence(
 
 
 def _certified_evidence(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float, flat_start: F64Array
-) -> _Evidence | None:
-    """V at the certified inner maximum from ``start``, or from the flat start when that is not a certified
-    maximum (the two structural starts); None when neither is."""
-    warm = _evidence(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance)
-    chosen = warm if warm is not None else _evidence(prior, log_smoothing, flat_start, cavity, correction, working_bytes, tolerance)
-    return _corrected(prior, log_smoothing, chosen, cavity, correction, working_bytes, tolerance)
-
-
-def _same_basin(first: _Evidence, second: _Evidence) -> bool:
-    """Whether two certified inner maxima are one: each point lies within sqrt(2 d) of its maximum in the -H metric
-    (d its inner decrement), so one maximum is within the sum of the radii of both points; their V must then agree
-    to within their certified errors."""
-    step = first.coefficients - second.coefficients
-    radius = np.sqrt(2.0 * first.inner_decrement) + np.sqrt(2.0 * second.inner_decrement)
-    distance = np.sqrt(max(float(step @ first.precision @ step), 0.0))
-    return distance <= radius and abs(first.laplace_value - second.laplace_value) <= first.error + second.error
-
-
-def _best_certified(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, starts: Sequence[F64Array], cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
+    prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
     screen: float | None = None,
-) -> _Evidence | None:
-    """The certified inner maximum with the highest corrected V over the given starts; distinct basins are compared
-    by their certified V (``_corrected``), and a start that lands in an already-found basin adds nothing.
+) -> _Evidence | float | None:
+    """V at the certified inner maximum that ``start`` leads to; None where it leads to none.
 
-    Two starts found one basin when their points are within the inner maximizer's own radii of each other,
-    sqrt(2 d_a) + sqrt(2 d_b) in the -H metric, and their V agree to within their certified errors; the first
-    start's candidate stands for the basin, which is then corrected once.
+    With ``screen``, a Laplace V at or below it is returned as it is, a number, before its rho-gradient and its corrections are formed: a release
+    trial (``_maximize_evidence``) then says what the weight gains, as against None, no value.
 
-    With ``screen``, the corrections are taken only where some basin's Laplace V is above it, and None is returned
-    otherwise: the search's screen for a release trial (``_maximize_evidence``), never a certificate. A start whose
-    Laplace V is at or below the screen is left before its rho-gradient is formed (``_evidence_once``)."""
-    certified: list[_Evidence] = []
-    for start in starts:
-        candidate = _evidence(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance, screen=screen)
-        if candidate is None:
-            continue
-        for other in certified:
-            if _same_basin(candidate, other):
-                # The first start's candidate stands for the basin: the starts are ordered warm, flat, log-normal,
-                # and the warm one is the closest to the state the outer loop moves from (on gene 1 [real] a
-                # profile approaching its supremum along a ray, the log-normal start's candidate lay far along it,
-                # and the joint trial to it had no certified state at its own fixed point).
-                break
-        else:
-            certified.append(candidate)
-    if screen is not None and not any(candidate.value > screen for candidate in certified):
-        return None
-    corrected = [
-        evidence
-        for evidence in (_corrected(prior, log_smoothing, candidate, cavity, correction, working_bytes, tolerance) for candidate in certified)
-        if evidence is not None
-    ]
-    return max(corrected, key=lambda evidence: evidence.value) if corrected else None
-
-
-def _log_normal_start(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
-    """The best log-normal shared density over a grid, with no class deviation and theta kept: the global start for
-    the density's null model (lambda = infinity), whose objective is not concave in its location and log width.
-
-    Widths run from the spacing, doubling, up to the kernel range's width; a width's locations are spaced by that
-    width across the range, which a bump of that width resolves. The lattice mass of a quadratic eta carries no
-    roughness penalty, so the grid compares data values alone; the trust-region refit then polishes the winner.
-    """
-    nodes = prior.log_variance_grid
-    spacing = float(nodes[1] - nodes[0])
-    extent = max(prior.kernel_top - prior.kernel_floor, spacing)
-    basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
-    base = np.array(coefficients, dtype=np.float64, copy=True)
-    base[: prior.coefficient_size - prior.scale_size] = 0.0
-    best, best_value = base, -np.inf
-    width = spacing
-    while width <= extent * (1.0 + _HALF_PRECISION):
-        for centre in np.arange(prior.kernel_floor, prior.kernel_top + width, width):
-            log_density = -0.5 * np.square((nodes - centre) / width)
-            candidate = base.copy()
-            candidate[: prior.pooled_size] = basis.T @ (log_density - log_density.mean())
-            value = _data_value(prior, candidate, cavity, working_bytes)
-            if value > best_value:
-                best, best_value = candidate, value
-        width *= 2.0
-    return best
+    One start is enough. The search comes from a fixed point of the outer loop, and x there is near the maximum it asks for. Two more, the flat
+    density and the best of a grid of log-normals, took four fifths of all passes over the records: in 268 fits of 600 records and 8 of
+    16,000 to 64,000 [sim-only, no linkage disequilibrium] they changed the mean r2 by less than 1e-5."""
+    found = _evidence(prior, log_smoothing, start, cavity, correction, working_bytes, tolerance, screen=screen)
+    return _corrected(prior, log_smoothing, found, cavity, correction, working_bytes, tolerance) if isinstance(found, _Evidence) else found
 
 
 def _edge_evidence(
     prior: ScaleMixturePrior,
     weights: F64Array,
     infinite: frozenset[int],
-    starts: Sequence[F64Array],
+    start: F64Array,
     cavity: Cavity, correction: CurvatureCorrection,
     working_bytes: int,
     tolerance: float,
     screen: float | None = None,
-) -> tuple[F64Array, _Evidence] | None:
-    """The best certified evidence of the model with ``infinite`` at lambda = infinity, the other weights at
-    ``weights``; with its restriction basis. ``screen`` as in ``_best_certified``."""
+) -> tuple[F64Array, _Evidence] | float | None:
+    """The certified evidence of the model with ``infinite`` at lambda = infinity, the other weights at
+    ``weights``; with its restriction basis. ``screen``, and the number returned with it, as in ``_certified_evidence``."""
     view, allowed = _restricted_prior(prior, infinite)
     finite = [position for position in range(weights.shape[0]) if position not in infinite]
-    evidence = _best_certified(view, weights[finite], [allowed.T @ start for start in starts], cavity, correction, working_bytes, tolerance, screen)
-    return None if evidence is None else (allowed, evidence)
+    evidence = _certified_evidence(view, weights[finite], allowed.T @ start, cavity, correction, working_bytes, tolerance, screen)
+    return (allowed, evidence) if isinstance(evidence, _Evidence) else evidence
 
 
 def _maximize_evidence(
@@ -3930,7 +3907,7 @@ def _maximize_evidence(
     tolerance: float,
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
-) -> tuple[F64Array, F64Array, _Evidence]:
+) -> tuple[F64Array, F64Array, _Evidence, frozenset[int]]:
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
     at an extreme weight. Once the interior ascent converges, every finite weight is compared with its infinity edge,
@@ -3939,24 +3916,23 @@ def _maximize_evidence(
     block, not a proof over its range: a V below the edge at the centre and above it elsewhere in the range keeps
     the block at its edge, and what the fit then certifies is the stationarity it reached, as
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
-    docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
-    global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
+    docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Returns the log weights (+inf at an edge), x in full coordinates, V there, and the weights
+    for which V had a value at a finite place: of any other the search knows nothing.
     """
+    answered: set[int] = set()
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
     # A finite start weight past its range's resolvable end (the range moves with the data curvature at x: on
     # ENSG00000274602.5 [real] a block's weight of 2.27, found by an earlier search, lay past the range's upper end
     # at a later state) is clipped to the range, never remapped to the lambda = infinity edge: the edge's view
     # projects x onto the block's null space, where the outer state's certified maximum (with the block finite) is
-    # no maximum, so every start failed and the search fell back to releasing every block at once, whose
+    # no maximum, so the start failed and the search fell back to releasing every block at once, whose
     # maximizations collapsed; at the range's end V is the edge's to the tolerance by construction, with x kept.
     infinite = frozenset(int(position) for position in np.flatnonzero(start_weights == np.inf))
     weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, np.clip(start_weights, lower, upper))
-    flat = initial_hyperparameters(prior).coefficients
-    log_normal = _log_normal_start(prior, start_coefficients, cavity, working_bytes)
     coefficients = np.array(start_coefficients, dtype=np.float64, copy=True)
-    first = _edge_evidence(prior, weights, infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
-    if first is None:
+    entry = _edge_evidence(prior, weights, infinite, coefficients, cavity, correction, working_bytes, tolerance)
+    if entry is None:
         # The warm weights (a fit on another lattice, or at a fold of their basin) can have no certified maximum:
         # the search then starts from the canonical start's weights, every edge released except the held ones (the
         # outer loop's refused releases; releasing them here tripped its invariant on the mean-field test problem,
@@ -3964,34 +3940,20 @@ def _maximize_evidence(
         log(f"eb plan: no certified maximum at the weights it came with, searched again from the middle of {len(bounds) - len(held_edges)} ranges")
         infinite = frozenset(held_edges)
         weights = np.where(np.isin(np.arange(start_weights.shape[0]), list(infinite)), upper, 0.5 * (lower + upper))
-        first = _edge_evidence(prior, weights, infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
-    if first is None:
-        raise FloatingPointError("no structural start reaches a certified maximum at the starting penalty weights")
-    best_corrected = -np.inf
+        entry = _edge_evidence(prior, weights, infinite, coefficients, cavity, correction, working_bytes, tolerance)
+    if entry is None:
+        raise FloatingPointError("no certified maximum at the starting penalty weights")
     # Blocks released from their edge below, once each per search: a block the ascent then returns to its edge is
     # not tried again; ``held_edges`` (``hyper_step``) are never released.
     released_once: set[int] = set(held_edges)
     while True:
         edges = infinite
         finite = np.array([position for position in range(len(bounds)) if position not in edges], dtype=np.int64)
+        answered.update(finite.tolist())
         view, allowed = _restricted_prior(prior, infinite)
-        entry = _edge_evidence(prior, weights, infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
-        if entry is None:
-            raise FloatingPointError("no structural start reaches a certified maximum at the current penalty weights")
         finite_weights, evidence = _ascend_evidence(
-            view, weights[finite], entry[1], cavity, correction, working_bytes, lower[finite], upper[finite], tolerance, allowed.T @ flat
+            view, weights[finite], entry[1], cavity, correction, working_bytes, lower[finite], upper[finite], tolerance
         )
-        refit = _best_certified(view, finite_weights, [evidence.coefficients, allowed.T @ flat, allowed.T @ log_normal], cavity, correction, working_bytes, tolerance)
-        if refit is not None and float(np.max(np.abs(refit.coefficients - evidence.coefficients))) > _HALF_PRECISION * (
-            1.0 + float(np.max(np.abs(evidence.coefficients)))
-        ):
-            # Another basin wins at these weights: its weights are not optimized yet, so ascend again from it, as long
-            # as each switch raises the best corrected V seen (so switches cannot cycle).
-            if refit.value > best_corrected + tolerance:
-                best_corrected = refit.value
-                weights[finite] = finite_weights
-                coefficients = allowed @ refit.coefficients
-                continue
         weights[finite] = finite_weights
         coefficients = allowed @ evidence.coefficients
         current_value = evidence.value
@@ -4004,12 +3966,11 @@ def _maximize_evidence(
                 # The outer loop measured this block's move to its edge at its own fixed point and it lost.
                 continue
             trial_infinite = infinite | {position}
-            trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
+            trial = _edge_evidence(prior, weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance)
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
                 best_edge = (trial_infinite, trial)
         if best_edge is not None:
-            infinite, moved = frozenset(best_edge[0]), True
-            coefficients = best_edge[1][0] @ best_edge[1][1].coefficients
+            infinite, entry, moved = frozenset(best_edge[0]), best_edge[1], True
         if not moved:
             # An edge weight is released where the certified V at the centre of its resolvable range is above the
             # edge's by more than the tolerance. The centre is the weight at which the penalty's geometric-mean
@@ -4018,7 +3979,7 @@ def _maximize_evidence(
             # penalty swamps the data there past half precision, so V is the edge's to the tolerance by
             # construction and its slope is O(e^-rho) (on the mean-field test problem V's interior maximum sits
             # mid-range, 2.7 nats above the edge on one class, with a slope of -0.0004 +- 0.06 at the upper end).
-            # The Laplace form screens the centre (``_best_certified``): the corrections are taken only where the
+            # The Laplace form screens the centre (``_certified_evidence``): the corrections are taken only where the
             # Laplace V is itself above the edge, and the ascent from the centre then searches the interior. The
             # screen is a heuristic on the search, not a certificate: a correction can be positive (measured on
             # bench-real chr22 [real]: 2 of 89 on ENSG00000254709.8, the larger +0.55 nats, against 1-66 nats of
@@ -4032,18 +3993,20 @@ def _maximize_evidence(
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
                 trial = _edge_evidence(
-                    prior, trial_weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance,
+                    prior, trial_weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
                     screen=current_value + tolerance,
                 )
-                if trial is not None and trial[1].value > current_value + tolerance:
+                if trial is None:
+                    continue
+                answered.add(position)
+                if not isinstance(trial, float) and trial[1].value > current_value + tolerance:
                     released_once.add(position)
-                    infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
-                    coefficients = trial[0] @ trial[1].coefficients
+                    infinite, weights, entry, moved = frozenset(trial_infinite), trial_weights, trial, True
                     break
         if not moved:
             log_smoothing = weights.copy()
             log_smoothing[sorted(infinite)] = np.inf
-            return log_smoothing, coefficients, evidence
+            return log_smoothing, coefficients, evidence, frozenset(answered)
 
 
 @dataclass(frozen=True)
@@ -4076,8 +4039,12 @@ def _full_gradient(
     view: ScaleMixturePrior, weights: F64Array, evidence: _Evidence, interior: F64Array, cavity: Cavity, working_bytes: int, targets: F64Array
 ) -> tuple[F64Array, F64Array]:
     """The certified V's rho-gradient and its error: the Laplace part's gradient (exact at x_rho) plus the
-    corrections' own slopes to ``targets`` (``_correction_slopes``)."""
-    correction_slopes, correction_errors = _correction_slopes(view, weights, evidence, interior, cavity, working_bytes, targets)
+    corrections' own slopes to ``targets`` (``_correction_slopes``), each distinct input once per cavity, as ``_laplace_corrections``."""
+    correction_slopes, correction_errors = _repeated(
+        "slopes", cavity,
+        (*_prior_digest(view), weights, evidence.coefficients, evidence.precision, evidence.responses, interior, targets, working_bytes),
+        lambda: _correction_slopes(view, weights, evidence, interior, cavity, working_bytes, targets), held=None if view.anchor is None else view.anchor.correction,
+    )
     return evidence.gradient + correction_slopes, correction_errors + _laplace_gradient_error(evidence)
 
 
@@ -4099,6 +4066,7 @@ def _stationarity(
     working_bytes: int,
     tolerance: float,
     budget: float = np.inf,
+    certifying: bool = True,
 ) -> _Stationarity:
     """The weights' Newton decrement at a certified maximum, from V's analytic gradient (in place of
     central differences of V, which cannot certify where the base's inner basin ends within their step).
@@ -4107,6 +4075,9 @@ def _stationarity(
     through the correction slopes' error, the slopes are resolved again to the error that meets it, for
     as long as every slope's error falls. Where it exceeds it even with exact slopes (``floor``), the slopes are not
     what stops the certificate. Infinite, the bound is reported as measured.
+
+    Not ``certifying``, the curvature is the Laplace part's alone and the gain infinite: enough for a step, which V itself judges, and no
+    certificate. The corrections' slopes at two more places per weight are most of what a check costs.
 
     The gradient is the Laplace part's (exact) plus the corrections' own slopes (``_correction_slopes``). The curvature
     is -dg/drho by a central difference per interior weight, x at its maximum on both sides (the corrections' mixed
@@ -4151,13 +4122,14 @@ def _stationarity(
         own = np.arange(count) == position
         climb = 1.0 if slope[position] >= 0.0 else -1.0
         measured = bool(np.isfinite(known))
+        lines = measured and certifying
         step = max(float(np.cbrt(3.0 * (known if measured else laplace_error[position]) / scale[position])), limit)
         if not np.isfinite(step):
             raise FloatingPointError("the B-evidence stationarity step is not finite")
         # A weight's penalty grows e-fold over a unit of rho, and its bound s with it: no step is longer.
         step = min(step, 1.0)
         while True:
-            fold, places = 0.0, {0.0: (np.where(own & measured, slope, base.gradient), known)}
+            fold, places = 0.0, {0.0: (np.where(own & lines, slope, base.gradient), known)}
             for side in (climb, -climb):
                 trial_weights = weights + side * step * own
                 trial = _corrected(
@@ -4170,7 +4142,7 @@ def _stationarity(
                     continue
                 if trial.value - trial.error > evidence.value + evidence.error + tolerance:
                     return np.zeros(count), np.inf, step, fold, (trial_weights, trial)
-                if not measured:
+                if not lines:
                     places[side * step] = trial.gradient, np.inf
                     continue
                 beside, errors = _full_gradient(view, trial_weights, trial, own, cavity, working_bytes, targets)
@@ -4288,6 +4260,9 @@ def hyper_step(
     monotonicity, so Newton's local convergence ends it); a weight whose basin ends on its climbing side
     within the difference's step contributes the most V can climb before the fold.
 
+    On the way the step is taken by the curvature of V's Laplace part. V's own, whose slopes cost most of a check, is measured
+    where no such step gains more than ``tolerance``, and the search ends by it alone.
+
     The returned step's ``tighten`` re-checks its stationarity at the final weights with the bound tightened to a
     budget (``_stationarity``), with no new search.
 
@@ -4315,7 +4290,7 @@ def hyper_step(
     hyperparameters = replace(
         hyperparameters, log_smoothing=np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
     )
-    log_smoothing, coefficients, evidence = _maximize_evidence(
+    log_smoothing, coefficients, evidence, tried = _maximize_evidence(
         prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite
     )
     final_infinite = frozenset(int(position) for position in np.flatnonzero(log_smoothing == np.inf))
@@ -4336,6 +4311,8 @@ def hyper_step(
     # The weights, evidence and check before a band move (below), until the check after it has judged it.
     band: tuple[F64Array, _Evidence, _Stationarity] | None = None
     recheck_structure = False
+    # The curvature is measured once a step by the Laplace part's finds nothing more.
+    certifying = False
     # The highest V the search was certified to have reached. V is read again at a place it moved to, and a second reading can
     # lie below the first by more than their errors: judged from the last reading alone, moves can then all rise while the
     # search goes round. A move has to rise above this too, and V is bounded, so the search ends. Two readings that agree
@@ -4343,7 +4320,7 @@ def hyper_step(
     reached = -np.inf
     while not released:
         interior = (weights > lower) & (weights < upper)
-        check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance)
+        check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance, certifying=certifying)
         if band is not None:
             if check.better is None and not check.gain < band[2].gain:
                 # The band move did not lower the weights' Newton decrement (natural monotonicity): it is undone, and
@@ -4382,16 +4359,14 @@ def hyper_step(
                 eigenvalues, eigenvectors = np.linalg.eigh(check.curvature[np.ix_(open_, open_)])
                 magnitudes = np.maximum(np.abs(eigenvalues), _EPSILON * float(np.max(np.abs(eigenvalues))))
                 direction[open_] = eigenvectors @ ((eigenvectors.T @ check.gradient[open_]) / magnitudes)
-            step_length = 1.0
-            while step_length * float(np.max(np.abs(direction), initial=0.0)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))):
+            step_length, rise = 1.0, float(check.gradient[open_] @ direction[open_])
+            # On the way, a step whose slope promises no more than the tolerance is left to the measured curvature.
+            while step_length * float(np.max(np.abs(direction), initial=0.0)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights)))) and (
+                certifying or step_length * rise > tolerance
+            ):
                 trial_weights = np.clip(weights + step_length * direction, lower, upper)
-                # The first-order predictor can carry x into a worse inner basin than the base's own: the trial is the
-                # best certified maximum over the predictor, the base's x and the flat start.
-                trial = _best_certified(
-                    final_view, trial_weights,
-                    [evidence.coefficients + evidence.responses @ (trial_weights - weights), evidence.coefficients,
-                     final_allowed.T @ initial_hyperparameters(prior).coefficients],
-                    cavity, correction, working_bytes, tolerance,
+                trial = _certified_evidence(
+                    final_view, trial_weights, evidence.coefficients + evidence.responses @ (trial_weights - weights), cavity, correction, working_bytes, tolerance
                 )
                 # The gain's lower bound (both values at their certified bounds, as ``_stationarity``'s better side) must
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
@@ -4404,19 +4379,24 @@ def hyper_step(
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
                 # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
                 # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if step_length == 1.0 and least > before:
+                if certifying and step_length == 1.0 and least > before:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
                 step_length *= 0.5
         if moved is None:
-            break
+            if certifying:
+                break
+            certifying = True
+            continue
+        # The check after a band move is compared with the one before it, so it is measured too.
+        certifying = band is not None
         weights, evidence = moved
         reached = max(reached, evidence.value - evidence.error)
         if check.better is None and not structural_retry:
             recheck_structure = True
             continue
-        # Revisit edges and structural starts after a better side or a settled finite-weight polish.
+        # Revisit edges after a better side or a settled finite-weight polish.
         # It keeps the move when the resumed search ends lower (a basin chosen by its corrected V), so V rises at every
         # pass and the loop ends.
         resumed_smoothing = log_smoothing.copy()
@@ -4427,6 +4407,7 @@ def hyper_step(
         resumed = _maximize_evidence(
             prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite
         )
+        tried = tried | resumed[3]
         if resumed[2].value > evidence.value:
             bounds = resumed_bounds
             log_smoothing, coefficients, evidence = resumed[0], resumed[1], resumed[2]
@@ -4447,14 +4428,14 @@ def hyper_step(
         )
 
     return _checked_hyper_step(
-        check, evidence, final_view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing,
+        check, evidence, final_view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing, tried,
     )
 
 
 def _checked_hyper_step(
     check: _Stationarity, evidence: _Evidence, final_view: ScaleMixturePrior, weights: F64Array, interior: F64Array,
     cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float, final_allowed: F64Array,
-    log_smoothing: F64Array,
+    log_smoothing: F64Array, tried: frozenset[int],
 ) -> HyperStep:
     """The step at ``evidence`` (V at the returned weights, as resolved so far) with the stationarity ``check``;
     its ``tighten`` and ``resolve`` compose, each keeping what the other resolved. The factory is a module function:
@@ -4468,7 +4449,7 @@ def _checked_hyper_step(
         if tightened.better is not None or not np.isfinite(tightened.gain):
             return None
         return _checked_hyper_step(
-            tightened, evidence, final_view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing,
+            tightened, evidence, final_view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing, tried,
         )
 
     def resolve(budget: float, correction: CurvatureCorrection) -> HyperStep | None:
@@ -4483,7 +4464,7 @@ def _checked_hyper_step(
         if resolved is None:
             return None
         return _checked_hyper_step(
-            check, resolved, view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing,
+            check, resolved, view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing, tried,
         )
 
     return HyperStep(
@@ -4499,6 +4480,7 @@ def _checked_hyper_step(
         tighten=tighten,
         resolve=resolve,
         evidence_error=evidence.error,
+        tried=tried,
     )
 
 
@@ -4545,8 +4527,8 @@ where the points offer ``restore``); None for a model where none is reached."""
 @dataclass
 class Course:
     """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
-    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
-    (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
+    ended without meeting their criterion, and why; by their names, the penalty weights for which a plan had a value of V
+    at a finite place (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
     a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
     (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
     weight tried in vain can still have an optimum. On another lattice a weight is another weight, not tried yet."""
@@ -5049,61 +5031,103 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
         halve = not halve and high[0] - low[0] > 0.5 * width
 
 
+def _over_range(lowest: float, highest: float, step: float, tolerance: float) -> Generator[float, tuple[float, float], None]:
+    """``_uphill`` from the highest of the places at most ``step`` apart over [lowest, highest], for a function with more than one maximum: the first
+    slope at one end says nothing about a rise that begins further on. Two maxima less than a step apart can still be taken for one."""
+    best = (-np.inf, lowest)
+    for place in np.linspace(lowest, highest, 1 + int(np.ceil((highest - lowest) / step))):
+        value, _slope = yield float(place)
+        best = max(best, (value, float(place)))
+    yield from _uphill(best[1], lowest, highest, 0.5 * step, tolerance)
+
+
+def _log_normal_search(
+    lattice: F64Array, mean_variance: float, tolerance: float
+) -> Generator[tuple[float, float, F64Array], tuple[float, float] | None, None]:
+    """One model's search in ``fit_place``: it yields a log-normal's centre, its width and d eta along the number it is searching, and is sent the
+    evidence there and its slope, or None where there is no fixed point, which ends the search over that number."""
+    spacing, span = float(lattice[1] - lattice[0]), float(lattice[-1] - lattice[0])
+
+    def highest(
+        search: Generator[float, tuple[float, float], None], log_normal: Callable[[float], tuple[float, float, F64Array]]
+    ) -> Generator[tuple[float, float, F64Array], tuple[float, float] | None, float]:
+        asked = next(search)
+        best = (-np.inf, asked)
+        while (answer := (yield log_normal(asked))) is not None:
+            if answer[0] > best[0]:
+                best = (answer[0], asked)
+            try:
+                asked = search.send(answer)
+            except StopIteration:
+                break
+        return best[1]
+
+    def placed(centre: float) -> tuple[float, float, F64Array]:
+        return centre, spacing, (lattice - centre) / (spacing * spacing)
+
+    def widened(log_width: float) -> tuple[float, float, F64Array]:
+        width = float(np.exp(log_width))
+        centre = log_mean - 0.5 * width * width
+        away = lattice - centre
+        return centre, width, np.square(away / width) - away
+
+    # A log-normal's mean is exp(centre + width^2 / 2).
+    start = float(np.clip(np.log(mean_variance) - 0.5 * spacing * spacing, lattice[0], lattice[-1]))
+    log_mean = 0.5 * spacing * spacing + (yield from highest(_uphill(start, float(lattice[0]), float(lattice[-1]), spacing, tolerance), placed))
+    yield from highest(_over_range(float(np.log(spacing)), float(np.log(span)), float(np.log(2.0)), tolerance), widened)
+
+
 def fit_place(
     prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
 ) -> list[MixtureHyperparameters]:
-    """Each model's empirical Bayes over one number: the place of a log-normal one lattice spacing wide, which every class has, from
-    the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``). The oracle is left at the fixed points of what is returned.
+    """Each model's empirical Bayes over the two numbers of one log-normal that every class has: first its place, one lattice spacing wide,
+    from the place whose mean of e^t is ``mean_variances``'; then its width, over the whole lattice with that mean held. The highest asked for
+    is returned, and the oracle is left at its fixed points.
 
-    That is one Gaussian prior for every effect as nearly as the lattice holds it: at this width a sum over the nodes doesn't
-    depend on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Every penalty
-    weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope in the place is the
-    fixed-cavity gradient along d eta / d place = t / spacing^2 (the envelope theorem, as in ``fit_hyperparameters``). A place at the
-    lattice's lower end is no effect. The highest place asked for is returned; it lies within ``tolerance`` of the maximum next to
-    the start (``_uphill``), and another maximum is not looked for."""
-    lattice = prior.log_variance_grid
-    spacing = float(lattice[1] - lattice[0])
-    pooled = prior.coefficient_map[:, : prior.pooled_size]
-    move = pooled @ (pooled[: prior.grid_size].T @ (lattice - lattice.mean())) / (spacing * spacing)
-    # A log-normal's mean is exp(centre + width^2 / 2).
-    centres = np.clip(np.log(mean_variances) - 0.5 * spacing * spacing, lattice[0], lattice[-1])
-    searches = [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres]
+    One spacing wide it is one Gaussian prior for every effect as nearly as the lattice holds it: a sum over the nodes doesn't depend
+    on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Where a wider density has
+    more evidence, ``fit_hyperparameters`` can't start there: x is as large as 1 / width^2 and the evidence is smooth in width^2, so it
+    curves upwards along the width, V has no value, and without one no penalty weight is freed.
+
+    Every penalty weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point, and its slope is the
+    fixed-cavity gradient along d eta (the envelope theorem, as in ``fit_hyperparameters``). Every solve is warm from the highest so far,
+    never from another place that was asked for (``FixedPoint.restore``). A place at the lattice's lower end is no effect."""
+    lattice, pooled = prior.log_variance_grid, prior.coefficient_map[:, : prior.pooled_size]
+    searches = [_log_normal_search(lattice, mean, tolerance) for mean in mean_variances]
     asked = [next(search) for search in searches]
-    # Per model, the highest place so far: its evidence, the place, its hyperparameters and its fixed point.
-    highest: list[tuple[float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
+    # Per model, the highest log-normal so far: its evidence, centre, width, hyperparameters and fixed point.
+    highest: list[tuple[float, float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
     solves = [0] * len(searches)
     running = list(range(len(searches)))
     while running:
-        trials = [log_normal_hyperparameters(prior, place, spacing) for place in asked]
-        for model, kept in enumerate(highest):
-            if kept is not None and model not in running:
-                trials[model] = kept[2]
+        trials = [
+            kept[3] if kept is not None and model not in running else log_normal_hyperparameters(prior, *asked[model][:2])
+            for model, kept in enumerate(highest)
+        ]
         points = fixed_points(trials)
         for model in list(running):
-            point = points[model]
+            (centre, width, move), point, kept = asked[model], points[model], highest[model]
+            answer: tuple[float, float] | None = None
             solves[model] += 1
             if point is not None:
                 objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
-                value = objective.value + float(point.evidence_offset)
-                kept = highest[model]
-                if kept is None or value > kept[0]:
-                    highest[model] = value, asked[model], trials[model], point
-                try:
-                    asked[model] = searches[model].send((value, float(objective.gradient @ move)))
-                    continue
-                except StopIteration:
-                    pass
-            kept = highest[model]
+                slope = float(objective.gradient @ (pooled @ (pooled[: prior.grid_size].T @ (move - move.mean()))))
+                answer = (objective.value + float(point.evidence_offset), slope)
+                if kept is None or answer[0] > kept[0]:
+                    kept = highest[model] = (answer[0], centre, width, trials[model], point)
             if kept is None:
                 raise FloatingPointError("a starting point has no certified fixed point")
-            running.remove(model)
-            if kept[3].restore is not None:
-                kept[3].restore()
-            log(
-                f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
-                f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
-            )
-    return [kept[2] for kept in highest if kept is not None]
+            if kept[4] is not point and kept[4].restore is not None:
+                kept[4].restore()
+            try:
+                asked[model] = searches[model].send(answer)
+            except StopIteration:
+                running.remove(model)
+                log(
+                    f"eb place: model {model}: one log-normal at {kept[1]:.4g}, {kept[2]:.4g} wide (lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
+                    f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
+                )
+    return [kept[3] for kept in highest if kept is not None]
 
 
 @_step_scoped
@@ -5247,8 +5271,8 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
-    # no-progress budget (``EB_STALL_TRIALS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state), or of
+    # E - P where V has no value: its no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
     # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
     # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
@@ -5488,7 +5512,7 @@ def fit_hyperparameters(
             histories[model].append(np.inf)
             return inner(model, step, np.inf, False)
         last_steps[model] = step
-        courses[model].tried.update(name for position, name in enumerate(names) if position not in held)
+        courses[model].tried.update(names[position] for position in step.tried)
         if state is None:
             histories[model].append(np.inf)
             start, trial = hyperparameters[model], step.hyperparameters
@@ -6107,6 +6131,9 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
+                elif there > peak + tolerance:
+                    # Outside every basin, a new height of E - P: bounded above at these weights, so such a walk ends.
+                    stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem

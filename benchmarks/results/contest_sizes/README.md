@@ -31,10 +31,7 @@ One version and one setting each, for all sizes and traits. No setting is chosen
 | MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated |
 | Lasso | bigstatsr 1.6.2 | defaults, all records; logistic for yes/no traits |
 | gVAMP | 44117e98 | its README's, 23 Gaussians, 2 inner steps, the same pruned records as BayesR |
-| Ridge, logistic ridge | this repository | one prior variance per allele, by restricted likelihood, all records |
-| GBLUP | this repository | ridge regression with one prior variance per standard deviation, records from 1% frequency |
-
-GBLUP was added on 17 December, when the first fits of the others had ended and before it had run on any of these traits, so that both kinds of ridge regression are in the table. It counts in the bar like the others.
+| Ridge, logistic ridge | this repository | variance by restricted likelihood, all records |
 
 Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 
@@ -42,14 +39,6 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
   the highest mean `r2`. 0.1% cases take the tool of 0.5%, and 50% that of 5%, because those shares were not drawn there. The elastic net and gVAMP did not run on those seeds. In the
   working table (seeds 0 to 4), where they did, the same tools lead for the two measured traits: ridge regression and LDpred2.
 - **Best run per trait, picked afterwards:** on each single trait whichever tool came out best. That favours the tools, because luck picks the winner.
-
-## The versions of SV-PGS
-
-| Commit | Why | Seeds were new to it |
-|---|---|---|
-| `0c139f4c` | `main` when the design was written | yes |
-
-`0c139f4c` holds a change to how the first statistics are summed (`b5d6f555`) that may cost accuracy; accuracy against the version before it is being checked.
 
 ## The bar
 

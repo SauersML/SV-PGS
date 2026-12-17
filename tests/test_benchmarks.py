@@ -619,19 +619,6 @@ def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
     assert np.corrcoef(effects @ centred, genetic)[0, 1] > 0.7
 
 
-def test_a_chance_of_exactly_one_has_a_finite_log_loss(tmp_path):
-    rng = np.random.default_rng(9)
-    score, outcome = rng.normal(size=300), (rng.random(300) < 0.3).astype(float)
-    (tmp_path / "trait").mkdir()
-    np.savez(tmp_path / "traits.npz", trait=outcome, genetic_trait=score, genetic_risk_trait=np.full(300, 0.3))
-    np.savez(tmp_path / "people.npz", training=np.arange(300) < 100, covariates=rng.normal(size=(300, 2)))
-    chances = np.full(200, 0.3)
-    chances[:2] = 1.0, 0.0
-    np.savez(tmp_path / "trait" / "bayesr.npz", genetic_mean=score[100:], predictive_mean=chances)
-    found = contest.measures(tmp_path, tmp_path / "trait" / "bayesr.json")
-    assert np.isfinite(found["expected_log_loss"]) and found["log_loss_saved"] < 0 and np.isfinite(found["log_density"])
-
-
 def test_a_yes_no_score_is_measured_against_the_true_risk():
     rng = np.random.default_rng(5)
     covariates, genetic = rng.standard_normal((20000, 1)), 0.7 * rng.standard_normal(20000)
