@@ -49,8 +49,13 @@ SV-PGS; the last paragraphs of this section say how 33 of them came out with new
 fitted SVs there are a duplication of 56 kb and deletions of 30 and 535 kb. None of the four is sure, and picking them out was not planned.
 
 **The fifth, ENSG00000093010.15, loses 0.37.** Its score is bad without the SVs too: its squared error is 1.32 times that of the covariates alone, and 1.69 times with the SVs. All of the loss
-comes from one of 134 families in the test. Without this family the gene would gain 0.11. A second gene, ENSG00000099949.21, has 1.54 times the error of the covariates alone in both
-fits. A good method shouldn't give scores so much worse than none; why SV-PGS does so here isn't known yet.
+comes from one of 134 families in the test. Without this family the gene would gain 0.11. Two more genes have scores clearly worse than none:
+ENSG00000099949.21 with 1.54 times and ENSG00000184470.21 with 1.10 times the error of the covariates alone. All three stay in every mean on this page.
+
+**Why these scores are so bad.** In the first two genes the error was followed back to single people. A variant with only one carrier among the 585 people in training gets an effect of 2 to 3 standard
+deviations of the outcome, up to 8 of what the covariates leave. Its few carriers in the test don't follow it. In the third gene the largest such effect is 3.4 of what the covariates leave. All these fits
+converged. Newer code that keeps the prior from learning senselessly large variances (a7d79ec7) hardly changes these effects, and the errors stay at 1.60, 1.52 and 1.11 times. So this is a fault that
+is still open.
 
 **What was expected and what happened.** Before the first fit: a mean gain of 0.001 (0 to 0.002), wrong, it is just below 0; 5% of the genes gain more than 0.01 (3 to 7%), right with 3.4%.
 For the other 177 genes, of which 151 could be compared:
@@ -75,6 +80,26 @@ minutes (`slow.tsv`). The other 17 stay out: a fit took too long again, or was n
 - **They aren't like the others.** Without SVs their scores explain 3.9% on average instead of 10.6%, and less than 1% in 25 of the 33 (127 of the 319 before). So the older code took longest mostly where there
   was little to find. Expected was 10% (6 to 15%), which was wrong.
 - **Their mean gain is 0.003.** One gene gains 0.08 (ENSG00000272977.1), and none loses more than 0.02. Of the 33 genes, 17 have two fits that converged.
+
+## Do other tools gain and lose in the same genes?
+
+Mostly not. BayesR and LDpred2 were fitted to forty of the 319 genes, with the SVs and without: the twenty where SV-PGS gains most and the twenty where it loses most. ENSG00000099949.21 isn't among
+them, because its score is equally bad with and without the SVs. The measure is the same as above, and a gain of at most 0.001 either way counts as none (`other_tools.tsv`, `other_tools_summary.tsv`).
+
+| Tool | Genes, by SV-PGS | Same direction | None | Opposite | Its mean gain | SV-PGS's |
+|---|---|---|---|---|---|---|
+| BayesR | 20 that gain | 10 | 2 | 8 | 0.014 | 0.025 |
+| BayesR | 20 that lose | 8 | 2 | 10 | 0.010 | -0.028 |
+| LDpred2 | 20 that gain | 8 | 7 | 5 | 0.018 | 0.025 |
+| LDpred2 | 20 that lose | 6 | 12 | 2 | -0.002 | -0.028 |
+
+- **Two genes gain in all three tools:** ENSG00000189306.11 by 0.16 to 0.26, and ENSG00000179750.16 by 0.05 to 0.13. Here the SVs most likely do carry something that the other records don't.
+- **The losses are mostly not shared.** Where SV-PGS loses, the others lose nothing on average. Over all forty genes the gains have a rank correlation with SV-PGS's of -0.03 (BayesR) and 0.32 (LDpred2).
+- **Expected was the same direction in about 28 of 40.** It is 18 for BayesR and 14 for LDpred2, so this was wrong.
+- **Without the two worst scores** (ENSG00000093010.15 and ENSG00000184470.21) SV-PGS's mean loss in the second group is 0.011 instead of 0.028. BayesR's score of the first is as bad as SV-PGS's; LDpred2's isn't. LDpred2 leaves
+  out records below 1% frequency, which would explain it, but this wasn't tested.
+- **What this can't show:** the genes were picked by SV-PGS's gain in these same people, so part of both groups is luck and would shrink with other people. For the same reason the tools' accuracy can't be
+  compared here.
 
 ## What was expected
 
@@ -124,3 +149,5 @@ run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped 
 
 The first makes the two fits of every gene, with the commit that `fits.tsv` names; it can be stopped and started again. The second writes `fits.tsv`
 (one row for each fit), `genes.tsv` (the SVs' fitted part in the training people) and `errors.tsv` (squared errors in the held-out people, by family).
+
+The other tools come from the first command with `--methods bayesr ldpred2 --commit 7c62ecaa`, on the forty genes of `other_tools.tsv`. `benchmarks/rivals_environment.sh` installs them.
