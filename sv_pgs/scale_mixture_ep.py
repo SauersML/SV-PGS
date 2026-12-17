@@ -5038,6 +5038,8 @@ class _OuterTrial:
     # A halving that moves the step's finite weights by its fraction as well, from rho_k, not at rho-hat: taken once
     # a halving at rho-hat had no certified value (``fit_hyperparameters``).
     blended: bool = False
+    # A release's second trial, from the x it left: the plan's x stood below that one at the freed weights.
+    again: bool = False
 
 
 def _cubic_maximum(low: tuple[float, float, float], high: tuple[float, float, float]) -> tuple[float, float]:
@@ -5780,6 +5782,15 @@ def fit_hyperparameters(
             if entry.newton is None and anchors[model] is not None:
                 # A release in flight: the trial stands provisionally at its own fixed point, and x polishes there.
                 assert entry.step is not None
+                left, left_point = anchors[model][:2]
+                if trial_point is not None and not entry.again and _enters_lower(prior, left, left_point, trial, trial_point, working_bytes, tolerance):
+                    # The plan's x is not the maximum at the weights it frees: the one it left stands higher there. x starts from that one, as far
+                    # as the closed weights allow, and V judges the maximum it climbs to. A plan that read V hundreds of nats too high placed x 4,577
+                    # nats lower; from there x climbed to a prior without variance, which V then put 56 nats above the place it had left.
+                    allowed = _restricted_prior(prior, frozenset(np.flatnonzero(trial.log_smoothing == np.inf).tolist()))[1]
+                    log(f"eb outer: model {model} release starts from the x it left, which stands higher at the freed weights")
+                    pending[model] = replace(entry, hyperparameters=replace(trial, coefficients=allowed @ (allowed.T @ left.coefficients)), again=True)
+                    continue
                 trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_point is None:
                     refuse_release(model, trial, entry.predicted)
