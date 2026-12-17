@@ -2,8 +2,9 @@
 
 A chain is a model of a ``Part``: it has its own law, noise and weights, and shares with others what is the same for them. At a piece one product with its genotypes
 gives every chain its records' x_j'r. Then each chain goes through the piece's members several times and draws each effect from its law given all others, its node summed
-over; the steps come off by the piece's table of correlations. One product moves all residuals. So a read of the genotypes costs what a sweep of as many models costs, the
-residual is that of the effects as they are held, and what the table rounds away is gone at the piece's next product.
+over; the steps come off by the piece's table of correlations. One product moves all residuals. So the residual is that of the effects as they are held, and what the table
+rounds away is gone at the piece's next product. These products are most of a read, and in single precision: what that rounds in x_j'r is far below the spread that the
+people's noise gives it.
 
 After every pass linked members may trade places: the effects of two records, with their nodes, or their negatives where the correlation is negative. Without that a chain
 leaves an effect at the record that found it first. Which pair is proposed depends on the correlations alone, and a trade undoes itself, so it is taken by the ratio of
@@ -230,7 +231,7 @@ def chain_bytes(members: int, samples: int, nodes: int) -> int:
     """The host's bytes of one chain, beside its ``Part`` and its set's sums: its effects and nodes, its people's weights, image and residuals, its terms at a piece."""
     of_member = np.dtype(np.float32).itemsize + np.min_scalar_type(nodes - 1).itemsize
     of_piece = PIECE * len(_TERMS) * (nodes + _LANES) * np.dtype(np.float32).itemsize
-    return of_member * members + len(("weights", "image", "carried")) * np.dtype(np.float64).itemsize * samples + of_piece
+    return of_member * members + len(("weights", "image", "carried")) * np.dtype(np.float32).itemsize * samples + of_piece
 
 
 class PieceChains(PieceSweeps):
@@ -250,6 +251,7 @@ class PieceChains(PieceSweeps):
         self.sums, self.visits = np.zeros((max(sets) + 1, len(SUMS), self.effect.shape[1])), np.zeros(max(sets) + 1, dtype=np.int64)
         self._sets, self._passes, self._seed, self.reads = np.asarray(sets, dtype=np.int64), passes, seed, 0
         self._links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._weights, self._image = self._weights.astype(np.float32), self._image.astype(np.float32)
 
     def restart(self) -> None:
         """The sums begin again: what came before was the way there."""
@@ -262,6 +264,7 @@ class PieceChains(PieceSweeps):
     def begin(self, noise: np.ndarray) -> None:
         """A read begins, each chain at its ``noise``."""
         self._open(noise)
+        self._carried = self._carried.astype(np.float32)
 
     def end(self) -> np.ndarray:
         """After the last block: the residuals [chains, n]."""
@@ -271,7 +274,7 @@ class PieceChains(PieceSweeps):
         return self.residuals()
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
-        products = genotypes.codes.back(self._carried, self._sums)
+        products = genotypes.codes.back(self._carried, self._sums, np.float32)
         self._move_by(genotypes, here, np.arange(self.model_count), self._drawn(number, here, genotypes, products))
 
     def _drawn(self, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
