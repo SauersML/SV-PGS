@@ -46,6 +46,16 @@ Differences in r2, mean over the seeds, with a range for that mean:
 The reason: how much a class can bring grows with its part of the heritability, and with how surely its share can be read from the few members whose effect shows.
 A share that was as likely to be 1 as 0 gives a small class many small effects that aren't there.
 
+## Effects of another form
+
+The traits above follow the very form that is learned here, so they show the best case. A second set of 16 traits doesn't (`share_quantitative`, heritability .05).
+There a record has its own chance of an effect and its own variance, from what it changes: exons, conserved sequence, regulatory elements.
+Nothing is said about SVs as such. Still, an SV has an effect with probability .068 on average, against .010 for the other records, and about 11 times the variance per allele if it has one.
+SVs differ from each other in both, which a class's one share and one variance can't say. All 176 are the class.
+
+Expected in r2: `own` - `together` .05 (.03 to .07), `either` - `together` the same, and `own` .03 (.01 to .06) below the best possible score.
+If `own` - `together` is above .03 by more than two standard errors, the gain of a class doesn't hang on the form of the effects. Below .015 it does.
+
 ## How it will be read
 
 1. **`own` costs too much** where it is below `together` by more than .003 on average and by more than two standard errors.

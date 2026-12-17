@@ -35,3 +35,5 @@ alike_44	0.005	all	10000	all	r2	own - together	-0.003	-0.015	0.002
 alike_44	0.005	all	10000	all	r2	either - together	0	-0.003	0.001	
 alike_11	0.005	all	10000	all	r2	own - together	-0.002	-0.01	0.002	
 alike_11	0.005	all	10000	all	r2	either - together	0	-0.002	0.001	
+share_quantitative_176	0.05	all	10000	all	r2	own - together	.05	.03	.07	
+share_quantitative_176	0.05	all	10000	all	r2	either - together	.05	.03	.07	
