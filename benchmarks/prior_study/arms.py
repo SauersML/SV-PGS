@@ -363,9 +363,9 @@ def cases_of(scenario: str) -> float | None:
 
 def truth_of(folder: Path, measurement: str = "truth") -> dict[str, np.ndarray]:
     """A trait's truth in the units of its fit: for a yes/no trait the effects, the genetic value and the prior's variances are
-    those of the log odds, not of the liability they were drawn on. Where ``measurement`` hides a part of a cohort of
-    ``genes``, the prior is that of what is left."""
-    truth = dict(np.load(folder / "truth.npz"))
+    those of the log odds, not of the liability they were drawn on, and ``unit`` is what one of the liability is worth in them (1 for
+    a quantitative trait). Where ``measurement`` hides a part of a cohort of ``genes``, the prior is that of what is left."""
+    truth = {**np.load(folder / "truth.npz"), "unit": 1.0}
     if measurement in HIDDEN_PART:
         truth |= dict(np.load(folder / f"prior_{measurement}.npz"))
     scenario, heritability = folder.name.rsplit("_s", 1)[0].rsplit("_h", 1)
@@ -375,7 +375,7 @@ def truth_of(folder: Path, measurement: str = "truth") -> dict[str, np.ndarray]:
         noise = 1.0 - (genes.BASE_HERITABILITY if scenario in genes.SCENARIOS else float(heritability))
         known = truth["genetic_value"] + traits.covariate_part(dict(np.load(folder.parents[1] / "samples.npz")))
         unit = log_odds_per_liability(known, np.sqrt(noise), cases)
-        truth |= {"per_allele": unit * truth["per_allele"], "genetic_value": unit * truth["genetic_value"], "log_scale": truth["log_scale"] + 2.0 * np.log(unit)}
+        truth |= {"unit": unit, "per_allele": unit * truth["per_allele"], "genetic_value": unit * truth["genetic_value"], "log_scale": truth["log_scale"] + 2.0 * np.log(unit)}
     return truth
 
 

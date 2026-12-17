@@ -388,6 +388,22 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
+def test_a_yes_no_score_is_judged_in_log_odds_and_an_svs_strength_on_the_liability(small_cohort, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
+    traits.main()
+    cohort, name = arms.Cohort.open(small_cohort, "truth", 600), "cases_10_h0.5_s0"
+    drawn = dict(np.load(small_cohort / "study" / name / "truth.npz"))
+    trait = sv_gain.Trait(cohort, drawn["causal"][3:4], None, None, "all", name)
+    unit = arms.log_odds_per_liability(drawn["genetic_value"] + traits.covariate_part(dict(np.load(small_cohort / "samples.npz"))), np.sqrt(0.5), 0.1)
+    assert unit > 1.5
+    np.save(tmp_path / "scores.npy", unit * drawn["genetic_value"][cohort.test])
+    np.testing.assert_allclose(trait.error(tmp_path), 0.0, atol=1e-12)
+    assert trait.recovered(tmp_path, whole=True)[0] == pytest.approx(1.0)
+    held = trait.groups["all"][0]
+    on_liability = trait.beyond(drawn["genetic_value"][cohort.test][held], held).var()
+    assert trait.strength_per_causal == pytest.approx(600 * traits.information(0.1) * on_liability / drawn["causal"].size)
+
+
 def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
     traits.main()
