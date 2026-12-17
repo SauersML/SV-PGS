@@ -33,7 +33,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.model_acceptance import acceptance, failures
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -785,6 +785,10 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
     # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
     assert tried == [1] * (1 + again) + [1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
+    # The verdict on the saved model names them, though it converged.
+    assert "pooled roughness" in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
+    parts = fit_model.certificate_parts(certificate, 1)
+    assert any(note.endswith(f"never tried: {certificate.untried_weights[0]}") for note in ending_notes(parts.terms, 0))
     named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]
     if gives_up is None:
         assert not named

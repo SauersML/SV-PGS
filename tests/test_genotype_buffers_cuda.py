@@ -8,12 +8,14 @@ import numpy as np
 import pytest
 
 from sv_pgs import genotype_buffers
+from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.genotype_buffers import CudaGenotypeBuffer, HostGenotypeBuffer, build_sample_layout
 from sv_pgs.genotype_statistics import plan_genotype_pass, run_genotype_pass
 from tests.budgets import cpu_budget
 from tests.stage0_support import InMemoryTileSource, bubble_groups, mosaic_codes
 
-cp = pytest.importorskip("cupy")
+cp = _try_import_cupy()
+pytestmark = pytest.mark.cuda
 
 SAMPLES = 700
 BLOCK_CAP = 128

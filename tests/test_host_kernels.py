@@ -327,3 +327,15 @@ def test_threads_that_wait_for_each_other_sleep_unless_the_user_says_otherwise(a
     if ran.stdout.strip() != "omp":
         pytest.skip("Numba's threads are not OpenMP's here")
     assert f"OMP_WAIT_POLICY = '{used}'" in ran.stderr
+
+
+@pytest.mark.parametrize("before, asked, late", [("", None, False), ("numba.get_num_threads(); ", None, True), ("numba.get_num_threads(); ", "passive", False)])
+def test_the_package_knows_threads_that_were_started_before_it(before: str, asked: str | None, late: bool) -> None:
+    environment = {name: value for name, value in os.environ.items() if name != "OMP_WAIT_POLICY"}
+    if asked is not None:
+        environment["OMP_WAIT_POLICY"] = asked
+    source = f"import numba; {before}import sv_pgs; numba.get_num_threads(); print(numba.threading_layer(), sv_pgs.THREADS_STARTED_TOO_EARLY)"
+    layer, found = subprocess.run([sys.executable, "-c", source], env=environment, capture_output=True, text=True, check=True).stdout.split()
+    if layer != "omp":
+        pytest.skip("Numba's threads are not OpenMP's here")
+    assert found == str(late)
