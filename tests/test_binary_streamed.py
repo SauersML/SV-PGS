@@ -18,7 +18,7 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, fitted_directions, moment_starts, stage0_lattice
+from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, fitted_directions, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
@@ -31,9 +31,9 @@ def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray
     return (generator.random(genetic.shape[0]) < expit(eta)).astype(float)
 
 
-def _problem(tmp_path: Path, seed: int, apart: float | None = None):
+def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool = False):
     """With ``apart``, the covariate is the rarest variant's standardized column and that much of the random one."""
-    store, covariate, _targets, genetic = trait_store(tmp_path / "store", seed)
+    store, covariate, _targets, genetic = trait_store(tmp_path / "store", seed, tied)
     labels = _labels(genetic, covariate, seed)
     if apart is not None:
         codes = store.read_codes(0, store.n_variants).astype(np.float64)
@@ -214,6 +214,32 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         assert not held(broker)
 
 
+def test_each_draws_covariates_are_those_of_its_effects_in_its_own_modes_metric(tmp_path: Path) -> None:
+    """The covariates' mean given a draw's effects b, (C'WC)^-1 C'W (z - X b) in the metric W of the mode b came from, against dense algebra, copies
+    of a variant and negated ones among the records; and at a mode's own means, its ``alpha``."""
+    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 8, tied=True)
+    assert statistics.tie_map.kept_indices.shape[0] < statistics.active_rows.shape[0]
+
+    def fitted(component, effects: np.ndarray) -> np.ndarray:
+        weighted = component.weights[:, None] * covariates
+        return component.anchor - np.linalg.solve(weighted.T @ covariates, weighted.T @ (standardized @ effects))
+
+    fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
+    reads = len(gaussian.count.records)
+    model, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
+    assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
+    law = model.posterior_draws
+    effects = law.tile(0, statistics.active_rows.shape[0])
+    assert np.unique(law.components_of_draws()).shape[0] > 1
+    for draw, index in enumerate(law.components_of_draws()):
+        np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(fit.binary_components[index][0], effects[:, draw]), rtol=1e-9)
+
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 25, 13, np.ones(1), sites=[sites])
+    assert oracle._solved(list(fit.hyperparameters), [0]) == [0]
+    component = oracle.binary_component(0)
+    np.testing.assert_allclose(component.alpha, fitted(component, oracle.mean[:, 0]), rtol=1e-9)
+
+
 def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     store, covariate, _targets, genetic = trait_store(tmp_path / "store", 7)
     labels = _labels(genetic, covariate, 7)
@@ -286,29 +312,3 @@ def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_on
     assert main([start])[0] is not None
     apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
     assert_the_same_mixture(beside, apart)
-
-
-def test_a_draw_s_covariates_are_those_of_its_own_component_s_sites(tmp_path: Path) -> None:
-    """Given effects b, the covariates' coefficients are (C'WC)^-1 C'W (z - X b) at the sites a component ended at: for each draw of the
-    effects at its own component's, and for a component at its own means."""
-    from sv_pgs.full_data_fit import fit_empirical_bayes, scoring_models
-
-    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    rows = sites.training
-
-    def coefficients(component, effects: np.ndarray) -> np.ndarray:
-        weighted = component.weights[rows, None] * covariates[rows]
-        return component.anchor - np.linalg.solve(weighted.T @ covariates[rows], weighted.T @ (standardized[rows] @ effects))
-
-    fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=[sites]).search([0])
-    scoring, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
-    law, components = scoring.posterior_draws, [component[0] for component in fit.binary_components]
-    draws = law.tile(0, standardized.shape[1])
-    for draw, component in enumerate(law.components_of_draws()):
-        np.testing.assert_allclose(scoring.covariate_draws[:, draw], coefficients(components[component], draws[:, draw]), rtol=1e-8, atol=1e-10)
-    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
-    assert main([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])[0] is not None
-    component, final = main.binary_component(0), main.sites[0]
-    weighted = final.weights[rows, None] * covariates[rows]
-    np.testing.assert_allclose(component.anchor, np.linalg.solve(weighted.T @ covariates[rows], weighted.T @ final.response[rows]), rtol=1e-8, atol=1e-10)
-    np.testing.assert_allclose(component.alpha, coefficients(component, main.mean[:, 0]), rtol=1e-8, atol=1e-10)
