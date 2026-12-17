@@ -38,7 +38,7 @@ Two rules were fixed before the first fit. T is an SV's largest r2 with one othe
 - **Neighbour's rule:** gain = share x (L(s) - T x L(T x s)). The neighbour's effect has to be learned too, from a weaker signal.
 
 They differ most for SVs of medium strength with good neighbours: at s = 12 and T = .8 the gain per share is .08 by the first and .15 by the second. `predicted.tsv` will hold the prediction for every trait, made
-from what acts in it, before anybody reads a fit.
+from what acts in it, before anybody reads a fit. A third prediction there, `calculated`, is for the exact posterior alone and is judged by point 2 below. It doesn't compete with the two rules.
 
 ## How it will be judged
 
@@ -47,7 +47,7 @@ from what acts in it, before anybody reads a fit.
 3. **Between the two rules** the smaller squared error over all traits wins, if the difference is more than two standard errors over the sets. Otherwise the simple rule stays, because it is simpler.
 4. **A rule for readers** is given only if it is right in at least 80% of the decided cells with SV-PGS.
 5. **Without a part of the SVs,** the gain should be 0 within .002. If SVs that do nothing cost more, the page says so first.
-6. A fit that fails, runs over an hour or doesn't converge is named and counted. One without a score leaves its trait out of both sides.
+6. A fit that fails, is stopped after 57 minutes or doesn't converge is named and counted. One without a score leaves its trait out of both sides.
 
 ## What is expected
 
@@ -58,6 +58,9 @@ from what acts in it, before anybody reads a fit.
 
 ## What this can't show
 
+- **Two cells have few SVs:** 19 above 5% with neighbours under .3, and 21 between .5 and 1% with neighbours from .3 to .8. All eight sets then have the same SVs, so the error over the sets shows the luck
+  with people, noise and effects, and not that with the choice of SVs. The two traits that need 25 and 22 acting SVs get all 19 or 21. Their share is still exact, but the true prior given to the exact
+  posterior counts on 25 and 22, so its variance per SV is 5 to 24% too small there. These traits stay in, and the answer names them if they decide anything.
 - How large the SVs' share is in real traits. That is put in here.
 - The haplotypes of a few hundred Europeans stand behind all people. A rare SV with three copies among them has neighbours that tell it better than they would in a large population.
 - All genotypes are right, and all people are Europeans. `sv_pays` has errors and other ancestries.
