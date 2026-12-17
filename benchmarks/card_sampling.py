@@ -58,7 +58,7 @@ def main() -> None:
         packed, classes = source.source.packed, cupy.asarray(made.host.integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, adjusting, 1, first, beside) for first in (PIECE, PIECE // 2)]
+            layouts = [Layout(cupy, people, packed, source.source.means, source.source.scales, np.arange(records), np.ones(records), adjusting, 1, first, beside) for first in (PIECE, PIECE // 2)]
             stream.synchronize()
             laid = time.perf_counter() - began
             for traits, passes in itertools.product(given.traits, given.passes):

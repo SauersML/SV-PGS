@@ -1,12 +1,14 @@
 """The sampler inside the package in a fit of real size with the law held fixed: seconds and memory of each part, and r2 after every read, beside the average over orders in the same fit.
 
-    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT WIDTH HERITABILITY [--burn 2] [--kept 8] [--chains 8] [--inner 10] [--orders 16] [--people N]
+    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT WIDTH HERITABILITY [--burn 2] [--kept 8] [--chains 8] [--inner 10] [--orders 16] [--also 8 16] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. The law is one log-normal of WIDTH for all records, placed so that it expects HERITABILITY in all. The fit is the package's own, up to its
 solution under that law; there the chains begin (``piece_chains.PieceChains``), and after them the package averages over ``--orders`` orders as usual.
 
 After every read a file in WORK holds the chains, their residuals and what the reads have given so far. Started again with the same arguments, a run fits up to the solution and then goes on from
-there. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates."""
+there. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates. ``spread between chains`` is the variance of a person's score from chain to chain after that
+read, the mean over the people in the fit: it starts at nothing, for all chains begin at the solution, and once it stands still the draws can carry intervals. ``--also``: seconds of one read with
+other numbers of chains, the second of two, so without what is only made once."""
 from __future__ import annotations
 
 import argparse
@@ -75,7 +77,7 @@ class Timed(PieceChains):
 
 
 def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: Path) -> np.ndarray:
-    """Each read's conditional means, of each half of the chains [reads, 2, members], in the order of the fit's members."""
+    """Each read's conditional means, of each half of the chains [reads, 2, members]."""
     source, noise = main.gaussian.source, np.repeat(np.asarray(main.noise[:1], dtype=np.float64), given.chains)
     began = time.perf_counter()
     moving = in_package.chains_from(main, main._part({0: hyperparameters}), given.chains, 2, given.inner, 1, Timed)
@@ -89,14 +91,21 @@ def chained(main: Any, hyperparameters: Any, given: argparse.Namespace, state: P
         before, began = dict(moving.seconds), time.perf_counter()
         moving.restart()
         source.together(in_package._one_read, (moving, noise))
-        seconds, means = time.perf_counter() - began, np.empty((2, moving.effect.shape[1]), dtype=np.float32)
-        means[:, main.pieces.members] = moving.averages()[:, SUMS.index("mean")]
-        kept.append(means)
+        seconds, spread = time.perf_counter() - began, float(moving.residuals().var(axis=0, ddof=1).mean())
+        kept.append(moving.averages()[:, SUMS.index("mean")].astype(np.float32))
         saving = time.perf_counter()
         np.savez(state.with_suffix(".new.npz"), means=np.stack(kept), **moving.held())
         os.replace(state.with_suffix(".new.npz"), state)
         print("READ", json.dumps({"read": len(kept), "seconds": round(seconds, 1), **{part: round(value - before[part], 1) for part, value in moving.seconds.items()},
-                                  "saving": round(time.perf_counter() - saving, 1), "peak_gb": peak()}), flush=True)
+                                  "saving": round(time.perf_counter() - saving, 1), "spread between chains": round(spread, 6), "peak_gb": peak()}), flush=True)
+    del moving
+    for chains in given.also:
+        others = in_package.chains_from(main, main._part({0: hyperparameters}), chains, 1, given.inner, 1, Timed)
+        for _read in range(2):
+            before, began = dict(others.seconds), time.perf_counter()
+            source.together(in_package._one_read, (others, np.repeat(noise[:1], chains)))
+        print("ALSO", json.dumps({"chains": chains, "seconds": round(time.perf_counter() - began, 1), **{part: round(value - before[part], 1) for part, value in others.seconds.items()}, "peak_gb": peak()}), flush=True)
+        del others
     return np.stack(kept)
 
 
@@ -109,6 +118,7 @@ def main() -> None:
     parser.add_argument("heritability", type=float)
     for name, number in (("burn", 2), ("kept", 8), ("chains", 8), ("inner", 10), ("orders", 16)):
         parser.add_argument(f"--{name}", type=int, default=number)
+    parser.add_argument("--also", type=int, nargs="*", default=[])
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
     given.work.mkdir(parents=True, exist_ok=True)

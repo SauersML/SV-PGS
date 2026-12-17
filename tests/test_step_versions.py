@@ -33,7 +33,7 @@ def _config(monkeypatch: pytest.MonkeyPatch, lists: str, **changes) -> Workspace
         "ancestry": "/ancestry.tsv", "relatedness": "/relatedness.tsv", "relatedness_columns": ["i.s", "j.s", "kin"],
         "diseases": ["type2_diabetes"] if "diseases" in lists else [], "traits": ["ldl_cholesterol"] if "traits" in lists else [],
         "fold_count": 5, "seed": 7, "codec": "zstd", "export": ["accuracy.tsv"],
-        "direct_sv": {"gatksv_calls": "/gatksv/{chromosome}.vcf.gz"},
+        "direct_sv": {"gatksv_calls": "/gatksv/{chromosome}.vcf.gz"}, "disease_likelihood": "bernoulli",
         **changes,
     })
 
