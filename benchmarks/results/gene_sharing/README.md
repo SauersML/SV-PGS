@@ -94,7 +94,7 @@ are described in the next section. In r2 of the genes' part, at strength 1 with 
 - **At rho 0 a learned prior should lose about .01** of the genes' part, .0002 in r2 of the whole trait, far less than the limit below.
 - **The two sets are judged together.** One set on its own is no answer.
 
-**What the best scores reach on the new traits as drawn, first set of genes, written at 21:15 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; rows
+**What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; rows
 "new traits" of `predicted.tsv`. The second set's rows follow before its fits are read.
 
 | 10,000 of all groups, strength 1 | Own effects only | Genes only | Both | Both less own |
