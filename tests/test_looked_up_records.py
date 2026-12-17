@@ -5,7 +5,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import scale_mixture_ep as engine
+from sv_pgs import looked_up_records, scale_mixture_ep as engine
 from sv_pgs.looked_up_records import LookedUpRecords
 from tests.test_condensed_records import _densities, _log_normalizers
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
@@ -18,6 +18,11 @@ def _table(prior, cavity, coefficients, tolerance):
     return LookedUpRecords(
         prior.class_rows, engine.log_scale(prior, coefficients), prior.scale_design, theta, prior.log_variance_grid, cavity.precision, cavity.shift, tolerance,
     )
+
+
+def _value(table, log_density, theta):
+    (value,), (error,) = table.values(log_density[None], theta[None])
+    return value, error
 
 
 def _place(prior, coefficients):
@@ -46,7 +51,7 @@ def test_the_value_is_within_its_bound_at_every_density_and_scale(tolerance):
     for theta in (np.zeros(3), np.array([1.0, -1.0, 1.0]), np.array([1000.0, 0.0, 0.0])):
         for log_density in _densities(grid):
             exact = _log_normalizers(log_density, grid, log_scale + design @ theta, precision, shift)
-            value, error = table.value(log_density[None], theta)
+            value, error = _value(table, log_density[None], theta)
             assert table.bound <= error <= 100 * table.bound
             # beside it the rounding of the points' values and weights: each a few operations a node or a degree
             rounding = 64 * _EPSILON * float(np.abs(exact).sum() + count)
@@ -71,7 +76,7 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
         alone = table.objective(*_place(prior, coefficients), hessian_too=False)
         assert abs(alone[0] - value) <= every.rounding and not alone[4].any()
         np.testing.assert_allclose(table.objective(*_place(prior, coefficients))[3], alone[3], atol=1e-9 * np.abs(gradient).max(), rtol=0.0)
-        assert abs(table.value(*_place(prior, coefficients))[0] - value) <= every.rounding
+        assert abs(_value(table, *_place(prior, coefficients))[0] - value) <= every.rounding
 
 
 def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
@@ -125,18 +130,14 @@ def test_a_cavity_without_a_positive_precision_is_refused():
         LookedUpRecords((np.arange(2),), np.zeros(2), np.zeros((2, 0)), np.zeros(0), np.linspace(-3.0, 0.0, 5), np.array([1.0, 0.0]), np.ones(2), 1e-8)
 
 
-def test_values_along_a_line_are_the_values_at_its_steps():
+def test_many_places_at_once_give_each_place_its_own_value(monkeypatch):
+    """Near and far, some with the same annotation effects at different densities, and more than one pass takes."""
+    monkeypatch.setattr(looked_up_records, "_PLACES", 3)
     prior, cavity = _problem(variant_count=3000, seed=3)
     start = _hyperparameters(prior, 5).coefficients
     table = _table(prior, cavity, start, 1e-10)
-    moving, still = np.random.default_rng(4).standard_normal((2, prior.coefficient_size))
-    still = still - np.linalg.pinv(prior.coefficient_map[prior.density_size :]) @ (prior.coefficient_map @ still)[prior.density_size :]
-    steps = np.array([0.0, 0.5, -2.0, 30.0])
-    for direction in (moving, still):
-        densities = np.stack([_place(prior, start + step * direction)[0] for step in steps])
-        slope = np.where(np.abs((prior.coefficient_map @ direction)[prior.density_size :]) < 1e-12, 0.0, (prior.coefficient_map @ direction)[prior.density_size :])
-        theta = _place(prior, start)[1]
-        values, errors = table.along(densities, theta, slope, steps)
-        for step, density, value, error in zip(steps, densities, values, errors):
-            here, bound = table.value(density, theta + step * slope)
-            assert abs(value - here) <= error + bound + 1e-9 * abs(here)
+    places = [_place(prior, _moved(prior, start, size, seed)) for seed, size in enumerate((0.0, 0.5, 40.0, 2.0, 1.0))]
+    places += [(density, places[1][1]) for density, _theta in places[2:4]]
+    values, errors = table.values(np.stack([density for density, _theta in places]), np.stack([theta for _density, theta in places]))
+    for place, value, error in zip(places, values, errors):
+        assert (value, error) == _value(_table(prior, cavity, start, 1e-10), *place)
