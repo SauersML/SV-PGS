@@ -403,7 +403,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
             }
             for arm, by_trait in saved.items()
         },
-        "memory_gb": run.config.fit_memory_gb,
+        "memory_gb": list(run.config.fit_memory_gb),
         "measurement_terms": (
             "log_variance_offset: the log reliability of the groups' measurement models pooled over the fit rows' "
             "ancestry groups (-inf on the records an arm leaves out); the fit has no target-variance term, so every "

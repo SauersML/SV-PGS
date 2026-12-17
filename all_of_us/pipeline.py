@@ -31,7 +31,7 @@ from all_of_us.bucket import Remote
 from all_of_us.config import ARMS, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
 from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effects_step
-from all_of_us.fit import fit_step
+from all_of_us.fit import fit_budget, fit_step
 from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
 from all_of_us.people import cohort_step
@@ -182,6 +182,8 @@ def _made(run: Run, step: Step) -> tuple[str, dict[str, Any] | None]:
         return "reused", dict(json.loads(found.record)["summary"])
     if key_at(disk, step.name) is None and place.exists() and any(place.iterdir()):
         raise RuntimeError(f"{place} exists without {KEY_FILE}, so this driver did not write it; move it away first.")
+    if step.ready is not None and all(key_at(held, step.name) != key for held in run.places(step.name)):
+        step.ready(run)
     _give_up_others(run, step, key)
     place.mkdir(parents=True, exist_ok=True)
     (place / KEY_FILE).write_text(key, encoding="utf-8")
@@ -236,7 +238,7 @@ _STEPS = (
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
         *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
-    ), fit_step, if_finished=_refit_cost),
+    ), fit_step, if_finished=_refit_cost, ready=lambda run: fit_budget(run.config, run.budget)),
     Step("score", ("cohort", "fit"), lambda config: None, score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     Step("report", ("cohort", "score"), report_inputs, report_step),

@@ -1090,7 +1090,7 @@ def test_each_arm_can_be_fitted_by_its_own_run(fitting) -> None:
 
 def test_both_arms_plan_with_the_same_memory_on_any_machine(fitting) -> None:
     """A fit plans with the config's memory and not with what its machine has free, its record names it, and another
-    number is another fit. Without one, or with less free than it names, no fit starts."""
+    number is another fit. Without one, or with less free than it names, no fit starts, and none counts as begun."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     first, second = _Recorder(), _Recorder()
@@ -1101,12 +1101,12 @@ def test_both_arms_plan_with_the_same_memory_on_any_machine(fitting) -> None:
     ):
         with pytest.raises(error, match=message):
             run_pipeline(lacking, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
-        assert not first.fit_calls
+        assert not first.fit_calls and not (config.run_directory / "fit").exists()
     run_pipeline(config, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
     summaries = run_pipeline(config, _bindings(second, client), larger, through="fit", fit_arms=("snv_indel",))
     (one,), (other,) = first.fit_calls, second.fit_calls
     assert one.budget == other.budget and one.budget.host_bytes == 500_000_000
-    assert json.loads((config.run_directory / "fit" / COMPLETE_FILE).read_text())["summary"]["memory_gb"] == [0.5, 0.5] == list(summaries["fit"]["memory_gb"])
+    assert json.loads((config.run_directory / "fit" / COMPLETE_FILE).read_text())["summary"]["memory_gb"] == [0.5, 0.5] == summaries["fit"]["memory_gb"]
     two_cards = dataclasses.replace(larger, device_kind="cuda", device_ids=(0, 1), device_names=("a", "b"), device_bytes=(39 * 10**9, 40 * 10**9),
                                     device_compute_capabilities=((8, 0), (8, 0)))
     assert fit_budget(config, two_cards).device_bytes == (500_000_000, 500_000_000)

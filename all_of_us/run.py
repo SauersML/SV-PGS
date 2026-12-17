@@ -283,6 +283,8 @@ class Step:
     if_finished: Callable[[WorkspaceConfig], str] | None = None
     """Set for a step no run makes again unasked once it is finished, or a fit once it has begun: what a person can do, and its cost
     (``_stop_before_repeating``)."""
+    ready: Callable[[Run], Any] | None = None
+    """Raises what would stop the step at its first line. It is called before anything of the step counts as begun."""
 
 
 def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:
