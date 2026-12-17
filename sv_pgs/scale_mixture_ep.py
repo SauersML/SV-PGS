@@ -4013,7 +4013,9 @@ def _maximize_evidence(
     global log-normal starts. Returns the log weights (+inf at an edge), x in full coordinates, V there, and for each weight that was
     tried at its edge the number of places whose trial gave a value and the highest V among them.
     """
-    lower = np.array([bound[0] for bound in bounds])
+    # V has a value at the place it came from, so a weight that stands below its range, which moves with x, is not lifted into it: V can
+    # rise on below the end, and lifted, the search began up to 0.8 nats under its own start.
+    lower = np.minimum([bound[0] for bound in bounds], start_weights)
     upper = np.array([bound[1] for bound in bounds])
     # A finite start weight past its range's resolvable end (the range moves with the data curvature at x: on
     # ENSG00000274602.5 [real] a block's weight of 2.27, found by an earlier search, lay past the range's upper end
@@ -4378,7 +4380,7 @@ def hyper_step(
     final_view, final_allowed = _restricted_prior(prior, final_infinite)
     finite_final = np.isfinite(log_smoothing)
     weights = log_smoothing[finite_final]
-    lower = np.array([bound[0] for bound in bounds])[finite_final]
+    lower = np.minimum([bound[0] for bound in bounds], hyperparameters.log_smoothing)[finite_final]
     upper = np.array([bound[1] for bound in bounds])[finite_final]
     evidence = replace(evidence, coefficients=final_allowed.T @ coefficients)
     interior = (weights > lower) & (weights < upper)
@@ -4491,7 +4493,7 @@ def hyper_step(
             final_view, final_allowed = _restricted_prior(prior, final_infinite)
             finite_final = np.isfinite(log_smoothing)
             weights = log_smoothing[finite_final]
-            lower = np.array([bound[0] for bound in bounds])[finite_final]
+            lower = np.minimum([bound[0] for bound in bounds], hyperparameters.log_smoothing)[finite_final]
             upper = np.array([bound[1] for bound in bounds])[finite_final]
             evidence = replace(evidence, coefficients=final_allowed.T @ coefficients)
     log_smoothing = log_smoothing.copy()
