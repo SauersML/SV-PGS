@@ -186,7 +186,7 @@ def one_pass(products, record, signs, table, turns, begins, ends, models, classe
             own, before = squares[model, j], held[model, mean_at, j]
             omega, product = own / s, signs[j] * products[record[j], k]
             h = (product - signs[j] * np.sqrt(own) * moved[j] + own * before) / s
-            piece_sweeps._nodes(omega, log_scale[model, j], log_density[model, classes[j]], grid[model, classes[j]], scratch)
+            piece_sweeps._nodes(omega, log_scale[model, j], log_density[model, classes[model, j]], grid[model, classes[model, j]], scratch)
             normalizer, m, v = piece_sweeps._law(h, omega, scratch)
             steps[k, j] = m - before
             moved += signs[j] * np.sqrt(own) * steps[k, j] * piece_sweeps._UNIT * table[j]
@@ -422,7 +422,7 @@ def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they
         factor = vectors * np.sqrt(np.maximum(values, 0.0))
         residual = problem["residuals"][model] - design @ (factor @ (factor.T @ (design.T @ problem["residuals"][model])))
         parts.append(dataclasses.replace(
-            part_of(problem, model, pieces, residual=residual), columns=(own,), factors=(factor,), classes=classes[model][pieces.members][None].astype(np.uint8),
+            part_of(problem, model, pieces, residual=residual), columns=(own,), factors=(factor,), classes=(classes[model][pieces.members].astype(np.uint8),),
         ))
     source = Source()
 

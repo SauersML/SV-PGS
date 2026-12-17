@@ -15,7 +15,7 @@
   yes/no traits, logistic ridge regression, each as its authors recommend (`CONTEST.md`). SBayesRC is left out: it is made for whole genomes and stopped in
   42 of 100 fits on a stretch like this.
 - **Computer:** all fits of one trait on one type of processor, with 8 cores and at most 2 hours at 10,000 people, 8 cores and 4 hours at 30,000, 16 cores and 8 hours at 100,000.
-- **Measures:** `r2` with the true genetic value beyond the covariates; the slope of the outcome, or of its log odds, on the score; seconds; peak memory. For yes/no traits also
+- **Measures:** `r2` with the true genetic value beyond the covariates; the slope of the outcome, or of its log odds, on the score; the share of held-out people whose true genetic value lies in their score's 90% interval, where a tool gives one; seconds; peak memory. For yes/no traits also
   what the score saves in log loss, against each person's true risk.
 - **Failed fits count as 0,** in `r2` and in log loss saved, for every tool and for SV-PGS alike: a fit that stops, reaches the limit or gives everybody the same score.
 

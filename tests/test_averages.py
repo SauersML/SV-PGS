@@ -172,6 +172,27 @@ def test_only_a_structural_variant_has_a_length():
     np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
 
+def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
+    names, rng = ["frequency", "SV", "in_exon"], np.random.default_rng(8)
+    (tmp_path / "known.json").write_text('{"other": {}, "one": {"log odds of acting": [-6.0, 0.8], "log width": [0.5, 0.2], "SV": {"odds": [2.0, 0.3], "variance": [0.1, 0.2]}, '
+                                           '"frequency": {"odds": [0.0, 0.1], "variance": [0.0, 0.15]}, "in_exon": {"odds": [1.5, 0.5], "variance": [0.0, 0.1]}}}')
+    known, no = learn_law.known_of(tmp_path / "known.json", "one", names), np.nan
+    np.testing.assert_array_equal(known, [[-6.0, no, 0.5, no, 0.0, 2.0, 1.5, 0.0, 0.1, 0.0], [0.8, no, 0.2, no, 0.1, 0.3, 0.5, 0.15, 0.2, 0.1]])
+    update = learn_law.Update("few", 2e-6, 3, 4, 8, 1, known=known)
+    # The acting records still have all of the expected variance, and a trait without a word about it has the prior of a trait on its own.
+    np.testing.assert_allclose(np.exp(update.centre[1] + 0.5 * np.exp(2.0 * 0.5)) / (1.0 + np.exp(6.0)), 2e-6)
+    alone = learn_law.Update("few", 2e-6, 3, 4, 8, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
+    np.testing.assert_array_equal(alone.centre, learn_law.Update("few", 2e-6, 3, 4, 8, 1).centre)
+    # With every column known the posterior is one normal distribution.
+    root = rng.normal(size=(10, 10))
+    matrix, linear, centre = root @ root.T, rng.normal(0.0, 5.0, 10), update.centre
+    precision = np.array([0.8, 3.0, 0.2, 3.0, *known[1, 4:]]) ** -2.0
+    found = learn_law.posterior(matrix, linear, centre, 4000, 1, known[1])
+    np.testing.assert_allclose(found.mean, np.linalg.solve(matrix + np.diag(precision), linear + precision * centre))
+    np.testing.assert_allclose(found.draws.std(axis=0), np.sqrt(np.diag(np.linalg.inv(matrix + np.diag(precision)))), rtol=0.06)
+    assert (found.matters == 1.0).all()
+
+
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
     rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])

@@ -14,7 +14,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm
 
 from benchmarks.prior_study import arms, sv_gain, traits
-from sv_pgs import line_integrals, scale_mixture, tilted_laws
+from sv_pgs import line_integrals, own_process, scale_mixture, tilted_laws
 
 
 def _table(count: int, rng: np.random.Generator) -> dict:
@@ -455,8 +455,9 @@ def test_a_line_past_a_held_density_is_the_objective_itself():
     effect = rng.normal(-1.0, 0.3, 50)
     cavity = tilted_laws.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
     with arms.svs_given(lambda: effect, 0.1):
-        prior = arms.stage2_wiring.scale_mixture_prior(
-            class_index=classes, log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
+        assert own_process._stays(arms.full_data_fit.fit_place)  # another process would not hold the density
+        prior = arms.stage2_wiring.prior_over(
+            scale_mixture.prior_records(classes, np.zeros((50, 0))), log_variance_offset=np.zeros(50), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
         )
         origin, direction = rng.normal(0.0, 0.3, (2, prior.coefficient_size))
         weights, steps = np.zeros(len(prior.smoothing_blocks)), np.array([0.0, -1.0, 0.5, 2.0])

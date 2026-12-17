@@ -62,7 +62,7 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, most_columns, smooth_shift_record, structural_records,
 )
 from sv_pgs.phase_timer import GB, timing
-from sv_pgs.piece_sweeps import PIECE
+from sv_pgs.piece_sweeps import PIECE, table_bytes
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.prior_search import FREQUENCY_SLOPE, RARE_VARIANCE, STRUCTURAL_SPREAD
@@ -195,15 +195,16 @@ class Memory(NamedTuple):
 
 
 def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
+    """The host without a card. A piece of the sums is counted beside the ``share`` (``unasked_bytes``), so a fit has room for one however small that is."""
     model = max(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders))
-    return Memory(share, HOST_PIECE_BYTES, model, order_bytes(members, samples, covariates))
+    return Memory(max(share, HOST_PIECE_BYTES), HOST_PIECE_BYTES, model, order_bytes(members, samples, covariates))
 
 
 def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
-    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for. Where there are several sets of people and covariates, each fit can be of
-    another one and holds that set's records."""
+    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for and the pieces' correlations, which the first fit that is averaged asks for at
+    its end. Where there are several sets of people and covariates, each fit can be of another one and holds that set's records."""
     several = size.sets > 1
-    left = free - unasked_bytes(size) - design_bytes(size) - (0 if several else set_bytes(size))
+    left = free - unasked_bytes(size) - table_bytes(size.records) - design_bytes(size) - (0 if several else set_bytes(size))
     further = order_bytes(size.records, size.people, size.covariates, on_card=True)
     model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True)) + (set_bytes(size) if several else 0)
     return Memory(left, HOST_PIECE_BYTES, model, further, curvature_bytes(size, on_card=True))
@@ -632,10 +633,9 @@ def _fit_group(
             hyperparameters, = searched.hyperparameters
             people, binary_fit = None, searched.binary_components[0]
             if binary_fit is not None:
-                # Its covariates' basis is 0 for who doesn't count for it, and so is their part of the predictor.
-                genetic_scores, variance = binary_fit.everyone - adjusted[genetic[column]].own @ scoring.alpha, np.zeros(mask.shape[0])
-                variance[mask[:, column] > 0.0] = binary_fit.predictor_variance
-                people = FittedPeople(genetic_scores, binary_fit.everyone, variance, binary_fit.weights)
+                counted, (predictor, variance) = mask[:, column] > 0.0, np.zeros((2, mask.shape[0]))
+                predictor[counted], variance[counted] = binary_fit.predictor_mean, binary_fit.predictor_variance
+                people = FittedPeople(binary_fit.genetic, predictor, variance, binary_fit.weights)
             # The learned length curve, the prior's answer to how a structural variant's effect variance grows with its length.
             for name in LOG_SCALE_ANNOTATIONS:
                 record = smooth_shift_record(
