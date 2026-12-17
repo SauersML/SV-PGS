@@ -271,6 +271,7 @@ def write_study(given: argparse.Namespace) -> None:
         cases[name] = able & (liability > np.quantile(liability[able], 1 - float(trait["cases"])))
         trait["n_cases"] = int(cases[name].sum())
     np.savez(root / "truth.npz", research_ids=ids.astype(str), **values)
+    np.savez(root / "cases.npz", research_ids=ids.astype(str), **cases)
     (root / "traits.json").write_text(json.dumps(traits, indent=1))
     made_up_records.write_records(root / "omop.duckdb", ids, female, age, cases, levels, rng)
     say("health records")
