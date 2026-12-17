@@ -89,7 +89,7 @@ def _store_oracles(tmp_path: Path, budget):
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two), all on Stage 0's people, as in a fit."""
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
     from sv_pgs.full_data_fit import _FullDataMeanField, covariate_residual_variance, moment_starts, stage0_lattice
-    from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
+    from sv_pgs.scale_mixture import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
     from sv_pgs.training_codes import TrainingCodes

@@ -54,17 +54,10 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.scale_mixture_ep import (
-    FREQUENCY_SLOPE,
-    STRUCTURAL_SPREAD,
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    class_log_density,
-    log_normal_hyperparameters,
-    log_scale,
-    prior_second_moment,
-    scale_mixture_prior,
-    transfer_hyperparameters,
+from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+from sv_pgs.scale_mixture import (
+    MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_normal_hyperparameters, log_scale,
+    prior_second_moment, scale_mixture_prior, transfer_hyperparameters,
 )
 from sv_pgs.store_rows import StoreRowReader
 

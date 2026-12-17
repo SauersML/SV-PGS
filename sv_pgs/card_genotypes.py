@@ -91,6 +91,13 @@ class People:
         other._seat(cupy, cupy.zeros((len(owner), self.weights.shape[1]), dtype=np.float32), owner)
         return other
 
+    def alone(self, column: int) -> People:
+        """One column by itself, in the same places."""
+        other = copy(self)
+        for name in ("residuals", "owner", "parts", "steps", "peaks", "totals", "curvatures"):
+            setattr(other, name, getattr(self, name)[column : column + 1])
+        return other
+
 
 class CardGenotypes:
     """The blocks of one card and the arrays every product shares, laid out once: ``tile``, of ``width`` records, holds the block or group that is open.

@@ -37,7 +37,7 @@ from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, ope
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -157,6 +157,27 @@ def test_a_draw_law_is_saved_as_its_parameters_and_draws_the_same_numbers(tmp_pa
         assert not any(archive[name].size >= rows * draws for name in archive.files if name.startswith("scoring/0/draw_law/"))
     loaded = load_model(tmp_path / "model").scoring[0].posterior_draws
     np.testing.assert_array_equal(loaded.tile(0, rows), law.tile(0, rows))
+
+
+def test_a_loaded_model_is_a_map_of_its_file(tmp_path: Path, store_root: Path) -> None:
+    """Every array lies in the file where a map can use it as it is, NumPy reads the same file, and what is written to an array does not reach it."""
+    from sv_pgs.data import map_archive
+
+    save_model(tmp_path / "model", _model(np.random.default_rng(3), store_root))
+    path = tmp_path / "model" / "arrays.npz"
+    before = path.read_bytes()
+    with np.load(path) as archive:
+        read = dict(archive)
+    mapped = map_archive(path, list(read))
+    for name, values in read.items():
+        base = mapped[name]
+        while isinstance(base, np.ndarray) and not isinstance(base, np.memmap):
+            base = base.base
+        assert isinstance(base, np.memmap) and mapped[name].ctypes.data % np.lib.format.ARRAY_ALIGN == 0, name
+        assert mapped[name].dtype == values.dtype
+        np.testing.assert_array_equal(mapped[name], values)
+    mapped["noise_variance"][0] += 1.0
+    assert path.read_bytes() == before
 
 
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:

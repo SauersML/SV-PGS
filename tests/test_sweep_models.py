@@ -19,7 +19,7 @@ from sv_pgs import full_data_fit
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _cupy_device_context
 from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.dual_solve import DualModels, PassCount, column_squares, covariate_whitener
 from tests.dense_sweep import oracle_sweep, sweep
 from tests.panel_kernels import PlainPanelKernels
 
@@ -186,7 +186,7 @@ def host_reference(problem, model, order, state, residual):
     return sweep(
         np.asfortranarray(problem["projected"][model][:, order]), np.ascontiguousarray(problem["squares"][order, model]), np.arange(order.shape[0]),
         problem["classes"][order], problem["log_density"][model], np.exp(log_node_variance), log_node_variance, float(problem["noise"][model]),
-        state["mean"], residual, state["variance"], state["shift"], state["third"], state["fourth"], np.arange(order.shape[0], dtype=np.int64),
+        state["mean"], residual, state["variance"], state["shift"], *np.empty((2, order.shape[0])), np.arange(order.shape[0], dtype=np.int64),
     )
 
 
@@ -233,10 +233,22 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
             np.testing.assert_array_equal(broken_moments[name][:, model], moments[name][:, model], err_msg=name)
 
 
-def _oracle(tmp_path: Path):
+def _oracle(tmp_path: Path, twin: float | None = None):
+    """``_two_trait_oracle``, each oracle with the columns' regressions on the covariates: a card's sweeps read them, and the host holds none."""
     from tests.test_full_data_fit import _two_trait_oracle
 
-    return _two_trait_oracle(tmp_path)
+    host_oracle_of, *rest = _two_trait_oracle(tmp_path, twin=twin)
+
+    def oracle_of(columns: list[int]):
+        oracle = host_oracle_of(columns)
+        gaussian = oracle.gaussian
+        shape = gaussian.source.variant_count, gaussian.model_count
+        gaussian.unit_regressions = np.empty((*shape, gaussian.covariates.shape[1]))
+        column_squares(gaussian.source, DualModels(gaussian.training, np.zeros(shape), gaussian.covariates), PassCount(), gaussian.unit_regressions)
+        oracle._install_metric()
+        return oracle
+
+    return oracle_of, *rest
 
 
 def test_the_oracle_s_batched_sweeps_are_its_dense_sweeps(tmp_path: Path) -> None:
@@ -359,7 +371,7 @@ def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatc
 
     def faulty(**arrays) -> None:
         moments_of(**arrays)
-        if quantity in MOMENTS:
+        if quantity in arrays:
             arrays[quantity][arrays["first"] + 1, 1] *= factor
         elif quantity is not None:
             arrays["pieces"][arrays["first"] + 1, 1, ("divergence", "weighted variance", "sizes").index(quantity)] *= factor
@@ -378,9 +390,7 @@ def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatc
 def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path) -> None:
     """Two covariates within 1e-6 of each other: the sweeps' projection rounds with the covariates' condition number, not
     its square, so thirty sweeps' residual passes the check at a solve's end."""
-    from tests.test_full_data_fit import _two_trait_oracle
-
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path, twin=1e-6)
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path, twin=1e-6)
     oracle, requests = oracle_of([0, 1]), {0: starts[0], 1: starts[1]}
     oracle._kernels = _Checked()
     for _sweep in range(30):
@@ -453,7 +463,7 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
     """The group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,
     whose second call adds the cold solves under the carried ones' pass budgets, is the one-at-a-time call's."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     together, apart = oracle_of([0, 1]), oracle_of([0, 1])

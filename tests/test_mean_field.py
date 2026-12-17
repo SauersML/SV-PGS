@@ -6,7 +6,7 @@ import pytest
 
 from sv_pgs.mean_field import sample_nodes
 from tests.dense_sweep import sweep
-from sv_pgs.scale_mixture_ep import _components
+from sv_pgs.tilted_laws import _components
 
 
 def _problem(tied: bool):
