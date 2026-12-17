@@ -607,7 +607,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: 
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
-        if place.is_symlink() or held_key(place) is None:
+        if place.is_symlink() or not any((place / file).is_file() for file in (KEY_FILE, COMPLETE_FILE)):
             continue
         try:
             if not (place / COMPLETE_FILE).is_file():

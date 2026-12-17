@@ -1,10 +1,10 @@
 """The pipeline that runs inside the All of Us workspace: imputed batches to held-out scores, one step after another (``_STEPS``).
 
 A step is made in ``<run>/<step>``, which holds the step's key from its start (KEY_FILE) and is complete once it holds COMPLETE_FILE,
-written last, whose key counts from then on (``held_key``). The key is a digest of the config and files the step reads, the keys of the steps before it and its version
-(STEP_VERSIONS). A rerun skips every complete step whose key is unchanged, goes on with one that was begun under its key, and moves
-a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished step that no run
-makes again unasked (``Step.if_finished``).
+written last, whose key counts from then on (``held_key``). The key is a digest of the config and files the step reads, the keys of
+the steps before it and its version (STEP_VERSIONS). A rerun skips every complete step whose key is unchanged, goes on with one that
+was begun under its key, and moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would
+repeat a finished step that no run makes again unasked (``Step.if_finished``).
 
 Every output is derived from participants and stays in the workspace: nothing is sent anywhere, and moving a staged file out is a
 person's action. Progress shows only as empty marker files named by step and event."""
