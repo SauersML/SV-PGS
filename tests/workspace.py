@@ -24,7 +24,7 @@ import pytest
 
 from all_of_us import measurement_model
 from all_of_us.config import WorkspaceBindings, WorkspaceConfig
-from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, measurement_sql
+from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, diagnosis_codes_sql, measurement_sql
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from sv_pgs import artifact, fit_model
@@ -316,6 +316,9 @@ def _write_inputs(root: Path) -> _Synthetic:
     )
 
 
+UNKNOWN_CODE = "999999999"
+
+
 def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
     """Disease-query and measurement-query rows: every person has EHR and 9001 has no genotypes. 5049 has one
     afib date (neither case nor control, so no disease row) and, like every person numbered 1 mod 8, no
@@ -353,6 +356,8 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
 
 
 class _FakeBigQuery:
+    """Every disease's rows are the same, and the CDR has a concept of every code but UNKNOWN_CODE."""
+
     project = "billing-project"
 
     def __init__(self, disease: list[dict], measurement: list[dict]) -> None:
@@ -360,6 +365,9 @@ class _FakeBigQuery:
 
     def query(self, sql: str, job_config):
         rows = self.measurement if sql == measurement_sql() else self.disease
+        if sql == diagnosis_codes_sql():
+            (codes,) = job_config.query_parameters
+            rows = [{"concept_code": code} for code in codes.values if code != UNKNOWN_CODE]
         return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in rows])
 
 
