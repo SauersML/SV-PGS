@@ -54,6 +54,11 @@ does not look for them.
 from, `arrays.npz` everything else. The folder scores people without the fit that made it. A model in another format than the
 installed version writes is refused: fit it again.
 
+`sv-pgs draws store cohort.npz model output` writes the same model into a new folder, with draws of all its effects together
+in place of the draws of each effect on its own. It reads the genotypes many times and is never part of a fit. `score` takes
+either folder: the scores are the same, and the variances differ, and with them the probabilities of a binary trait, which
+are averages over them. A trait whose fit did not converge gets no draws, and its variances stay NaN.
+
 ## The people to score: `sv-pgs score`
 
 An NPZ file with `sample_indices`, the people's columns in the store, each once and in any order; `covariates`, people ×

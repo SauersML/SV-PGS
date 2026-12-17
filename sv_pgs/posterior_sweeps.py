@@ -529,7 +529,7 @@ def _traits_at_once(records: int, people: int, kinds: int, nodes: int, host_byte
 def write_draws(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs draws``: the model ``model_path``, which ``sv-pgs fit`` made from this store and cohort file, with draws of all its effects
     together, as the new model ``output_path``. Its scores are the same; what is drawn for is their variances and all that is said
-    about groups of variants."""
+    about groups of variants. A trait whose fit did not converge has no variances and is not drawn for."""
     target = Path(output_path)
     if target.exists():
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
@@ -545,6 +545,9 @@ def write_draws(store_path: str | Path, cohort_path: str | Path, model_path: str
     seed, swept = cohort_seed(store_path, [str(name) for name in arrays["research_ids"]]), list(model.scoring)
     groups: dict[tuple[bytes, ...], list[int]] = {}
     for index, scoring in enumerate(model.scoring):
+        if not model.converged[index]:
+            log(f"draws: {model.model_names[index]}: none, its fit did not converge")
+            continue
         groups.setdefault(tuple(getattr(scoring, name).tobytes() for name in ("store_rows", "signed_means", "signed_scales")), []).append(index)
     for models in groups.values():
         rows = model.scoring[models[0]].store_rows
