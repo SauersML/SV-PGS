@@ -75,7 +75,9 @@ no two name the same disease in the same arm. Once all of them have ended, the s
 whatever is still missing, lets the diseases learn from each other and makes the scores and the tables.
 
 - Every job knows all of the run's diseases, so on machines of one type a disease gets the same model whichever job fits it.
-- Each job reads the genotypes itself. That is what dividing costs, so use no more jobs than you need, and deal the diseases out evenly.
+- Each job reads the genotypes itself. That is what dividing costs, so use no more jobs than you need.
+- Keep diseases with exactly the same people and covariates in one job, since they share their first statistics. Deal the others out one by one from the
+  rarest up, so that every job gets rare and common ones.
 - If a job dies, start it again with the same `FIT_FIRST`: it goes on from its own finished models, and the others notice nothing.
 - Start the last job only when the others have ended. It would fit again what they are still at.
 
