@@ -41,39 +41,39 @@ sv_10_often	0.008	EUR	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.1
 sv_10_often	0.008	EUR	10000	SAS	r2	oracle, without SVs	0.087			a941fb4e
 sv_10_often	0.008	EUR	10000	SAS	r2	oracle - oracle, without SVs	0.0203	-0.0015	0.0421	a941fb4e
 sv_10_often	0.008	EUR	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.169	0.005	0.333	a941fb4e
-sv_10_often	0.05	all	10000	all	r2	oracle, without SVs	0.350			
-sv_10_often	0.05	all	10000	all	r2	oracle - oracle, without SVs	0.0347	0.0215	0.0479	
-sv_10_often	0.05	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.254	0.180	0.328	
-sv_10_often	0.05	all	10000	EUR	r2	oracle, without SVs	0.406			
-sv_10_often	0.05	all	10000	EUR	r2	oracle - oracle, without SVs	0.0289	0.0163	0.0415	
-sv_10_often	0.05	all	10000	EUR	r2 per sv_share	oracle - oracle, without SVs	0.247	0.183	0.311	
-sv_10_often	0.05	all	10000	AFR_admixed	r2	oracle, without SVs	0.288			
-sv_10_often	0.05	all	10000	AFR_admixed	r2	oracle - oracle, without SVs	0.0369	0.0201	0.0537	
-sv_10_often	0.05	all	10000	AFR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.234	0.164	0.304	
-sv_10_often	0.05	all	10000	AMR_admixed	r2	oracle, without SVs	0.366			
-sv_10_often	0.05	all	10000	AMR_admixed	r2	oracle - oracle, without SVs	0.0331	0.0145	0.0517	
-sv_10_often	0.05	all	10000	AMR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.263	0.143	0.383	
-sv_10_often	0.05	all	10000	EAS	r2	oracle, without SVs	0.384			
-sv_10_often	0.05	all	10000	EAS	r2	oracle - oracle, without SVs	0.0329	0.0139	0.0519	
-sv_10_often	0.05	all	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.260	0.114	0.406	
-sv_10_often	0.05	all	10000	SAS	r2	oracle, without SVs	0.379			
-sv_10_often	0.05	all	10000	SAS	r2	oracle - oracle, without SVs	0.0352	0.0188	0.0516	
-sv_10_often	0.05	all	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.293	0.175	0.411	
-sv_10_often	0.008	all	10000	all	r2	oracle, without SVs	0.103			
-sv_10_often	0.008	all	10000	all	r2	oracle - oracle, without SVs	0.0260	0.0122	0.0398	
-sv_10_often	0.008	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.191	0.123	0.259	
-sv_10_often	0.008	all	10000	EUR	r2	oracle, without SVs	0.128			
-sv_10_often	0.008	all	10000	EUR	r2	oracle - oracle, without SVs	0.0263	0.0115	0.0411	
-sv_10_often	0.008	all	10000	EUR	r2 per sv_share	oracle - oracle, without SVs	0.225	0.151	0.299	
-sv_10_often	0.008	all	10000	AFR_admixed	r2	oracle, without SVs	0.078			
-sv_10_often	0.008	all	10000	AFR_admixed	r2	oracle - oracle, without SVs	0.0256	0.0124	0.0388	
-sv_10_often	0.008	all	10000	AFR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.162	0.098	0.226	
-sv_10_often	0.008	all	10000	AMR_admixed	r2	oracle, without SVs	0.107			
-sv_10_often	0.008	all	10000	AMR_admixed	r2	oracle - oracle, without SVs	0.0202	0.0064	0.0340	
-sv_10_often	0.008	all	10000	AMR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.160	0.086	0.234	
-sv_10_often	0.008	all	10000	EAS	r2	oracle, without SVs	0.122			
-sv_10_often	0.008	all	10000	EAS	r2	oracle - oracle, without SVs	0.0343	0.0117	0.0569	
-sv_10_often	0.008	all	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.271	0.133	0.409	
-sv_10_often	0.008	all	10000	SAS	r2	oracle, without SVs	0.111			
-sv_10_often	0.008	all	10000	SAS	r2	oracle - oracle, without SVs	0.0236	0.0104	0.0368	
-sv_10_often	0.008	all	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.197	0.107	0.287	
+sv_10_often	0.05	all	10000	all	r2	oracle, without SVs	0.350			cd0941b2
+sv_10_often	0.05	all	10000	all	r2	oracle - oracle, without SVs	0.0347	0.0215	0.0479	cd0941b2
+sv_10_often	0.05	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.254	0.180	0.328	cd0941b2
+sv_10_often	0.05	all	10000	EUR	r2	oracle, without SVs	0.406			cd0941b2
+sv_10_often	0.05	all	10000	EUR	r2	oracle - oracle, without SVs	0.0289	0.0163	0.0415	cd0941b2
+sv_10_often	0.05	all	10000	EUR	r2 per sv_share	oracle - oracle, without SVs	0.247	0.183	0.311	cd0941b2
+sv_10_often	0.05	all	10000	AFR_admixed	r2	oracle, without SVs	0.288			cd0941b2
+sv_10_often	0.05	all	10000	AFR_admixed	r2	oracle - oracle, without SVs	0.0369	0.0201	0.0537	cd0941b2
+sv_10_often	0.05	all	10000	AFR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.234	0.164	0.304	cd0941b2
+sv_10_often	0.05	all	10000	AMR_admixed	r2	oracle, without SVs	0.366			cd0941b2
+sv_10_often	0.05	all	10000	AMR_admixed	r2	oracle - oracle, without SVs	0.0331	0.0145	0.0517	cd0941b2
+sv_10_often	0.05	all	10000	AMR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.263	0.143	0.383	cd0941b2
+sv_10_often	0.05	all	10000	EAS	r2	oracle, without SVs	0.384			cd0941b2
+sv_10_often	0.05	all	10000	EAS	r2	oracle - oracle, without SVs	0.0329	0.0139	0.0519	cd0941b2
+sv_10_often	0.05	all	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.260	0.114	0.406	cd0941b2
+sv_10_often	0.05	all	10000	SAS	r2	oracle, without SVs	0.379			cd0941b2
+sv_10_often	0.05	all	10000	SAS	r2	oracle - oracle, without SVs	0.0352	0.0188	0.0516	cd0941b2
+sv_10_often	0.05	all	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.293	0.175	0.411	cd0941b2
+sv_10_often	0.008	all	10000	all	r2	oracle, without SVs	0.103			cd0941b2
+sv_10_often	0.008	all	10000	all	r2	oracle - oracle, without SVs	0.0260	0.0122	0.0398	cd0941b2
+sv_10_often	0.008	all	10000	all	r2 per sv_share	oracle - oracle, without SVs	0.191	0.123	0.259	cd0941b2
+sv_10_often	0.008	all	10000	EUR	r2	oracle, without SVs	0.128			cd0941b2
+sv_10_often	0.008	all	10000	EUR	r2	oracle - oracle, without SVs	0.0263	0.0115	0.0411	cd0941b2
+sv_10_often	0.008	all	10000	EUR	r2 per sv_share	oracle - oracle, without SVs	0.225	0.151	0.299	cd0941b2
+sv_10_often	0.008	all	10000	AFR_admixed	r2	oracle, without SVs	0.078			cd0941b2
+sv_10_often	0.008	all	10000	AFR_admixed	r2	oracle - oracle, without SVs	0.0256	0.0124	0.0388	cd0941b2
+sv_10_often	0.008	all	10000	AFR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.162	0.098	0.226	cd0941b2
+sv_10_often	0.008	all	10000	AMR_admixed	r2	oracle, without SVs	0.107			cd0941b2
+sv_10_often	0.008	all	10000	AMR_admixed	r2	oracle - oracle, without SVs	0.0202	0.0064	0.0340	cd0941b2
+sv_10_often	0.008	all	10000	AMR_admixed	r2 per sv_share	oracle - oracle, without SVs	0.160	0.086	0.234	cd0941b2
+sv_10_often	0.008	all	10000	EAS	r2	oracle, without SVs	0.122			cd0941b2
+sv_10_often	0.008	all	10000	EAS	r2	oracle - oracle, without SVs	0.0343	0.0117	0.0569	cd0941b2
+sv_10_often	0.008	all	10000	EAS	r2 per sv_share	oracle - oracle, without SVs	0.271	0.133	0.409	cd0941b2
+sv_10_often	0.008	all	10000	SAS	r2	oracle, without SVs	0.111			cd0941b2
+sv_10_often	0.008	all	10000	SAS	r2	oracle - oracle, without SVs	0.0236	0.0104	0.0368	cd0941b2
+sv_10_often	0.008	all	10000	SAS	r2 per sv_share	oracle - oracle, without SVs	0.197	0.107	0.287	cd0941b2
