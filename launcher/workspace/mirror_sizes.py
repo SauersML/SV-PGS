@@ -21,7 +21,6 @@ import subprocess
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 """all_of_us.run.STEP_NAMES, in its order; the app's python3 that runs this script has no sv_pgs."""
 COMPLETE_FILE = "_COMPLETE.json"
-PARTIAL = ".partial"
 STORE = "store"
 BASES = ".bases"
 CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
@@ -30,7 +29,7 @@ ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
 PARTS = ("restored", "linked stores", "partial", "staged", "logs")
 """A run's parts: the completed steps a restore downloads; the stores it only links, because a later completed step's replaces them;
-the steps' partial work; the staged environment; and the launcher's logs and markers."""
+what its other steps have finished; the staged environment; and the launcher's logs and markers."""
 
 
 def listed(bucket: str) -> list[dict]:
@@ -70,7 +69,7 @@ def parts_of(entries: list[tuple[str, int, str, str]]) -> tuple[dict[str, str], 
         parts = inside.split("/")
         if parts[0] != "run":
             part[inside] = "staged" if parts[0] in STAGED else "logs"
-        elif len(parts) >= 3 and parts[1].endswith(PARTIAL):
+        elif parts[1] in STEP_NAMES and parts[1] not in complete:
             part[inside] = "partial"
         elif len(parts) >= 4 and parts[1] in linked and parts[2] == STORE:
             part[inside] = "linked stores"
