@@ -82,13 +82,13 @@ def ways(problem: solvers.Problem, seed: int, widths: tuple[int, int]):
 
 
 def one(task: tuple) -> list[dict]:
-    out, name, seed, cohort, people, label = task
+    out, name, seed, cohort, people, label, arm = task
     rows, means = [], {}
     try:
         began = time.time()
         path = out / "problems" / f"{name}.{seed}.pickle"
-        make = (problems.of_correctness, correctness.SETTINGS[name], seed) if cohort is None else (problems.of_cohort, cohort, f"{name}_s{seed}", people, "full")
-        problem, rest = make[0](*make[1:]) if label else problems.saved(path, *make)
+        make = (problems.of_correctness, correctness.SETTINGS[name], seed, arm) if cohort is None else (problems.of_cohort, cohort, f"{name}_s{seed}", people, arm)
+        problem, rest = make[0](*make[1:], alone=True) if label else problems.saved(path, *make)
         widths = (64, 256) if cohort is None else (512, 1024)
         shared = {"setting": name, "seed": seed, "converged": rest["converged"]}
         scored, genetic, svs, genetic_svs = (rest[part] for part in ("scored", "genetic", "svs", "genetic_svs"))
@@ -105,7 +105,7 @@ def one(task: tuple) -> list[dict]:
 
         true_share = float(np.cov(genetic_svs, genetic)[0, 1] / np.var(genetic, ddof=1))
         if label:  # another version of the package, by its own fit: its rows go beside the others'
-            rows.append({**shared, "way": label, **accuracy(rest["package"]), "off": None, "seconds": round(fitted, 3), "search": rest["search"], "solutions": rest["solutions"], "people inside": rest["people inside"]})
+            rows.append({**shared, "way": label, **accuracy(rest["package"]), "settled": rest["settled"], "starts": {start: accuracy(mean)["r2"] for start, mean in rest["starts"].items()}, "true_sv_share": true_share, "off": None, "seconds": round(fitted, 3), "search": rest["search"], "solutions": rest["solutions"], "people inside": rest["people inside"]})
             return _kept(out / f"rows {label}" / f"{name}.{seed}.jsonl", rows)
         began = time.time()
         narrow, wide = (solvers.cuts(problem, width) for width in widths)
@@ -208,7 +208,7 @@ def printed(rows: list[dict], against: str = "package") -> None:
                   f"{np.median(slopes):7.3f}{np.mean([np.nan if row['off'] is None else row['off'] for row in by.values()]):7.3f}{np.mean([row['seconds'] for row in by.values()]):9.2f}")
         told = [key for key, row in reference.items() if row.get("sv_r2") is not None]
         if told:
-            print(f"   the SVs' part alone, {len(told)} traits with SVs that act; their share of the genetic variance {np.mean([row.get('true_sv_share', np.nan) for row in table['exact'].values()]):.3f}")
+            print(f"   the SVs' part alone, {len(told)} traits with SVs that act; their share of the genetic variance {np.mean([row['true_sv_share'] for by in table.values() for row in by.values() if 'true_sv_share' in row] or [np.nan]):.3f}")
             for way, by in table.items():
                 keys = [key for key in told if key in by and by[key].get("sv_r2") is not None]
                 if len(keys) > 1:
@@ -217,6 +217,8 @@ def printed(rows: list[dict], against: str = "package") -> None:
         for part in ("search", "sweeps", "rounds", "solutions", "moved", "people inside"):
             shown = {way: round(float(np.mean([row[part] for row in by.values()])), 3) for way, by in table.items() if all(row.get(part) is not None for row in by.values())}
             print(f"   {part}: {shown}")
+        if "exact" not in table:
+            continue
         found = [row["repaired"] for row in table["exact"].values()]
         halves = np.mean([row["halves"] for row in table["exact"].values()])
         print(f"   what orders repair: {np.mean([f['solutions'] for f in found]):.1f} solutions worth {np.mean([f['worth'] for f in found]):.1f}, {np.mean([f['apart'] for f in found]):.2f} nats apart, "
@@ -224,6 +226,26 @@ def printed(rows: list[dict], against: str = "package") -> None:
         carriers, sums = (np.array([f[part] for f in found if f[part]]) for part in ("carriers", "sums"))
         if len(carriers):
             print(f"   carriers of an effect: first {carriers[:, 0].mean():.2f}, average {carriers[:, 1].mean():.2f}, exact {carriers[:, 2].mean():.2f}; its group's sum off by first {np.median(sums[:, 0]):.3f}, average {np.median(sums[:, 1]):.3f}")
+
+
+def each_trait(rows: list[dict], against: str) -> None:
+    """Every trait's r2 by each version of the package, the largest losses to ``against`` first: whether its law has settled and the r2 of each start stand beside a learned one's."""
+    by: dict[str, dict] = {}
+    for row in rows:
+        if row["way"] not in ("failed", "exact"):
+            by.setdefault(row["way"], {})[row["setting"], row["seed"]] = row
+    reference = by.pop(against)
+    for way, mine in by.items():
+        shared = sorted(reference.keys() & mine.keys(), key=lambda trait: mine[trait]["r2"] - reference[trait]["r2"])
+        if not shared:
+            sys.exit(f"no trait has both {way} and {against}")
+        less = np.array([mine[trait]["r2"] - reference[trait]["r2"] for trait in shared])
+        error = less.std(ddof=1) / np.sqrt(less.size) if less.size > 1 else np.nan
+        print(f"\n== {way} less {against}, trait by trait: {less.size} traits, mean {less.mean():+.4f} ({error:.4f}), {np.sum(less < -0.005)} lose more than .005, {np.sum(less > 0.005)} gain more")
+        for trait, change in zip(shared, less):
+            row = mine[trait]
+            told = "" if row.get("settled") is None else f"  {'settled' if row['settled'] else 'NOT settled'}, by start {', '.join(f'{start} {own:.4f}' for start, own in row['starts'].items())}"
+            print(f"{change:+.4f}  {reference[trait]['r2']:.4f} {row['r2']:.4f}  people inside {row['people inside']}  {trait[0]} {trait[1]}{told}")
 
 
 def main() -> None:
@@ -235,21 +257,28 @@ def main() -> None:
     parser.add_argument("--people", type=int, default=5000)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--package", help="only the fit of the package that is here, its rows under this name beside the others in OUT")
+    parser.add_argument("--arm", choices=("full", "oracle"), default="full", help="with --package: the prior is the fit's own, or the one that the effects were drawn from")
     parser.add_argument("--read", action="store_true", help="fit nothing: the tables of the rows that OUT holds")
     parser.add_argument("--against", default="package", help="the way that the others are compared with")
     given = parser.parse_args()
+    if given.arm != "full" and not given.package:
+        parser.error("--arm goes with --package")
     if given.read:
         rows = [json.loads(line) for path in sorted(given.out.glob("rows*/*.jsonl")) for line in path.read_text().splitlines()]
+        held = {row["way"] for row in rows}
+        if given.against not in held or len(held - {"failed"}) < 2:
+            sys.exit(f"nothing to compare with {given.against}: {given.out} holds {', '.join(sorted(held)) or 'no rows'}")
         printed(rows, given.against)
+        each_trait(rows, given.against)
         by = {(row["way"], row["setting"], row["seed"]): row for row in rows}
         for (way, name, seed), row in by.items():
             if way == "whole, 64 orders" and abs(row["r2"] - (own := by["package", name, seed])["r2"]) > 0.005:
                 print(f"package {own['r2']:.4f} with {own['solutions']} solutions, its search repeated here {row['r2']:.4f}, exact {by['exact', name, seed]['r2']:.4f}, "
-                      f"squares {own['squares']:.1e}, shifts {own['shifts']:.1e}, converged {own['converged']}: {name} {seed}")
+                      f"squares {own['squares']:.1e}, shifts {own['shifts']}, converged {own['converged']}: {name} {seed}")
         return
     for folder in ("problems", "problems_true", "rows", "means", *([f"rows {given.package}"] if given.package else [])):
         (given.out / folder).mkdir(parents=True, exist_ok=True)
-    tasks = [(given.out, name, seed, given.cohort, given.people, given.package) for seed in range(*given.seeds) for name in given.settings]
+    tasks = [(given.out, name, seed, given.cohort, given.people, given.package, given.arm) for seed in range(*given.seeds) for name in given.settings]
     rows: list[dict] = []
     with multiprocessing.get_context("spawn").Pool(given.workers) as pool:
         for count, more in enumerate(pool.imap_unordered(one, tasks), 1):
