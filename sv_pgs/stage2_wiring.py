@@ -23,6 +23,7 @@ import gc
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -354,11 +355,11 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def fit_places(share: int, fits: int, orders: int, members: int, samples: int) -> tuple[int, int, int]:
+def fit_places(share: int, fits: int, orders: int, members: int, samples: int, own: int) -> tuple[int, int, int]:
     """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
-    of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
+    of the host. A model has its equal part of them for what it holds (``fit_bytes`` and the ``own`` bytes of its records), its further orders (``order_bytes``) and its work: the
     first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
-    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, 2 + orders))
+    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, 2 + orders) + own)
     further = max(HOST_PIECE_BYTES, order_bytes(members, samples))
     seats = max(1, min(fits, share // (2 * held)))
     part = share // seats
@@ -438,7 +439,8 @@ def _stage0(
 @dataclass(frozen=True)
 class _OwnRecords:
     """The records that say something about the models of one Stage 0, its ``statistics``, and what their prior is built on: the store ``rows``, their
-    ``places`` among the group's records, and per record the offset, the class, the annotations, and the scale and reliability these come from."""
+    ``places`` among the group's records, and per record the offset, the class, the annotations, the ``values`` of those on a log scale, and the scale and
+    reliability these come from."""
 
     statistics: GenotypeSufficientStatistics
     rows: I64Array
@@ -469,9 +471,21 @@ class _OwnRecords:
         log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
         return cls(
             statistics=statistics, rows=rows, places=np.searchsorted(group_rows, rows), offsets=offsets, class_index=class_index.astype(np.int64),
-            class_labels=[VARIANT_CLASSES[int(code)].value for code in classes], values=values, annotations=annotations, codes_per_unit=codes_per_unit,
+            class_labels=[VARIANT_CLASSES[int(code)].value for code in classes], annotations=annotations, codes_per_unit=codes_per_unit,
+            values={name: column for name, column in values.items() if name in LOG_SCALE_ANNOTATIONS},
             log_reliability=reliability,
         )
+
+    @property
+    def nbytes(self) -> int:
+        """The host's bytes of these and of a model's priors on them, in their scale and in the group's: each has the annotations, the offsets and,
+        twice, the classes."""
+        statistics, ties, design = self.statistics, self.statistics.tie_map, self.annotations.design
+        arrays = (
+            statistics.active_rows, statistics.means, statistics.scales, statistics.block_of_reduced, ties.kept_indices, ties.original_to_reduced, ties.signs,
+            self.places, self.offsets, self.class_index, *self.values.values(), design, self.codes_per_unit, self.log_reliability,
+        )
+        return sum(array.nbytes for array in arrays) + 2 * (design.nbytes + self.offsets.nbytes + 2 * self.class_index.nbytes)
 
     def prior(self, nodes: F64Array, floor: float, top: float) -> ScaleMixturePrior:
         return scale_mixture_prior(
@@ -636,8 +650,15 @@ def _fit_group(
     # On a device one at a time: its memory isn't in ``fit_bytes``.
     seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
-        orders = draw_count if mode_orders is None else mode_orders
-        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count)
+        orders, own_bytes = draw_count if mode_orders is None else mode_orders, 0
+        # By the first models whose records can be made and are any: per record all have the same arrays.
+        for kind in own_stage0:
+            with suppress(*_NO_FIT):
+                own = own_records(kind)
+                if own.rows.shape[0]:
+                    own_bytes = own.nbytes * member_rows.shape[0] // own.rows.shape[0]
+                    break
+        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, own_bytes)
     for column in missing:
         awaited[kind_of[column][0]] += 1
 
