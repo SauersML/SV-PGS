@@ -377,7 +377,7 @@ def test_a_run_s_second_job_starts_only_beside_the_other_arm_s_or_other_chromoso
 def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, sums, starts):
     """``cards`` are those its driver would use (None: finding them fails), ``sums`` what a card makes of 1 + 1 where that is wrong."""
     script = _submitted({**_fake_cloud(tmp_path), "GPU_COUNT": "2"})[1]
-    check = script[script.index('case "$UV_EXTRAS" in\n', script.index("uv sync")):script.index("# The markers' times split")]
+    check = script[script.index('case "$UV_EXTRAS" in\n'):script.index("# The markers' times split")]
     stubs, python = tmp_path / "stubs", tmp_path / "venv/bin/python"
     (stubs / "sv_pgs").mkdir(parents=True)
     (stubs / "sv_pgs/__init__.py").write_text("")
