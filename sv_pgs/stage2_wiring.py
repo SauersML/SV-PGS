@@ -185,13 +185,15 @@ def _merged_certificate(certificates: Sequence[FitCertificate], groups: Sequence
 
 @dataclass(frozen=True)
 class _ModelFit:
-    """One model's fit: what ``fit_models`` collects per model."""
+    """One model's fit: what ``fit_models`` collects per model. ``short``: its search ran out of memory, which another start may
+    have, so it is not kept as finished."""
 
     scoring: ScoringModel
     noise: float
     hyperparameters: MixtureHyperparameters
     certificate: FitCertificate
     prior_digest: str
+    short: bool = False
 
 
 def _prior_schema_digest(
@@ -334,6 +336,10 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
     )
     certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
     return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
+
+
+_NO_FIT = (ArithmeticError, np.linalg.LinAlgError, MemoryError)
+"""What a model's fit raises where it has no solution or no room: it costs that model alone."""
 
 
 def _failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, reason: str) -> _ModelFit:
@@ -594,10 +600,11 @@ def _fit_group(
     # Before the store is read: what the covariates alone leave, which decides whether there is anything to fit.
     covariate_fits = [_covariate_least_squares(covariates, targets[:, model]) for model in range(models.shape[0])]
     if covariate_fits[0].degrees <= 0:
-        raise ValueError(
+        return [_failed_model(
+            trait_type, covariates.shape[1], draw_count,
             f"{targets.shape[0]} training rows against covariates of rank {targets.shape[0] - covariate_fits[0].degrees} leave no "
-            "residual degrees of freedom, so the noise variance is not identified."
-        )
+            "residual degrees of freedom, so the noise variance is not identified",
+        ) for _model in models]
 
     def null_model(model: int, reason: str) -> _ModelFit:
         if binary:
@@ -903,15 +910,18 @@ def _fit_group(
             banded.update(columns)
         noted.update({column: notes for column in columns})
 
-    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...]) -> None:
+    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...], short: bool = False) -> None:
         """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
         certified start. With none it is ridge, and where that has no solution either its fit failed. The group's other models
-        keep theirs."""
+        keep theirs. ``short``: an attempt before ran out of memory."""
         model = genetic[column]
         for on_band in routes:
+            # What an attempt that ran out of memory held can be in cycles.
+            gc.collect()
             try:
                 return fitted([column], on_band, notes)
-            except (ArithmeticError, np.linalg.LinAlgError) as error:
+            except _NO_FIT as error:
+                short = short or isinstance(error, MemoryError)
                 log(f"stage2 wiring: model {int(models[model])}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
                 notes = (*notes, (
                     f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band
@@ -919,8 +929,10 @@ def _fit_group(
                 ))
         try:
             fitted([column], False, (*notes, "it is ridge instead, with one variance for every effect"), ridge=True)
-        except (ArithmeticError, np.linalg.LinAlgError) as error:
+        except _NO_FIT as error:
+            short = short or isinstance(error, MemoryError)
             results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join((*notes, f"ridge has no solution either: {error}")))
+        results[model] = dataclasses.replace(results[model], short=short)
 
     everyone = list(range(count))
     routes = [False] if band is None else [True, False]
@@ -936,7 +948,7 @@ def _fit_group(
     else:
         try:
             fitted(everyone, routes[0], ())
-        except FloatingPointError as error:
+        except _NO_FIT as error:
             if band is not None:
                 # Nothing after this reads the group's band (a model's own band-route fit has its own band, and the gate's
                 # refits run on the samples): its cache goes before the models' fits build theirs.
@@ -948,7 +960,7 @@ def _fit_group(
                 note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
             log(f"stage2 wiring: {note}")
             for column in everyone:
-                alone(column, routes, (note,))
+                alone(column, routes, (note,), short=count == 1 and isinstance(error, MemoryError))
     if band is not None:
         # The band route answers for a fit only where the release gate would accept it: a model it would quarantine is
         # fitted again alone on the sample route, the reference route both compute.
@@ -959,7 +971,7 @@ def _fit_group(
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:
                     fitted([column], False, (*noted[column], f"the band route's fit would be quarantined ({', '.join(codes)}), so it was fitted again alone on the sample route"))
-                except FloatingPointError as error:
+                except _NO_FIT as error:
                     # No sample-route fit either: the band-route fit stands, its fatal terms still quarantine this model
                     # alone, its refusals say the refit failed, and the group's other models keep their fits.
                     kept = results[genetic[column]]
@@ -977,8 +989,9 @@ def _fit_group(
 
 
 def _keep(unit: Unit, fit: _ModelFit) -> None:
-    with unit.make() as folder:
-        save_fit(folder, fit)
+    if not fit.short:
+        with unit.make() as folder:
+            save_fit(folder, fit)
 
 
 def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, trait_types: Sequence[TraitType]) -> list[I64Array]:
@@ -1090,11 +1103,10 @@ def fit_models(
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),
                     )
-            except FloatingPointError as error:
-                # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
-                # its own), so it costs its models, not the request: each is kept as failed like any finished one, and
-                # every other group is fitted.
-                group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error)) for _model in group]
+            except _NO_FIT as error:
+                # It costs the group's models, not the request: every other group is fitted.
+                failed = _failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error))
+                group_fits = [dataclasses.replace(failed, short=isinstance(error, MemoryError)) for _model in group]
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):
                 if trait_types[first] == TraitType.QUANTITATIVE or unit.record() is None:
@@ -1117,6 +1129,10 @@ def fit_models(
                 fit, scoring=dataclasses.replace(fit.scoring, alpha=alpha, covariate_draws=covariate_draws, covariate_covariance=covariate_covariance),
             )
     finished = [fit for fit in fits if fit is not None]
+    short = [str(model) for model, fit in enumerate(finished) if fit.short]
+    if short and identity is not None and budget.device_kind == "cuda":
+        # The other models are kept, so a start on the processors, whose memory is larger, fits these alone.
+        raise MemoryError(f"models {', '.join(short)} had no room on the card; every other model is finished and kept")
     return FittedModels(
         scoring=[fit.scoring for fit in finished],
         noise_variance=np.array([fit.noise for fit in finished]),
