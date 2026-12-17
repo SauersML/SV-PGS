@@ -137,7 +137,10 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     residuals = chains.residuals()
     assert_residuals(problem, pieces, models, chains, residuals)
     np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(residuals**2, axis=1), np.sum(residuals * problem["residuals"][models], axis=1)])
-    assert sorted(number for some in chains.rounds(3) for number in some) == list(range(len(pieces.bounds) - 1))
+    for share in (1, 3, 100):
+        rounds = chains.rounds(share)
+        assert all(len(some) for some in rounds) and sorted(number for some in rounds for number in some) == list(range(len(pieces.bounds) - 1))
+    np.testing.assert_array_equal(chains.states(), chains.effect)
 
 
 def assert_same(chains: PieceChains, others: PieceChains, these: slice = slice(None), those: slice = slice(None)) -> None:

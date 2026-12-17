@@ -432,8 +432,16 @@ class PieceChains(PieceSweeps):
         return np.array([[np.einsum("i,i", residual, residual) for residual, _target in chains], [np.einsum("i,i", residual, target) for residual, target in chains]])
 
     def rounds(self, share: int) -> list[range]:
-        """The pieces in ``share`` sets, each spread over the whole genome: a learner that moves one of them a read (``begin``) has moved all after ``share``."""
-        return [range(first, len(self._pieces.bounds) - 1, share) for first in range(share)]
+        """The pieces in ``share`` sets, or as many as there are pieces, each spread over the whole genome: a learner that moves one of them a read (``begin``) has moved all
+        after as many reads as there are sets."""
+        pieces = len(self._pieces.bounds) - 1
+        return [range(first, pieces, share) for first in range(min(share, max(pieces, 1)))]
+
+    def states(self) -> np.ndarray:
+        """Every chain's effects as they stand [chains, members], in the order of ``averages``, which is the pieces'. To be read, not written, and only until the next read."""
+        states = self.effect.view()
+        states.flags.writeable = False
+        return states
 
     def held(self) -> dict[str, np.ndarray]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
