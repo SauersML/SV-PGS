@@ -3,9 +3,6 @@
 Each folder is one experiment. Everything in it can be made again from a clean checkout with the command in its README, on
 simulated or public data. Fits that failed and predictions that were wrong are in the tables too.
 
-A finished experiment's own script stays in main only if a second experiment imports it. Otherwise it leaves, and the folder's
-`README.md` names the commit that holds it, before the command.
-
 | File | What it holds |
 |---|---|
 | `README.md` | The question as its title. A paragraph that begins with `**Answer.**`, one to three sentences with the uncertainty; without it the overview says "Not known yet". Then what was compared, what the result does not show, and the command, with the time, cores and memory it takes. |
