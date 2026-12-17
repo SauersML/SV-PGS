@@ -240,7 +240,7 @@ def fit(request: FitRequest) -> FittedModel:
         store_columns=request.store_columns,
         covariates=np.column_stack([np.ones(row_count), request.covariates]),
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), request.covariate_columns]),
-        targets=np.where(request.training, request.targets, 0.0),
+        targets=request.targets,
         training=request.training,
         trait_types=request.trait_types,
         log_variance_offset=request.log_variance_offset,
@@ -286,8 +286,9 @@ def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
     return int.from_bytes(hashlib.sha256(f"{store_digest(store_root)}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
 
 
-def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> FittedModel:
-    """``sv-pgs fit``: fit the cohort file's models (docs/formats.md), save them in the new directory ``model_path`` and return them.
+def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
+    """``sv-pgs fit``: fit the cohort file's models (docs/formats.md) and save them in the new directory ``model_path``. Returns the
+    models without a fit, each with the reason (``FittedModel.failed``).
 
     Each record's reliability is the store's ``quality`` column. The fit works in ``.<model name>.work`` beside the model and
     deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models. One command
@@ -329,10 +330,10 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     work_dir.mkdir(parents=True, exist_ok=True)
     log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
-        model = fit(request)
-        save_model(target, model)
+        fitted = fit(request)
+        save_model(target, fitted)
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     remove_tree(work_dir)
-    return model
+    return fitted.failed

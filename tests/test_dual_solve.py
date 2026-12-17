@@ -155,6 +155,17 @@ def test_held_out_prediction_error_is_bounded_by_the_dual_residual() -> None:
         assert float(held_out_error @ held_out_error) <= 0.25 * top * float(residual @ residual) * (1.0 + np.linalg.cond(operator) * genotypes.shape[0] * EPS)
 
 
+def test_a_column_that_the_covariates_span_has_no_square() -> None:
+    """Columns that are constant on a model's rows, or a covariate there, and vary elsewhere. Rounding would leave some below 0."""
+    genotypes, bounds, covariates, weights, *_ = _problem(3)
+    counted = weights[:, 1] > 0.0
+    spanned = np.arange(0, genotypes.shape[1], 2)
+    genotypes[np.ix_(counted, spanned)] = np.where(spanned % 4 == 0, 0.3 + spanned, covariates[counted, 1:2] * (1.0 + spanned))
+    models = dual_solve.DualModels(weights, np.ones((genotypes.shape[1], MODEL_COUNT)), covariates)
+    squares = dual_solve.column_squares(DenseDualSource(genotypes, bounds), models, dual_solve.PassCount())
+    assert np.all(squares[spanned, 1] == 0.0) and np.all(squares[1::2] > 0.0) and np.all(squares[:, 0] > 0.0)
+
+
 def test_a_fold_mask_is_the_posterior_of_its_training_rows() -> None:
     genotypes, source, models, covariates, weights, variances, prior_mean, response = _setup(3)
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)

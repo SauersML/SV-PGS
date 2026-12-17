@@ -15,7 +15,8 @@ and scoring):
   converged gives the same answer from both.
 
 ``--measurement without_svs`` hides the SVs from any arm: every record of at least 50 bp has one value in everybody. The
-people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring.
+people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring. ``altered`` has more names, which
+misread the SVs or give each a tag. ``--train-group EUR+AFR_admixed:300`` trains on Europeans, 300 of them replaced by others.
 
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 
@@ -36,14 +37,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks.prior_study import genes, traits
+from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
@@ -234,7 +235,11 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
         return
     if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+        # A yes/no trait starts at its densities. A quantitative one would first learn one variance: this start replaces that whole stage.
+        def densities(prior, mean_variances, *_engine):
+            return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
+
+        with replaced(full_data_fit, initial_hyperparameters=sparse_start), replaced(full_data_fit, required=False, fit_place=densities):
             yield
         return
     if arm == "one_density":
@@ -310,26 +315,39 @@ class Cohort:
     """[people, covariates], the intercept first."""
     training: np.ndarray
     test: np.ndarray
+    annotations: dict[str, np.ndarray]
+    """What ``full`` learns the prior variance from."""
+    legends: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """The names of the levels of those that are factors."""
 
     @classmethod
     def open(cls, root: Path, measurement: str, train_count: int, train_group: str = ALL) -> Cohort:
-        """``train_count`` of the people not held out train, all of one ancestry group where one is named."""
+        """``train_count`` of the people not held out train, all of one ancestry group where one is named, or but for the
+        number after a second group's name (``EUR+AFR_admixed:300``)."""
         samples, table = dict(np.load(root / "samples.npz")), dict(np.load(root / "study_table.npz"))
         variants, measured = dict(np.load(root / "variants.npz")), measurement == "measured"
-        eligible = ~samples["is_test"] & ((train_group == ALL) | (samples["group_names"][samples["group"]] == train_group))
-        training = np.random.default_rng(0).choice(np.flatnonzero(eligible), size=train_count, replace=False)
+        names, (home, _, others) = samples["group_names"][samples["group"]], train_group.partition("+")
+        at_home = (home == ALL) | (names == home)
+        training = np.random.default_rng(0).choice(np.flatnonzero(~samples["is_test"] & at_home), size=train_count, replace=False)
+        if others:
+            group, number = others.split(":")
+            joining = np.random.default_rng(1).permutation(np.flatnonzero(~samples["is_test"] & (names == group)))[:int(number)]
+            training = np.concatenate([training[:train_count - joining.size], joining])
         # Pages that are written to stay in this process: the file is never changed.
         codes = np.load(root / f"observed_{'measured' if measured else 'truth'}.npy", mmap_mode="c")
         if measurement == "without_svs":
             codes[variants["cls"] == 3] = 0
         elif measurement in HIDDEN_PART:
             codes[table["part"] == HIDDEN_PART[measurement]] = 0
+        elif measurement not in ("truth", "measured"):
+            altered.alter(codes, measurement, table["is_sv"], variants["pos"], samples["group"], at_home)
         age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
         return cls(
             root=root, measurement=measurement, codes=codes, table=table, variants=variants,
             quality=np.load(root / "imputation_measured.npz")["info"] if measured else np.ones(table["class_index"].size),
             covariates=np.column_stack([np.ones(age.size), samples["sex"], age, samples["batch"], np.load(root / "pcs_truth.npz")["pcs"]]),
             training=np.sort(training), test=np.flatnonzero(samples["is_test"]),
+            annotations={name: table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS},
         )
 
     def dosages(self, rows, people: np.ndarray) -> np.ndarray:
@@ -369,7 +387,7 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
     table = VariantTable(
         codes_per_unit=scale, value_origin=origin, chromosome=np.full(count, 22, dtype=np.int8), position=position, genetic_position_cm=variants["cm"].astype(np.float64),
         ref_length=reference, alt_length=variants["alt_len"].astype(np.int32), variant_class=classes, group_first=overlap_group_first(position, position + reference),
-        sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={},
+        sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={name: legend for name, legend in cohort.legends.items() if name in annotations},
         id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
     )
     write_dosage_store(root, cohort.training.size, table, (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), codec="raw")
@@ -440,7 +458,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         truth |= dict(np.load(folders[0] / f"prior_{cohort.measurement}.npz"))
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
-        annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
+        annotations |= cohort.annotations
     elif arm != "one_density":
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
@@ -708,7 +726,7 @@ def main() -> None:
     fit = commands.add_parser("fit")
     fit.add_argument("--cohort", type=Path, required=True)
     fit.add_argument("--arm", choices=ARMS, required=True)
-    fit.add_argument("--measurement", choices=("truth", "measured", "without_svs", *HIDDEN_PART), default="truth")
+    fit.add_argument("--measurement", default="truth", help=f"truth, measured, without_svs, {', '.join(HIDDEN_PART)}, or a change of altered such as misread_0.8")
     fit.add_argument("--train", type=int, required=True)
     fit.add_argument("--train-group", default=ALL, help="one ancestry group of the cohort (samples.npz, group_names) to train on")
     fit.add_argument("--scenarios", nargs="+", choices=(*traits.SCENARIOS, *genes.SCENARIOS), required=True)
