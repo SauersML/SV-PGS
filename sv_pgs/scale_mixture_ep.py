@@ -28,6 +28,13 @@ with no point mass at zero.
   so there is no separate class level, and a class's scale is its deviation's
   location. The kernel range [floor, top] comes from the data, so neither
   offset depends on the lattice's spacing or extent.
+- With the records' lengths, eta_j = eta_bar + delta_c + L_j tau, L_j the log
+  length in bases: one more learned function tau, by which the share of
+  records with an effect can rise or fall with length. A record of one base
+  has its class's density as it is. tau has a class deviation's penalties,
+  with weights of its own, so without evidence it is zero. To compute with, a
+  class is cut into cells of ``LENGTH_CELL`` in L, each at its records' mean:
+  the rows of the table of densities, which the code below calls classes.
 - eta_bar's own null space (the log-normal limit's location and width) is
   profiled (the Schur-complement form of the evidence below): integrating it
   under a flat prior diverges where the likelihood tends to a positive
@@ -135,6 +142,9 @@ _HALF_PRECISION = _EPSILON**0.5
 # infinity limit that is proper on the real line and does not move with the range (<= 1e-4 nats when the range
 # doubles or quadruples; the first- and second-order limits move by 4-100 nats).
 ROUGHNESS_ORDER = 3
+# The width in log length of the cells in which a class's records share a density row, half a decade: a quadrature step.
+# Each cell stands at its records' mean, so what it leaves out is of second order in the width.
+LENGTH_CELL = 0.5 * np.log(10.0)
 # At most this many (rows x K) float64 arrays are alive at once in a chunk: the nine of its ``_KernelRows``, the
 # responsibilities, and what a pass forms from them.
 _ROW_INTERMEDIATES = 20
@@ -210,11 +220,15 @@ class ScaleMixturePrior:
 
     ``scale_design`` is the class-centred annotation design (p, F), over theta, followed by the uncentred level columns
     of ``offset_groups`` when there are any (see ``scale_mixture_prior``); ``coefficient_map`` is M, from x to z.
+    ``class_parts`` (C, 1 + deviations + 1 with ``length_part``) says how much of each function a density row takes: all
+    of eta_bar and of its class's deviation, and of tau as much as its log length.
     """
 
     class_index: I64Array
     class_count: int
     class_rows: tuple[I64Array, ...]
+    class_parts: F64Array
+    length_part: bool
     log_variance_offset: F64Array
     scale_design: F64Array
     annotation_groups: tuple[AnnotationGroup, ...]
@@ -432,9 +446,12 @@ def scale_mixture_prior(
     nodes: F64Array,
     floor: float,
     top: float,
+    log_length: F64Array | None = None,
     offset_groups: I64Array | None = None,
 ) -> ScaleMixturePrior:
     """Validate and centre the prior's inputs and lay out x; every class in 0..C-1 must have a member.
+
+    ``log_length`` is each record's log length in bases, NaN where it is unknown: there the mean of its class stands in.
 
     ``offset_groups`` (one group index per variant, e.g. its gene) gives each group a learned level: a shift l_g of every
     one of its variants' log prior variance, the same whatever their class. The levels sum to zero over the groups,
@@ -447,7 +464,7 @@ def scale_mixture_prior(
     ``nodes`` is the uniform lattice in t; below ``floor`` the kernel is flat to the lattice's tolerance (each node
     still takes its own variance), and [floor, top] is the kernel range. x is laid out as (eta_bar in
     sum-to-zero coordinates, each class's deviation delta_c in the same
-    coordinates when there are several classes, theta).
+    coordinates when there are several classes, tau in the same where lengths differ, theta).
     """
     classes = np.asarray(class_index, dtype=np.int64)
     class_count = int(classes.max()) + 1
@@ -505,27 +522,52 @@ def scale_mixture_prior(
         # its group's row of H, gathered. The prior's consumers read ``scale_design`` as one dense array, so the level
         # columns are stored dense there (variants x (G - 1)); nothing variant x G is formed on the way.
         design = np.column_stack([design, _sum_to_zero_rows(group_of_row, group_count)])
+    parts = np.column_stack([np.ones(class_count), np.eye(class_count)]) if class_count > 1 else np.ones((1, 1))
+    lengths = np.zeros(classes.shape[0]) if log_length is None else _known_lengths(np.asarray(log_length, dtype=np.float64), class_rows)
+    length_part = bool(np.ptp(lengths) > 0.0)
+    if length_part:
+        cell = np.floor(lengths / LENGTH_CELL).astype(np.int64)
+        cell -= cell.min()
+        cells, first, classes = np.unique(classes * (int(cell.max()) + 1) + cell, return_index=True, return_inverse=True)
+        class_count, sizes = cells.shape[0], np.bincount(classes)
+        parts = np.column_stack([parts[np.asarray(class_index, dtype=np.int64)[first]], np.bincount(classes, weights=lengths) / sizes])
+        class_rows = tuple(np.split(np.argsort(classes, kind="stable"), np.cumsum(sizes)[:-1]))
     return ScaleMixturePrior(
         class_index=classes,
         class_count=class_count,
         class_rows=class_rows,
+        class_parts=parts,
+        length_part=length_part,
         log_variance_offset=np.asarray(log_variance_offset, dtype=np.float64),
         scale_design=design,
         annotation_groups=tuple(annotation_groups),
         offset_groups=groups,
-        **_on_nodes(nodes, floor, top, class_count, annotation_groups, annotation_size, design.shape[1] - annotation_size),
+        **_on_nodes(nodes, floor, top, parts, length_part, annotation_groups, annotation_size, design.shape[1] - annotation_size),
     )
+
+
+def _known_lengths(lengths: F64Array, class_rows: Sequence[I64Array]) -> F64Array:
+    """``lengths`` with the mean of its class for each one that is not finite, 0 where a class has none."""
+    known = np.isfinite(lengths)
+    filled = np.where(known, lengths, 0.0)
+    for rows in class_rows:
+        if known[rows].any():
+            filled[rows[~known[rows]]] = filled[rows[known[rows]]].mean()
+    return filled
 
 
 def on_lattice(prior: ScaleMixturePrior, nodes: F64Array, floor: float, top: float) -> ScaleMixturePrior:
     """``prior`` on other nodes and another kernel range. The two share every array over the variants, so a lattice for each
     trait of a group costs no copy of the annotation design."""
     annotation_size = prior.scale_size - prior.level_size
-    return replace(prior, **_on_nodes(nodes, floor, top, prior.class_count, prior.annotation_groups, annotation_size, prior.level_size))
+    return replace(prior, **_on_nodes(
+        nodes, floor, top, prior.class_parts, prior.length_part, prior.annotation_groups, annotation_size, prior.level_size,
+    ))
 
 
 def _on_nodes(
-    nodes: F64Array, floor: float, top: float, class_count: int, annotation_groups: Sequence[AnnotationGroup], annotation_size: int, level_size: int,
+    nodes: F64Array, floor: float, top: float, class_parts: F64Array, length_part: bool, annotation_groups: Sequence[AnnotationGroup],
+    annotation_size: int, level_size: int,
 ) -> dict[str, Any]:
     """The parts of a ``ScaleMixturePrior`` that its lattice sets: M, the penalties and the directions they leave free."""
     scale_size = annotation_size + level_size
@@ -538,17 +580,14 @@ def _on_nodes(
     roughness = roughness_factor(grid_size, float(spacing[0]), ROUGHNESS_ORDER) @ basis
     null_functionals = _legendre_functionals(lattice, floor, top, ROUGHNESS_ORDER - 1) @ basis
     pooled_size = grid_size - 1
-    deviation_count = class_count if class_count > 1 else 0
+    class_count, part_count = class_parts.shape
+    deviation_count = part_count - 1 - length_part
     deviation_size = deviation_count * pooled_size
-    coefficient_size = pooled_size + deviation_size + scale_size
+    annotation_start = part_count * pooled_size
+    coefficient_size = annotation_start + scale_size
     coefficient_map = np.zeros((class_count * grid_size + scale_size, coefficient_size))
-    for class_position in range(class_count):
-        rows = slice(class_position * grid_size, (class_position + 1) * grid_size)
-        coefficient_map[rows, :pooled_size] = basis
-        if deviation_count:
-            start = pooled_size + class_position * pooled_size
-            coefficient_map[rows, start : start + pooled_size] = basis
-    coefficient_map[class_count * grid_size :, pooled_size + deviation_size :] = np.eye(scale_size)
+    coefficient_map[: class_count * grid_size, :annotation_start] = np.kron(class_parts, basis)
+    coefficient_map[class_count * grid_size :, annotation_start:] = np.eye(scale_size)
     pooled = np.arange(pooled_size)
     blocks = [SmoothingBlock("pooled roughness", pooled, roughness)]
     for class_position in range(deviation_count):
@@ -560,7 +599,9 @@ def _on_nodes(
         blocks.append(SmoothingBlock(
             "deviation location and width", np.arange(pooled_size, pooled_size + deviation_size), np.kron(np.eye(deviation_count), null_functionals)
         ))
-    annotation_start = pooled_size + deviation_size
+    if length_part:
+        with_length = np.arange(annotation_start - pooled_size, annotation_start)
+        blocks += [SmoothingBlock("length roughness", with_length, roughness), SmoothingBlock("length location and width", with_length, null_functionals)]
     for position, group in enumerate(annotation_groups):
         eigenvalues, eigenvectors = np.linalg.eigh(np.asarray(group.penalty, dtype=np.float64))
         kept = eigenvalues > _EPSILON * eigenvalues.shape[0] * max(float(eigenvalues[-1]), np.finfo(np.float64).tiny)
@@ -727,11 +768,11 @@ def class_log_density(prior: ScaleMixturePrior, coefficients: F64Array) -> F64Ar
 
 def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
     """The same prior with no annotation group: its classes, offsets, lattice, kernel range and offset groups; the
-    base of the nested empirical Bayes (``embed_hyperparameters``)."""
-    return scale_mixture_prior(
-        class_index=prior.class_index, log_variance_offset=prior.log_variance_offset,
-        annotation_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), nodes=prior.log_variance_grid,
-        floor=prior.kernel_floor, top=prior.kernel_top, offset_groups=prior.offset_groups,
+    base of the nested empirical Bayes (``embed_hyperparameters``). Its ``class_rows`` are a tuple of their own: by that
+    tuple the arrays held on a device are known, a prior's design among them."""
+    return replace(
+        prior, class_rows=tuple(list(prior.class_rows)), scale_design=prior.scale_design[:, prior.scale_size - prior.level_size :], annotation_groups=(),
+        **_on_nodes(prior.log_variance_grid, prior.kernel_floor, prior.kernel_top, prior.class_parts, prior.length_part, (), 0, prior.level_size),
     )
 
 
@@ -744,7 +785,7 @@ def embed_hyperparameters(base: ScaleMixturePrior, prior: ScaleMixturePrior, hyp
     if base.annotation_groups or base.scale_size != base.level_size:
         raise ValueError("the base prior must have no annotation groups")
     if (
-        not np.array_equal(base.log_variance_grid, prior.log_variance_grid) or base.class_count != prior.class_count
+        not np.array_equal(base.log_variance_grid, prior.log_variance_grid) or not np.array_equal(base.class_parts, prior.class_parts)
         or not np.array_equal(base.log_variance_offset, prior.log_variance_offset) or base.level_size != prior.level_size
     ):
         raise ValueError("the priors must share their lattice, classes, offsets and offset groups")
@@ -804,8 +845,7 @@ def transfer_hyperparameters(
     old_basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
     new_basis = moved.coefficient_map[: moved.grid_size, : moved.pooled_size]
     coefficients = np.asarray(hyperparameters.coefficients, dtype=np.float64)
-    deviation_count = prior.class_count if prior.class_count > 1 else 0
-    part_count = 1 + deviation_count
+    part_count = prior.class_parts.shape[1]
     parts = coefficients[: part_count * prior.pooled_size].reshape(part_count, prior.pooled_size)
     functions = parts @ old_basis.T
     # One end condition per part: the spline is vector-valued over the parts.
@@ -874,15 +914,22 @@ def density_past_top(prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperpa
     A log density that rises without end is no density on a longer range. A fitted one often continues to one: where the
     data leave no effect large, its log falls along a convex curve, and the parabola through its end rises again and puts
     nearly all of the mass at the largest variances, where no fit has it. Held at its lowest value, the density has past
-    the top at each node what its own end has, so one that ends at the top with mass is still seen."""
+    the top at each node what its own end has, so one that ends at the top with mass is still seen. How a density changes with
+    length stays past the top what it is there, so each class's densities have one shape there and are held together."""
     natural = transfer_hyperparameters(prior, moved, replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing)))
-    past = _density_and_scale(moved, natural.coefficients)[0][:, prior.grid_size - 1 :]
+    past_basis = moved.coefficient_map[prior.grid_size - 1 : moved.grid_size, : moved.pooled_size]
+    part_count = moved.class_parts.shape[1]
+    parts = natural.coefficients[: part_count * moved.pooled_size].reshape(part_count, moved.pooled_size) @ past_basis.T
+    deviations = parts[1 : part_count - moved.length_part]
+    past = parts[0] + deviations if deviations.shape[0] else parts[:1]
     change = np.where(past[:, -1:] > past[:, -2:-1], np.minimum.accumulate(past, axis=1) - past, 0.0)
-    if prior.class_count > 1:
+    if deviations.shape[0]:
         pooled = change.mean(axis=0)
         change = np.vstack([pooled, change - pooled])
+    if moved.length_part:
+        change = np.vstack([change, parts[-1, 0] - parts[-1]])
     coefficients = natural.coefficients.copy()
-    coefficients[: change.shape[0] * moved.pooled_size] += (change @ moved.coefficient_map[prior.grid_size - 1 : moved.grid_size, : moved.pooled_size]).ravel()
+    coefficients[: part_count * moved.pooled_size] += (change @ past_basis).ravel()
     # The same lattice again: a block at lambda = infinity gets its constraint back.
     return transfer_hyperparameters(moved, moved, replace(hyperparameters, coefficients=coefficients))
 
