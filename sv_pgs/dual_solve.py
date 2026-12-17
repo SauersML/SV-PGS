@@ -46,7 +46,7 @@ import numpy as np
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
-from sv_pgs.memory_broker import HOST, current_broker, device_pool
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
 from sv_pgs.progress import log
 
 _DUAL_FACTOR_ARRAYS = ("right-hand sides", "solution", "residual")
@@ -165,10 +165,6 @@ class StreamedDualSource:
         return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
-def _host(values: Any) -> np.ndarray:
-    return np.asarray(values.get() if hasattr(values, "get") else values)
-
-
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
     """F (k x k) with F F' = (A'A)^+ on the numerical column space of A = W^1/2 C (n x k, ``column_space``), and zero columns for
     the directions a model's rows have lost. A F has orthonormal (or zero) columns, so H = A F F' A' is the projector onto A's
@@ -217,7 +213,7 @@ class DualModels:
         xp = self.array_module
         if xp is np:
             return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
-        models = np.asarray(_host(column_models))
+        models = to_host(column_models)
         result = xp.empty_like(values, dtype=xp.float64)
         firsts = np.flatnonzero(np.diff(models, prepend=-1))
         for first, last in zip(firsts, np.append(firsts[1:], models.size)):
@@ -370,7 +366,7 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
         whitened = array_module.einsum("vma,mab->vmb", cross, models.covariate_factor)
         squares[start:stop] = tile.weighted_column_squares(models.weights) - array_module.sum(whitened * whitened, axis=2)
         if regressions is not None:
-            regressions[start:stop] = _host(whitened)
+            regressions[start:stop] = to_host(whitened)
     count.note(models.model_count * (1 + covariate_count), 0.0, "column-squares")
     return squares
 
@@ -400,7 +396,7 @@ def resolved_spikes(spikes: Any, columns: int, room: int, sample_count: int, arr
     )
     edge = array_module.where(first > 0.0, (array_module.sqrt(first) + array_module.sqrt(second / array_module.where(first > 0.0, first, 1.0))) ** 2, 0.0)
     count = int(array_module.argmin(((columns + array_module.arange(edge.shape[0])) * array_module.sqrt(1.0 + edge))[: room + 1]))
-    return _host(order[:count])
+    return to_host(order[:count])
 
 
 @dataclass
@@ -494,7 +490,7 @@ def certified_block_cg(
     iterations (it converges to their Ritz values again and again); ``DualGaussian`` eliminates them (``resolved_spikes``).
     """
     array_module = source.array_module
-    host_models = _host(column_models)
+    host_models = to_host(column_models)
     solution = start
     requested = array_module.array(residual_bound, dtype=array_module.float64)
     bound = requested
@@ -523,11 +519,11 @@ def certified_block_cg(
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
         floor = rounding()
         bound = array_module.maximum(requested, floor)
-        open_mask = _host(norms > bound)
+        open_mask = to_host(norms > bound)
         if restarts:
             # A column whose exact residual did not fall across a restart has reached the accuracy float64 attains
             # for it: that residual is the bound it meets, decided by the residual's own progress.
-            stalled = open_mask & _host(norms >= previous_norms)
+            stalled = open_mask & to_host(norms >= previous_norms)
             if stalled.any():
                 columns = array_module.asarray(np.flatnonzero(stalled))
                 requested[columns] = norms[columns]
@@ -586,7 +582,7 @@ def certified_block_cg(
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
                 operator_scale = max(operator_scale, ritz)
-                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
+                live = columns[to_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
                 if live.size == 0:
                     continue
                 step = array_module.linalg.solve(curvature, _cross(array_module, block, array_module.take(residual, live, axis=1)))
@@ -595,7 +591,7 @@ def certified_block_cg(
                 live_device = array_module.asarray(live)
                 candidate = array_module.take(residual, live, axis=1)
                 residual_norms[live_device] = _column_norms(array_module, candidate)
-                still = live[_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
+                still = live[to_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
                 if still.size == 0:
                     continue
                 if still.size < live.size:
@@ -786,7 +782,7 @@ class DualGaussian:
         self.targets = array_module.where(self.training == 0.0, 0.0, targets)
         self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
-        self.training_counts = _host(self.training.sum(axis=0))
+        self.training_counts = to_host(self.training.sum(axis=0))
         self.count = PassCount()
         # The likelihood's weights per unit noise: the training mask for a quantitative model, a binary model's
         # site weights on its training rows (``binary_likelihood``), set by ``reweight`` as its sites move.
@@ -842,7 +838,7 @@ class DualGaussian:
         positive = precision > 0.0
         variances = array_module.where(positive, 1.0 / array_module.where(positive, precision, 1.0), 0.0)
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
-        nonpositive = [_host(array_module.flatnonzero(~positive[:, model])) for model in range(self.model_count)]
+        nonpositive = [to_host(array_module.flatnonzero(~positive[:, model])) for model in range(self.model_count)]
         # The columns the ledger can still grant.
         broker = current_broker()
         pass_bytes, column_bytes = solve_bytes(source)
@@ -891,7 +887,7 @@ class DualGaussian:
         residual that reached its bound fell by the factor asked, which bounds the loop."""
         array_module = self.array_module
         models, blocks = self._state["models"], self._state["blocks"]
-        host_models = np.asarray(_host(column_models))
+        host_models = to_host(column_models)
         column_models = array_module.asarray(host_models)
         bound = target.copy()
         final = np.zeros(host_models.size, dtype=bool)
@@ -908,14 +904,14 @@ class DualGaussian:
             certificate, exact, answer = certify(result)
             certificate = _unbounded_where_nan(array_module, certificate)
             if previous is not None:
-                reached |= own & _host(result.residual_norm <= bound)
-                final |= open_mask & ~reached & _host(certificate >= previous)
-            open_mask = _host(certificate > target) & ~final
+                reached |= own & to_host(result.residual_norm <= bound)
+                final |= open_mask & ~reached & to_host(certificate >= previous)
+            open_mask = to_host(certificate > target) & ~final
             if not open_mask.any():
                 return replace(result, iterations=iterations, restarts=restarts), certificate, answer
             previous = certificate
-            finite = _host(array_module.isfinite(certificate))
-            resolved_limited = open_mask & (_host(exact <= target) | ~finite)
+            finite = to_host(array_module.isfinite(certificate))
+            resolved_limited = open_mask & (to_host(exact <= target) | ~finite)
             own, reached = open_mask & ~resolved_limited, np.zeros(host_models.size, dtype=bool)
             for model in np.unique(host_models[resolved_limited]):
                 block = blocks[int(model)]
