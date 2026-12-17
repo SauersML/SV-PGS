@@ -35,6 +35,7 @@ This simulates 2,000 people with 500 variants, learns a score from four fifths o
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
+uv run sv-pgs memory store cohort.npz                      # how much memory the next line takes
 uv run sv-pgs fit   store cohort.npz model
 uv run sv-pgs score model store people.npz scores.npz
 ```
