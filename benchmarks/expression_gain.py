@@ -189,8 +189,28 @@ def findings(fits: pd.DataFrame, found: pd.DataFrame, errors: pd.DataFrame) -> t
     return pd.DataFrame(lines), by_gene.sort_values(["p", "gene"])
 
 
+NO_GAIN, WORSE_THAN_NOTHING = 0.001, ("ENSG00000093010.15", "ENSG00000184470.21")
+"""A gain in r2 of at most this much either way counts as none. The genes of ``other_tools.tsv`` whose SV-PGS scores have a squared error more than a tenth above that of the covariates alone."""
+
+
+def other_tools(genes: pd.DataFrame) -> pd.DataFrame:
+    """For the genes chosen by what SV-PGS gains from the SVs, and again without WORSE_THAN_NOTHING: what each other tool gains there, and in how many in the same direction."""
+    rows = []
+    for which, kept in (("all", genes), ("without the two worst scores", genes[~genes["gene"].isin(WORSE_THAN_NOTHING)])):
+        for group, members in (("gains", kept[kept["chosen_as"] == "gains"]), ("loses", kept[kept["chosen_as"] == "loses"]), ("both", kept)):
+            gain = {tool: members[f"{tool}_with"] - members[f"{tool}_without"] for tool in ("sv_pgs", "bayesr", "ldpred2")}
+            ways = {tool: np.sign(values.where(values.abs() > NO_GAIN, 0.0)) for tool, values in gain.items()}
+            for tool in ("bayesr", "ldpred2"):
+                rows.append({
+                    "genes": which, "sv_pgs": group, "tool": tool, "count": len(members), "same_direction": int((ways[tool] == ways["sv_pgs"]).sum()), "none": int((ways[tool] == 0).sum()),
+                    "opposite": int((ways[tool] * ways["sv_pgs"] < 0).sum()), "mean_gain": gain[tool].mean(), "sv_pgs_mean_gain": gain["sv_pgs"].mean(), "rank_correlation": gain[tool].corr(gain["sv_pgs"], method="spearman"),
+                    "mean_r2": members[f"{tool}_with"].mean(), "sv_pgs_mean_r2": members["sv_pgs_with"].mean(),
+                })
+    return pd.DataFrame(rows)
+
+
 def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``, with what was predicted, and ``gains.tsv``, one row for each gene, from the files that ``read`` wrote."""
+    """``summary.tsv``, with what was predicted, and ``gains.tsv``, one row for each gene, from the files that ``read`` wrote; and ``other_tools_summary.tsv``."""
     if not (folder / "fits.tsv").exists():
         return {}
     fits, found, errors, predicted = (pd.read_csv(folder / f"{name}.tsv", sep="\t") for name in ("fits", "genes", "errors", "predicted"))
@@ -202,7 +222,10 @@ def tables(folder: Path) -> dict[str, str]:
     predicted = predicted.rename(columns={"expected": "predicted", "low": "predicted_low", "high": "predicted_high"})
     summary = summary.merge(predicted, on="quantity", how="left")
     summary = pd.concat([summary, predicted[~predicted["quantity"].isin(summary["quantity"])].assign(range="not measured")])
-    return {name: table.to_csv(sep="\t", index=False, float_format="%.5g") for name, table in (("summary.tsv", summary), ("gains.tsv", gains))}
+    made = {"summary.tsv": summary, "gains.tsv": gains}
+    if (folder / "other_tools.tsv").exists():
+        made["other_tools_summary.tsv"] = other_tools(pd.read_csv(folder / "other_tools.tsv", sep="\t"))
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.5g") for name, table in made.items()}
 
 
 def main() -> None:
