@@ -115,7 +115,7 @@ import numba
 import numpy as np
 from scipy import sparse
 from scipy.interpolate import make_interp_spline
-from scipy.linalg import qr, solve_triangular
+from scipy.linalg import cho_solve, eigh, qr, solve_triangular
 from scipy.optimize import brentq
 from scipy.special import log_ndtr
 
@@ -1331,13 +1331,14 @@ class _Objective:
     """sum_j log Z_j at fixed cavities, its gradient and Hessian in z, the sum of |log Z_j| (its scale), and ``rounding``,
     a bound on |value - sum_j log Z_j| in double precision: each term's own (``_Components.rounding``) plus the
     recursive summation's, at most (p - 1) eps of the terms' sizes (Higham, Accuracy and Stability of Numerical
-    Algorithms, 2nd ed., Lemma 3.1)."""
+    Algorithms, 2nd ed., Lemma 3.1). ``outer`` is each class's sum_j (w_j - pi)(w_j - pi)' over its nodes, zero without the Hessian."""
 
     value: float
     gradient: F64Array
     hessian: F64Array
     magnitude: float
     rounding: float
+    outer: F64Array
 
 
 @compiled(error_model="numpy", inline="always")
@@ -1489,6 +1490,7 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
     density = np.exp(log_density)
     scales = log_scale(prior, coefficients)
     gradient, hessian = np.zeros(dimension), np.zeros((dimension, dimension))
+    outers = np.zeros((prior.class_count, grid_size, grid_size))
     value = magnitude = 0.0
     for class_position, rows in enumerate(prior.class_rows):
         total, size, summed, outer, cross, slope, curve, improper = row_kernel(
@@ -1502,13 +1504,14 @@ def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Ca
         gradient[span] = summed
         gradient[scale_span] += slope
         if hessian_too:
-            hessian[span, span] = np.diag(summed) - np.tril(outer) - np.tril(outer, -1).T - np.outer(summed, mass) - np.outer(mass, summed)
+            outers[class_position] = np.tril(outer) + np.tril(outer, -1).T
+            hessian[span, span] = np.diag(summed) - outers[class_position] - np.outer(summed, mass) - np.outer(mass, summed)
             hessian[span, scale_span] = cross
             hessian[scale_span, span] = cross.T
             hessian[scale_span, scale_span] += curve
     return _Objective(
         value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
-        rounding=(grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
+        rounding=(grid_size + 1 + prior.variant_count) * _EPSILON * magnitude, outer=outers,
     )
 
 
@@ -1542,7 +1545,7 @@ def _data_objective(
         array_module = _DEVICE.get() if prior.scale_size else np
     if array_module is not np:
         class_rows, scales, precision, shift, scale_design = _device_inputs(prior, log_scale(prior, coefficients), cavity)
-        value, gradient, hessian, magnitude = engine_kernels.objective_statistics(
+        value, gradient, hessian, outers, magnitude = engine_kernels.objective_statistics(
             array_module, class_rows, class_log_density(prior, coefficients), scales, prior.log_variance_grid, precision, shift,
             scale_design,
         )
@@ -1550,7 +1553,7 @@ def _data_objective(
         # log-sum-exps and p terms, (K + 1 + p) eps of the sizes.
         found = _Objective(
             value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
-            rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
+            rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude, outer=outers,
         )
     elif prior.scale_size:
         found = _host_objective(prior, coefficients, cavity, hessian_too)
@@ -1581,30 +1584,30 @@ def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavit
     """``_data_objective`` on the host without a scale design, from the condensed records' kernel rows (``_condensed``,
     ``_kernel_chunks``), held across a hyper step's passes."""
     grid_size = prior.grid_size
-    gradient = np.zeros(prior.density_size)
-    hessian = np.zeros((prior.density_size, prior.density_size))
+    summed = np.zeros((prior.class_count, grid_size))
+    outers = np.zeros((prior.class_count, grid_size, grid_size))
     value = magnitude = 0.0
     rounding = prior.variant_count * (grid_size + 1) * _EPSILON
     density = np.exp(class_log_density(prior, coefficients))
-    for class_position, class_rows in enumerate(prior.class_rows):
-        mass, span = density[class_position], slice(class_position * grid_size, (class_position + 1) * grid_size)
-        gradient[span] = -class_rows.shape[0] * mass
-        hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
     records, few_cavity, weights = _condensed(prior, coefficients, cavity)
     for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
-        weight, span = weights[rows], slice(class_position * grid_size, (class_position + 1) * grid_size)
+        weight = weights[rows]
         value += float(weight @ terms.log_normalizer)
         magnitude += float(np.abs(weight) @ np.abs(terms.log_normalizer))
         rounding += float(np.abs(weight) @ terms.rounding)
-        weighted = weight[:, None] * terms.responsibility
-        summed = weighted.sum(axis=0)
-        gradient[span] += summed
+        deviations = terms.responsibility - density[class_position]
+        weighted = weight[:, None] * deviations
+        summed[class_position] += weighted.sum(axis=0)
         if hessian_too:
-            hessian[span, span] += np.diag(summed) - weighted.T @ terms.responsibility
-    if not hessian_too:
-        hessian[:] = 0.0
+            outers[class_position] += weighted.T @ deviations
+    hessian = np.zeros((prior.density_size, prior.density_size))
+    if hessian_too:
+        for class_position, (own, mass) in enumerate(zip(summed, density)):
+            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+            hessian[span, span] = np.diag(own) - outers[class_position] - np.outer(own, mass) - np.outer(mass, own)
     return _Objective(
-        value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
+        value=value, gradient=summed.ravel(), hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
+        outer=outers,
     )
 
 
@@ -1658,6 +1661,86 @@ def _penalty_value(prior: ScaleMixturePrior, log_smoothing: F64Array, coefficien
         value += 0.5 * float(np.exp(log_weight)) * float(residual @ residual)
         gradient[block.coordinates] += np.exp(log_weight) * (block.factor.T @ residual)
     return value, gradient
+
+
+@dataclass(frozen=True)
+class _MassModel:
+    """sum_j log Z_j about one evaluation, to second order in the densities' masses instead of their logarithms.
+
+    Let delta = pi / pi_0 - 1 be a class's change of mass by node and t the move of theta. A record's Z_j is linear in the masses,
+    log Z_j = log Z_j0 + log(1 + w_j'delta) at t = 0. Both densities sum to one, so pi_0'delta = 0 and w_j'delta = D_j'delta with D_j = w_j - pi_0.
+    With g = sum_j D_j, the evaluation's gradient by the nodes, and S = sum_j D_j D_j', its ``outer``,
+        sum_j log Z_j = F_0 + g'delta - 1/2 delta'S delta + s't + delta'C t + 1/2 t'Q t
+    to second order, with s, C and Q the evaluation's own derivatives by theta. It is the quadratic model of sequential quadratic
+    programming for mixture proportions (Kim, Carbonetto, Stephens and Anitescu 2020, J. Comput. Graph. Stat. 29:261-273). pi stays the
+    normalized exponential of eta, exactly. In the log masses the same second order holds only while every node's mass changes by less than a
+    factor of e, and a tail that ends at e^-200 is hundreds of steps away; here a node that loses its mass is as near as any other.
+
+    ``damping`` adds that share of S and of |Q| to the model's curvature."""
+
+    prior: ScaleMixturePrior
+    base: _Objective
+    log_density: F64Array
+    theta: F64Array
+    products: F64Array
+    scale_curvature: F64Array
+
+    @staticmethod
+    def about(prior: ScaleMixturePrior, base: _Objective, coefficients: F64Array, damping: float) -> _MassModel:
+        scale = slice(prior.density_size, prior.density_size + prior.scale_size)
+        values, axes = _spectrum(base.hessian[scale, scale])
+        return _MassModel(
+            prior=prior, base=base, log_density=class_log_density(prior, coefficients), theta=(prior.coefficient_map @ coefficients)[scale],
+            products=(1.0 + damping) * base.outer, scale_curvature=(axes * (values - damping * np.abs(values))) @ axes.T,
+        )
+
+    def value(self, coefficients: F64Array) -> float:
+        return self._terms(coefficients)[0]
+
+    def _terms(self, coefficients: F64Array) -> tuple[float, F64Array, F64Array, F64Array, F64Array]:
+        """The value; each class's pi / pi_0, S delta and C t; and theta's move."""
+        prior, nodes = self.prior, self.prior.grid_size
+        scale = slice(prior.density_size, prior.density_size + prior.scale_size)
+        moved = (prior.coefficient_map @ coefficients)[scale] - self.theta
+        with np.errstate(over="ignore", invalid="ignore"):
+            grown = np.exp(class_log_density(prior, coefficients) - self.log_density)
+            delta = grown - 1.0
+            pulled = np.einsum("ckl,cl->ck", self.products, delta)
+            turned = (self.base.hessian[: prior.density_size, scale] @ moved).reshape(-1, nodes)
+            value = self.base.value + float(self.base.gradient[scale] @ moved) + 0.5 * float(moved @ self.scale_curvature @ moved)
+            value += float(np.sum(delta * (self.base.gradient[: prior.density_size].reshape(-1, nodes) - 0.5 * pulled + turned)))
+        return value, grown, pulled, turned, moved
+
+    def objective(self, coefficients: F64Array) -> tuple[_Objective, F64Array]:
+        """The model's value, gradient and Hessian in z, and by coordinate of z the size of what its curvature is made of: the masses that move, and |Q|'s
+        diagonal. In that metric a step is long where the masses move much, and a node without mass moves freely."""
+        prior, nodes = self.prior, self.prior.grid_size
+        scale = slice(prior.density_size, prior.density_size + prior.scale_size)
+        value, grown, pulled, turned, moved = self._terms(coefficients)
+        gradient, hessian = np.zeros_like(self.base.gradient), np.zeros_like(self.base.hessian)
+        metric = np.zeros_like(gradient)
+        gradient[scale] = self.base.gradient[scale] + self.scale_curvature @ moved
+        hessian[scale, scale] = self.scale_curvature
+        metric[scale] = np.abs(np.diag(self.scale_curvature))
+        for position, log_density in enumerate(class_log_density(prior, coefficients)):
+            span, mass, own = slice(position * nodes, (position + 1) * nodes), np.exp(log_density), grown[position]
+            cross = self.base.hessian[span, scale]
+            each = (self.base.gradient[span] - pulled[position] + turned[position]) * own
+            total = float(np.sum(each))
+            gradient[span] = each - mass * total
+            gradient[scale] += cross.T @ (own - 1.0)
+            with np.errstate(over="ignore", invalid="ignore"):
+                inner = np.diag(each) - self.products[position] * np.outer(own, own)
+            side = np.sum(inner, axis=1)
+            hessian[span, span] = (
+                inner - np.outer(side, mass) - np.outer(mass, side) + float(np.sum(side)) * np.outer(mass, mass)
+                - total * (np.diag(mass) - np.outer(mass, mass))
+            )
+            both = own[:, None] * cross
+            hessian[span, scale] = both - np.outer(mass, np.sum(both, axis=0))
+            hessian[scale, span] = hessian[span, scale].T
+            metric[span] = np.abs(each) + prior.class_rows[position].shape[0] * mass
+        return replace(self.base, value=value, gradient=gradient, hessian=hessian), metric
 
 
 def _penalized(
@@ -1798,126 +1881,121 @@ def _objective_ceiling(prior: ScaleMixturePrior, penalty: F64Array, cavity: Cavi
     return data_bound - minimum
 
 
+def _model_maximum(
+    model: _MassModel, log_smoothing: F64Array, penalty: F64Array, start: F64Array, tolerance: float, refused: float
+) -> tuple[F64Array, float]:
+    """The penalized model's maximizer from ``start``, to a remaining gain of ``tolerance``, and its value there. No record is read: a step costs one
+    factorization, and a value along it a few products.
+
+    The step is Newton's; where the model isn't concave, with the curvature's magnitudes in the metric of the masses, and at a saddle its most
+    negative curvature. A step is halved until it gains a tenth of what it promises, and doubled while it gains more: in the log masses a node grows
+    as e^s where the model wants 1 + s."""
+    prior = model.prior
+    mapping = prior.coefficient_map
+    coefficients = start
+
+    def height(place: F64Array) -> float:
+        return model.value(place) - _penalty_value(prior, log_smoothing, place)[0] - _anchor_value(prior, place)[0]
+
+    while True:
+        found, metric = model.objective(coefficients)
+        value, gradient, hessian = _penalized(prior, found, log_smoothing, penalty, coefficients)
+        if value > refused or not np.all(np.isfinite(hessian)):
+            # Above what the caller takes, or so far out that the model's curvature overflows: the evaluation there judges it.
+            return coefficients, value
+        try:
+            step = cho_solve((np.linalg.cholesky(-hessian), True), gradient)
+            slope = float(gradient @ step)
+            if 0.5 * slope <= tolerance:
+                return coefficients, value
+        except np.linalg.LinAlgError:
+            masses = mapping.T @ (metric[:, None] * mapping)
+            masses[np.diag_indices_from(masses)] += _HALF_PRECISION * float(np.mean(np.diag(masses)))
+            eigenvalues, axes = eigh(-hessian, masses)
+            parts = axes.T @ gradient
+            floor = _EPSILON * eigenvalues.shape[0] * float(np.max(np.abs(eigenvalues)))
+            step = axes @ (parts / np.maximum(np.abs(eigenvalues), floor))
+            slope = float(gradient @ step)
+            if 0.5 * slope <= tolerance:
+                if eigenvalues[0] >= -floor:
+                    return coefficients, value
+                step, slope = axes[:, 0] * (1.0 if parts[0] >= 0.0 else -1.0), abs(float(parts[0]))
+        curved = float(step @ hessian @ step)
+        length = 1.0
+        while True:
+            promised = length * slope + 0.5 * length * length * curved
+            gained = height(coefficients + length * step) - value
+            if gained > max(0.1 * promised, _EPSILON * abs(value)):
+                break
+            length *= 0.5
+            if length <= _HALF_PRECISION:
+                return coefficients, value
+        while length >= 1.0:
+            further = height(coefficients + 2.0 * length * step) - value
+            if not further > gained:
+                break
+            length, gained = 2.0 * length, further
+        coefficients = coefficients + length * step
+
+
 def _maximize_coefficients(
     prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, working_bytes: int, tolerance: float, refused: float = np.inf
 ) -> tuple[F64Array, _Objective]:
-    """Trust-region Newton ascent of the penalized objective at fixed penalty weights.
+    """The penalized objective's maximum at fixed penalty weights, by its model in the masses (``_MassModel``).
 
-    The objective is not concave in log g, so each step maximizes the quadratic model inside a radius
-    (More-Sorensen); a trial costs one value-only pass, and the radius follows the ratio of actual to
-    predicted gain (Nocedal and Wright, Algorithm 4.1). It stops at a strict maximum, where -H is positive
-    definite and the Newton step's predicted gain is below ``tolerance`` nats (the resolution the caller
-    certifies); a saddle's negative curvature is followed by the trust-region step instead. It also stops when no
-    step longer than half of double precision raises the objective. Where the model predicts no gain above the
-    objective's rounding inside the radius, a value-only trial would compare two values at their rounding (on
-    gene 1's release trials, whose penalized directions carry a data curvature 1e-9 of the penalty's scale, the
-    loop once accepted rounding-level gains and doubled its radius without end): such a step is judged on the
-    gradient instead, taken where its decrement in the current metric falls, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
-    engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
+    Each round names the model's own maximizer and evaluates the objective there once: a place that doesn't rise is refused and the model damped. It stops
+    at a strict maximum, where -H is positive definite and Newton's step promises less than ``tolerance`` nats, the resolution the caller
+    certifies. It also stops where the model names no other place; where the objective is within the tolerance of its
+    ceiling (``_objective_ceiling``: on a gene the data do not see it is flat at its rounding); and above ``refused``, a level above
+    which the caller takes no point: the ascent never comes back below it.
 
-    It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
-    never comes back below it.
-    """
+    A gain below the objective's rounding is judged on the gradient: the place is taken where the decrement falls there, and it is the last one where that falls
+    by no more than it did before. Newton approaches a strict maximum quadratically, while an objective whose supremum lies at infinity gives one
+    factor for ever."""
     penalty = _penalty_matrix(prior, log_smoothing)
     ceiling = _objective_ceiling(prior, penalty, cavity)
     coefficients = np.array(start, dtype=np.float64, copy=True)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
     value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
-    # -H changes only when a step is accepted: its one eigendecomposition serves the test, the ascent direction and
-    # every trust-region trial at that point; a direction flat to rounding counts as flat (``_resolved_spectrum``).
-    spectrum = _resolved_spectrum(_spectrum(-hessian))
-    ascent = _ascent_direction(-hessian, gradient, spectrum)
-    radius = _first_radius(
-        gradient, spectrum, _HALF_PRECISION * (1.0 + float(np.linalg.norm(coefficients))), objective.rounding + _EPSILON * abs(value)
-    )
-    last_contraction: float | None = None
+    damping, last = 0.0, 1.0
     while True:
-        # The objective's own rounding (its terms' and their summation's) plus the penalized value's arithmetic.
         rounding = objective.rounding + _EPSILON * abs(value)
+        spectrum = _resolved_spectrum(_spectrum(-hessian))
         definite = float(spectrum[0][0]) > 0.0
-        if value > refused or (definite and 0.5 * float(gradient @ ascent) <= tolerance):
+        decrement = 0.5 * float(gradient @ _ascent_direction(-hessian, gradient, spectrum))
+        if value > refused or (definite and decrement <= tolerance) or ceiling - value <= tolerance:
             return coefficients, objective
-        if ceiling - value <= tolerance:
-            # No x gains the tolerance over this one: the objective's ceiling (``_objective_ceiling``) is within it.
-            # On a gene the data do not see (ENSG00000100385.14 [real]: every |log Z_j| below 1e-9) the objective is
-            # flat at its rounding, -H indefinite there at rounding, and the trust region followed that curvature
-            # for over an hour at gains of 1e-8.
+        model = _MassModel.about(prior, objective, coefficients, damping)
+        place, height = _model_maximum(model, log_smoothing, penalty, coefficients, max(0.1 * tolerance, _EPSILON * abs(value)), refused)
+        if float(np.linalg.norm(place - coefficients)) <= _HALF_PRECISION * (1.0 + float(np.linalg.norm(coefficients))):
             return coefficients, objective
-        # A NaN radius cannot contract to the limit either.
-        if not radius > _HALF_PRECISION * (1.0 + float(np.linalg.norm(coefficients))):
-            return coefficients, objective
-        step = _trust_region_step(-hessian, gradient, radius, spectrum)
-        predicted = float(gradient @ step) + 0.5 * float(step @ hessian @ step)
-        if predicted <= rounding:
-            # The value cannot resolve this step; the gradient can. The step is taken where the decrement in the
-            # current metric falls (a strict maximum), or where the trapezoid
-            # gain of the two gradients is positive (a saddle), and the maximization ends otherwise. A step below x's
-            # own resolution cannot be told from the point it leaves (the decrements of both sit at their rounding),
-            # so it ends the maximization too; and so does a decrement whose ratio to the last one does not fall:
-            # Newton approaches a strict maximum quadratically (each ratio smaller than the last), while an objective
-            # whose supremum lies at infinity along a direction gives one ratio for ever (the width -> 0 ray on the
-            # bench-real genes: steps of one length with the decrement falling by a fixed factor, and a maximization
-            # that ran for minutes per start at every release trial).
-            if float(np.linalg.norm(step)) <= _HALF_PRECISION * (1.0 + float(np.linalg.norm(coefficients))):
-                return coefficients, objective
-            candidate = coefficients + step
-            candidate_objective = _data_objective(prior, candidate, cavity, working_bytes)
-            candidate_value, candidate_gradient, candidate_hessian = _penalized(prior, candidate_objective, log_smoothing, penalty, candidate)
-            decrement = 0.5 * float(gradient @ ascent)
+        there = _data_objective(prior, place, cavity, working_bytes)
+        there_value, there_gradient, there_hessian = _penalized(prior, there, log_smoothing, penalty, place)
+        promised, gained = height - value, there_value - value
+        if promised <= rounding:
             if definite:
-                candidate_decrement = 0.5 * float(candidate_gradient @ _ascent_direction(-hessian, candidate_gradient, spectrum))
-                resolved = candidate_decrement < decrement
+                factor = 0.5 * float(there_gradient @ _ascent_direction(-hessian, there_gradient, spectrum)) / decrement
+                closer, ends, last = factor < 1.0, factor >= last, factor
             else:
-                candidate_decrement = np.nan
-                resolved = 0.5 * float((gradient + candidate_gradient) @ step) > 0.0
-            if not (resolved and np.isfinite(candidate_value)):
+                closer, ends = float((gradient + there_gradient) @ (place - coefficients)) > 0.0, False
+            if not (closer and np.isfinite(there_value)):
                 return coefficients, objective
-            # The radius follows the same rule as the value's branch, with the trapezoid gain of the two gradients
-            # as the step's realized gain: a full-length step that realized three quarters of its model's gain
-            # doubles it. Held fixed, a saddle's negative curvature was followed at one radius for ever (on
-            # ENSG00000211673.2 [real] steps of 0.0012 along a curvature of -2e-3, each gaining 1e-7 nats, for an
-            # hour: the model's gain was below the value's rounding, so the value's branch, whose radius grows,
-            # never judged them).
-            trapezoid = 0.5 * float((gradient + candidate_gradient) @ step)
-            if float(np.linalg.norm(step)) >= radius * (1.0 - _HALF_PRECISION) and trapezoid > 0.75 * predicted:
-                radius = 2.0 * radius
-            coefficients, objective = candidate, candidate_objective
-            value, gradient, hessian = candidate_value, candidate_gradient, candidate_hessian
-            spectrum = _resolved_spectrum(_spectrum(-hessian))
-            ascent = _ascent_direction(-hessian, gradient, spectrum)
-            if definite and decrement > 0.0:
-                contraction = candidate_decrement / decrement
-                if last_contraction is not None and contraction >= last_contraction:
-                    return coefficients, objective
-                last_contraction = contraction
+            if ends:
+                return place, there
+        elif not gained > rounding:
+            damping = max(4.0 * damping, 1.0)
             continue
-        candidate = coefficients + step
-        candidate_value = (
-            _data_value(prior, candidate, cavity, working_bytes) - _penalty_value(prior, log_smoothing, candidate)[0] - _anchor_value(prior, candidate)[0]
-        )
-        actual = candidate_value - value
-        ratio = actual / predicted if predicted > 0.0 else -np.inf
-        step_norm = float(np.linalg.norm(step))
-        # A gain at the objective's rounding is not a gain: the step is refused, and a refused step shrinks the radius
-        # whatever its ratio (a step refused at an unchanged radius would be proposed again without end).
-        accepted = bool(np.isfinite(candidate_value)) and actual > rounding
-        if not accepted or ratio < 0.25:
-            radius = 0.25 * step_norm
-        elif ratio > 0.75 and step_norm >= radius * (1.0 - _HALF_PRECISION):
-            radius = 2.0 * radius
-        if accepted:
-            coefficients = candidate
-            objective = _data_objective(prior, coefficients, cavity, working_bytes)
-            if not np.any(np.abs(objective.gradient) > _EPSILON * objective.magnitude):
-                # The data no longer see x: every tilted moment has saturated (the density is a point mass on the
-                # lattice to rounding). What the model still gains beyond here is the anchor's quadratic alone, a
-                # local model of the fixed point's response taken out of its range (at a released weight of e^-22
-                # on gene 1 its indefinite C sent x to 1e153 over 6,600 accepted steps), so the maximization ends
-                # here; the point certifies nothing (``_evidence_once``).
-                return coefficients, objective
-            value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
-            spectrum = _resolved_spectrum(_spectrum(-hessian))
-            ascent = _ascent_direction(-hessian, gradient, spectrum)
+        if gained > 0.75 * promised:
+            damping = 0.0 if damping <= 1.0 else 0.25 * damping
+        elif gained < 0.25 * promised:
+            damping = max(4.0 * damping, 1.0)
+        coefficients, objective = place, there
+        value, gradient, hessian = there_value, there_gradient, there_hessian
+        if not np.any(np.abs(objective.gradient) > _EPSILON * objective.magnitude):
+            # The data no longer see x: the density is a point mass on the lattice to rounding, and every tilted moment has saturated. What the
+            # model still gains beyond here is the anchor's quadratic alone, a local model of the fixed point's response taken out of its range
+            # (at a released weight of e^-22 on gene 1 its indefinite C sent x to 1e153). The point certifies nothing (``_evidence_once``).
+            return coefficients, objective
 
 
 CavityMoves = Callable[[F64Array], Iterator[tuple[slice | I64Array, F64Array, F64Array]]]
