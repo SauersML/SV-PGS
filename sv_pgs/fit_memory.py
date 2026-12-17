@@ -43,8 +43,8 @@ _RECORD_ARRAYS = (
 )
 """What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table."""
 
-_LAW_ARRAYS = ("coefficient", "mean", "scale", "row", "class", "log scale")
-"""What a finished model holds a record beside its solutions' shifts and precisions."""
+_LAW_ARRAYS = ("coefficient", "mean", "scale", "row", "class", "log scale", "place")
+"""What a finished model holds a record beside its solutions' shifts and precisions, which are in single precision."""
 
 
 class FitSize(NamedTuple):
@@ -105,7 +105,7 @@ def modes_bytes(size: FitSize, orders: int, beside: int) -> int:
 
 def finished_bytes(size: FitSize, orders: int) -> int:
     """What a finished model holds until the last one of its request ends."""
-    return _FLOAT_BYTES * size.records * (len(_LAW_ARRAYS) + 2 * (2 + orders))
+    return size.records * (_FLOAT_BYTES * len(_LAW_ARRAYS) + 2 * np.dtype(np.float32).itemsize * (2 + orders))
 
 
 def peak_bytes(size: FitSize, models: int, orders: int, seats: int = 1, beside: int = 1) -> int:

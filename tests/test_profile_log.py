@@ -221,8 +221,11 @@ def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path:
     terms = {name: zeros for name in (*FINITE_TERMS, *ENDING_TERMS, "budget_unresolved", "restored_best", "unresolved")}
     terms |= {"remaining_gain": np.arange(len(names)) + 0.00123, "outer_criterion_met": np.arange(len(names)) == model}
     terms["mixture_components"] = np.array([1, 2])[-len(names):]
-    # The trait's other solution is e times as likely as its own; the other trait has none, so its mixture ends in a zero.
-    weights = {f"scoring/{index}/draw_law/weights": np.array([1.0, np.e]) / (1.0 + np.e) if index == model else np.array([1.0, 0.0]) for index in range(len(names))}
+    # Over its two records, one at each place, the trait's other solution is e times as likely as its own; the other trait has none, so its mixture
+    # ends in a zero.
+    own = 1.0 / (1.0 + np.e) + np.array([-0.1, 0.1])
+    weights = {f"scoring/{index}/draw_law/weights": np.array([own, 1.0 - own]) if index == model else np.array([[1.0, 1.0], [0.0, 0.0]]) for index in range(len(names))}
+    weights |= {f"scoring/{index}/draw_law/place": np.arange(2) for index in range(len(names))}
     np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()}, **weights)
     # Of two traits, the other one failed: the folder's own verdict is on both.
     (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": [], "acceptance": {"accepted": len(names) == 1, "issues": []}}))
