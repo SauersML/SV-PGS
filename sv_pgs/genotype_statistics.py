@@ -529,7 +529,6 @@ _LD_ARRAYS = {
     "score": ("ld_projected_scores.f64", np.float64),
     "cross": ("ld_covariate_cross.f64", np.float64),
     "diagonal": ("ld_diagonal.f64", np.float64),
-    "adjacent": ("ld_adjacent.f32", np.float32),
     # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
     # reads the Grams for them: its squared Gram's column sums and squared coupling's row and column sums (the EB start, ``moment_starts``).
     "square_columns": ("ld_square_columns.f64", np.float64),
@@ -618,40 +617,22 @@ class LdGramStore:
             covariate_cross=view("cross", self.covariate_count),
         )
 
-    def adjacent_block(self, block_index: int) -> NDArray[np.float32] | None:
-        """``X~_{b-1}^T X~_b`` (float32) between block ``b`` and its chromosome's previous block, in
-        the units of ``projected_gram``; None for a chromosome's first block."""
-        if not self.has_adjacent(block_index):
-            return None
-        rows, columns = self.block_width(block_index - 1), self.block_width(block_index)
-        if rows * columns == 0:
-            return np.zeros((rows, columns), dtype=np.float32)
-        offset = int(self._blocks[block_index]["adjacent_offset"])
-        return np.asarray(self._arrays["adjacent"][offset : offset + rows * columns]).reshape(rows, columns)
-
     def block_width(self, block_index: int) -> int:
         entry = self._blocks[block_index]
         return int(entry["reduced_stop"]) - int(entry["reduced_start"])
 
     def has_adjacent(self, block_index: int) -> bool:
-        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block)."""
+        """Whether block ``block_index`` follows another on its chromosome."""
         return block_index > 0 and self._blocks[block_index - 1]["chromosome"] == self._blocks[block_index]["chromosome"]
 
     def read_gram(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
         """``projected_gram`` of block ``block_index`` read from the file into ``out`` (a new array by default), not mapped:
         the caller owns (and charges) the bytes it reads into, and the pages it read are dropped from the page cache
-        (``_read``), so a fit that reads the store block by block holds a block, never the store."""
+        (``read_array``), so a fit that reads the store block by block holds a block, never the store."""
         width = self.block_width(block_index)
-        return self._read("gram", int(self._blocks[block_index].get("gram_offset", 0)), (width, width), out)
+        name, dtype = _LD_ARRAYS["gram"]
+        return read_array(self.directory / name, int(self._blocks[block_index].get("gram_offset", 0)), (width, width), np.dtype(dtype), out)
 
-    def read_adjacent(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
-        """``adjacent_block(block_index)`` (the predecessor's rows against this block's columns) read like ``read_gram``;
-        the caller asks only where ``has_adjacent``."""
-        rows, columns = self.block_width(block_index - 1), self.block_width(block_index)
-        return self._read("adjacent", int(self._blocks[block_index].get("adjacent_offset", 0)), (rows, columns), out)
-
-    def _read(self, name: str, offset: int, shape: tuple[int, int], out: NDArray | None) -> NDArray:
-        return read_array(self.directory / _LD_ARRAYS[name][0], offset, shape, np.dtype(_LD_ARRAYS[name][1]), out)
 
     def square_columns(self, block_index: int) -> NDArray[np.float64]:
         """sum_i G_ij^2 for each column j of block ``block_index``'s stored float32 Gram G, squared and summed in
@@ -663,15 +644,15 @@ class LdGramStore:
         return float(self._blocks[block_index]["square_sum"])
 
     def adjacent_square_rows(self, block_index: int) -> NDArray[np.float64]:
-        """The row sums of ``adjacent_block(block_index)`` squared in float64: one per column of the previous block."""
+        """The row sums of the block's squared float32 Gram with the one before it, X~_{b-1}^T X~_b, in float64: one per column of that one."""
         return self._vector("adjacent_square_rows", block_index, self.block_width(block_index - 1))
 
     def adjacent_square_columns(self, block_index: int) -> NDArray[np.float64]:
-        """The column sums of ``adjacent_block(block_index)`` squared in float64: one per column of this block."""
+        """Its column sums (``adjacent_square_rows``): one per column of this block."""
         return self._vector("adjacent_square_columns", block_index, self.block_width(block_index))
 
     def adjacent_square_sum(self, block_index: int) -> float:
-        """The sum of ``adjacent_block(block_index)`` squared in float64."""
+        """Its sum over all pairs (``adjacent_square_rows``)."""
         return float(self._blocks[block_index]["adjacent_square_sum"])
 
     def _vector(self, name: str, block_index: int, length: int) -> NDArray[np.float64]:
@@ -967,7 +948,6 @@ def _project_block(
     # the Gram beside them, so its peak stays the correlation's and the Gram's, and a full-width block's sets the pass's.
     host_gram = buffer.to_host(gram)
     del gram
-    adjacent = xp.zeros(0, dtype=xp.float32)
     adjacent_square_rows = adjacent_square_columns = xp.zeros(0, dtype=xp.float64)
     if block.previous_gram is not None:
         if previous is None or (previous.chromosome, previous.start) != (block.chromosome, block.previous_start):
@@ -1012,7 +992,6 @@ def _project_block(
         "score": projected_score,
         "cross": covariate_cross,
         "diagonal": stored_diagonal / count,
-        "adjacent": adjacent,
         "square_columns": square_columns,
         "adjacent_square_rows": adjacent_square_rows,
         "adjacent_square_columns": adjacent_square_columns,
