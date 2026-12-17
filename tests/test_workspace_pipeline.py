@@ -639,7 +639,9 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
             observed = np.isfinite(cohort["targets"][fit_rows, traits.index(trait)])
             used = {name for name, used in zip(names[1:], call.covariate_columns[model]) if used}
             assert used == (structure | own[trait]) - {"intercept"}
-            assert np.all(np.isnan(call.targets[~call.training[:, model], model]))
+            # The fit learns who is held out, never their target.
+            elsewhere = ~call.training[:, model]
+            np.testing.assert_array_equal(call.targets[elsewhere, model], np.where(observed, 0.0, np.nan)[elsewhere])
             # A fold model holds its fold out; the all-rows model trains on every row that observes its trait.
             held = folds == int(fold.removeprefix("fold")) if fold != "all" else np.zeros_like(observed)
             np.testing.assert_array_equal(call.training[:, model], observed & ~held)
@@ -1429,7 +1431,7 @@ def test_a_model_whose_reserved_family_holds_one_class_has_no_probabilities_and_
             assert not ((arm, name) in calibrated and arm in uncalibrated.get(name, []))
 
 
-def test_two_diseases_with_the_same_eligible_rows_reserve_the_same_families_and_are_fitted_together() -> None:
+def test_the_diseases_of_a_fold_reserve_the_same_families_and_are_fitted_together() -> None:
     from sv_pgs.stage2_wiring import model_groups
 
     generator = np.random.default_rng(5)
@@ -1445,9 +1447,14 @@ def test_two_diseases_with_the_same_eligible_rows_reserve_the_same_families_and_
     calibration = development_calibration(training, model_traits, model_folds, diseases, families, 0.2, 7)
     assert np.all(calibration.any(axis=0)) and not np.any(calibration & ~training)
     for fold in range(fold_count + 1):
-        np.testing.assert_array_equal(calibration[:, fold], calibration[:, fold_count + 1 + fold])
-    groups = model_groups(np.arange(rows), np.ones((model_traits.shape[0], 1), dtype=bool), training & ~calibration, (TraitType.QUANTITATIVE,) * model_traits.shape[0])
-    assert [group.tolist() for group in groups] == [[0, 3], [1, 4], [2, 5], [6], [7], [8]]
+        for disease in range(1, diseases):
+            both, model = observed[:, disease], disease * (fold_count + 1) + fold
+            np.testing.assert_array_equal(calibration[both, fold], calibration[both, model])
+    for trait_type, expected in ((TraitType.QUANTITATIVE, [[0, 3], [1, 4], [2, 5], [6], [7], [8]]), (TraitType.BINARY, [[0, 3, 6], [1, 4, 7], [2, 5, 8]])):
+        groups = model_groups(
+            np.ones((model_traits.shape[0], 1), dtype=bool), np.where(observed, 0.0, np.nan)[:, model_traits], training & ~calibration, (trait_type,) * model_traits.shape[0],
+        )
+        assert [group.tolist() for group in groups] == expected
 
 
 def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone(fitting) -> None:
