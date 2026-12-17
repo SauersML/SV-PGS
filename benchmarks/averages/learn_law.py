@@ -258,7 +258,7 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     After a twentieth and after half of the rounds the likelihood is written about the effects' means since it was last: the first read finds the strong ones, whose likelihood is only then as wide
     as their standard error says."""
     began, stretches = time.perf_counter(), len(products.stretches)
-    update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
+    update = Update(name, products.level(), columns.shape[1], stretches, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
     middle, total, times = np.zeros((3, len(products.gram)))
@@ -466,7 +466,7 @@ def main() -> None:
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
                 expected = float((truth[0] * np.exp(truth[1])).sum())
-                centre = Update("few", products.level(), columns.shape[1], 1, 1, 0, given.acting).centre
+                centre = Update("few", products.level(), columns.shape[1], 1, 0, given.acting).centre
                 for number, path in enumerate(given.walk):
                     words, stops = path.split(","), []
                     for word in words:
@@ -521,7 +521,7 @@ def main() -> None:
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
                 write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
                 print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
-                                                          **told(found, design.names), "way": found["way"], "promised": found["promised"], "near": found["near"], "drops": found["drops"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
+                                                          **told(found, design.names), "way": found["way"], "promised": found["promised"], "near": found["near"], "away": found["away"], "drops": found["drops"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 
 if __name__ == "__main__":

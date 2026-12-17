@@ -322,7 +322,7 @@ def learned(
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there and the ``seconds``, and the effects' means over the last half of the rounds. Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
     kept. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
-    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    updates = [effect_law.Update(name, level, columns, len(starts.stretches), seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, updates, explained, rounds, share)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
