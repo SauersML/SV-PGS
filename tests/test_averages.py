@@ -38,3 +38,15 @@ def test_the_samplers_averages_agree_with_the_repositorys_exact_sampler(average)
     found, chains, _last = solvers.sampler(problem, np.array([0, 30, 60]), 8, 10, 100, 1000, 2, joint=True, average=average)
     own = chains.std(axis=0, ddof=1) / np.sqrt(len(chains))
     assert np.abs(found - exact.mean(axis=0)).max() < 5.0 * np.sqrt(error**2 + own**2).max() + 1e-4
+
+
+def test_a_prior_learned_again_finds_how_many_records_act():
+    rng = np.random.default_rng(7)
+    columns = rng.standard_normal((400, 2000))
+    effects = np.where(rng.random(400) < 0.2, rng.standard_normal(400) * np.sqrt(0.05), 0.0)
+    trait = effects @ columns + rng.standard_normal(2000)
+    nodes = np.log([1e-8, 0.05])
+    problem = solvers.Problem(columns @ columns.T, columns @ trait, np.log([[0.5, 0.5]]), np.zeros(400, dtype=np.int64), np.zeros(400), nodes, np.zeros(400))
+    found = np.exp(solvers.relearned(problem, np.array([0, 200, 400]), 40, 1).log_density[0, 1])
+    acting = np.count_nonzero(effects) / 400
+    assert abs(found - acting) < 0.06

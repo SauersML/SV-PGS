@@ -74,15 +74,15 @@ def of_correctness(setting: correctness.Setting, seed: int) -> tuple[Problem, di
     return problem, {**rest, "genetic": draw.effects @ centred, "converged": bool(row["converged"]), "package_r2": row.get("r2")}
 
 
-def of_cohort(root: Path, name: str, people: int) -> tuple[Problem, dict]:
-    """A trait of ``prior_study.traits`` on real haplotypes, fitted on ``people`` of the cohort's training people. The products are left out of
-    what is kept (``with_products``)."""
+def of_cohort(root: Path, name: str, people: int, arm: str = "full") -> tuple[Problem, dict]:
+    """A trait of ``prior_study.traits`` on real haplotypes, fitted on ``people`` of the cohort's training people, with the prior
+    learned (``full``) or the true one (``oracle``)."""
     from benchmarks.prior_study import arms
 
     cohort, held = arms.Cohort.open(root, "truth", people), {}
     search, scoring = _watched(held)
     with search, scoring:
-        (result,) = arms.fit_arm(cohort, [root / "study" / name], "full")
+        (result,) = arms.fit_arm(cohort, [root / "study" / name], arm)
     if "scoring" not in held or result["scores"] is None:
         raise ValueError(f"no score: {result['meta']}")
     codes = np.concatenate([np.asarray(cohort.codes)[:, cohort.training], np.asarray(cohort.codes)[:, cohort.test]], axis=1)

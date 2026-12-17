@@ -13,7 +13,9 @@ variances. Every way starts from the fit's first solution and returns the poster
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numba import njit
@@ -137,6 +139,15 @@ def _distinct(means: np.ndarray, evidence: np.ndarray, precision: np.ndarray) ->
 
 
 @dataclass
+class State:
+    """Where a sampler's chains are, and the classes' summed shares of the nodes over the sweeps it kept last (classes x nodes)."""
+
+    effect: np.ndarray
+    node: np.ndarray
+    shares: np.ndarray | None = None
+
+
+@dataclass
 class Solutions:
     means: np.ndarray
     variances: np.ndarray
@@ -218,9 +229,10 @@ def _partners(own: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 @njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
-def _gibbs(precision, fields, base, conditional, log_prior, inverse, partners, bounds, effect, node, sweeps, swaps, seed, totals, shifts, spreads):
+def _gibbs(precision, fields, base, conditional, log_prior, inverse, partners, bounds, effect, node, sweeps, swaps, seed, totals, shifts, spreads, class_index, shares):
     """``sweeps`` Gibbs sweeps of one piece in place, ``fields`` = score - P effect; adds every record's conditional means to ``totals``, the
-    shifts they came from to ``shifts`` and its conditional variances to ``spreads``."""
+    shifts they came from to ``shifts`` its conditional variances to ``spreads`` and its nodes'
+    shares to its class's row of ``shares``."""
     np.random.seed(seed)
     count, weights = effect.size, np.empty(base.shape[1])
     for _sweep in range(sweeps):
@@ -230,6 +242,8 @@ def _gibbs(precision, fields, base, conditional, log_prior, inverse, partners, b
             totals[j] += mean
             spreads[j] += spread
             shifts[j] += shift
+            for k in range(weights.size):
+                shares[class_index[j], k] += weights[k]
             target, running, chosen = np.random.random(), weights[0], 0
             while running < target and chosen < weights.size - 1:
                 chosen += 1
@@ -290,40 +304,64 @@ def _corrected(problem: Problem, borders: np.ndarray | None, mean: np.ndarray, s
 
 def sampler(
     problem: Problem, borders: np.ndarray, chains: int, inner: int, burn: int, kept: int, seed: int, swaps: bool = True, joint: bool = False, average: str = "sweeps",
+    state: State | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The posterior mean, each chain's own (chains x records), and the chains' last effects. ``joint``: after a piece's sweeps all its effects are drawn
     anew together, given their nodes. ``average``: of the "sweeps"' conditional means, of the "joint" draws' means, or the sweeps' ``_corrected``, by
-    "pieces" or as a "whole"."""
+    "pieces" or as a "whole". A ``state`` is gone on from and moved, and takes the classes' summed shares of the kept sweeps."""
     rng, count = np.random.default_rng([seed, 3]), problem.count
     pieces = list(zip(borders[:-1], borders[1:]))
     owns = [np.ascontiguousarray(problem.precision[lo:hi, lo:hi]) for lo, hi in pieces]
     linked = [_partners(own) for own in owns]
     totals, shifts, spreads, together = (np.zeros((chains, count)) for _sum in range(4))
-    effect = np.tile(problem.first, (chains, 1))
+    state = State(np.tile(problem.first, (chains, 1)), np.zeros((chains, count), dtype=np.int64)) if state is None else state
+    effect, node, shares = state.effect, state.node, np.zeros((chains, *problem.log_density.shape))
     fields = problem.score - effect @ problem.precision
-    node = np.zeros((chains, count), dtype=np.int64)
-    for turn in range(burn + kept):
-        if turn == burn:
-            for values in (totals, shifts, spreads, together):
-                values[:] = 0.0
-        for index, (lo, hi) in enumerate(pieces):
-            before = effect[:, lo:hi].copy()
-            for chain in range(chains):
-                inside = fields[chain, lo:hi].copy()
-                _gibbs(
-                    owns[index], inside, problem.base[lo:hi], problem.conditional[lo:hi], problem.log_prior[lo:hi], problem.inverse[lo:hi], *linked[index],
-                    effect[chain, lo:hi], node[chain, lo:hi], inner, swaps, int(rng.integers(2**31)), totals[chain, lo:hi], shifts[chain, lo:hi], spreads[chain, lo:hi],
-                )
-                if joint:
-                    deviation = 1.0 / np.sqrt(problem.inverse[np.arange(lo, hi), node[chain, lo:hi]])
-                    mean, effect[chain, lo:hi] = _joint(owns[index].astype(np.float64), inside, effect[chain, lo:hi], deviation, rng)
-                    together[chain, lo:hi] += mean
-            fields -= (effect[:, lo:hi] - before) @ problem.precision[lo:hi]
+    classes = np.ascontiguousarray(problem.class_index, dtype=np.int64)
+
+    def visit(index: int, chain: int, key: int) -> None:
+        lo, hi = pieces[index]
+        inside = fields[chain, lo:hi].copy()
+        _gibbs(
+            owns[index], inside, problem.base[lo:hi], problem.conditional[lo:hi], problem.log_prior[lo:hi], problem.inverse[lo:hi], *linked[index],
+            effect[chain, lo:hi], node[chain, lo:hi], inner, swaps, key, totals[chain, lo:hi], shifts[chain, lo:hi], spreads[chain, lo:hi], classes[lo:hi], shares[chain],
+        )
+        if joint:
+            deviation = 1.0 / np.sqrt(problem.inverse[np.arange(lo, hi), node[chain, lo:hi]])
+            mean, effect[chain, lo:hi] = _joint(owns[index].astype(np.float64), inside, effect[chain, lo:hi], deviation, np.random.default_rng(key))
+            together[chain, lo:hi] += mean
+
+    with ThreadPoolExecutor(int(os.environ.get("NUMBA_NUM_THREADS", "1"))) as pool:
+        for turn in range(burn + kept):
+            if turn == burn:
+                for values in (totals, shifts, spreads, together, shares):
+                    values[:] = 0.0
+            for index, (lo, hi) in enumerate(pieces):
+                before = effect[:, lo:hi].copy()
+                list(pool.map(visit, [index] * chains, range(chains), rng.integers(2**31, size=chains).tolist()))
+                fields -= (effect[:, lo:hi] - before) @ problem.precision[lo:hi]
+    state.shares = shares.sum(axis=0)
     means, sweeps = (together / kept if average == "joint" else totals / (kept * inner)), kept * inner
     if average in ("pieces", "whole"):
         found = _corrected(problem, borders if average == "pieces" else None, means.mean(axis=0), shifts.mean(axis=0) / sweeps, spreads.mean(axis=0) / sweeps)
         return found, means, effect
     return means.mean(axis=0), means, effect
+
+
+def relearned(problem: Problem, borders: np.ndarray, rounds: int, seed: int) -> Problem:
+    """The same trait with the classes' densities where the exact evidence is highest near the fit's own: EM, each round's expectation from one read of
+    eight chains that go on from round to round. In the second half the steps get smaller, which takes the sampling's noise out. No penalty, and
+    each record's scale stays."""
+    density, state = np.exp(problem.log_density), State(np.tile(problem.first, (8, 1)), np.zeros((8, problem.count), dtype=np.int64))
+    density = 0.99 * density / density.sum(axis=1, keepdims=True) + 0.01 / density.shape[1]  # a node without mass never gets any
+    now = problem
+    for step in range(rounds):
+        now = replace(problem, log_density=np.log(density))
+        sampler(now, borders, 8, 10, 0, 1, seed + step, state=state)
+        weight = 1.0 if step < rounds // 2 else (step - rounds // 2 + 1.0) ** -0.7
+        density += weight * (state.shares / state.shares.sum(axis=1, keepdims=True) - density)
+        density = np.maximum(density, 1e-12)
+    return replace(problem, log_density=np.log(density / density.sum(axis=1, keepdims=True)))
 
 
 @njit(cache=True, nogil=True)

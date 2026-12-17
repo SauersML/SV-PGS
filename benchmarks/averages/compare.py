@@ -96,7 +96,8 @@ def one(task: tuple) -> list[dict]:
         fitted = time.time() - began
         began = time.time()
         narrow, wide = (solvers.cuts(problem, width) for width in widths)
-        exact, chains, _last = solvers.sampler(problem, wide, 8, 10, 60, 600, seed + 10_000)
+        reads = (60, 600) if cohort is None else (40, 240)
+        exact, chains, _last = solvers.sampler(problem, wide, 8, 10, *reads, seed + 10_000)
         best = exact @ scored
         half = (chains[:4].mean(axis=0) @ scored, chains[4:].mean(axis=0) @ scored)
         # the posterior's own spread of a score, from the chains' last states of a further short run
@@ -132,6 +133,13 @@ def one(task: tuple) -> list[dict]:
             began = time.time()
             mean, more = call()
             judged(way, mean, time.time() - began, more)
+        began = time.time()
+        again = solvers.relearned(problem, wide, 60, seed + 40_000)
+        judged("exact, prior learned again", solvers.sampler(again, wide, 8, 10, *reads, seed + 50_000)[0], time.time() - began, {})
+        if cohort is not None:
+            began = time.time()
+            true, _rest = problems.saved(out / "problems_true" / path.name, problems.of_cohort, cohort, f"{name}_s{seed}", people, "oracle")
+            judged("exact, true prior", solvers.sampler(true, wide, 8, 10, *reads, seed + 60_000)[0], time.time() - began, {})
     except Exception:  # noqa: BLE001 - whatever ends a trait is its row, and the next ones go on
         rows.append({"setting": name, "seed": seed, "way": "failed", "why": traceback.format_exc()[-1500:]})
     with (out / "rows" / f"{name}.{seed}.jsonl").open("w") as file:
@@ -204,8 +212,19 @@ def main() -> None:
     parser.add_argument("--cohort", type=Path, help="a cohort of prior_study.cohort with its traits; --settings then names them without the seed")
     parser.add_argument("--people", type=int, default=5000)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--read", action="store_true", help="fit nothing: the tables of the rows that OUT holds")
+    parser.add_argument("--against", default="package", help="the way that the others are compared with")
     given = parser.parse_args()
-    for folder in ("problems", "rows"):
+    if given.read:
+        rows = [json.loads(line) for path in sorted((given.out / "rows").glob("*.jsonl")) for line in path.read_text().splitlines()]
+        printed(rows, given.against)
+        by = {(row["way"], row["setting"], row["seed"]): row for row in rows}
+        for (way, name, seed), row in by.items():
+            if way == "whole, 64 orders" and abs(row["r2"] - (own := by["package", name, seed])["r2"]) > 0.005:
+                print(f"package {own['r2']:.4f} with {own['solutions']} solutions, its search repeated here {row['r2']:.4f}, exact {by['exact', name, seed]['r2']:.4f}, "
+                      f"squares {own['squares']:.1e}, shifts {own['shifts']:.1e}, converged {own['converged']}: {name} {seed}")
+        return
+    for folder in ("problems", "problems_true", "rows"):
         (given.out / folder).mkdir(parents=True, exist_ok=True)
     tasks = [(given.out, name, seed, given.cohort, given.people) for seed in range(*given.seeds) for name in given.settings]
     rows: list[dict] = []
@@ -214,7 +233,7 @@ def main() -> None:
             rows += more
             if count % 24 == 0:
                 print(f"{count} of {len(tasks)} traits", flush=True)
-    printed(rows)
+    printed(rows, given.against)
     if failed := sum(row["way"] == "failed" for row in rows):
         sys.exit(f"{failed} of {len(tasks)} traits failed")
 
