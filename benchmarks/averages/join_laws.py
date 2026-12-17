@@ -2,7 +2,8 @@
 
     python -m benchmarks.averages.join_laws OUT.json LAW.npz... [--form crowd_or_odd] [--without trait]
 
-LAW.npz are laws that ``learn_law`` wrote, TRAIT.START.npz, all with the same columns. Each keeps its trait's own log evidence about its numbers, -1/2 x'Mx + b'x. OUT.json goes to ``learn_law --known``, best
+LAW.npz are laws that ``learn_law`` wrote, TRAIT.START.npz. A number means the same in all of them only if they have the same columns, less the same means and in the same units, and the same average record (``LawColumns``); a law for
+which that isn't so, or that doesn't say it, isn't joined. Each keeps its trait's own log evidence about its numbers, -1/2 x'Mx + b'x. OUT.json goes to ``learn_law --known``, best
 with ``--first`` and a few more rounds, for a quadratic holds only near the numbers where it was taken.
 
 A trait follows the crowd or is odd. In the crowd each of its numbers is normal around a middle, with a spread, that all share; an odd trait has the wide prior of a trait on its own. That is so for the shape
@@ -26,6 +27,8 @@ from sv_pgs.effect_law import ACTING, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS
 
 SHAPE, OWN = [0, 2], [1, 3]
 """The numbers of ``TRAIT`` that traits share, and those that stay each trait's own."""
+REFERENCE = ("names", "means", "spreads", "level")
+"""What a law's numbers go with (``LawColumns``)."""
 SWEEPS, BURN = 1500, 300
 
 
@@ -151,9 +154,12 @@ def main() -> None:
     parser.add_argument("--without", choices=("trait", "kind"), default="trait")
     given = parser.parse_args()
     names, laws = [path.name.split(".")[0] for path in given.laws], [np.load(path) for path in given.laws]
+    if len(set(names)) < len(names):
+        raise ValueError("every trait has to be there once")
+    for name, law in zip(names, laws):
+        if different := [key for key in REFERENCE if not np.array_equal(law[key], laws[0][key])]:
+            raise ValueError(f"the numbers of {name} don't mean what those of {names[0]} do: other {' and '.join(different)}")
     columns, odd = [str(name) for name in laws[0]["names"]], given.form == "crowd_or_odd"
-    if len(set(names)) < len(names) or any(list(law["names"]) != columns for law in laws):
-        raise ValueError("every trait has to be there once, and all with the same columns")
     traits, alone = Traits.of(*(np.stack([law[key] for law in laws]) for key in ("matrix", "linear", "linear_error", "numbers"))), Alone.of(len(columns))
     kinds = np.array(names if given.without == "trait" else [name.rpartition("_")[0] for name in names])
 

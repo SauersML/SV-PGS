@@ -1,4 +1,4 @@
-"""Many measured traits' effects by sampling on one card at a fit's real size, the law held: seconds and memory of each part, and r2.
+"""Many traits' effects by sampling on one card at a fit's real size, the law held: seconds and memory of each part, and r2.
 
     python -m benchmarks.averages.on_card COHORT STORE [--traits 100] [--width 4.2] [--heritability .1] [--chains 8] [--passes 10] [--burn 4] [--kept 8] [--beside 4]
 
@@ -15,6 +15,7 @@ import json
 import time
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,25 +31,29 @@ from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from sv_pgs import card_sampler
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
+from sv_pgs.card_sampler import CardSampler, Layout, Prior, likelihoods, squares
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_chains import SUMS
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.scale_mixture import class_log_density, log_scale
+from sv_pgs.yes_no_terms import about
 
 PARTS = 4
 
 
-def traits_of(cohort: Path, count: int) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """The first ``count`` traits' names, their values and their genetic values [trait][person]."""
+def traits_of(cohort: Path, count: int, yes_no: bool = False) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """The first ``count`` traits' names, their values and their genetic values [trait][person]; with ``yes_no`` the cohort's yes/no traits alone, as zeros and ones."""
     kept, people = np.load(cohort / "traits.npz"), np.load(cohort / "people.npz")
-    names, values, genetic = ["quantitative"], [kept["quantitative"]], [kept["genetic"]]
-    if count > 1:
+    names, values, genetic = ([], [], []) if yes_no else (["quantitative"], [kept["quantitative"]], [kept["genetic"]])
+    if count > len(names):
         (age, sex), made = people["covariates"][:, :2].T, json.loads((cohort / "summary.json").read_text())
-        for index, fact in enumerate(made["traits"][1:count], 1):
+        for index, fact in enumerate(made["traits"][1 : count + yes_no], 1):
             names.append(fact["name"])
             genetic.append(kept[f"genetic_{fact['name']}"].astype(np.float64))
+            if yes_no:
+                values.append(kept[fact["name"]].astype(np.float64))
+                continue
             values.append(simulate.liability(genetic[-1], age, sex, fact["heritability"], np.random.default_rng([made["seed"], 5, index])))
             cases = kept[fact["name"]] == 1.0
             if values[-1][cases].min() < values[-1][~cases].max() - 1e-5:
@@ -59,27 +64,36 @@ def traits_of(cohort: Path, count: int) -> tuple[list[str], np.ndarray, np.ndarr
 
 
 class OnCard:
-    """Chains of measured traits, their ``values`` [trait][person of the fit], on the card that ``engine``'s genotypes are on: ``chains`` of each, from no effects, in two halves with sums of
-    their own. Two rows of the same values are two traits. The chains have no law until ``sampler.prior`` is set."""
+    """Chains of many traits, all measured or all yes/no ones, their ``values`` [trait][person of the fit], on the card that ``engine``'s genotypes are on: ``chains`` of each, from no effects, in two
+    halves with sums of their own. Two rows of the same values are two traits. The chains have no law until ``sampler.prior`` is set, from the ``squares`` and ``likelihoods`` here. A yes/no trait's
+    likelihood is written about the covariates alone until ``turn``, and its noise is 1."""
 
     def __init__(self, engine: Engine, values: np.ndarray, *, chains: int, passes: int, beside: int, seed: int, before: int = 0, numbers: int = 0) -> None:
         main, source = engine.main, engine.main.gaussian.source
         cupy, store, people = source.array_module, source.source, main.sample_count
         if cupy is np:
             raise ValueError("the genotypes are not on a card")
-        if any(yes_or_no(own) for own in values):
-            raise ValueError("a yes/no trait has no chains on a card yet")
+        kinds = {yes_or_no(own) for own in values}
+        if len(kinds) > 1:
+            raise ValueError("yes/no traits and measured ones don't share a sampler on a card")
         self.cupy, self.count, self.chains = cupy, len(values), chains
         basis = np.linalg.qr(to_host(main.gaussian.adjusted.own))[0]
-        left, self._dimension = values - (values @ basis) @ basis.T, people - basis.shape[1]
-        self.noise = np.square(left).sum(axis=1) / self._dimension
-        (owner, chain), records = np.divmod(np.arange(self.count * chains), chains), main.ties.member_count
-        adjusting, self.targets = Covariates(cupy, self._placed(np.sqrt(people) * basis.T)), self._placed(left)
+        (self._owner, chain), records = np.divmod(np.arange(self.count * chains), chains), main.ties.member_count
+        owner, adjusting = self._owner, Covariates(cupy, self._placed(np.sqrt(people) * basis.T))
+        self._adjusting, self.references = [adjusting] * self.count, None
+        if kinds == {True}:
+            self._labels, self._design = self._placed(values).astype(np.float64), adjusting.among(adjusting.count).T.astype(np.float64)
+            self._counted, self.noise = cupy.arange(self._labels.shape[1]) < people, np.ones(self.count)
+            self.references = [about(own, self._design, cupy.zeros(own.size), self._counted, cupy) for own in self._labels]
+            weights = cupy.stack([own.weights for own in self.references]).astype(np.float32)
+            self.targets = cupy.concatenate([own.slopes(self._design, own.predictor[None]) for own in self.references]).astype(np.float32)
+        else:
+            left, self._dimension = values - (values @ basis) @ basis.T, people - basis.shape[1]
+            self.noise, self.targets, weights = np.square(left).sum(axis=1) / self._dimension, self._placed(left), self._placed(np.ones((self.count, people)))
         self.layouts = [
             Layout(cupy, people, store.packed, store.means, store.scales, main.ties.group, main.sign, adjusting, owner.size, first, beside) for first in (PIECE, PIECE // 2)
         ]
-        state = People(cupy, [adjusting] * self.count, self._placed(np.ones((self.count, people))), self.targets[cupy.asarray(owner)], owner)
-        self.squares, self.classes = squares(cupy, self.layouts[0], state), cupy.asarray(main.class_index, dtype=np.int32)
+        state = self._told(weights, self.targets[cupy.asarray(owner)], cupy.zeros((records, self.count), dtype=np.float32))
         self.sampler = CardSampler(
             cupy, self.layouts, state, None, cupy.zeros((records, owner.size), dtype=np.float32), names=np.column_stack([owner, chain]), sets=2 * owner + 2 * chain // chains,
             passes=passes, seed=seed, before=before, numbers=numbers,
@@ -91,15 +105,39 @@ class OnCard:
         placed[:, : values.shape[1]] = self.cupy.asarray(values)
         return placed
 
-    def hold(self, log_density: np.ndarray, grid: np.ndarray, scale: np.ndarray) -> None:
-        """One law for all traits: ``log_density`` [class][node], and a record's log variance ``scale`` [record] + ``grid`` [node]."""
+    def _told(self, weights: Any, residuals: Any, effects: Any) -> People:
+        """The people at these ``weights`` [trait][person], with what they say of the records: ``squares``, and of yes/no traits' the ``likelihoods``, whose references are written about ``effects``
+        [record][trait]."""
+        state = People(self.cupy, self._adjusting, weights, residuals, self._owner)
+        self.squares = squares(self.cupy, self.layouts[0], state)
+        self.likelihoods = None if self.references is None else likelihoods(self.cupy, self.layouts[0], state, self.squares, self.references, effects)
+        return state
+
+    def turn(self) -> None:
+        """The likelihood of each yes/no trait is written anew, about the mean log odds of its chains as they stand; the chains keep their effects. That of a measured trait is the same about any."""
+        if self.references is None:
+            return
+        state, prior = self.sampler.state, self.sampler.prior
+        for trait, reference in enumerate(self.references):
+            own = slice(trait * self.chains, (trait + 1) * self.chains)
+            odds = reference.odds(state.residuals[own].astype(np.float64))
+            self.references[trait] = new = about(self._labels[trait], self._design, odds.mean(axis=0), self._counted, self.cupy)
+            state.weights[trait], state.residuals[own] = new.weights, new.slopes(self._design, odds)
+        self.sampler.state = self._told(state.weights, state.residuals, self.sampler.effect.reshape(-1, self.count, self.chains).mean(axis=2))
+        if prior is not None:
+            self.sampler.prior = replace(prior, squares=self.squares, likelihoods=self.likelihoods)
+
+    def hold(self, classes: np.ndarray, log_density: np.ndarray, grid: np.ndarray, scale: np.ndarray) -> None:
+        """One law for all traits: ``log_density`` [class][node] of the records' ``classes``, and a record's log variance ``scale`` [record] + ``grid`` [node]."""
         each = lambda values: self.cupy.repeat(self.cupy.asarray(values, dtype=np.float32)[None], self.count, axis=0)
-        self.sampler.prior = Prior(self.squares, self.cupy.repeat(self.cupy.asarray(scale, dtype=np.float32)[:, None], self.count, axis=1), self.classes, each(np.exp(log_density)), each(np.exp(grid)))
+        scales = self.cupy.repeat(self.cupy.asarray(scale, dtype=np.float32)[:, None], self.count, axis=1)
+        self.sampler.prior = Prior(self.squares, scales, self.cupy.asarray(classes, dtype=np.int32), each(np.exp(log_density)), each(np.exp(grid)), likelihoods=self.likelihoods)
 
     def read(self, part: range | list[int] | None = None, gather: Callable[..., None] | None = None) -> None:
-        """The effects are drawn anew, all or those of a ``part`` of the first layout; then each trait's noise is what its chains leave. ``gather`` as in ``CardSampler.read``."""
+        """The effects are drawn anew, all or those of a ``part`` of the first layout; then each measured trait's noise is what its chains leave. ``gather`` as in ``CardSampler.read``."""
         self.sampler.read(np.repeat(self.noise, self.chains), part, gather)
-        self.noise = self.sampler.measured(self.targets)[0].reshape(self.count, self.chains).mean(axis=1) / self._dimension
+        if self.references is None:
+            self.noise = self.sampler.measured(self.targets)[0].reshape(self.count, self.chains).mean(axis=1) / self._dimension
 
 
 def scores_of(cupy: Any, problem: Problem, engine: Engine, means: np.ndarray) -> np.ndarray:
@@ -132,7 +170,7 @@ def main() -> None:
         ready, cupy = time.perf_counter() - began, engine.main.gaussian.source.array_module
         law, place = expecting(engine.main.prior, given.width, given.heritability)
         chained = OnCard(engine, values[:, problem.training], chains=given.chains, passes=given.passes, beside=given.beside, seed=given.seed)
-        chained.hold(class_log_density(engine.main.prior, law.coefficients), engine.main.prior.log_variance_grid, log_scale(engine.main.prior, law.coefficients))
+        chained.hold(engine.main.class_index, class_log_density(engine.main.prior, law.coefficients), engine.main.prior.log_variance_grid, log_scale(engine.main.prior, law.coefficients))
         cupy.cuda.get_current_stream().synchronize()
 
         def on_card() -> float:

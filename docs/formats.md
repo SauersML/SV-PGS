@@ -68,7 +68,7 @@ the gene's MANE Select transcript; a variant can spare it and break another one.
 ## The cohort: `sv-pgs fit`
 
 `sv-pgs memory store cohort.npz` says how much memory the fit of such a file takes, and fits nothing. It doesn't grow with the number of traits: a finished one
-waits on the disk. `fit` counts the same before it begins, and ends at once where the machine is too small.
+waits on the disk. `fit` says the same before it begins, and ends at once where the machine or its graphics card is too small.
 
 An NPZ file for `people` rows and one or more models. A model is one trait on one set of training people, so the folds of
 a trait are several models.

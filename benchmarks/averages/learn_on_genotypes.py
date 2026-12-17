@@ -32,7 +32,7 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law, law_learning, stage2_wiring
-from sv_pgs.annotation_design import RARE_VARIANCE
+from sv_pgs.annotation_design import RARE_VARIANCE, LawColumns
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -168,18 +168,18 @@ def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str
     return [{"r2": round(r2_of(own, truth), 5), "endless": round(noiseless(own, truth), 5)} for own in of_starts]
 
 
-def columns_of(problem: Problem, engine: Engine, more: list[str], bend: float) -> tuple[list[str], np.ndarray, np.ndarray]:
+def columns_of(problem: Problem, engine: Engine, more: list[str], bend: float) -> tuple[LawColumns, np.ndarray, np.ndarray]:
     """``learn_law.columns_of`` over the records of the fit; ``more``: annotations beside those that the cohort names."""
     names = [*problem.records.get("annotation_names", np.array([], dtype=str)).tolist(), *more]
     own = {name: problem.records[name][engine.rows] for name in ("kind", "sv_length", *names)}
     return learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE), bend)
 
 
-def write(path: Path, engine: Engine, records: int, found: dict, names: list[str], columns: np.ndarray, base: np.ndarray, label: str, r2: float) -> None:
+def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: np.ndarray, base: np.ndarray, label: str, r2: float) -> None:
     """``learn_law.write`` over every record of the store, for effects on the trait's own values; one that is not in the fit has no effect."""
     whole, scale, diagonal = np.zeros((records, columns.shape[1])), np.zeros(records), np.zeros(records)
     whole[engine.rows], scale[engine.rows], diagonal[engine.rows] = columns, base + 2.0 * np.log(engine.unit), engine.left * engine.people * np.square(engine.scales)
-    learn_law.write(path, found, names, whole, scale, engine.people, diagonal, label, r2)
+    learn_law.write(path, found, design, whole, scale, engine.people, diagonal, label, r2)
 
 
 def write_means(path: Path, engine: Engine, records: int, means: np.ndarray) -> None:
@@ -214,16 +214,16 @@ def main(arguments: list[str] | None = None) -> None:
         with opened(given.cohort, given.store, trait) as problem:
 
             def work(engine: Engine) -> None:
-                ready, (names, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
+                ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns, given.bend)
                 print("READY", trait, json.dumps({
-                    "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": names,
+                    "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": design.names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
                 (rounds, share), labels = given.rounds, engine.values[0] if yes_or_no(engine.values[0]) else None
                 found, late, _noise, starts, settled = law_learning.learn(
                     engine.main, engine.moments[0], columns, base, labels=labels, starts=given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner,
                 )
-                print("SETTLED", trait, json.dumps(None if settled is None else settled._asdict()), flush=True)
+                print("SETTLED", trait, json.dumps(settled._asdict()), flush=True)
                 here = time.perf_counter()
                 starts.hold_at([one["numbers"] for one in found])
                 held = law_learning.averaged(starts, given.burn, given.kept)
@@ -239,10 +239,10 @@ def main(arguments: list[str] | None = None) -> None:
                     write_means(given.out / "means" / f"{trait}.true.npz", engine, records, exact)
                 for name, one, reached, last, best, means in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, held, strict=True):
                     write_means(given.out / "means" / f"{trait}.{name}.npz", engine, records, means)
-                    write(given.out / f"{trait}.{name}.npz", engine, records, one, names, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
+                    write(given.out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
                         "rounds": rounds, "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
-                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, names),
+                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names),
                         "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                     }), flush=True)
 

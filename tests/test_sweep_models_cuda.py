@@ -80,7 +80,7 @@ def _cuda_budget(device_count: int):
     budget = detect_compute_budget()
     return replace(
         budget, device_ids=budget.device_ids[:device_count], device_names=budget.device_names[:device_count],
-        device_bytes=budget.device_bytes[:device_count], device_compute_capabilities=budget.device_compute_capabilities[:device_count],
+        device_bytes=budget.device_bytes[:device_count],
     )
 
 

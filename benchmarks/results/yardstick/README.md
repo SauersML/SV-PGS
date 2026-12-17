@@ -2,6 +2,7 @@
 
 **Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average; in the hard ones it was behind two of them before the repair of V, and hasn't been fitted there since.
 With the numbers of real traits it leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
+It is told where genes are, which the others can't use, but it doesn't use it either.
 With 2 % cases a gain of its predicted risks over those from the covariates alone isn't shown.
 All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
 
@@ -30,7 +31,9 @@ package's, with its standard error; below 0 the package leads. The package is `b
 - **Who leads:** the package in every setting against both ridge regressions and the elastic net. LDpred2 leads for the most polygenic traits, in 9 of 12 studies; in the other four the package does.
 - **Where the lead comes from:** a fit begins with one density of effects for all records, and with the weights for annotations, for allele frequency and for the classes of variants switched off. In 119 of the 234 fits that ended none of the 17 was ever tried.
   There the package is behind LDpred2 by .005 (.003) and level with the elastic net (.001 behind, .004); in the other 115 it leads both by about .035 (.010). Traits with more signal try more, so this doesn't show yet that trying them all would bring the other half forward.
-- **Not fair in one point:** the simulated effects are larger near the start of a gene (1.6 times the variance for each standard deviation of the distance's logarithm), and the package is told where genes start. The other four methods can't use that. How much of the lead is due to it isn't measured yet.
+- **The lead doesn't come from knowing where genes are.** The simulated effects are larger near the start of a gene (1.6 times the variance for each standard deviation of the distance's logarithm), and only the package is told where genes start.
+  But it doesn't use it: fitted without any annotations, r2 differs by at most .0001 in the 118 traits that ended both ways, and it leads LDpred2 by .016 (.008) without them and .013 (.009) with them (the two traits that ended only without them make the difference).
+  In 112 of the 118 the weights for the gene distance were never tried. (A later main, `5599dd32ed`, six of the twelve seeds; [`without_annotations.tsv`](without_annotations.tsv).) What the package loses by not using it is being measured.
 - **The repair of V** raised r2 by .004 (.002) on average. Fits with an r2 below .02 where another method had one above .05 fell from 9 to 3.
 - **Certificates:** none of the 234 is certified. Since a change that morning a fit that never tried one of its weights doesn't count as converged; by the older rule 158 of 232 were certified before the repair.
 - **No gain shown with few cases:** with 2 % cases the predicted risks save .000032 (.000053) of log loss against those from age, sex and ancestry alone (`log_loss_saved`, against the true risks); with 10 % cases .000147 (.000041).

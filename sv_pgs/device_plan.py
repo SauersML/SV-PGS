@@ -71,7 +71,6 @@ def devices_for_blocks(budget: ComputeBudget, block_count: int) -> ComputeBudget
     count = min(len(budget.device_ids), block_count)
     return replace(
         budget, device_ids=budget.device_ids[:count], device_names=budget.device_names[:count], device_bytes=budget.device_bytes[:count],
-        device_compute_capabilities=budget.device_compute_capabilities[:count],
     )
 
 
@@ -245,7 +244,6 @@ class ShardedDualSource(DualTileSource):
                 device_ids=(device_id,),
                 device_names=(budget.device_names[position],),
                 device_bytes=(budget.device_bytes[position],),
-                device_compute_capabilities=(budget.device_compute_capabilities[position],),
                 host_bytes=shard_host_bytes,
             )
             with _cupy_device_context(cupy, device_id):
