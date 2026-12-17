@@ -27,12 +27,16 @@ CASES = (0.5, 0.1, 0.02, 0.005)
 ANCESTRY = (0.2, 1.5)
 """The standard deviation of the covariates' part of the liability: mild, and so strong that the weights follow ancestry and age."""
 NODES = 138
-METHODS = ((32, "own", 1), (32, "common", 1), (256, "common", 1), (1_024, "common", 1), (1_024, "common", 4), (1_024, "own", 4), (4_096, "common", 4), (4_096, "common", 16))
+METHODS = (
+    (32, "own", 1, 1), (1_024, "common", 1, 1), (1_024, "common", 4, 1), (4_096, "common", 4, 1), (4_096, "common", 4, 32), (4_096, "common", 1, 1), (1_024, "own", 4, 1),
+    (1_024, "common", 4, 8), (32, "common", 1, 1), (4_096, "common", 16, 1),
+)
+"""The records of a block, whose Gram, the rounds in a block, and how many members of it step at once, each from its own stretch."""
 MOST = 400
 SETTLED = 3e-6
 """The change of the fitted values in a pass, as a share of them, that ends a run."""
 NEAR = (1e-2, 1e-3, 1e-4)
-COLUMNS = ("cases", "covariates", "weights_cv", "block", "gram", "rounds", "passes", *(f"passes_to_{near:g}" for near in NEAR), "objective_above_reference", "apart_from_reference", "rises", "largest_curvature_ratio", "seconds")
+COLUMNS = ("cases", "covariates", "weights_cv", "block", "gram", "rounds", "beside", "passes", *(f"passes_to_{near:g}" for near in NEAR), "objective_above_reference", "apart_from_reference", "rises", "largest_curvature_ratio", "seconds")
 
 
 def cohort(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -73,25 +77,30 @@ def traits(covariates: np.ndarray, genetic: np.ndarray) -> tuple[np.ndarray, np.
 
 
 @numba.njit(parallel=True, cache=True)
-def block_laws(products, root, gram, own, rounds, base, conditional, mean, variance, divergence, steps, foreseen):
-    """Each trait's members in order, ``rounds`` times: ``products`` = x'We, ``root`` = sqrt(x'Wx), and gram[trait or 0] the correlation."""
-    for trait in numba.prange(products.shape[0]):
+def block_laws(products, root, gram, own, rounds, beside, base, conditional, mean, variance, divergence, steps, foreseen):
+    """Each trait's members in order, ``rounds`` times: ``products`` = x'We, ``root`` = sqrt(x'Wx), and gram[trait or 0] the correlation. The
+    block is cut in ``beside`` stretches, and the members at one place of all of them step before any sees the others' steps."""
+    for task in numba.prange(products.shape[0]):
+        trait = np.int64(task)
         width = products.shape[1]
-        left, weights, moved = np.empty(width), np.empty(base.shape[2]), np.zeros(width)
+        stretch = -(-width // beside)
+        left, weights, moved, now = np.empty(width), np.empty(base.shape[2]), np.zeros(width), np.empty(beside)
         table = gram[trait if own else 0]
         for member in range(width):
             left[member] = products[trait, member] / root[trait, member]
         for _round in range(rounds):
-            for member in range(width):
-                scale = root[trait, member]
-                h = scale * (left[member] + scale * mean[trait, member])
-                log_normalizer, m, v, _third, _fourth = law_moments(h, base[member, trait], conditional[member, trait], weights)
-                step = scale * (m - mean[trait, member])
-                mean[trait, member], variance[trait, member] = m, v
-                divergence[trait, member] = h * m - 0.5 * scale * scale * (m * m + v) - log_normalizer
-                moved[member] += step
-                for other in range(width):
-                    left[other] -= table[member, other] * step
+            for place in range(stretch):
+                for number, member in enumerate(range(place, width, stretch)):
+                    scale = root[trait, member]
+                    h = scale * (left[member] + scale * mean[trait, member])
+                    log_normalizer, m, v, _third, _fourth = law_moments(h, base[member, trait], conditional[member, trait], weights)
+                    now[number] = scale * (m - mean[trait, member])
+                    mean[trait, member], variance[trait, member] = m, v
+                    divergence[trait, member] = h * m - 0.5 * scale * scale * (m * m + v) - log_normalizer
+                    moved[member] += now[number]
+                for number, member in enumerate(range(place, width, stretch)):
+                    for other in range(width):
+                        left[other] -= table[member, other] * now[number]
         total = 0.0
         for member in range(width):
             steps[trait, member] = moved[member] / root[trait, member]
@@ -148,7 +157,7 @@ class Problem:
             found.append(made)
         return np.array(found)
 
-    def run(self, block: int, kind: str, rounds: int) -> dict[str, np.ndarray]:
+    def run(self, block: int, kind: str, rounds: int, beside: int) -> dict[str, np.ndarray]:
         """Passes until the fitted values rest. The residual is kept in float64 and holds W^1/2 e."""
         count, records = self.weights.shape[0], self.genotypes.shape[0]
         roots = np.sqrt(self.weights)
@@ -165,7 +174,7 @@ class Problem:
                 old = divergence[:, here] + 0.5 * self.squares[:, here] * variance[:, here]
                 m, v, kl = mean[:, here].copy(), variance[:, here].copy(), divergence[:, here].copy()
                 steps, foreseen = np.empty((count, last - first)), np.empty(count)
-                block_laws(products.astype(np.float64), self.root[:, here], gram, kind == "own", rounds, self.base[here], self.conditional[here], m, v, kl, steps, foreseen)
+                block_laws(products.astype(np.float64), self.root[:, here], gram, kind == "own", rounds, beside, self.base[here], self.conditional[here], m, v, kl, steps, foreseen)
                 mean[:, here], variance[:, here], divergence[:, here] = m, v, kl
                 move = (steps.astype(np.float32) @ rows) * roots
                 for trait, basis in enumerate(self.bases):
@@ -193,22 +202,22 @@ def main() -> None:
     problem = Problem(genotypes, covariates, weights, residuals)
     print("\t".join(COLUMNS), flush=True)
     reference = None
-    for block, kind, rounds in METHODS:
-        found = problem.run(block, kind, rounds)
+    for block, kind, rounds, beside in METHODS:
+        found = problem.run(block, kind, rounds, beside)
         reference = reference or found
         rows = []
         for trait, (share, spread) in enumerate(names):
             path, last = found["fitted"][:, trait], reference["fitted"][-1, trait]
             away = np.linalg.norm(path - path[-1], axis=1) / np.linalg.norm(path[-1])
             rows.append({
-                "cases": share, "covariates": spread, "weights_cv": weights[trait].std() / weights[trait].mean(), "block": block, "gram": kind, "rounds": rounds, "passes": len(path),
+                "cases": share, "covariates": spread, "weights_cv": weights[trait].std() / weights[trait].mean(), "block": block, "gram": kind, "rounds": rounds, "beside": beside, "passes": len(path),
                 **{f"passes_to_{near:g}": int(np.argmax(away <= near)) + 1 for near in NEAR},
                 "objective_above_reference": found["objective"][-1, trait] - reference["objective"][-1, trait],
                 "apart_from_reference": np.linalg.norm(path[-1] - last) / np.linalg.norm(last), "rises": int(found["rises"][trait]),
                 "largest_curvature_ratio": found["ratio"][trait], "seconds": found["seconds"][trait],
             })
         print("\n".join(table_text(COLUMNS, rows).splitlines()[1:]), flush=True)
-        print(f"{block} {kind} {rounds}: {len(found['fitted'])} passes in {found['seconds'][0]:.0f} s", file=sys.stderr, flush=True)
+        print(f"{block} {kind} {rounds} {beside}: {len(found['fitted'])} passes in {found['seconds'][0]:.0f} s", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
