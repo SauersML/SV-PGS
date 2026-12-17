@@ -2,8 +2,8 @@
 
 A fit is certified where the state it returns meets the outer criterion with every solve and search finished and every
 diagnostic finite. A model that misses this is still scored and reported, since held-out accuracy measures it whatever
-its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
-returned its covariates alone; no ``ScoringModel`` holds a value that cannot be scored.
+its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed;
+no ``ScoringModel`` holds a value that cannot be scored.
 """
 from __future__ import annotations
 
@@ -16,6 +16,10 @@ from sv_pgs.data import InputError
 
 FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 """The certificate's measured terms, one number a model: one that is not finite was not measured."""
+
+
+FIT_FAILED = "the fit failed: "
+"""How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
@@ -78,7 +82,7 @@ def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> d
         for note in ending_notes(certificate, index):
             issue("fit_ending", "info", f"model {index}: {note}")
     for reason in refusals:
-        if ": the fit failed: " in reason:
+        if f": {FIT_FAILED}" in reason:
             issue("fit_failed", "fatal", reason)
         elif "lattice check unresolved" in reason:
             issue("quadrature_unresolved", "fatal", reason)
@@ -91,6 +95,16 @@ def unscorable_codes(decision: dict) -> list[str]:
     """The codes of an ``acceptance`` verdict that stop the model being scored: every other fatal code leaves it
     uncertified but scored."""
     return sorted({i["code"] for i in decision["issues"]} & {"fit_failed"})
+
+
+def failures(refusals: Sequence[str], model_count: int) -> list[str]:
+    """Per model, why its fit failed, empty where it didn't."""
+    reasons = [""] * model_count
+    for refusal in refusals:
+        label, found, reason = refusal.partition(f": {FIT_FAILED}")
+        if found:
+            reasons[int(label.split(":")[0].removeprefix("model "))] = reason
+    return reasons
 
 
 def require_scorable(model) -> None:
