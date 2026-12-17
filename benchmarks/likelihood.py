@@ -31,7 +31,7 @@ from scipy.stats import norm
 from all_of_us.probability_calibration import FrozenCalibration
 from benchmarks import compare_commits, methods
 
-SHARES = (0.01, 0.02, 0.05, 0.1, 0.2)
+SHARES = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2)
 SOURCES = tuple(product(("0.5", "1", "2", "5"), (300, 301)))
 HERITABILITY, CALIBRATION, MISSING = 0.05, 1_000, 0.15
 EFFECTS = {"age": 0.5, "sex": 0.25, "years": 0.3}
