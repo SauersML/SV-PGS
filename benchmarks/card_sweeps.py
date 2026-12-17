@@ -7,7 +7,9 @@ of the codes between whole genotypes, as imputation leaves them. The host holds 
 of one of them in memory of its own, and no two that step together are the same. A row is a sweep's seconds with the objective it reached, summed over
 the traits (lower is better), or, where the card is waited for after every launch, the seconds that one kernel took in a sweep. ``load`` packs the
 genotypes, sends them and forms the tables of correlations; the second and later ones only form the tables. ``curvature step`` is one product of the
-curvature's solve, back and there over all records, for so many traits' blocks of ``--columns`` columns in one pass.
+curvature's solve, back and there over all records, for so many traits' blocks of ``--columns`` columns in one pass. With ``--covariates own`` every
+trait has the same covariates in an array of its own, as traits with other people have theirs: the sums are the same, and only what is read from the
+card's memory grows.
 """
 from __future__ import annotations
 
@@ -16,13 +18,14 @@ import itertools
 import sys
 import time
 from collections import defaultdict
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
 from sv_pgs import card_genotypes, card_sweep, wide_sweeps
-from sv_pgs.card_genotypes import CardGenotypes
+from sv_pgs.card_genotypes import CardGenotypes, Covariates
 from sv_pgs.compute_budget import _cupy
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE, Pieces
@@ -113,6 +116,7 @@ def main() -> None:
     parser.add_argument("--traits", type=int, nargs="+", default=[100, 1])
     parser.add_argument("--beside", type=int, nargs="+", default=[4], help="pieces from far apart that step together")
     parser.add_argument("--directly", type=int, nargs="+", default=[card_sweep._DIRECTLY], help="the most traits whose products are made straight from the packed words")
+    parser.add_argument("--covariates", choices=("shared", "own"), nargs="+", default=["shared"], help="one array of covariates for all traits, or one for each")
     parser.add_argument("--sweeps", type=int, default=6)
     parser.add_argument("--curvatures", type=int, nargs="+", default=[1, 4], help="traits whose curvatures share a pass")
     parser.add_argument("--columns", type=int, default=151, help="the columns of a curvature's block over the people")
@@ -165,22 +169,26 @@ def main() -> None:
     name = cupy.cuda.runtime.getDeviceProperties(0)["name"].decode()
     print(f"# {name}; {people} people, {given.records} records, {given.fractions:.0%} of the codes no whole genotype, {NODES} nodes; the host holds {codes.nbytes / 1e9 / BASE * 1e6:.1f} GB and the card "
           f"{source.source.packed.nbytes / 1e9 / given.records * 1e6:.1f} GB a million records; prepared in {time.perf_counter() - began:.0f} s", file=sys.stderr, flush=True)
-    print("card\trecords\ttraits\tbeside\tproducts\twhat\trepeat\tseconds\tobjective", flush=True)
-    for beside, directly in itertools.product(given.beside, given.directly):
+    print("card\trecords\ttraits\tbeside\tproducts\tcovariates\twhat\trepeat\tseconds\tobjective", flush=True)
+    for beside, directly, arrays in itertools.product(given.beside, given.directly, given.covariates):
         wide_sweeps._BESIDE, card_sweep._DIRECTLY = beside, directly
         for traits in given.traits:
             products = "packed" if traits <= directly else "tile"
 
             def row(what: str, repeat: int, seconds: float, objective: str = "") -> None:
-                print(f"{name}\t{given.records}\t{traits}\t{beside}\t{products}\t{what}\t{repeat}\t{seconds:.4f}\t{objective}", flush=True)
+                print(f"{name}\t{given.records}\t{traits}\t{beside}\t{products}\t{arrays}\t{what}\t{repeat}\t{seconds:.4f}\t{objective}", flush=True)
 
             pieces, own = laid(source)
             zeros, some = np.zeros((given.records, traits)), slice(traits)
             # The models first: while they are built, two copies of their arrays are on the card, and the tables not yet.
-            kept = WideSweeps(own, classes, [entering(
+            part = entering(
                 own, pieces.turns, own.covariates(covariates), weights=weights[some], residuals=residuals[some], squares=squares[source.order][:, some], log_scale=zeros, mean=zeros, noise=np.ones(traits),
                 log_density=np.broadcast_to(log_density, (traits, CLASSES, NODES)), grid=np.broadcast_to(grid, (traits, NODES)),
-            )])
+            )
+            if arrays == "own":
+                part = replace(part, covariates=[Covariates(cupy, own.on_card(covariates.T)) for _trait in range(traits)])
+            kept = WideSweeps(own, classes, [part])
+            del part
             cupy.get_default_memory_pool().free_all_blocks()
             started = time.perf_counter()
             own.seated(source, traits)
@@ -204,13 +212,13 @@ def main() -> None:
                 row(what, 1, own_seconds)
             row("everything else", 1, seconds - sum(spent.values()))
             shortened, rises = (int(values.sum()) for values in (own._sweeps.shortened, own._sweeps.rises))
-            print(f"# {traits} traits, {beside} beside, {products}: {shortened} shorter steps and {rises} refused in the last sweep; the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
+            print(f"# {traits} traits, {beside} beside, {products}, {arrays} covariates: {shortened} shorter steps and {rises} refused in the last sweep; the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
             del kept, own
             cupy.get_default_memory_pool().free_all_blocks()
 
     _pieces, own = laid(source)
     for traits in given.curvatures:
-        products = "tile"
+        products, arrays = "tile", "shared"
         asked = [(own, own.covariates(covariates), weights[trait % most], 1.0, host.random(given.records), rng.standard_normal((people, given.columns))) for trait in range(traits)]
 
         def step() -> float:
