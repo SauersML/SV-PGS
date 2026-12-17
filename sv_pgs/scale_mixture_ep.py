@@ -120,7 +120,7 @@ from scipy.optimize import brentq
 from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
@@ -174,8 +174,7 @@ loop's own endings do not bound a walk outside every basin: the whole-genome arm
 EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget. While a freed weight's polish has no V, a certified rise of the penalized evidence counts
-instead, and the budget used up there ends that release only. It is also the number of polished places in a row that a search may plan from while V
+and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
 stays within their errors of the place it last rose to."""
 PLAN_PASSES = 50_000
 """The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
@@ -397,7 +396,7 @@ def derived_lattice(
     ``spacing_bound`` with every M_j / Z_j at its minimum of one (a fit refines it against the fitted
     density by ``halved_lattice``); the lattice reaches past the kernel range by the range's own width on
     each side, which the start density's tails (``initial_hyperparameters``) leave empty to double precision. It ends at ``highest``
-    where that, the top and the nodes a density needs lie below its upper end.
+    where that and the top lie below its upper end.
     """
     floor = kernel_floor(single_precision, single_shift, log_scale_values, tolerance)
     top = kernel_top(single_precision, single_shift, log_scale_values, floor)
@@ -405,8 +404,7 @@ def derived_lattice(
     # Where no effect clears the noise the kernel range is empty (floor = top), and the lattice still needs more
     # nodes than the roughness order to carry a density: half the order in spacings on each side gives order + 1.
     width = max(top - floor, 0.5 * ROUGHNESS_ORDER * spacing)
-    end = min(top + width, max(top, highest, floor - width + ROUGHNESS_ORDER * spacing))
-    return np.arange(floor - width, end + spacing, spacing), floor, top
+    return np.arange(floor - width, min(top + width, max(top, highest)) + spacing, spacing), floor, top
 
 
 def _legendre_functionals(nodes: F64Array, floor: float, top: float, degree_count: int) -> F64Array:
@@ -2971,19 +2969,9 @@ def _lines(
     return values
 
 
-def _rising(prior: ScaleMixturePrior, log_smoothing: F64Array, directions: F64Array) -> BoolArray:
-    """Per direction, whether the local model rises along it without end: the penalty's and C's curvature together are below zero by more than their
-    rounding, and the data's part is bounded above."""
-    if prior.anchor is None:
-        return np.zeros(directions.shape[1], dtype=bool)
-    curvature = _penalty_matrix(prior, log_smoothing) + prior.anchor.matrix
-    size, rounding = np.abs(directions), _EPSILON * directions.shape[0]
-    return np.sum(directions * (curvature @ directions), axis=0) < -rounding * np.sum(size * (np.abs(curvature) @ size), axis=0)
-
-
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array, float]]]:
+) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
@@ -2998,13 +2986,6 @@ def _line_log_integrals(
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
     two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either. A second hill that
     lies wholly between two nodes breaks the assumption unseen: one of width .2 at 5.25, a sixth of the integral, is missed.
-    With a direction's nodes comes the Gaussian's mass outside the range they cover.
-
-    Where the local model rises without end (``_rising``), the integral over the whole line is infinite, and its nodes gave any number
-    up to e^709: V stood thousands of nats too high, and a fit that moved there called every later place worse [sim-only]. The model says
-    nothing about the place it rises to. The integral is taken over x's own basin, on each side up to the lowest node, where the objective
-    has fallen furthest before it rises. A cut there can miss about the height at that node times the distance to the next one, and that is
-    part of the error. Where the nodes past the lowest one add no more than the target, the first round stands with what they add as error.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3043,7 +3024,6 @@ def _line_log_integrals(
     logs, reached = np.full(count, np.nan), np.zeros(count)
     settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
     open_, first_round = list(range(count)), True
-    rising, outside, missed = _rising(prior, log_smoothing, directions), np.zeros(count), np.zeros(count)
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3073,6 +3053,11 @@ def _line_log_integrals(
                 estimates = kronrod_value * halves
                 total = done_value[column] + float(np.sum(estimates))
                 total_error = done_error[column] + float(np.sum(error))
+            if not np.isfinite(total + total_error):
+                # The objective along this line rises past the maximum's value by more than double precision holds, at
+                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
+                # freed weight), and subdivision would take a nan error for "unsettled" without end.
+                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             if first_round:
                 with np.errstate(over="ignore", invalid="ignore"):
                     heights = (evaluated[column] - value).reshape(points.shape)
@@ -3085,33 +3070,12 @@ def _line_log_integrals(
                     by_height = ~(np.abs(far - near) <= np.abs(far_height - near_height))
                     far, near = np.where(by_height, far_height, far), np.where(by_height, near_height, near)
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
-                if rising[column]:
-                    # The nodes go inwards: the lowest one's neighbour before it is the next one out.
-                    lowest = np.argmin(heights, axis=1)
-                    with np.errstate(over="ignore", invalid="ignore"):
-                        beyond = sum(float(whole[side, :place] @ kronrod[:place] * halves[side]) for side, place in enumerate(lowest))
-                    if np.any(lowest) and not (beyond <= tolerance * total and total_error <= tolerance * total):
-                        cut = np.flatnonzero(lowest)
-                        ends = np.zeros(2)
-                        ends[cut] = points[cut, lowest[cut]]
-                        missed[column] = float(np.exp(heights[cut, lowest[cut]]) @ _FIRST_STEPS[lowest[cut] - 1])
-                        outside[column] = _GAUSSIAN_INTEGRAL * float(np.sum(np.exp(log_ndtr(-_FIRST_STEPS[lowest[cut]]))))
-                        done_value[column] -= outside[column]
-                        intervals[column] = (ends, np.ones(2), signs)
-                        still_open.append(column)
-                        continue
-                    missed[column] = beyond
-            if not np.isfinite(total + total_error):
-                # The objective along this line rises past the maximum's value by more than double precision holds, at
-                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
-                # freed weight), and subdivision would take a nan error for "unsettled" without end.
-                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
             node_weights = (halves[:, None] / np.square(points))[None] * np.stack([kronrod, gauss])[:, None, :]
             node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
                 settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
-                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), (total_error + missed[column]) / total
+                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
@@ -3146,9 +3110,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [
-        (np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1), float(left)) for rule, left in zip(settled_rules, outside)
-    ]
+    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3382,7 +3344,7 @@ def _correction_slopes(
     if base is None:
         return slopes, errors
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array, float]]) -> F64Array | None:
+    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
         """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
@@ -3392,13 +3354,13 @@ def _correction_slopes(
                 return None
             # An eigenvector comes with either sign, and the two half-lines have their own nodes.
             directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule, _outside) in enumerate(rules)})
+            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             sums = sum(
-                np.log1p((rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) - outside) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule, outside) in enumerate(rules)
+                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
+                for column, (steps, rule) in enumerate(rules)
             )
         return sums if np.all(np.isfinite(sums)) else None
 
@@ -4173,7 +4135,7 @@ def _stationarity(
     order over 1e-4, was rounding (where V has curvature .13 it read -4 to 5). With the gradient's error E and V's
     derivatives in rho_i bounded by s_i = (edf_i + lambda_i ||R_i x||^2) / 2 (the logistic bound), a step h errs by
     h^2 s / 6 + E / h, least at h = (3 E / s)^(1/3); what the errors at the two places leave open, (E + E') / (2 h),
-    and the truncation h^2 s / 6 come off the diagonal (E + E' over h and h s / 2 where only one side has a value). Where the side the gradient climbs has no certified maximum within h, the basin ends
+    comes off the diagonal. Where the side the gradient climbs has no certified maximum within h, the basin ends
     there: the difference is taken from the other side to the base, and the gain along that weight is at most
     (|g| + E) h, the most V can climb before the fold. Elsewhere the gain is the most the Newton decrement
     1/2 (g + d)'K^-1 (g + d)
@@ -4205,7 +4167,7 @@ def _stationarity(
 
     def along(position: int, slope: F64Array, known: float, targets: F64Array) -> tuple[F64Array, float, float, float, tuple[F64Array, _Evidence] | None]:
         """K's column for one weight from V's gradients at two places along it, the lines' part in its own row only; what the errors of those
-        slopes and the difference itself leave open of K (infinite where a slope is unmeasured); the step; the distance to a fold; and a better side."""
+        slopes leave open of K (infinite where one is unmeasured); the step; the distance to a fold; and a better side."""
         own = np.arange(count) == position
         climb = 1.0 if slope[position] >= 0.0 else -1.0
         measured = bool(np.isfinite(known))
@@ -4243,8 +4205,7 @@ def _stationarity(
                 raise FloatingPointError("the B-evidence has no certified maximum in one basin on either side of a fitted penalty weight")
             step = max(0.5 * step, limit)
         low, high = min(places), max(places)
-        truncation = scale[position] * (step**2 / 6.0 if len(places) > 2 else 0.5 * step)
-        return (places[low][0] - places[high][0]) / (high - low), (places[low][1] + places[high][1]) / (high - low) + truncation, step, fold, None
+        return (places[low][0] - places[high][0]) / (high - low), (places[low][1] + places[high][1]) / (high - low), step, fold, None
 
     curvature = np.zeros((count, count))
     steps, folds = np.zeros(count), np.zeros(count)
@@ -5289,8 +5250,6 @@ def fit_hyperparameters(
     # A promise is for all its step moved, and a later plan may still gain a part of it elsewhere: the sum can then count
     # that part twice, which can only refuse a certificate.
     unjudged = [0.0] * count
-    # Those of them that led somewhere: a line for each, for the fit's refusal.
-    unvalued: list[list[str]] = [[] for _model in range(count)]
     # Each model's last evaluated hyper step: the certificate an uncertified return at the family's boundary reports.
     last_steps: list[HyperStep | None] = [None] * count
     # The realized gains of each model's consecutive accepted inner steps at its current weights (``_State.tail``).
@@ -5324,8 +5283,8 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state), or of
-    # E - P where a release's polish has no V: its no-progress budget (``EB_STALL_TRIALS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
+    # no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
     # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
     # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
@@ -5380,23 +5339,12 @@ def fit_hyperparameters(
         newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
-    def penalized_evidence(model: int, place: MixtureHyperparameters, point: FixedPoint) -> float:
-        weights = np.where(place.log_smoothing < np.inf, place.log_smoothing, -np.inf)  # x has no roughness at an infinite weight
-        return _penalized_evidence(prior, weights, place.coefficients, point, working_bytes)
-
     def refuse_release(model: int, freed: MixtureHyperparameters, promised: float) -> None:
         """The model returns to the state its release left, and these blocks are not freed again; ``promised`` is the
         gain that nothing judged (``unjudged``)."""
         anchor = anchors[model]
         assert anchor is not None
         blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing)))
-        if hyperparameters[model] is freed and states[model] is None:
-            above = penalized_evidence(model, freed, points[model]) - penalized_evidence(model, anchor[0], anchor[1])
-            unvalued[model].append(
-                f"freeing {', '.join(names[position] for position in sorted(blocks))} led to a place where V has no certified value"
-                + (f", {above:.3g} nats of penalized evidence above the returned one" if np.isfinite(above) else "")
-            )
-            log(f"eb outer: model {model} release taken back: {unvalued[model][-1]}")
         refused_releases[model].add(blocks)
         courses[model].refused.update(names[position] for position in blocks)
         unjudged[model] += max(promised, 0.0)
@@ -5408,12 +5356,8 @@ def fit_hyperparameters(
         """x polished at the freed weights: the release stands where its certified V is above the state's it left by
         more than the tolerance and both errors (``_rises``; its realized gain measured against the step's prediction);
         otherwise the model returns to that state and this release is not planned again."""
-        anchor, departure = anchors[model], departures[model]
+        anchor = anchors[model]
         assert anchor is not None
-        if states[model] is None and departure is not None:
-            # The polish left a state with a value and found none again: that state is judged.
-            hyperparameters[model], points[model], corrections[model], states[model], inner_gains[model] = departure
-            displaced[model] = True
         departures[model] = None
         anchor_state, predicted = anchor[3:]
         polished_state = states[model]
@@ -5774,12 +5718,7 @@ def fit_hyperparameters(
                 heights[model] = max(heights[model], state.value + state.offset - state.error)
         for model in range(count):
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
-                if anchors[model] is None:
-                    stall(model)
-                else:
-                    # The budget was this release's: it is judged where it stands, and the other weights are still to be tried.
-                    settle_release(model)
-                    stalled[model], pending[model] = 0, None
+                stall(model)
         for model in range(count):
             # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
             # point solved again there moves the cavity, and the state's V and curvature would be another cavity's.
@@ -5799,8 +5738,7 @@ def fit_hyperparameters(
                 points = list(fixed_points(hyperparameters))
             return [
                 replace(
-                    fit, fell=fell(model), refusal=fit.refusal if fit.certified else "; ".join(filter(None, (fit.refusal, *unvalued[model]))),
-                    evidence=np.nan if state is None else state.value + state.offset,
+                    fit, fell=fell(model), evidence=np.nan if state is None else state.value + state.offset,
                     evidence_error=np.nan if state is None else state.error,
                 )
                 for model, (fit, state) in enumerate(zip(fits, states)) if fit is not None
@@ -6113,8 +6051,6 @@ def fit_hyperparameters(
                 # precision's range) is refused and shortened.
                 accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
             left = False
-            # A step as long as the trust radius was cut short by it: where the fixed point stands, a longer one may still move it.
-            cut = length >= entry.radius * (1.0 - _HALF_PRECISION)
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
             # state): the model has never held a certified state, and the walk is the search for a first one.
             searching = states[model] is None and anchors[model] is None and departures[model] is None
@@ -6152,7 +6088,7 @@ def fit_hyperparameters(
                 if previous_state is None and trial_state is None and last_steps[model] is not None:
                     current = points[model]
                     moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
-                    if bool(np.all(moves <= 2.0 * tolerance)) and not (cut and anchors[model] is not None):
+                    if bool(np.all(moves <= 2.0 * tolerance)):
                         # Outside every basin at both ends (no certified V at x or at the trial) with the fixed point
                         # unmoved at the certificate's own resolution: the data do not see this move of x, and nothing
                         # the fit could certify changes along the walk. On ENSG00000135100.19 snv_sv [real] 782 such
@@ -6174,15 +6110,18 @@ def fit_hyperparameters(
                         iterations[model] += 1
                         uncertified(model, replace(entry, remaining=np.inf), last_steps[model], newton.decrement, "fixed point unmoved outside every basin")
                         continue
-                walks = previous_state is None and trial_state is None and anchors[model] is not None
-                if walks:
-                    # A release's polish outside every basin. V judges the release (``settle_release``) and has no value at either end, so
-                    # the step stands on what has one: E - P, each end at its own fixed point, rises, by more than the tolerance unless the
-                    # trust radius cut the step short. It is bounded above and the shorter rises have a budget, so such a walk ends. The
-                    # gradients alone are not enough: on them a walk took six steps while its radius grew four-hundredfold, until a
-                    # trial's dual solve did not fit. Any other step is refused and shortened.
-                    accepted = rise > (0.0 if cut else tolerance)
-                    left = not accepted
+                if previous_state is None and trial_state is None and anchors[model] is not None:
+                    # A release's polish judges the release by x's certified V at the freed weights (``settle_release``),
+                    # and a step with no certified value at either end measures none: it is refused and shortened, as
+                    # a step that leaves a basin is, so the polish reaches a basin by shorter steps or the release is
+                    # settled against the state it left. On hyperlipidemia's whole-genome fit [real, aou-m3f-y1] a
+                    # release of blocks [4, 5, 7] stood at a fixed point with no certified value (x moved 472 units),
+                    # and its polish accepted six steps of "decrement inf indefinite, gain nan, state error inf" on the
+                    # mode objective's own ratio while the radius grew from 0.332 to 130, until a trial's dual solve
+                    # did not fit. A walk from a departed state, or the search for a first certified state, has no
+                    # release to judge: its steps stand on the mode objective's ratio (refused, the mean-field test
+                    # problem's walk from weights 2.0 departed a state of error 282 and ended outside every basin).
+                    accepted, left = False, True
             if accepted:
                 if departs:
                     departures[model] = (
@@ -6204,15 +6143,13 @@ def fit_hyperparameters(
                 if trial_state is not None:
                     # An ascent of x into a certified state: a certified rise of V's integrand at these weights.
                     progressed(model)
-                elif walks and rise > tolerance:
-                    stalled[model] = 0
                 # The radius grows only after a step whose ratio is finite and good, and that measured a finite gain of
                 # V (a certified value at both ends) or searched for a first certified state (where the mode objective's
                 # is the only gain to measure: held there, the walk from weights 2.0 on the mean-field test problem
                 # moved its fixed point too little to tell from unmoved, and ended outside every basin). Every other
                 # step without a measured gain of V (a departure, a walk from one, a step into a basin) keeps it.
                 mode_gain, mode_rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
-                grows = np.isfinite(inner_gain) or searching or walks
+                grows = np.isfinite(inner_gain) or searching
                 radii[model] = _next_radius(newton, proposal, entry.radius, length, mode_gain, mode_rounding) if grows else entry.radius
                 # A polishing step continues at the same weights; one that left a saddle leads to a new plan.
                 pending[model] = inner(model, entry.step, entry.remaining, True) if entry.polishes else None

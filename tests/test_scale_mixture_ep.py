@@ -518,17 +518,6 @@ def test_the_derived_spacing_certifies_the_lattice_sum():
     assert np.sum(np.abs(coarse - reference)) <= tolerance
 
 
-def test_a_lattice_that_ends_below_its_records_still_carries_a_density():
-    """No effect clears the noise, and the end lies below everything the records show: a lattice cut there had fewer nodes than a density needs."""
-    precision, offset = np.array([40.0, 30.0, 25.0]), np.zeros(3)
-    nodes, floor, top = derived_lattice(precision, np.zeros(3), offset, 1e-3, highest=-np.inf)
-    assert floor == top and nodes.shape[0] > engine.ROUGHNESS_ORDER
-    prior = scale_mixture_prior(
-        class_index=np.zeros(3, np.int64), log_variance_offset=offset, annotation_design=np.zeros((3, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
-    )
-    assert prior.grid_size == nodes.shape[0]
-
-
 def test_the_derived_lattice_is_uniform_and_covers_the_kernel_range():
     _class_index, offset, _design, _groups, cavity = _data(60, 27)
     nodes, floor, top = derived_lattice(cavity.precision, cavity.shift, offset, 1e-3)
@@ -777,7 +766,7 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
         return np.logaddexp(base, np.log(1e5) - 0.5 * np.square((steps - spike) / 1e-9))
 
     def integral() -> float:
-        return engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
+        return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     if seen_in == 1:
@@ -800,53 +789,8 @@ def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
     assert rounds == [1]
-
-
-@pytest.mark.parametrize("rise", [0.01, 0.001, 1e-9])
-def test_a_line_that_rises_without_end_is_integrated_over_its_own_basin(monkeypatch, rise):
-    """The data's part falls by 5 nats and is flat from there, and the local model's quadratic rises by rise t^2 / 2 on top. Over the whole line the
-    integral is infinite, and its nodes gave 268 nats at a rise of .01. Up to the valley it is a number, and the error says what the cut leaves open."""
-    from types import SimpleNamespace
-
-    def height(steps):
-        return -5.0 * -np.expm1(-0.1 * (1.0 + rise) * np.square(steps)) + 0.5 * rise * np.square(steps)
-
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: height(step) for column, step in steps.items()})
-    monkeypatch.setattr(engine, "_rising", lambda *arguments: np.array([True]))
-    prior = SimpleNamespace(density_size=1, anchor=None)
-    logs, reached, rules = engine._line_log_integrals(prior, None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-6)
-    valley = np.sqrt(np.log((1.0 + rise) / rise) / (0.1 * (1.0 + rise)))
-    basin = 2.0 * quad(lambda step: np.exp(height(step)), 0.0, valley, epsabs=1e-12)[0]
-    assert abs(np.exp(logs[0]) * np.sqrt(2.0 * np.pi) - basin) <= reached[0] * basin
-    # What the slopes read from the nodes is the same integral.
-    (steps, rule, outside), = rules
-    again = np.log1p(((rule @ (np.exp(height(steps)) - np.exp(-0.5 * np.square(steps))))[0] - outside) / np.sqrt(2.0 * np.pi))
-    assert again == pytest.approx(logs[0], abs=1e-9)
-
-
-def test_a_rise_beyond_every_node_leaves_a_line_as_it_is(monkeypatch):
-    """The unit Gaussian with a rise too slight to be seen at any node: nothing is cut, and nothing is charged."""
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: -0.5 * np.square(step) for column, step in steps.items()})
-    monkeypatch.setattr(engine, "_rising", lambda *arguments: np.array([True]))
-    logs, reached, rules = engine._line_log_integrals(
-        SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-6
-    )
-    assert abs(logs[0]) <= 1e-12 and reached[0] <= 1e-6 and rules[0][2] == 0.0
-
-
-def test_the_local_model_rises_where_c_is_below_the_penalty():
-    prior, _cavity = _problem(variant_count=60, seed=17, node_count=12)
-    mapping, size = prior.coefficient_map, prior.coefficient_size
-    weights, directions = np.zeros(len(prior.smoothing_blocks)), np.eye(size)
-    centre = np.zeros(mapping.shape[0])
-    outward = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=-1e6 * mapping.T @ mapping), centre)
-    inward = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=mapping.T @ mapping), centre)
-    assert np.all(engine._rising(outward, weights, directions))
-    assert not np.any(engine._rising(inward, weights, directions)) and not np.any(engine._rising(prior, weights, directions))
 
 
 def _rounds_of_lines(monkeypatch, height, share):
@@ -861,7 +805,7 @@ def _rounds_of_lines(monkeypatch, height, share):
             return {column: height(step) for column, step in steps.items()}
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
-    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1, anchor=None), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    logs, reached, _rules = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
     return float(logs[0]), float(reached[0]), len(rounds)
 
 
@@ -2964,7 +2908,7 @@ def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkey
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < _EVIDENCE_TOLERANCE else solve(*arguments))
     approached = check()
     assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
-    # A central difference of slopes known to E over a step h = (3 E / s)^(1/3) errs by at most 3 E / (2 h), its truncation a third of it.
+    # A central difference of slopes known to E over a step h = (3 E / s)^(1/3) errs by at most 3 E / (2 h).
     allowed = 1.5 * np.max((approached.error + resolved.error)[interior] / np.minimum(approached.steps, resolved.steps)[interior])
     inside = np.ix_(interior, interior)
     assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
@@ -3139,88 +3083,6 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
-
-
-@pytest.mark.parametrize("ending", ["higher", "slow", "lower", "nowhere", "left"])
-def test_a_release_is_followed_to_where_v_has_a_value(monkeypatch, ending):
-    """The first plan frees block 0. From its fixed point the penalized evidence rises along one direction of x, through places
-    where V has no value. Ten units out, V is 2 nats above the state the release left, and the release stands; or a nat below it,
-    though the penalized evidence rose all the way, and the release falls. Where the rise ends without a V the release is taken
-    back, the result names it and is not certified, and block 1 is still tried. Where only the release's own fixed point had a V
-    and the polish left it, that one is judged. It is followed as far where the fixed point stands during the first, short steps."""
-    slow, ending = ending == "slow", "higher" if ending == "slow" else ending
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    initial = initial_hyperparameters(prior)
-    start = replace(initial, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
-    size, names, lines = start.coefficients.size, [block.name for block in prior.smoothing_blocks], []
-
-    def free(weights, block) -> bool:
-        return bool(np.isfinite(weights[block]))
-
-    def along(coefficients) -> float:
-        return float(coefficients[0] - start.coefficients[0])
-
-    def value(hyperparameters) -> float | None:
-        if not free(hyperparameters.log_smoothing, 0):
-            return 1.0 if free(hyperparameters.log_smoothing, 1) else 0.0
-        out = along(hyperparameters.coefficients)
-        if ending == "left":
-            return 5.0 if out == 0.0 else None
-        return {"higher": 2.0, "lower": -1.0, "nowhere": None}[ending] if out >= 10.0 else None
-
-    def evidence(view, weights, coefficients, point, working_bytes) -> float:
-        out = min(along(coefficients), 1.0 if ending == "left" else 10.0 if ending == "nowhere" else np.inf)
-        return out + 0.5 * out * out
-
-    def gradient(view, weights, coefficients, *arguments):
-        # The slope of that rise, so the step length grows with the model's agreement: 1, 2, 4 and 8 units.
-        return np.eye(size)[0] * (1.0 + along(coefficients))
-
-    def outer_state(view, hyperparameters, *arguments):
-        found = value(hyperparameters)
-        if found is None:
-            return None
-        rough = ending == "left" and free(hyperparameters.log_smoothing, 0)
-        return _stub_state(size, value=found, offset=0.0, polished=True, error=1.0 if rough else 0.0, decrement=0.4 if rough else 0.0)
-
-    def step(view, hyperparameters, *arguments, held_edges=frozenset(), **keywords):
-        weights = np.array(hyperparameters.log_smoothing, copy=True)
-        for block, promised in ((0, 5.0 if ending == "left" else 2.0), (1, 1.0)):
-            if block not in held_edges and not np.any(np.isfinite(weights)):
-                weights[block] = 2.0
-                return _stub_step(replace(hyperparameters, log_smoothing=weights), promised)
-        found = value(hyperparameters)
-        return _stub_step(hyperparameters, np.nan if found is None else found)
-
-    def newton(view, weights, coefficients, *arguments):
-        slope, eigenvalues = np.zeros(size), np.ones(size)
-        found = value(MixtureHyperparameters(coefficients=coefficients, log_smoothing=weights))
-        if found is not None:
-            slope[0] = 1.0 if ending == "left" and free(weights, 0) else 0.0
-            return _stub_newton(view, weights, coefficients, slope, 0.4 * slope[0])
-        slope[0], eigenvalues[0] = 1.0 + along(coefficients), -1.0
-        return _stub_newton(view, weights, coefficients, slope, np.inf, total=np.diag(eigenvalues), eigenvalues=eigenvalues, definite=False)
-
-    _stub_engine(monkeypatch, outer_state=outer_state, hyper_step=step, newton=newton, gradient=gradient)
-    monkeypatch.setattr(engine, "_penalized_evidence", evidence)
-    monkeypatch.setattr(engine, "log", lines.append)
-
-    def fixed_points(hyperparameters):
-        out = along(hyperparameters[0].coefficients)
-        mean = np.full(prior.variant_count, 0.0 if slow and out < 5.0 else out)
-        return [_stub_point(prior, cavity, mean=mean, precision_norm=lambda move: float(move @ move), evidence_offset=0.0)]
-
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    told = "\n".join(lines) + "\n" + fit.refusal
-    weights, out = fit.hyperparameters.log_smoothing, along(fit.hyperparameters.coefficients)
-    assert free(weights, 0) == (ending in ("higher", "left")), told
-    assert free(weights, 1) == (ending in ("lower", "nowhere")), told
-    assert out == pytest.approx({"higher": 15.0}.get(ending, 0.0)), told
-    assert (f"freeing {names[0]} led to a place where V has no certified value" in fit.refusal) == (ending == "nowhere"), told
-    if ending in ("nowhere", "left"):
-        assert not fit.certified, told
-    if ending == "higher":
-        assert fit.certified, told
 
 
 @pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
