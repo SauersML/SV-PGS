@@ -52,6 +52,16 @@ def test_lost_signals_decide_by_themselves():
     assert compare.answer(compare.pairs(version, "new", "base", of), 0.02, False)[1]["lost"] == "no worse"
 
 
+def test_chance_among_the_other_studies_hides_no_lost_signals():
+    """Two versions of 17 December: the second lost 11 of the 48 strong signals and the first 2 others; among the other studies each lost some by chance."""
+    strong, others = studies(48, compare.STRONG), studies(20)
+    lost = {"base": [*strong[:2], *others[:5]], "new": [*strong[2:13], *others[5:8]]}
+    version = held(**{commit: {study: [fit(0.0 if study in own else 0.9)] for study in strong + others} for commit, own in lost.items()})
+    said, each = compare.answer(compare.pairs(version, "base", "new", strong + others), 0.02, False)
+    assert said == each["lost"] == "worse" and each["lost elsewhere"] == "no worse"
+    assert compare.answer(compare.pairs(version, "new", "base", strong + others), 0.02, False)[1]["lost"] == "no worse"
+
+
 def test_a_signal_is_lost_against_the_best_of_all_stored_versions():
     study = ("middle", 1)
     version = held(base={study: [fit(0.1)]}, new={study: [fit(0.1)]}, third={study: [fit(0.5)]})
@@ -114,7 +124,7 @@ def test_slower_is_said_and_makes_nothing_worse():
     of = studies(12)
     version = held(base={study: [fit(0.4)] for study in of}, new={study: [fit(0.4, seconds=6.5 + 0.1 * study[1])] for study in of})
     found = compare.pairs(version, "base", "new", of)
-    assert compare.answer(found, 0.02, False) == ("no worse", {"r2": "no worse", "lost": "no worse", "seconds": "slower"})
+    assert compare.answer(found, 0.02, False) == ("no worse", {"r2": "no worse", "lost": "no worse", "lost elsewhere": "no worse", "seconds": "slower"})
     assert compare.answer(compare.pairs(version, "new", "base", of), 0.02, False)[1]["seconds"] == "no slower"
 
 
