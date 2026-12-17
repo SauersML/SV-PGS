@@ -481,10 +481,9 @@ def test_the_few_people_who_start_the_search_only_set_its_cost(monkeypatch):
 
 
 def test_a_trial_step_far_past_the_present_nodes_is_refused_before_it_is_summed():
-    """The limit is each person's own, and an E-step that is no trial has none."""
-    generator = np.random.default_rng(22)
-    residuals = generator.normal(0.0, 2.0, (30, 1)) + generator.normal(0.0, 1.0, (30, 3))
-    prior = _lattice(1e-6, 400.0, 24, 90)
+    """The limit is each person's own, and an E-step that is no trial has none. A reading's own peak is narrow where the noise is small."""
+    residuals = np.random.default_rng(22).normal(0.0, 2.0, (30, 1))
+    prior = _lattice(1e-6, 400.0, 24, 30)
     variances = np.exp(prior.log_variance_grid)
     wide, narrow = (class_log_density(prior, _density(prior, {_node(prior, variance): 1.0}).coefficients)[0] for variance in (1.0, 1e-5))
     grid = _posterior(residuals, 4.0, wide, variances, 1e-6, None, False).grid
@@ -544,10 +543,13 @@ def test_a_density_the_penalty_leaves_free_pays_no_penalty_at_a_large_weight(mon
     expectation = model.expectation(start, True, None)
     _lower, upper = model.smoothing_range(start, expectation)
     weighted = model._with_density(start, start.hyperparameters.coefficients, np.array([upper]))
-    assert model.penalized(weighted, expectation) == pytest.approx(model.log_likelihood(expectation), abs=EVIDENCE_TOLERANCE)
+    # What is left beside the likelihood is the prior of the level's share, at one half here.
+    assert start.log_ratio == 0.0
+    assert model.penalized(weighted, expectation) == pytest.approx(model.log_likelihood(expectation) + np.log(0.25), abs=EVIDENCE_TOLERANCE)
     state, expectation, certified = model.converge(start, np.array([upper]))
-    # At this end of the range the evidence is at its limit, the likelihood.
-    assert certified and model.evidence(state, expectation) == pytest.approx(model.log_likelihood(expectation), abs=EVIDENCE_TOLERANCE)
+    # At this end of the range the evidence is at its limit, the likelihood with that prior.
+    limit = model.log_likelihood(expectation) + phenotype_measurement._log_share_prior(state.log_ratio)
+    assert certified and model.evidence(state, expectation) == pytest.approx(limit, abs=EVIDENCE_TOLERANCE)
 
 
 def test_the_fit_recovers_gaussian_data_within_sampling_error():

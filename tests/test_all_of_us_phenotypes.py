@@ -67,11 +67,7 @@ from all_of_us.phenotypes import (
 )
 from all_of_us.traits import phenotypes_step
 from tests.oracles import fit_at_exponent
-from tests.phenotype_bounds import sampling_bound
-from tests.phenotype_bounds import (
-    rounding_gamma,
-    within_rounding,
-)
+from tests.phenotype_bounds import rounding_gamma, sampling_bound, within_rounding
 
 DATASET = "aou_workspace.cdr_dataset"
 
