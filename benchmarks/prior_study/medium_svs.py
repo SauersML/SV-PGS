@@ -3,7 +3,7 @@
 ``arms`` makes the fits: ``one_density`` learns its prior, ``oracle`` is given the true one, ``svs_given`` only the SVs'.
 ``exact`` here replaces the other half, the approximate posterior, by Gibbs sampling of the same data:
 
-- ``exact``: under the true prior. The best score there is.
+- ``exact``: under the true prior. The best score there is. Where every effect is normal it is solved, not sampled.
 - ``exact_under_ARM``: under the prior that this fit of ``arms`` ended with, and with its noise.
 - ``exact_together`` and ``exact_by_class``: a share of records with an effect and a variance per allele are learned with the
   effects, for all records together or for the SVs and the others apart. ``exact_by_class_and_frequency`` knows also how the
@@ -39,6 +39,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
+from scipy import linalg
 from scipy.special import expit
 
 from benchmarks.gibbs import highest_evidence, sample
@@ -147,6 +148,14 @@ def log_odds_products(counts: np.ndarray, covariates: np.ndarray, cases: np.ndar
     # The covariates' own part needs no place in the working response: the products are taken beyond them.
     gram, score = products(counts * root.astype(np.float32), (root * genetic + (cases - risk) / root)[None], covariates * root[:, None], nothing=1e-6)
     return gram, score[:, 0]
+
+
+def normal_mean(gram: np.ndarray, score: np.ndarray, noise: float, variance: np.ndarray) -> np.ndarray:
+    """The posterior mean where every effect is normal with its ``variance``: no sampling is needed."""
+    root = np.sqrt(variance)
+    system = gram * root[:, None] * root[None, :] / noise
+    system[np.diag_indices(root.size)] += 1.0
+    return root * linalg.solve(system, root * score / noise, assume_a="pos", overwrite_a=True, check_finite=False)
 
 
 def fit_folder(fits: Path, arm: str, people: int, name: str) -> Path | None:
@@ -277,6 +286,8 @@ def exact(args: argparse.Namespace) -> None:
         else:
             trait = read_trait(args.cohort / "study" / name)
             causal, variance, group = trait["causal"], trait["variance"], ALL_GIVEN
+            if np.all(causal == 1.0):
+                return normal_mean(gram, score, noise, variance), np.zeros((0, 2)), time.perf_counter() - started
         effects, _present, learned = posterior_mean(single, score, noise, causal, variance, *places, args.sweeps // 5, args.sweeps, seed, group)
         if learned.size:
             typical = variance[(np.diag(gram) > 0)].mean()

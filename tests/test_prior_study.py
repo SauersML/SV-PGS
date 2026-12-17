@@ -480,6 +480,22 @@ def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(
     assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
 
 
+def test_the_solved_posterior_of_normal_effects_is_the_sampled_one():
+    from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
+    from benchmarks.prior_study.medium_svs import normal_mean
+
+    rng = np.random.default_rng(4)
+    design = rng.standard_normal((400, 30))
+    design[:, 1::2] = 0.8 * design[:, ::2] + 0.6 * design[:, 1::2]
+    variance = np.where(np.arange(30) < 10, 0.02, 0.002)
+    outcome = design @ (np.sqrt(variance) * rng.standard_normal(30)) + np.sqrt(0.7) * rng.standard_normal(400)
+    gram, score = design.T @ design, design.T @ outcome
+    solved = normal_mean(gram, score, 0.7, variance)
+    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)[0]
+    np.testing.assert_allclose(solved, sampled, atol=0.03 * np.sqrt(variance.min()))
+    np.testing.assert_allclose((gram / 0.7 + np.diag(1.0 / variance)) @ solved, score / 0.7)
+
+
 def test_the_best_start_is_the_fit_with_the_highest_last_criterion(tmp_path):
     from benchmarks.prior_study.medium_svs import BEST_START, STARTS, fit_folder
 
