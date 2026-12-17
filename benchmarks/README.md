@@ -41,6 +41,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | What drives the accuracy of SV-PGS: people, heritability, the share of causal variants, or something else? | Not known yet. | [`drivers`](results/drivers) |
 | Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
+| Does a fit with a weak signal need a first stage with one variance for all effects? | It repairs one fault, and without a second start it causes another. In nine traits chosen for their hard fits, five end at a score of almost no size without the stage; with the stage and a second start those come within .0004 of ridge's r2 or above it, and the other four lose nothing. In 15 traits that nobody chose, the stage alone lowers r2 by .034 (standard error .030); with the second start, which is in main, they haven't been fitted yet. | [`first_stage`](results/first_stage) |
 | How much could it help a score to know what each variant does to the genome? | Not known yet. | [`function_annotations`](results/function_annotations) |
 | Do the annotations of a structural variant predict which genes it moves? | Not known yet. | [`function_expression`](results/function_expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
