@@ -1,6 +1,7 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
 import os
 import threading
+from contextlib import suppress
 from fractions import Fraction
 
 import numba
@@ -338,7 +339,10 @@ def test_each_worker_of_a_launch_has_a_processor_of_its_own():
     def alone() -> list[set[int]]:
         launch(_count_carriers, codes, np.arange(64), np.zeros(64, dtype=bool), 4096, carriers)
         assert os.sched_getaffinity(0) == processors
-        own = [os.sched_getaffinity(int(task)) for task in os.listdir("/proc/self/task")]
+        own = []
+        for task in os.listdir("/proc/self/task"):
+            with suppress(ProcessLookupError):  # a thread that fewer workers no longer need has ended meanwhile
+                own.append(os.sched_getaffinity(int(task)))
         return [places for places in own if len(places) == 1]
 
     try:
