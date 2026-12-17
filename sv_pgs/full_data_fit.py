@@ -39,11 +39,11 @@ from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvatur
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
-from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
+from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_sweep import CpuPanelKernels
-from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, Lease, current_broker, device_pool, grantable, to_host
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
@@ -292,6 +292,7 @@ class FullDataFit:
     member_shift: F64Array
     member_omega: F64Array
     covariate_coefficients: F64Array
+    working_bytes: int = 0
     # The mean-field mixture's components (``_mode_mixture``): each fixed point's (shift, omega), members x models, omega
     # in the component's own metric; each scorer's draw picks a component from the weights
     # (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average.
@@ -454,8 +455,8 @@ _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accep
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
 
 
-def binary_fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
-    """The host's bytes that a binary model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
+def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
+    """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
     each with its column squares and regressions; the main one's kept states and panel Grams; and ``components`` modes."""
     state = len(_MODEL_STATE_ARRAYS) - 1
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
@@ -930,12 +931,11 @@ class _FullDataMeanField:
 
     def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
         """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
-        (n x width) float64 arrays in the working set, and on the host no more than a kernel's block has samples: many models' node terms
+        (n x width) float64 arrays in the working set. On the host no more than a kernel's block has samples: many models' node terms
         would else take gigabytes in a wide block. Whole panels, so that every panel has the same members whatever the working set."""
-        width = self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize)
+        width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize) // PANEL) * PANEL
         if self.gaussian.array_module is np:
-            width = min(width, self._kernels.threads(self.sample_count))
-        width = max(1, width // PANEL) * PANEL
+            width = min(width, max(PANEL, self._kernels.threads(self.sample_count) // PANEL * PANEL))
         for start in range(0, count, width):
             yield start, min(start + width, count)
 
@@ -1785,7 +1785,7 @@ def fit_empirical_bayes(
         timing("mode_search", time.perf_counter() - started, models=len(models))
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
-            mixture, draw_count,
+            mixture, draw_count, working_bytes,
         )
 
     return EmpiricalBayesFit(
@@ -1797,7 +1797,7 @@ def fit_empirical_bayes(
 
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...], restored: BoolArray,
-    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int,
+    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int, working_bytes: int,
 ) -> FullDataFit:
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
     blocks = fixed_points.prior.smoothing_blocks
@@ -1827,6 +1827,7 @@ def _searched_fit(
         member_shift=fixed_points.shift.copy(),
         member_omega=fixed_points.member_squares / fixed_points.noise[None, :],
         covariate_coefficients=covariate_coefficients,
+        working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
         noise_variance=noise,
         certificate=FitCertificate(
@@ -2121,10 +2122,6 @@ def scoring_models(
     models = []
     loading = np.concatenate([statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)], axis=0).T
     conditional_loading = statistics.covariate_gram_pseudo_inverse @ loading
-    # A tile of draws is as many members as the widest LD block holds (the fit's own scheduling unit), or as one piece of a sum
-    # over the records holds: never as many as the memory that is free, which would move the last digits.
-    block_of_group = np.searchsorted(np.asarray(statistics.ld.block_boundaries), np.arange(ties.group_count), side="right") - 1
-    widest = int(np.max(np.bincount(block_of_group[ties.group])))
     broker = current_broker()
     for model, trait_type in enumerate(trait_types):
         model_alpha = alpha[:, model]
@@ -2146,8 +2143,8 @@ def scoring_models(
         # Each (quantitative) or each component's (binary) loading over the members, signed: k x members.
         loadings = [component.loading[:, ties.group] * ties.sign[None, :] for component in binary] or [conditional_loading[:, ties.group] * ties.sign[None, :]]
         loaded = np.zeros((alpha.shape[0], draw_count))
-        step = min(widest, tile_rows(law, HOST_PIECE_BYTES))
         row_bytes = law.tile_row_bytes() + _FLOAT_BYTES * draw_count
+        step = piece_rows(np, row_bytes, ties.member_count, fit.working_bytes)
         with (broker.reserve(HOST, min(step, ties.member_count) * row_bytes, "a tile of posterior draws") if broker is not None else contextlib.nullcontext()):
             for first in range(0, ties.member_count, step):
                 last = min(first + step, ties.member_count)

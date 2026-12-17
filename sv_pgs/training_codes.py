@@ -17,15 +17,18 @@ from sv_pgs.phase_timer import GB, timing
 from sv_pgs.store_rows import StoreRowReader
 
 
-def packed_bytes(store: DosageStore, candidates: I64Array, columns: I64Array) -> int:
-    """About what the ``TrainingCodes`` of these records and people take, from as many short runs of the records, evenly spread, as a
-    run has records."""
+def sampled(candidates: I64Array) -> I64Array:
+    """The records that stand for all of them in ``packed_bytes``: as many short runs, evenly spread, as a run has records."""
     count, run = candidates.shape[0], DEFAULT_INNER_CHUNK_ROWS
     starts = np.linspace(0, max(0, count - run), run).astype(np.int64)
-    chosen = np.unique(np.minimum(starts[:, None] + np.arange(run), count - 1))
-    codes = PackedCodes(chosen.shape[0], columns.shape[0])
-    codes.put(0, StoreRowReader(store, columns).read(candidates[chosen]), np.arange(columns.shape[0]))
-    return codes.nbytes * count // chosen.shape[0]
+    return candidates[np.unique(np.minimum(starts[:, None] + np.arange(run), count - 1))]
+
+
+def packed_bytes(store: DosageStore, records: I64Array, columns: I64Array) -> int:
+    """What the codes of these records and people take once they are packed."""
+    codes = PackedCodes(records.shape[0], columns.shape[0])
+    codes.put(0, StoreRowReader(store, columns).read(records), np.arange(columns.shape[0]))
+    return codes.nbytes
 
 
 class TrainingCodes(PackedCodes):

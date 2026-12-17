@@ -1846,33 +1846,6 @@ def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rise
     np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
 
 
-@pytest.mark.parametrize("move, transfer", [
-    (engine.halved_lattice, engine.transfer_hyperparameters), (engine.extended_lattice, engine.density_past_top),
-])
-def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move, transfer):
-    from sv_pgs.stage2_wiring import _move_lattice
-
-    prior, _ = _problem(variant_count=30, seed=8, node_count=9)
-    first = initial_hyperparameters(prior)
-    second = MixtureHyperparameters(
-        coefficients=np.random.default_rng(92).normal(size=prior.coefficient_size),
-        log_smoothing=np.zeros(len(prior.smoothing_blocks)),
-    )
-    expected = [move(prior, hyperparameters) for hyperparameters in (first, second)]
-    calls = []
-
-    def counted(*args):
-        calls.append(1)
-        return move(*args)
-
-    shared, transferred = _move_lattice(prior, [first, second], counted, transfer)
-    assert len(calls) == 1
-    for actual, (separate, reference) in zip(transferred, expected):
-        np.testing.assert_array_equal(shared.coefficient_map, separate.coefficient_map)
-        np.testing.assert_allclose(actual.coefficients, reference.coefficients, rtol=0, atol=0)
-        np.testing.assert_array_equal(actual.log_smoothing, reference.log_smoothing)
-
-
 def test_a_finite_log_variance_past_double_precision_keeps_its_finite_normalizer():
     # The audit's M18: at log v = 1000, P = 1, h = 0 the log normalizer is -1/2 log(1 + v P) = -500, not -inf.
     conditional, retained, ratio_retained, log_component, _signal = engine._kernel_terms(

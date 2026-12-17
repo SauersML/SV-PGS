@@ -15,7 +15,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes, packed_bytes
+from sv_pgs.training_codes import TrainingCodes, packed_bytes, sampled
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import BLOCK_CAP, TRAINING, all_codes, trait_request, trait_store, write_store
 from tests.test_dosage_store import _two_half_dosage
@@ -81,9 +81,10 @@ def test_the_ledger_holds_what_the_codes_take_and_refuses_what_it_has_no_room_fo
 def test_a_sample_of_the_records_says_how_large_the_codes_are(tmp_path: Path) -> None:
     store, *_trait = trait_store(tmp_path / "store", 7, counts=(6_000, 5_000))
     codes = all_codes(store)
-    assert packed_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.1)
-    few = TrainingCodes(store, np.arange(5), codes.columns)
-    assert packed_bytes(store, few.candidates, few.columns) == few.nbytes
+    sample = sampled(codes.candidates)
+    assert sample.size < codes.candidates.size / 2
+    assert packed_bytes(store, sample, codes.columns) / sample.size == pytest.approx(codes.nbytes / codes.candidates.size, rel=0.1)
+    np.testing.assert_array_equal(sampled(codes.candidates[:5]), codes.candidates[:5])
     store.close()
 
 
