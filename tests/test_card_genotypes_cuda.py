@@ -111,15 +111,21 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
     card.spread(state, cupy.asarray(variance), regressions, spread)
     every = np.concatenate(codes)[:, :PEOPLE].astype(float)
     design = (every - every.mean(axis=1, keepdims=True)) / every.std(axis=1, keepdims=True)
-    wanted = np.empty(out.shape)
+    wanted, all_of_it = np.empty(out.shape), np.empty(out.shape)
+    from_usual = every - 127.0 * np.rint(every.mean(axis=1, keepdims=True) / 127.0)
     assert not spread[:, PEOPLE:].any()
     for disease, weight in enumerate(weights[:, :PEOPLE].astype(float)):
         basis = np.linalg.qr((covariates[:, :PEOPLE] * np.sqrt(weight)).T)[0]
         rows = design * np.sqrt(weight)
         rows = rows - (rows @ basis) @ basis.T
         wanted[:, disease] = (rows**2).sum(axis=1)
+        all_of_it[:, disease] = from_usual**2 @ weight / every.var(axis=1)
         exact = (variance[:, disease] @ rows**2 + (basis**2).sum(axis=1)) / weight
         np.testing.assert_allclose(spread[disease, :PEOPLE].get(), exact, rtol=1e-5)
     assert not out[9].any()
     wanted[9] = 0.0
-    np.testing.assert_allclose(out.get(), wanted, rtol=2e-6)
+    # What single precision rounds: a weight by half a unit, the scale's square by one, the mean's part by a half, and each addition to w'x^2 by at most half
+    # a unit of the sum so far, together 1/6 sqrt(n) units in the root mean square over n terms of one sign, of which four times as much is allowed.
+    units = 2.0 + 4.0 / 6.0 * np.sqrt(np.count_nonzero(from_usual, axis=1))
+    apart = np.abs(out.get() - wanted) / all_of_it / np.finfo(np.float32).eps
+    assert np.all(apart <= units[:, None]), f"{(apart / units[:, None]).max():.2f} times what is allowed"
