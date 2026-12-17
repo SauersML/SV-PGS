@@ -82,12 +82,18 @@ and 95th percentile of the draws, and the learned prior); and the sum per allele
 true effects are the liability's and its fit's are log odds, so only shares can be compared."""
 
 
+def between(name: str, at: float) -> float:
+    """The value of a knob the part ``at`` of the way through its range."""
+    low, high, log = KNOBS[name]
+    return low * (high / low) ** at if log else low + (high - low) * at
+
+
 def setting(point: int) -> dict[str, float | None]:
     """The knobs of ``point``."""
     at = dict(zip(KNOBS, qmc.Sobol(len(KNOBS), rng=SEED).random(2 ** point.bit_length())[point].tolist()))
     measured, alike = at["cases"] < MEASURED, at["sv_variance"] < ALIKE
     at |= {"cases": (at["cases"] - MEASURED) / (1 - MEASURED), "sv_variance": (at["sv_variance"] - ALIKE) / (1 - ALIKE)}
-    knobs = {name: low * (high / low) ** at[name] if log else low + (high - low) * at[name] for name, (low, high, log) in KNOBS.items()}
+    knobs = {name: between(name, at[name]) for name in KNOBS}
     return knobs | {
         "people": round(knobs["people"]), "records": round(knobs["records"]), "traits": [1, 2, 4][int(3 * at["traits"])],
         "cases": 0.0 if measured else knobs["cases"], "sv_variance": None if alike else knobs["sv_variance"],
@@ -373,19 +379,25 @@ def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Se
     return row
 
 
+QUARTILES = {"lower": 0.25, "upper": 0.75}
+
+
 def moved_knob(text: str) -> tuple[str, float | None]:
-    """``KNOB=VALUE`` as the knob and its value."""
+    """``KNOB=VALUE`` as the knob and its value: a number, ``none``, or the ``lower`` or ``upper`` quartile of its range."""
     name, _, value = text.partition("=")
     if name not in KNOBS:
         raise argparse.ArgumentTypeError(f"{name} is none of {', '.join(KNOBS)}")
-    return name, None if value == "none" else int(value) if name in ("people", "records", "traits") else float(value)
+    if value == "none":
+        return name, None
+    number = between(name, QUARTILES[value]) if value in QUARTILES else float(value)
+    return name, round(number) if name in ("people", "records", "traits") else number
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--points", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
     parser.add_argument("--seed-from", type=int, default=0, help="a point's seed is its number plus this")
-    parser.add_argument("--move", type=moved_knob, action="append", default=[], metavar="KNOB=VALUE", help="the same studies with this knob at another value; sv_variance=none draws the SVs' effects like the others'")
+    parser.add_argument("--move", type=moved_knob, action="append", default=[], metavar="KNOB=VALUE", help="the same studies with this knob at a number, or at the lower or upper quartile of its range; sv_variance=none draws the SVs' effects like the others'")
     parser.add_argument("--methods", choices=METHODS, nargs="+", default=list(METHODS))
     parser.add_argument("--workers", type=int, default=1, help="points at a time, each in a process and on processors of its own")
     parser.add_argument("--threads", type=int, default=2, help="processors for each")

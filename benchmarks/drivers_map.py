@@ -90,13 +90,14 @@ def signal(row: Row) -> float:
     return math.log(float(row["people"]) * float(row["heritability"]) * factor / max(1.0, float(row["records"]) * float(row["causal"])))
 
 
-def studies(rows: Iterable[Row], outcome: str) -> list[dict[str, float]]:
-    """Each study's mean ``outcome`` as ``y``, how many traits gave one, and its knobs, in the logarithm where they are spread so."""
-    values: dict[tuple[str, str], list[float]] = defaultdict(list)
+def studies(rows: Iterable[Row], outcome: str, moved: str = "seed") -> list[dict[str, float]]:
+    """Each study's mean ``outcome`` as ``y``, how many traits gave one, and its knobs, in the logarithm where they are spread so.
+    Two studies of one point and seed differ in the column ``moved``."""
+    values: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     knobs = {}
     for row in rows:
         if (value := OUTCOMES[outcome](row)) is not None:
-            key = row["point"], row["seed"]
+            key = row["point"], row["seed"], row[moved]
             values[key].append(value)
             knobs[key] = row
     return [{
@@ -207,10 +208,44 @@ def write_map(folder: Path, workers: int) -> None:
     (folder / "curves.tsv").write_text(table_text(("outcome", "knob", "at", "effect", "se"), drawn), encoding="utf-8")
 
 
+def curve_at(curve: list[Row], name: str, value: float) -> tuple[float, float]:
+    """A knob's curve and its standard error at ``value``, on the line between the two nearest points."""
+    places = [(math.log(float(row["at"])) if name in LOGARITHMIC else float(row["at"]), float(row["effect"]), float(row["se"])) for row in curve]
+    after = min(max(1, sum(place[0] < value for place in places)), len(places) - 1)
+    (left, effect, se), (right, next_effect, next_se) = places[after - 1 : after + 1]
+    part = (value - left) / (right - left)
+    return effect + part * (next_effect - effect), se + part * (next_se - se)
+
+
+def causes(folder: Path) -> str:
+    """For each knob moved alone in the same studies: the mean difference of each outcome between its upper and its lower
+    quartile, and the difference the map's curve says."""
+    moved, drawn, table = read_table(folder / "moved.tsv", FITS), read_table(folder / "curves.tsv", ("outcome", "knob", "at", "effect", "se")), []
+    for name in KNOBS:
+        rows = [row for row in moved if row["moved"] == name]
+        for outcome in OUTCOMES if rows else ():
+            pairs = defaultdict(list)
+            for study in studies(rows, outcome, name):
+                pairs[study["point"], study["seed"]].append(study)
+            both = [sorted(pair, key=lambda study: study[name]) for pair in pairs.values() if len(pair) == 2]
+            if len(both) < 2:
+                continue
+            gaps = [high["y"] - low["y"] for low, high in both]
+            mean, se = fmean(gaps), stdev(gaps) / math.sqrt(len(gaps))
+            row = {"outcome": outcome, "knob": name, "studies": len(gaps), "difference": mean, "se": se}
+            if curve := [entry for entry in drawn if entry["outcome"] == outcome and entry["knob"] == name]:
+                (low, low_se), (high, high_se) = (curve_at(curve, name, study[name]) for study in both[0])
+                said, said_se = high - low, math.hypot(low_se, high_se)
+                row |= {"map_says": said, "map_se": said_se, "cause": "yes" if abs(mean) > 2 * se and mean * said > 0 else "no", "agrees": "yes" if abs(mean - said) <= 2 * math.hypot(se, said_se) else "no"}
+            table.append(row)
+    return table_text(("outcome", "knob", "studies", "difference", "se", "map_says", "map_se", "cause", "agrees"), table)
+
+
 def tables(folder: Path) -> dict[str, str]:
-    """``summary.tsv``: each outcome's mean in the lowest, middle and highest third of each knob, with no model."""
+    """``summary.tsv``: each outcome's mean in the lowest, middle and highest third of each knob, with no model; and
+    ``causes.tsv`` where studies were fitted again with a knob moved."""
     rows = read_table(folder / "fits.tsv", FITS)
-    table = []
+    made, table = {"causes.tsv": causes(folder)} if (folder / "moved.tsv").exists() else {}, []
     for outcome in OUTCOMES if rows else ():
         data = [study for study in studies(rows, outcome) if study["seed"] == study["point"]]
         for name in KNOBS:
@@ -220,7 +255,7 @@ def tables(folder: Path) -> dict[str, str]:
                 values = [study["y"] for study in part]
                 low, high = (math.exp(part[at][name]) if name in LOGARITHMIC else part[at][name] for at in (0, -1))
                 table.append({"outcome": outcome, "knob": name, "third": label, "from": low, "to": high, "studies": len(part), "mean": fmean(values), "se": stdev(values) / math.sqrt(len(values))})
-    return {"summary.tsv": table_text(("outcome", "knob", "third", "from", "to", "studies", "mean", "se"), table)} if table else {}
+    return made | ({"summary.tsv": table_text(("outcome", "knob", "third", "from", "to", "studies", "mean", "se"), table)} if table else {})
 
 
 def main() -> None:

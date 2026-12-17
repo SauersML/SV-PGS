@@ -103,4 +103,10 @@ only appears with hundreds of thousands of people, or with a trait spread over a
     uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map benchmarks/results/drivers --workers 16
     PYTHONPATH=. python -m benchmarks.summarize drivers
 
+For the causes, the 40 new studies with each of the five knobs, here heritability, at its lower and at its upper quartile. `fits` then writes
+these studies to `moved.tsv`, and `summarize` makes `causes.tsv` of them:
+
+    uv run --with msprime python -m benchmarks.drivers --points 1024 1064 --methods reference package --move heritability=lower --workers 8 --out moved.jsonl
+    uv run --with msprime python -m benchmarks.drivers --points 1024 1064 --methods reference package --move heritability=upper --workers 8 --out moved.jsonl
+
 Two processors and about 4 GB of memory for each study; how long it takes follows after the first 32.
