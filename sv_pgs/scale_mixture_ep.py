@@ -4571,6 +4571,9 @@ class FixedPoint:
     # (``settle_release``; V alone moved by 48 nats between two fixed points 2.4 nats of ELBO apart on
     # ENSG00000274602.5 [real]). NaN where the oracle gives none: the path integral then.
     evidence_offset: float = np.nan
+    # How far E is expected to stand at other hyperparameters above its value here, before their fixed point is solved
+    # (``_expected_rise``). None where the oracle can't tell.
+    rise: Callable[[MixtureHyperparameters], float] | None = None
 
 
 FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint | None"]]
@@ -4657,10 +4660,8 @@ class _NewtonB:
     eigenvalues: F64Array
     definite: bool
     decrement: float
-    # The penalized objective at x with the cavities held, its rounding, and the cavities' response C.
-    value: float = -np.inf
+    # The rounding of the penalized objective at x with the cavities held.
     rounding: float = 0.0
-    response: F64Array | None = None
 
 
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
@@ -4683,8 +4684,7 @@ def _newton_b(
     objective = _data_objective(view, origin, point.cavity, working_bytes)
     value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
     # At the fixed point the correction makes A + S exactly B + S.
-    response = correction.on(view.coefficient_map)
-    total = -hessian + response
+    total = -hessian + correction.on(view.coefficient_map)
     total = 0.5 * (total + total.T)
     rounding = objective.rounding + _EPSILON * abs(value)
     narrowing = _split_null(view, origin, total)[1]
@@ -4700,7 +4700,7 @@ def _newton_b(
     components = eigenvectors.T @ gradient
     return _NewtonB(
         view=view, allowed=allowed, log_smoothing=log_smoothing, origin=origin, gradient=gradient, total=total, eigenvectors=eigenvectors,
-        eigenvalues=eigenvalues, definite=definite, value=value, rounding=rounding, response=response,
+        eigenvalues=eigenvalues, definite=definite, rounding=rounding,
         decrement=0.5 * float(np.sum(components * components / eigenvalues)) + beyond if definite else np.inf,
     )
 
@@ -4735,22 +4735,14 @@ def _proposal(newton: _NewtonB, radius: float) -> F64Array:
     return _trust_region_step(newton.total, newton.gradient, radius, spectrum=(newton.eigenvalues, newton.eigenvectors))
 
 
-def _inner_step(newton: _NewtonB, radius: float, cavity: Cavity, working_bytes: int) -> tuple[float, F64Array]:
-    """The step inside ``radius``, halved until the search's own model does not fall along it, and its radius. The quadratic reaches too far where
-    the data barely curve, and a fixed point at an absurd prior takes minutes. ``hyper_step``'s model (cavities held, less s'Cs / 2 for their
-    response) needs none and has the gradient at x, so a short enough step rises. A rise past the objective's ceiling is the quadratic's own."""
-    weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+def _inner_step(newton: _NewtonB, radius: float, rises: Callable[[F64Array], bool]) -> tuple[float, F64Array]:
+    """The step inside ``radius``, halved until E - P is expected to rise along it (``rises``), and its radius. The quadratic reaches too far where
+    the data barely curve, and a fixed point at an absurd prior takes minutes. What is expected has the gradient at x, so a short enough step rises."""
     resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
-    ceiling = _data_ceiling(cavity) - newton.value
     while True:
         proposal = _proposal(newton, radius)
         length = float(np.linalg.norm(proposal))
-        if not (np.isfinite(newton.value) and np.isfinite(length) and length > resolution):
-            return radius, proposal
-        place = newton.origin + proposal
-        held = _data_value(newton.view, place, cavity, working_bytes) - _penalty_value(newton.view, weights, place)[0] - newton.value
-        rise = held - (0.0 if newton.response is None else 0.5 * float(proposal @ newton.response @ proposal))
-        if -newton.rounding <= rise <= ceiling + newton.rounding:
+        if not (np.isfinite(length) and length > resolution) or rises(proposal):
             return radius, proposal
         radius = 0.5 * length
 
@@ -4831,6 +4823,16 @@ def _entering_gain(
     )
     along = (prior.coefficient_map @ (trial.coefficients - start.coefficients))[:, None]
     return after - before, -0.5 * float(correction.on(along)[0, 0])
+
+
+def _expected_rise(prior: ScaleMixturePrior, start: MixtureHyperparameters, point: FixedPoint, trial: MixtureHyperparameters) -> float:
+    """How far E - P is expected to rise from ``start``, solved as ``point``, to ``trial`` before that is solved, with the same weights in P
+    (``_entering_weights``). Without bound where the oracle can't tell."""
+    if point.rise is None:
+        return np.inf
+    weights = _entering_weights(start, trial)
+    before, after = (_penalty_value(prior, weights, end.coefficients)[0] for end in (start, trial))
+    return point.rise(trial) - (after - before)
 
 
 def _enters_lower(
@@ -5179,7 +5181,7 @@ def fit_hyperparameters(
       solved to: a rise above the step's start is accepted, a fall below the walk's highest value is refused. Between
       them, and where the oracle gives no value, the trapezoid rule of the gradient's path integral decides. The
       step maximizes the model inside a radius (More and Sorensen), starting at the Cauchy step's length on |B + S|,
-      ``_cauchy_radius``; a refused one halves, and one along which the model with the cavities held falls is halved before its
+      ``_cauchy_radius``; a refused one halves, and one along which the evidence isn't expected to rise is halved before its
       fixed point is solved (``_inner_step``).
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
@@ -5396,6 +5398,27 @@ def fit_hyperparameters(
             )
         uncertified(model, _OuterTrial(hyperparameters[model], reported, np.inf, False), reported, newton_decrement, reason)
 
+    def rises_along(model: int, newton: _NewtonB) -> Callable[[F64Array], bool]:
+        # A fall that two solved points could not tell apart is none: the last steps before a maximum gain less than that.
+        least = -max(tolerance, newton.rounding)
+        return lambda proposal: _expected_rise(prior, hyperparameters[model], points[model], _trial(newton, proposal)) >= least
+
+    def placed(model: int, entry: _OuterTrial) -> _OuterTrial:
+        """A plan's trial, its x moved from the one it leaves only as far as E - P is expected to rise at the trial's weights, each time half as far.
+        The weights stay: their maximum over x stands no lower than the x left, and x climbs to it."""
+        start, target = hyperparameters[model], entry.hyperparameters
+        allowed = _restricted_prior(prior, frozenset(np.flatnonzero(target.log_smoothing == np.inf).tolist()))[1]
+        left = allowed @ (allowed.T @ start.coefficients)
+        move, share, trial = target.coefficients - left, 1.0, target
+        resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(left))))
+        while share * float(np.linalg.norm(move)) > resolution and not _expected_rise(prior, start, points[model], trial) >= -tolerance:
+            share *= 0.5
+            trial = replace(target, coefficients=left + share * move)
+        if share == 1.0:
+            return entry
+        log(f"eb outer: model {model} trial's x moved {share:.3g} of its way, where the evidence is expected to rise")
+        return replace(entry, hyperparameters=trial, fraction=share * entry.fraction, certifying=False)
+
     def inner(model: int, step: HyperStep | None, remaining: float, polishes: bool) -> _OuterTrial | None:
         try:
             newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
@@ -5426,7 +5449,7 @@ def fit_hyperparameters(
             # The Cauchy radius can vanish before the trust step divides by it [real, aou-wt6: ZeroDivisionError].
             end_walk(model, step, newton.decrement, f"trust radius {radius:.3g}, no inner step to take")
             return None
-        radius, proposal = _inner_step(newton, radius, points[model].cavity, working_bytes)
+        radius, proposal = _inner_step(newton, radius, rises_along(model, newton))
         radii[model] = radius
         trial = _trial(newton, proposal)
         if not (np.all(np.isfinite(proposal)) and np.all(np.isfinite(trial.coefficients))):
@@ -5743,6 +5766,9 @@ def fit_hyperparameters(
                 )
                 for model, (fit, state) in enumerate(zip(fits, states)) if fit is not None
             ]
+        for model, entry in enumerate(pending):
+            if entry is not None and entry.newton is None:
+                pending[model] = placed(model, entry)
         trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
         warm_from_states()
         trial_points = list(fixed_points(trials))
@@ -6191,6 +6217,6 @@ def fit_hyperparameters(
                     + ("(B + S is indefinite there)" if not newton.definite else "(the weights have no evaluated step)"),
                 )
                 continue
-            radius, shorter = _inner_step(newton, 0.5 * length, points[model].cavity, working_bytes)
+            radius, shorter = _inner_step(newton, 0.5 * length, rises_along(model, newton))
             radii[model] = radius
             pending[model] = replace(entry, hyperparameters=_trial(newton, shorter), proposal=shorter, radius=radius, fraction=0.5 * entry.fraction)
