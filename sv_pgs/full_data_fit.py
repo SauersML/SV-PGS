@@ -574,6 +574,18 @@ _ORACLE_MEMBER_ARRAYS = ("site_precision", "member_squares", "group_squares", "t
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 
 
+@dataclass
+class _Middles:
+    """A model's small matrix over the cohort's directions (``CohortDirections.middles``), the metric it was made in, and the
+    products its first form and its last one took. A binary model's metric moves at every step, mostly by little, and the
+    matrix only prepares a solve: it is made again where the metric moved and the last form took more products than the first."""
+
+    models: DualModels
+    groups: list[tuple[tuple[int, ...], F64Array]]
+    first: int = 0
+    last: int = 0
+
+
 class _FullDataMeanField:
     # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
     # common ones: a subclass's own (``_GramMeanField``'s band).
@@ -703,8 +715,8 @@ class _FullDataMeanField:
         self.version = 0
         # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
         self._solve_starts = _SolveStarts()
-        # Each model's small matrix over the cohort's directions, with the metric it was made in.
-        self._middles: dict[int, tuple[DualModels, list[tuple[tuple[int, ...], F64Array]]]] = {}
+        # Each model's small matrix over the cohort's directions.
+        self._middles: dict[int, _Middles] = {}
         # Which state each model's column of the dual solver was last factored at (``_ensure``).
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
@@ -1106,9 +1118,10 @@ class _FullDataMeanField:
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         models, root = metric
         assert self.directions is not None
-        if self._middles.get(model, (None,))[0] is not models:
-            self._middles[model] = models, self.directions.middles(models, model)
-        middles = [(blocks, middle / noise) for blocks, middle in self._middles[model][1]]
+        kept = self._middles.get(model)
+        if kept is None or (kept.models is not models and kept.last > kept.first):
+            kept = self._middles[model] = _Middles(models, self.directions.middles(models, model))
+        middles = [(blocks, middle / noise) for blocks, middle in kept.groups]
         prepared = ThinPreparation(self.directions.loadings, middles, split.group_precision, group_omega)
         factored = time.perf_counter()
         source, xp = self.gaussian.source, self.gaussian.array_module
@@ -1133,6 +1146,7 @@ class _FullDataMeanField:
 
         try:
             form, rank, products = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
+            kept.first, kept.last = kept.first or products, products
         finally:
             for lease in leases:
                 lease.release()

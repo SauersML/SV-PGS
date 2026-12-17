@@ -217,3 +217,20 @@ def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
             oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
         curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))
     np.testing.assert_allclose(curvatures[1], curvatures[0], atol=1e-6 * np.linalg.norm(curvatures[0]))
+
+
+def test_a_moved_metric_makes_the_small_matrix_again_only_where_the_old_one_costs_products(tmp_path: Path) -> None:
+    """Whatever matrix prepares the solve, the curvature is the same."""
+    _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 5)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    oracle.directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, 1)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    expected = _curvature(oracle, start, prior)
+    kept = oracle._middles[0]
+    assert kept.models is oracle.models and kept.first == kept.last > 0
+    kept.models, kept.groups = None, [(blocks, 4.0 * np.eye(middle.shape[0])) for blocks, middle in kept.groups]  # another metric's
+    np.testing.assert_allclose(_curvature(oracle, start, prior), expected, atol=1e-6 * np.linalg.norm(expected))
+    assert oracle._middles[0] is kept
+    kept.last = kept.first + 1
+    np.testing.assert_allclose(_curvature(oracle, start, prior), expected, atol=1e-6 * np.linalg.norm(expected))
+    assert oracle._middles[0] is not kept and oracle._middles[0].models is oracle.models
