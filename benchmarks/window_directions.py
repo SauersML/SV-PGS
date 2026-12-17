@@ -1,8 +1,8 @@
 """How many directions of the people do windows of the genome need, cut at equal distances or where LD ends? The rows of ``results/window_directions``.
 
-    uv run python -m benchmarks.window_directions COHORT [--people N ...] [--megabases W ...] [--spacings B ...]
+    uv run python -m benchmarks.window_directions COHORT [--people N ...] [--megabases W ...] [--spacings B ...] [--codes FILE]
 
-COHORT is a folder of ``benchmarks.simulate``. A window's records are U L' + E: U holds the r leading directions of the people, E what each record
+COHORT is a folder of ``benchmarks.simulate``. FILE is another file of the same people there, such as their genotypes without the errors of imputation. A window's records are U L' + E: U holds the r leading directions of the people, E what each record
 keeps for itself. With R the products of the remainders of different records and omega the prior variance over the noise, what the remainders have in
 common is worth sum_{i != j} (omega R_ij)^2 / 4 nats. r is the smallest number of directions from which on that stays below the limit.
 The prior spreads a heritability of 1/2 evenly over a genome of 3e9 bases with this density of records, or ten times that (``x 10``).
@@ -76,8 +76,9 @@ def main() -> None:
     parser.add_argument("--megabases", type=float, nargs="+", default=[0.5, 1.0, 2.4])
     parser.add_argument("--spacings", type=int, nargs="+", default=[600, 0])
     parser.add_argument("--records", type=int)
+    parser.add_argument("--codes", default="codes.npy")
     given = parser.parse_args()
-    stored, position = np.load(given.cohort / "codes.npy", mmap_mode="r"), np.load(given.cohort / "records.npz")["position"]
+    stored, position = np.load(given.cohort / given.codes, mmap_mode="r"), np.load(given.cohort / "records.npz")["position"]
     training = np.flatnonzero(np.load(given.cohort / "people.npz")["training"])
     for people in given.people:
         begun = time.time()
@@ -111,7 +112,7 @@ def main() -> None:
                                 counts.setdefault(f"x {times}, {limit:g} a window", []).append(needed(nats, limit))
                                 counts.setdefault(f"x {times}, {limit:g} a megabase", []).append(needed(nats, limit * bases))
                     row = {
-                        "people": people, "bases_a_record": round(length / chosen.size), "megabases": size, "cuts": kind, "windows": int(widths.size), "records": int(chosen.size),
+                        "codes": given.codes, "people": people, "bases_a_record": round(length / chosen.size), "megabases": size, "cuts": kind, "windows": int(widths.size), "records": int(chosen.size),
                         "narrowest": int(widths.min()), "widest": int(widths.max()), "crossing": round(float(between[cuts[1:-1]].sum()), 1), "seconds": round(time.time() - begun),
                     }
                     for name, each in counts.items():
