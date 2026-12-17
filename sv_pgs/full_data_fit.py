@@ -2505,8 +2505,12 @@ def _mode_mixture(
 
     main._sync()
     averages = [_average(main, model, given.coefficients, [_Prior(given.coefficients, 0.0, 1.0, held[model])], resolution)[0] for model, given in enumerate(hyperparameters)]
-    for model in searching:
-        log(f"mode mixture: model {model}: {len(held[model].components)} solutions, weighed at {averages[model].weights.shape[1]} places of the genome")
+    for model, one in enumerate(held):
+        log(
+            f"mode mixture: model {model}: {len(one.components)} solutions, weighed at {averages[model].weights.shape[1]} places of the genome; "
+            f"ELBO {one.components[0].elbo:.6f} at the main one, {max(component.elbo for component in one.components):.6f} at the highest, "
+            f"penalty {-main._less_penalty(0.0, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients):.6f}"
+        )
     return _mixed(averages, unresolved)
 
 
