@@ -42,7 +42,8 @@ _PEOPLE = 8192
 _UNPACKED = 32
 """Records a thread unpacks for everybody at a time: 26 MB at 100,000 people."""
 _SHARED = 1.0
-"""A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more."""
+"""A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more. At 1 or below, what is left out, E,
+has no eigenvalue above 1, and a window's matrix with E's own rows for the wide records alone is still positive definite, since E - E^2 is; above 1 it need not be."""
 _WIDE = 0.25
 """A record is wide where its posterior variance times what the directions leave of its x'x / noise is above this: its own products are then exact."""
 _SETTLED = 0.01
@@ -312,7 +313,7 @@ def _visit(
                 gained += square * step * step / noise
         if sweep == 0:
             begun = gained
-        if not gained > _SETTLED * begun:
+        if not _SETTLED * begun < gained <= begun:  # settled, or growing: then the windows' matrix isn't positive definite here, and the read decides
             break
     for index in range(directions.shape[0]):
         directions[index] += (seen[index] - around[index] - directions[index]) / held_back
@@ -369,8 +370,9 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
 
     A mean is its shift h times the average of the nodes' variances at h, which rises with |h| from its value at 0 to the widest node's: so h lies
     between target / widest and target / (the average at 0), on the target's side of 0. Between these bounds, as far as they have closed in, Newton's
-    steps go at the rate of the law's variance. Where one leaves them, or is more than half as long as the one before the last, the next place is their geometric mean instead: the
-    upper bound can be many orders too far, and between two modes Newton's steps can go to and fro."""
+    steps go at the rate of the law's variance. Where one leaves them, is more than half as long as the one before the last, or is nothing while the mean is still wrong, the next
+    place is their geometric mean instead: the upper bound can be many orders too far, where the variance is the rounding of the mean's square, and between two modes Newton's
+    steps can go to and fro."""
     nodes = grid.shape[1]
     for task in numba.prange(target.shape[0]):
         member = np.int64(task)
@@ -394,7 +396,8 @@ def _laws_of_means(target, guess, record, squares, noise, log_density, grid, log
                     high = min(high, h)
                 move = (wanted - mean) / variance
                 new = h + move
-                if not low <= new <= high or 2.0 * abs(move) > before:
+                still = abs(move) <= 2.0 * _EPSILON * h and abs(wanted - mean) > _MEANS * wanted
+                if not low <= new <= high or 2.0 * abs(move) > before or still:
                     new = np.sqrt(low) * np.sqrt(high)
                 before, last = last, abs(new - h)
                 if mean == wanted or last <= 2.0 * _EPSILON * h:
@@ -432,7 +435,7 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
             )
         total = float(gained.sum())
         first = total if visit == 1 else first
-        if not total > _SETTLED * max(first, tolerance):
+        if not _SETTLED * max(first, tolerance) < total <= first:
             break
     return new, moved, visit
 
