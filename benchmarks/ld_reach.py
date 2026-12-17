@@ -1,16 +1,18 @@
 """How far does LD reach in simulated people, beside real ones?
 
-    uv run --with msprime --with cyvcf2 python -m benchmarks.ld_reach --panels PANELS --people PED --out OUT.tsv [--windows 100] [--workers 8]
+    uv run --with msprime --with cyvcf2 python -m benchmarks.ld_reach --panels PANELS --people PED --maps MAPS --out OUT.tsv [--windows 100] [--workers 8]
 
-``PANELS`` holds the phased 1000 Genomes panel, a file and its index for each chromosome, and ``PED`` its people (``fetch.FILES``). From random
-windows of 2 Mb over all autosomes it takes the unrelated people of ``GROUP`` and the variants that at least 5% of their copies carry. As many
-people are drawn from each simulation, in as many windows. r2 is that of two variants' allele counts, less what chance adds with so few people:
+``PANELS`` holds the phased 1000 Genomes panel, a file and its index for each chromosome, ``PED`` its people and ``MAPS`` is the zip file with
+Beagle's recombination maps (``fetch.FILES``). From random windows of 2 Mb over all autosomes it takes the unrelated people of ``GROUP`` and the
+variants that at least 5% of their copies carry. As many people are drawn from each simulation, in as many windows. ``SOURCES`` says which rates
+each simulation has. r2 is that of two variants' allele counts, less what chance adds with so few people:
 r2 - (1 - r2) / (people - 2). ``OUT`` has a row for each source and distance: the mean over windows and its standard error.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import zipfile
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -29,8 +31,30 @@ FEWEST = 500
 """A window with fewer common variants lies in a gap of the reference and is left out."""
 AUTOSOMES = (249, 242, 198, 190, 182, 171, 159, 145, 138, 134, 135, 133, 114, 107, 102, 90, 83, 80, 59, 64, 47, 51)
 """Megabases of chromosomes 1 to 22: a window's chromosome is drawn by its length."""
-SPANS = {"simulation as it is": 1.0, "simulation, both rates times 1.88": 2.35e-8 / 1.25e-8}
-"""The history was estimated with 2.35e-8 mutations a base and generation (Gutenkunst et al. 2009), and the simulation uses 1.25e-8."""
+SPAN = 2.35e-8 / 1.25e-8
+"""The history was estimated with 2.35e-8 mutations a base and generation (Gutenkunst et al. 2009), and the simulation uses 1.25e-8. With both its
+rates times this, one of its generations stands for ``SPAN`` real ones."""
+SOURCES = {"simulation as it is": (1.0, False), "both rates times 1.88": (SPAN, False), "real maps": (1.0, True), "both rates times 1.88, real maps": (SPAN, True)}
+"""What the rates are multiplied by, and whether recombination is that of the real window instead of ``simulate.recombination_map``."""
+
+
+def place(window: int) -> tuple[int, int]:
+    """The chromosome of a window and where on it the window starts."""
+    rng = np.random.default_rng([1, window])
+    chromosome = int(rng.choice(22, p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
+    return chromosome, int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - WINDOW))
+
+
+def real_map(maps: Path, chromosome: int, start: int, length: int):
+    """The recombination of a stretch of the genome (GRCh38), a generation of people."""
+    import msprime
+
+    with zipfile.ZipFile(maps) as files, files.open(next(name for name in files.namelist() if name.endswith(f"plink.chr{chromosome}.GRCh38.map"))) as handle:
+        known = np.loadtxt(handle, usecols=(2, 3))
+    inside = known[(known[:, 1] > start) & (known[:, 1] < start + length)]
+    edges = np.concatenate([[start], np.unique(inside[:, 1]), [start + length]])
+    morgans = np.interp(edges, known[:, 1], known[:, 0]) / 100
+    return msprime.RateMap(position=edges - start, rate=np.maximum(np.diff(morgans), 0) / np.diff(edges))
 
 
 def reach(position: np.ndarray, dosages: np.ndarray, seed: int) -> np.ndarray | None:
@@ -54,9 +78,7 @@ def reach(position: np.ndarray, dosages: np.ndarray, seed: int) -> np.ndarray | 
 def real(panels: Path, people: list[str], window: int) -> np.ndarray | None:
     from cyvcf2 import VCF
 
-    rng = np.random.default_rng([1, window])
-    chromosome = int(rng.choice(22, p=np.array(AUTOSOMES) / sum(AUTOSOMES))) + 1
-    start = int(rng.integers(0, AUTOSOMES[chromosome - 1] * 1_000_000 - WINDOW))
+    chromosome, start = place(window)
     panel = VCF(str(next(panels.glob(f"*chr{chromosome}.*vcf.gz"))), samples=people, gts012=True)
     position, dosages = [], []
     for variant in panel(f"chr{chromosome}:{start + 1}-{start + WINDOW}"):
@@ -66,10 +88,10 @@ def real(panels: Path, people: list[str], window: int) -> np.ndarray | None:
     return reach(np.array(position), np.array(dosages), window) if position else None
 
 
-def simulated(span: float, people: int, window: int) -> np.ndarray | None:
+def simulated(span: float, maps: Path | None, people: int, window: int) -> np.ndarray | None:
     import msprime
 
-    rates = recombination_map(WINDOW, np.random.default_rng([2, window]))
+    rates = recombination_map(WINDOW, np.random.default_rng([2, window])) if maps is None else real_map(maps, *place(window), WINDOW)
     rates = msprime.RateMap(position=rates.position, rate=rates.rate * span)
     trees = msprime.sim_ancestry({GROUP: people}, demography=demography(), recombination_rate=rates, random_seed=window + 1)
     trees = msprime.sim_mutations(trees, rate=1.25e-8 * span, model=msprime.BinaryMutationModel(), random_seed=window + 1)
@@ -81,6 +103,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--panels", type=Path, required=True)
     parser.add_argument("--people", type=Path, required=True)
+    parser.add_argument("--maps", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--windows", type=int, default=100)
     parser.add_argument("--workers", type=int, default=8)
@@ -89,12 +112,15 @@ def main() -> None:
         rows = list(csv.DictReader(handle, delimiter=" "))
     unrelated = [row["SampleID"] for row in rows if row["Population"] == GROUP and row["FatherID"] == row["MotherID"] == "0"]
     sources: dict[str, Callable[[int], np.ndarray | None]] = {f"{len(unrelated)} real people": partial(real, arguments.panels, unrelated)}
-    sources |= {name: partial(simulated, span, len(unrelated)) for name, span in SPANS.items()}
+    sources |= {name: partial(simulated, span, arguments.maps if real_maps else None, len(unrelated)) for name, (span, real_maps) in SOURCES.items()}
     labels = [*(f"r2, {low // 1000} to {high // 1000} kb" for low, high in zip(EDGES, EDGES[1:])), "common variants a megabase"]
     with ProcessPoolExecutor(arguments.workers) as pool, open(arguments.out, "w") as out:
         print("source", "windows", "measure", "mean", "se", sep="\t", file=out)
+        windows: list[int] = list(range(arguments.windows))
         for name, source in sources.items():
-            found = np.array([values for values in pool.map(source, range(arguments.windows)) if values is not None])
+            found = list(pool.map(source, windows))
+            windows = [window for window, values in zip(windows, found) if values is not None]  # without the gaps of the reference, from the real people on
+            found = np.array([values for values in found if values is not None])
             for label, values in zip(labels, found.T):
                 values = values[np.isfinite(values)]
                 print(name, values.size, label, f"{values.mean():.4g}", f"{values.std(ddof=1) / np.sqrt(values.size):.2g}", sep="\t", file=out)
