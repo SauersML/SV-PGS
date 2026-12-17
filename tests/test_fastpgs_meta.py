@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from all_of_us.held_out import partial_r2
-from benchmarks.bench_real import fastpgs_meta
+from benchmarks.bench_real import aou_fastpgs, fastpgs_meta
 
 
 def _write(root: Path, run: str, trait: str, binary: bool, ids: np.ndarray, generator: np.random.Generator, failed: bool = False) -> None:
@@ -13,13 +13,13 @@ def _write(root: Path, run: str, trait: str, binary: bool, ids: np.ndarray, gene
     covariates = np.column_stack([np.ones(people), generator.normal(size=(people, 2))])  # the cohort's covariates hold the intercept
     genetic = generator.normal(size=people)
     target = (genetic + covariates[:, 0] + generator.normal(size=people) > 1.0).astype(float) if binary else genetic + generator.normal(size=people)
-    scores = np.stack([np.stack([genetic + generator.normal(0, noise, people) for noise in (1.0, 0.8)]) for _ in fastpgs_meta.METHODS])
+    scores = np.stack([np.stack([genetic + generator.normal(0, noise, people) for noise in (1.0, 0.8)]) for _ in aou_fastpgs.METHODS])
     if failed:
         scores[1, 0] = np.nan
     folder = root / run / "fastpgs"
     folder.mkdir(parents=True)
     with open(folder / f"{trait}.npz", "wb") as handle:
-        np.savez(handle, trait=np.array(trait), binary=np.array(binary), methods=np.array(fastpgs_meta.METHODS), arms=np.array(fastpgs_meta.ARMS),
+        np.savez(handle, trait=np.array(trait), binary=np.array(binary), methods=np.array(aou_fastpgs.METHODS), arms=np.array(aou_fastpgs.ARMS),
                  research_ids=ids, families=np.arange(people) // 2, ancestry=np.where(np.arange(people) % 3 == 0, "AFR", "EUR"),
                  target=target, covariates=covariates, scores=scores, seed=np.array(1))
 
@@ -34,7 +34,7 @@ def test_every_method_is_tested_on_both_traits_and_a_failed_arm_is_named(tmp_pat
     # Without the long-read panel's exclusion every reported line is marked preliminary.
     reported = printed[printed.index(fastpgs_meta.PRELIMINARY):].splitlines()
     assert all(line.startswith("PRELIMINARY") for line in reported)
-    for method in fastpgs_meta.METHODS:
+    for method in aou_fastpgs.METHODS:
         assert f"=== {method}" in printed
     assert "=== lassosum2: 1 traits; no score in an arm for gout" in printed
     assert "AUC" in printed and "PRIMARY common relative gain" in printed

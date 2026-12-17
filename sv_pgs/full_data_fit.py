@@ -39,7 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
@@ -86,16 +86,16 @@ work; past this the model is refused every new trial and returns its best state,
 
 
 def stage0_lattice(
-    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float, highest: float = np.inf,
+    statistics: GenotypeSufficientStatistics, target_index: int, noise: float, log_variance_offset: F64Array, tolerance: float
 ) -> tuple[F64Array, float, float]:
     """The start lattice for one trait from Stage 0's single-variant likelihoods: precision n R_jj / sigma^2 and shift
     X~_j' y / sigma^2, which bound every cavity's; one per tie member (its group's column, signed), with
-    ``log_variance_offset`` over the members (Stage 0's active rows). ``highest``: the log variance past which one effect is as good as another."""
+    ``log_variance_offset`` over the members (Stage 0's active rows)."""
     ld = statistics.ld
     ties = TieGroups.from_tie_map(statistics.tie_map)
     single_precision = statistics.sample_count * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
-    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
+    return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
 
 
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
@@ -155,17 +155,6 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
         )
         for target in range(target_square.shape[0])
     ]
-
-
-def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentStart:
-    """A yes/no trait's start from the ``moment`` of its sites' response: a share h^2 of the variance of zeros and ones is, to first
-    order in the effects, a genetic variance of h^2 / (p (1 - p)) on the log odds, p the training prevalence.
-
-    It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
-    the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
-    prevalence = training_prevalence(sites.labels[sites.training])
-    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), np.pi**2 / 3.0)
-    return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
 def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
@@ -1568,7 +1557,7 @@ class _FullDataMeanField:
         (``keep_start``) among them (their outer-loop diagnostics describe another state: ``fit_empirical_bayes``)."""
         chosen, restored = list(hyperparameters), self.kept_start.copy()
         for model, best in enumerate(self.best):
-            if False and best is not None and best[0].elbo > self.elbo[model] + tolerance:
+            if best is not None and best[0].elbo > self.elbo[model] + tolerance:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
@@ -2043,7 +2032,6 @@ def fit_empirical_bayes(
         raise ValueError("Stage 0's targets must be the models, in order")
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
-    moments = [moment if entry is None else moments_on_log_odds(moment, entry) for moment, entry in zip(moments, model_sites)]
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples, the
     # dual solver's solves).
     gram_route = band is not None

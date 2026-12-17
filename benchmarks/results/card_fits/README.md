@@ -48,10 +48,6 @@ another on the processors. One took about 320 s on 16 cores, so 32 need nearly t
 the four hours that a run on a card has. Of the 32 only the first 26 minutes on a card are measured, to see where they go. Both changes came before a
 fit on a card had ended.*
 
-*At 20:56, before either fit had started, every Numba thread got a processor of its own on both sides (`OMP_PROC_BIND=close`, `OMP_PLACES=threads`).
-Without it two threads of a loop can share one: on 15 cores of an EPYC 7763 that slowed 4 of 8 runs of small loops, the worst to a third of its speed, and
-none of 8 with it. A sweep alone is timed both ways before the fit on the processors.*
-
 ## The prices
 
 US dollars an hour, list prices for us-central1, looked up on 16 December 2026. Those of the A100 and of N2D also stand in `launcher/workspace/spend.py`.

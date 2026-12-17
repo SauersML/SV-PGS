@@ -59,18 +59,6 @@ def draw_donors(founders: dict[str, str]) -> set[str]:
     return donors
 
 
-def record_fields(record) -> tuple[int, int, int, int, int, float, bool, str]:
-    """A biallelic record's position, end, allele lengths, length change, map position, whether its ALT is symbolic, and its SV type."""
-    alternate, length, kind = record.ALT[0], record.INFO.get("SVLEN"), str(record.INFO.get("SVTYPE") or "")
-    symbolic = alternate.startswith("<")
-    end = int(record.INFO.get("END") or record.POS + len(record.REF) - 1)
-    change = len(alternate) - len(record.REF)
-    if symbolic:
-        change = int(length) if length is not None else end - record.POS
-        change = -abs(change) if kind == "DEL" else change
-    return record.POS, end, len(record.REF), abs(int(length)) if symbolic and length is not None else len(alternate), change, float(record.INFO.get("CM")), symbolic, kind
-
-
 def read_region(task: tuple[str, str, int, int, list[str]]) -> dict[str, np.ndarray]:
     """A region's biallelic records with at least MINIMUM_DONOR_COUNT minor alleles among the ``donors``."""
     from cyvcf2 import VCF
@@ -85,7 +73,16 @@ def read_region(task: tuple[str, str, int, int, list[str]]) -> dict[str, np.ndar
         count = int(haplotypes.sum())
         if min(count, haplotypes.size - count) < MINIMUM_DONOR_COUNT:
             continue
-        for column, value in zip(fields.values(), (*record_fields(record), haplotypes)):
+        alternate, length, kind = record.ALT[0], record.INFO.get("SVLEN"), str(record.INFO.get("SVTYPE") or "")
+        symbolic = alternate.startswith("<")
+        end = int(record.INFO.get("END") or record.POS + len(record.REF) - 1)
+        change = len(alternate) - len(record.REF)
+        if symbolic:
+            change = int(length) if length is not None else end - record.POS
+            change = -abs(change) if kind == "DEL" else change
+        values = (record.POS, end, len(record.REF), abs(int(length)) if symbolic and length is not None else len(alternate), change,
+                  float(record.INFO.get("CM")), symbolic, kind, haplotypes)
+        for column, value in zip(fields.values(), values):
             column.append(value)
     vcf.close()
     haplotypes = fields.pop("haplotypes")

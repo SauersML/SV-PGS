@@ -66,7 +66,6 @@ from scipy.special import digamma, polygamma
 from scipy.stats import chi2
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
 from sv_pgs.scale_mixture_ep import (
     ROUGHNESS_ORDER,
@@ -302,7 +301,7 @@ def _noise_tables(
     return _NoiseTables(float(np.sqrt(variances[0])), 1.0 / spacing, log_density, 2.0 * mean, probabilities, directions, features, strips, squares[:, 0].copy(), envelopes)
 
 
-@compiled(parallel=True, error_model="numpy")
+@numba.njit(parallel=True, cache=True, error_model="numpy")
 def _fill_envelopes(log_heights, rates, squares, strips, envelopes):
     for point in numba.prange(squares.shape[0]):
         for strip in range(strips.shape[0]):
@@ -311,7 +310,7 @@ def _fill_envelopes(log_heights, rates, squares, strips, envelopes):
             envelopes[strip, point] = largest + np.log(np.sum(np.exp(terms - largest)))
 
 
-@compiled(error_model="numpy", inline="always")
+@numba.njit(cache=True, error_model="numpy", inline="always")
 def _cell(residual, scale, cells_per_unit):
     """The table cell of a residual, and its place in it from 0 to 1."""
     ratio = abs(residual) / scale
@@ -319,7 +318,7 @@ def _cell(residual, scale, cells_per_unit):
     return int(position), position - int(position)
 
 
-@compiled(error_model="numpy", inline="always")
+@numba.njit(cache=True, error_model="numpy", inline="always")
 def _hermite(place):
     """The quintic Hermite weights of the value, slope and bend at a cell's near end, then at its far end."""
     square, rest = place * place, 1.0 - place
@@ -331,14 +330,14 @@ def _hermite(place):
     )
 
 
-@compiled(error_model="numpy", inline="always")
+@numba.njit(cache=True, error_model="numpy", inline="always")
 def _interpolated(table, cell, weights):
     # By index: a view of a row would count a reference to the shared table, in every worker at once.
     near = weights[0] * table[cell, 0] + weights[1] * table[cell, 1] + weights[2] * table[cell, 2]
     return near + weights[3] * table[cell + 1, 0] + weights[4] * table[cell + 1, 1] + weights[5] * table[cell + 1, 2]
 
 
-@compiled(parallel=True, error_model="numpy")
+@numba.njit(parallel=True, cache=True, error_model="numpy")
 def _interpolate(residuals, scale, cells_per_unit, table, values):
     for row in numba.prange(residuals.shape[0]):
         cell, place = _cell(residuals[row], scale, cells_per_unit)
@@ -348,7 +347,7 @@ def _interpolate(residuals, scale, cells_per_unit, table, values):
 # ------------------------------------------------------------------ the exact level posterior
 
 
-@compiled(error_model="numpy", inline="always")
+@numba.njit(cache=True, error_model="numpy", inline="always")
 def _log_ceiling(own, low, high, envelope, tables):
     """A bound on log prod_j g(r_j - T) over low <= T <= high, log g the envelope: each factor at the reading's
     distance from the interval, where the chord between two table points in e^2 is above a convex function (past the
@@ -364,7 +363,7 @@ def _log_ceiling(own, low, high, envelope, tables):
     return total
 
 
-@compiled(error_model="numpy")
+@numba.njit(cache=True, error_model="numpy")
 def _prior_tail(distance, level_variance, tail):
     """log of bounds on the integrals of |T|^m N(T; 0, tau^2) over T > distance, m = 0, 1, 2. For a = distance / tau
     >= 0 they are Phi(-a), tau phi(a) and tau^2 (a phi(a) + Phi(-a)), with Phi(-a) <= 2 phi(a) / (a + sqrt(a^2 + 2))
@@ -379,7 +378,7 @@ def _prior_tail(distance, level_variance, tail):
     tail[0], tail[1], tail[2] = log_density + np.log(survival), log_density + log_scale, log_density + np.log(standardized + survival) + 2.0 * log_scale
 
 
-@compiled(error_model="numpy")
+@numba.njit(cache=True, error_model="numpy")
 def _tail_holds(own, edge, side, step, level_variance, bounds, tables, tail):
     """Whether h sum |T|^m F(T) over the nodes beyond ``edge`` (above it at side 1, below at -1) is within ``bounds``
     (logs), m = 0, 1, 2.
@@ -398,7 +397,7 @@ def _tail_holds(own, edge, side, step, level_variance, bounds, tables, tail):
     return True
 
 
-@compiled(error_model="numpy")
+@numba.njit(cache=True, error_model="numpy")
 def _log_moduli(own, first_level, step, count, level_variance, strip, tables, tail, moduli):
     """log of a bound on the strip modulus M_m(b), m = 0, 1, 2: the integral of |T^m F| along |Im T| = y < b.
 
@@ -437,7 +436,7 @@ def _log_moduli(own, first_level, step, count, level_variance, strip, tables, ta
         moduli[power] = np.logaddexp(moduli[power], largest + np.log(sums[power]))
 
 
-@compiled(error_model="numpy")
+@numba.njit(cache=True, error_model="numpy")
 def _certified_step(own, first_level, step, count, level_variance, strip, log_shares, tables, tail, moduli):
     """The largest step the strip certifies: the trapezoid rule's error is at most 2 M_m(b) / (e^(2 pi b / h) - 1)
     (Trefethen and Weideman 2014, Theorem 5.1), so h <= 2 pi b / ln(1 + 2 M_m(b) / e^log_shares_m)."""
@@ -448,7 +447,7 @@ def _certified_step(own, first_level, step, count, level_variance, strip, log_sh
 _DONE, _PAST_TABLES, _TOO_MANY_NODES, _NOT_FINITE = range(4)
 
 
-@compiled(error_model="numpy")
+@numba.njit(cache=True, error_model="numpy")
 def _person_posterior(own, person, level_variance, tolerance, node_limit, searching, tables, grid, summary, own_sums, mass, scatter, split):
     """One person's E-step (``level_posterior``), added to their chunk's sums; returns what came of it."""
     step, centre, below, above = grid[0, person], grid[1, person], grid[2, person], grid[3, person]
@@ -541,7 +540,7 @@ def _person_posterior(own, person, level_variance, tolerance, node_limit, search
     return _DONE
 
 
-@compiled(error_model="numpy")
+@numba.njit(cache=True, error_model="numpy")
 def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_variance, scatter, split):
     """Adds a person's part of Louis' identity: Var_T(sum_j D rho_j(T)), the information for (log tau^2, a), a
     scaling every noise variance by e^a, and the covariance of log tau^2's score with sum_j D rho_j(T).
@@ -575,7 +574,7 @@ def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_var
     split[2] += level_mean * noise_mean - cross
 
 
-@compiled(parallel=True, error_model="numpy")
+@numba.njit(parallel=True, cache=True, error_model="numpy")
 def _posterior_kernel(
     residuals, first, chunks, level_variance, tolerance, node_limit, searching, tables, grid, summary, occasion_sums, outcome, mass, scatter, split
 ):

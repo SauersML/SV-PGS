@@ -1,7 +1,0 @@
-quantity	expected	low	high
-strains: ridge's r2 less the expected one, mean over traits	0	-0.02	0.02
-crosses: ridge's r2 less the expected one, mean over traits	-0.02	-0.06	0.01
-strains: SV-PGS less ridge, share explained	0.015	0.005	0.03
-crosses: SV-PGS less ridge, share explained	0.03	0	0.06
-strains: traits for which SV-PGS explains more than ridge, of 38	33	27	38
-crosses: traits for which SV-PGS explains more than ridge, of 38	30	22	37

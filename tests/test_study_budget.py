@@ -339,9 +339,9 @@ def test_a_fit_job_given_its_arms_passes_them_to_the_driver(tmp_path):
 
 def test_a_job_given_an_after_script_runs_it_once_its_driver_has_finished(tmp_path):
     environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report", BUDGET_SLOT="train-2", UV_EXTRAS="--extra gpu", AFTER_SCRIPT="benchmarks/bench_real/aou_rivals.sh")
+    environment.update(THROUGH="report", BUDGET_SLOT="train-2", UV_EXTRAS="--extra gpu", AFTER_SCRIPT="benchmarks/bench_real/aou_ldpred2.sh")
     _spec, script = _submitted(environment)
-    assert '[ -n "benchmarks/bench_real/aou_rivals.sh" ]' in script and 'bash "$RUN/source/benchmarks/bench_real/aou_rivals.sh"' in script
+    assert '[ -n "benchmarks/bench_real/aou_ldpred2.sh" ]' in script and 'bash "$RUN/source/benchmarks/bench_real/aou_ldpred2.sh"' in script
     assert script.index('bash "$RUN/source/benchmarks') < script.index('mirror push || { mark "exit-push"')
     for refused_script in ("../escape.sh", "/abs/path.sh", "benchmarks/run.py"):
         environment["AFTER_SCRIPT"] = refused_script
