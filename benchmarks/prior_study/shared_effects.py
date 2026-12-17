@@ -1,11 +1,9 @@
 """A hundred yes/no traits share part of their effects: what do the rare ones gain? The page is benchmarks/results/shared_effects.
 
     python -m benchmarks.prior_study.shared_effects part --cohort COHORT --parts OUT --seeds 0
-    python -m benchmarks.prior_study.shared_effects again --cohort COHORT --parts OUT --seeds 0
     python -m benchmarks.prior_study.shared_effects join --parts OUT --out fits.tsv
 
-``part`` simulates and fits one sixtieth of a genome. ``again`` fits new traits in it, the sums of relatives that all parts show, and
-``join`` adds up the finished effects of relatives. The steps are those of ``related_diseases``. Its relatives have effects of different size at the same records; here a part of a
+``part`` simulates and fits one sixtieth of a genome, and ``join`` adds up the finished effects of relatives. The steps are those of ``related_diseases``. Its relatives have effects of different size at the same records; here a part of a
 trait's effects is the family's and the same for all its members, and the rest is the trait's own.
 """
 
@@ -19,7 +17,7 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, again, alone, in_groups, joined, matrices, observed, odds_per_liability, report, scored
+from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, alone, in_groups, joined, matrices, observed, odds_per_liability, report, scored
 from benchmarks.prior_study.shared_places import ACTIVE, COPIES, SEED, Region, _move
 
 TRAITS, FAMILY = 100, 10
@@ -125,7 +123,7 @@ def part(region: Region, name: str, seed: int) -> dict[str, np.ndarray]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("step", choices=("part", "again", "join"))
+    parser.add_argument("step", choices=("part", "join"))
     parser.add_argument("--parts", type=Path, required=True)
     parser.add_argument("--cohort", type=Path)
     parser.add_argument("--seeds", type=int, nargs="+", default=[])
@@ -139,10 +137,7 @@ def main() -> None:
         for seed in args.seeds:
             for name in args.scenarios:
                 started = time.time()
-                if args.step == "part":
-                    np.savez(args.parts / f"{name}_{seed}.npz", **part(region, name, seed))
-                else:
-                    again(region, args.parts, name, simulated(region, name, seed), SHARE, seed)
+                np.savez(args.parts / f"{name}_{seed}.npz", **part(region, name, seed))
                 print(f"{name} {seed}: {time.time() - started:.0f} s", flush=True)
         return
     rows, level = [], np.arange(TRAITS) // (TRAITS // FAMILY)
