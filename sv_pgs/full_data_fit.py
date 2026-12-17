@@ -700,8 +700,6 @@ class _FullDataMeanField:
         # The visiting order's genotypes on a card (``card_codes``), and each model's last sweep there with its laws in double and its exact residual.
         self._codes: Any = None
         self._exact: dict[int, tuple[float, float, float, float]] = {}
-        # Models' means and their X m (n), where a fetch formed them and the metric may move next (``_reweight``).
-        self._fitted: dict[int, tuple[F64Array, Any]] = {}
         self.version = 0
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
@@ -839,10 +837,11 @@ class _FullDataMeanField:
             self.version += 1
 
     def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it, without a read of the
+        store: the old one gives X m but for a combination of the covariates, which the new metric takes out as well."""
+        predictor = self.gaussian.array_module.asarray(self._predictor(self.residual[model], model)[:, None])
         self._move_sites(model, sites)
-        means, fitted = self._fitted.pop(model, (None, None))
-        self.residual[model], = self._sample_residuals([model], fitted if means is not None and np.array_equal(means, self.mean[:, model]) else None)
+        self.residual[model] = self.projected_targets[model] - self._in_metric(predictor, [model])[:, 0]
         self.reweights += 1
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
@@ -998,12 +997,10 @@ class _FullDataMeanField:
         """The residual at zero means: y_P."""
         return self.projected_targets[model].copy()
 
-    def _sample_residuals(self, models: Sequence[int], fitted: Any = None) -> list[F64Array]:
-        """y_P - Xp m at the current means of each of ``models``: one read of the store, or none with ``fitted`` = X m."""
-        if fitted is None:
-            fitted = _times(self.gaussian.source, self._group_values(self.mean[:, models]))
-            self.gaussian.count.note(len(models), "residual")
-        images = self._in_metric(fitted, models)
+    def _sample_residuals(self, models: Sequence[int]) -> list[F64Array]:
+        """y_P - Xp m at the current means of each of ``models``: one read of the store."""
+        images = self._image(self.mean[:, models], models)
+        self.gaussian.count.note(len(models), "residual")
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     def _residual_of(self, model: int) -> F64Array:
@@ -1149,12 +1146,7 @@ class _FullDataMeanField:
         if not models:
             return
         started = time.perf_counter()
-        fitted = _times(self.gaussian.source, self._group_values(self.mean[:, models]))
-        self.gaussian.count.note(len(models), "residual")
-        exact = self._sample_residuals(models, fitted)
-        for column, model in enumerate(models):
-            if self.sites[model] is not None:
-                self._fitted[model] = self.mean[:, model].copy(), fitted[:, column : column + 1]
+        exact = self._sample_residuals(models)
         off = [
             float(np.linalg.norm(self.residual[model] - own) / max(np.linalg.norm(self.projected_targets[model]), np.linalg.norm(own)))
             for model, own in zip(models, exact, strict=True)
