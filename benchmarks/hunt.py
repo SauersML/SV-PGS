@@ -267,7 +267,7 @@ def rival(row: Mapping, trait: int) -> dict[str, float]:
     return max((row[name][trait] for name in RIVALS if name in row), key=lambda score: score["r2"])
 
 
-def ended(fit: Mapping) -> bool:
+def scored(fit: Mapping) -> bool:
     """Whether the package gave a score before its limit."""
     return "why" not in fit
 
@@ -289,8 +289,8 @@ def aim(row: Mapping, name: str) -> float:
     the first. A fit without an end counts for ``ENDLESS`` only, and as 0 for the others."""
     first, *_, last = [*row["engines"].values()] * 2
     if name == CHANGE:
-        return fmean(before["r2"] - after["r2"] if ended(before) and ended(after) else 0.0 for before, after in zip(first, last))
-    return fmean(AIMS[name](fit, rival(row, trait)) if ended(fit) or name in ENDLESS else 0.0 for trait, fit in enumerate(first))
+        return fmean(before["r2"] - after["r2"] if scored(before) and scored(after) else 0.0 for before, after in zip(first, last))
+    return fmean(AIMS[name](fit, rival(row, trait)) if scored(fit) or name in ENDLESS else 0.0 for trait, fit in enumerate(first))
 
 
 # Where to look next.
@@ -407,7 +407,7 @@ class Runner:
         if keep:
             with self.lock, self.out.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(dict(more) | row | self.about) + "\n")
-        told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: [round(fit["r2"], 3) if ended(fit) else "no end" for fit in fits] for name, fits in row["engines"].items()}
+        told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: [round(fit["r2"], 3) if scored(fit) else "no end" for fit in fits] for name, fits in row["engines"].items()}
         print(*[f"{name} {value}" for name, value in more.items() if name != "point"], seed, told, f"{sum(fits[0].get('seconds', self.limit) for fits in row['engines'].values()):.0f} s", flush=True)
 
     def warm(self) -> None:
@@ -478,7 +478,7 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
             yield shared | {other: score["r2"] for other, score in others.items()} | {f"{other}_slope": score["slope"] for other, score in others.items()} | {
                 "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], "exact_under_learned": fit.get("exact_under_learned", {}).get("r2"), **{column: fit.get(column) for column in ("r2", "slope", "converged", "open_gain", "best_other", "seconds", "peak_gb")}, **fit.get("log", {}), "silent": "yes" if silent(fit) else "no",
                 "note": "; ".join(filter(None, [fit.get("why"), *(f"{other} gives no score" for other in others if "why" in others[other])])),
-            } | ({} if ended(fit) else {"r2": None, "slope": None, "silent": None})
+            } | ({} if scored(fit) else {"r2": None, "slope": None, "silent": None})
 
 
 def tables(folder: Path) -> dict[str, str]:

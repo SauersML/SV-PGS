@@ -105,3 +105,14 @@ def test_the_aims_and_the_table(tmp_path):
     row = dict(zip(hunt.SUMMARY, hunt.tables(tmp_path)["summary.tsv"].splitlines()[1].split("\t")))
     assert row["rival"] == "ridge_per_sd" and float(row["loss"]) == pytest.approx(0.175) and float(row["se"]) == pytest.approx(0.025) and row["silent"] == row["converged"] == "0.5"
     assert (row["studies"], row["no_end"], row["elastic"], row["change"]) == ("3", "1", "", "")
+
+
+def test_a_run_keeps_its_row_and_says_which_fit_had_no_end(tmp_path, monkeypatch, capsys):
+    row = {name: [{"r2": 0.25, "slope": 1.0}] for name in hunt.RIVALS} | {"engines": {"main": [{"r2": 0.5, "slope": 1.0, "seconds": 3.0}], "other": [{"r2": 0.0, "slope": math.nan, "why": "Stopped"}]}}
+    monkeypatch.setattr(hunt.os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
+    monkeypatch.setattr(hunt.drivers, "provenance", lambda: {"commit": "c", "python": "3.12"})
+    monkeypatch.setattr(hunt.subprocess, "run", lambda *_, **__: hunt.subprocess.CompletedProcess([], 0, json.dumps(row), ""))
+    runner = hunt.Runner(tmp_path / "confirm.0.jsonl", {"main": "."}, 1, 2, 60)
+    runner(hunt.MIDDLE, 5, {"setting": "middle"})
+    kept, = hunt.read(tmp_path / "confirm.0.jsonl")
+    assert kept["setting"] == "middle" and kept["cores"] == 2 and "'main': [0.5], 'other': ['no end']" in capsys.readouterr().out
