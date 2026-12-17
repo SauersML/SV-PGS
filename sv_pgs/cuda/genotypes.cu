@@ -255,6 +255,7 @@ extern "C" __global__ void join_records(
 }
 
 // Weights as the factor of X'(.). Number i of [disease][1 + COVARIATES] is a disease's w, or w times a covariate; column c is number (first + c) stride.
+// A stride above 1 leaves the weights alone, for the squares: all terms have one sign, and a rare allele's few carriers may have small weights.
 extern "C" __global__ void cut_weights(
     const float* const weights, const float* const covariates, const float* const peaks, const int first, const int stride, const int people, unsigned short* const pieces)
 {
@@ -264,7 +265,8 @@ extern "C" __global__ void cut_weights(
     const float weight = weights[(long long)disease * people + person], value = own ? weight * covariates[(long long)(own - 1) * people + person] : weight;
     const float peak = peaks[number];
     unsigned short* const high = pieces + (2LL * column) * people + person;
-    cut(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
+    if (stride > 1) cut_finely(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
+    else cut(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
 }
 
 // found [first + column][record] += the sums of the pieces, in the tile's own units.
