@@ -1,11 +1,12 @@
 """How fast a store's dosage codes come into memory, a byte each, from the disk and from the system's cache.
 
-    python -m benchmarks.store_speed codes CODES.npy FOLDER [--records 16384] [--threads 16]
+    python -m benchmarks.store_speed codes CODES.npy FOLDER [--records 16384] [--gigabytes 100] [--threads 16]
     python -m benchmarks.store_speed store STORE [--gigabytes 100] [--threads 16]
 
-``codes`` writes the first records of a file of codes [records, people] as both kinds of array a store can have, reads each
-back three times from the disk and three times from the cache, and deletes it. ``store`` reads a store that is there from its
-first record on and prints the speed of every tenth of it. GB are 10^9 decoded bytes.
+``codes`` writes the first records of a file of codes [records, people] as both kinds of array a store can have, over and over
+up to ``--gigabytes``. It reads each back three times after the system's cache has let go of it and three times straight on,
+from the cache where the file fits there, and deletes it. ``store`` reads a store that is there from its first record on and
+prints the speed of every tenth of it. GB are 10^9 decoded bytes.
 """
 from __future__ import annotations
 
@@ -56,26 +57,31 @@ def pass_over(arrays: list[CodeArray], records: int, threads: int, held: np.ndar
         return time.perf_counter() - begun
 
 
-def codes(path: Path, folder: Path, records: int, threads: int) -> None:
-    source = np.load(path, mmap_mode="r")
-    source = np.array(source[:records])
-    records, people = source.shape
+def codes(path: Path, folder: Path, records: int, gigabytes: float, threads: int) -> None:
+    source = np.array(np.load(path, mmap_mode="r")[:records])
+    people = source.shape[1]
+    records = max(source.shape[0], int(gigabytes * 1e9 / people))
+    entries, last_tile = records * people, (records - 1) // TILE * TILE
+
+    def tile(first: int) -> np.ndarray:
+        return source[np.arange(first, min(records, first + TILE)) % source.shape[0]]
+
     held = np.zeros((TILE, people), np.uint8)
-    print(f"{records} records, {people} people, {np.mean(~np.isin(source[::16], (0, 127, 254))):.4f} of the codes not whole, {threads} threads, in {folder}", flush=True)
+    print(f"{records} records, {source.shape[0]} of them different, {people} people, {np.mean(~np.isin(source[::16], (0, 127, 254))):.4f} of the codes not whole, {threads} threads, in {folder}", flush=True)
     for codec in ("raw", "zstd"):
         root = Path(tempfile.mkdtemp(prefix=f"{codec}.", dir=folder))
         begun = time.perf_counter()
-        write_half_codes(root, 0, "chr1", records, people, (source[first : first + TILE] for first in range(0, records, TILE)), codec=codec)
+        write_half_codes(root, 0, "chr1", records, people, map(tile, range(0, records, TILE)), codec=codec)
         written = time.perf_counter() - begun
         size = sum(file.stat().st_size for file in root.rglob("*") if file.is_file())
-        print(f"WRITTEN\t{codec}\t{source.size / written / 1e9:.2f} GB/s\t{size / source.size:.3f} bytes an entry\t{size / records / 1e3:.1f} GB per million records", flush=True)
+        print(f"WRITTEN\t{codec}\t{entries / written / 1e9:.2f} GB/s\t{size / entries:.3f} bytes an entry\t{size / records / 1e3:.1f} GB per million records", flush=True)
         array = CodeArray(dosage_array_directory(root, 0, "chr1"))
         for cold in (True, True, True, False, False, False):
             if cold:
                 forget([root])
             taken = pass_over([array], records, threads, held)
-            print(f"READ\t{codec}\t{'disk' if cold else 'cache'}\t{source.size / taken / 1e9:.2f} GB/s\t{1e6 / records * taken:.0f} s per million records", flush=True)
-        if not np.array_equal(held[: records % TILE or TILE], source[-(records % TILE or TILE) :]):
+            print(f"READ\t{codec}\t{'let go' if cold else 'straight on'}\t{entries / taken / 1e9:.2f} GB/s\t{1e6 / records * taken:.0f} s per million records", flush=True)
+        if not np.array_equal(held[: records - last_tile], tile(last_tile)):
             raise SystemExit(f"{codec} gave other codes back")
         array.close()
         shutil.rmtree(root)
@@ -105,6 +111,7 @@ def main() -> None:
     first.add_argument("path", type=Path)
     first.add_argument("folder", type=Path)
     first.add_argument("--records", type=int, default=16_384)
+    first.add_argument("--gigabytes", type=float, default=0, help="repeat the records up to this size")
     second = commands.add_parser("store")
     second.add_argument("root", type=Path)
     second.add_argument("--gigabytes", type=float, default=100)
@@ -112,7 +119,7 @@ def main() -> None:
         command.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)))
     args = parser.parse_args()
     if args.command == "codes":
-        codes(args.path, args.folder, args.records, args.threads)
+        codes(args.path, args.folder, args.records, args.gigabytes, args.threads)
     else:
         store(args.root, args.gigabytes, args.threads)
 
