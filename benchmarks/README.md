@@ -65,6 +65,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | How much does each type of variant matter, and does the fit know how sure it is? | Not known yet. | [`variant_effects`](results/variant_effects) |
 | Does a fit need tables of the correlation between records? | Not known yet. | [`without_tables`](results/without_tables) |
 | Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take? | Not known yet. | [`yeast_crosses`](results/yeast_crosses) |
+| Do structural variants make a score of a real trait better? 241 growth traits of wild yeast | Not known yet. | [`yeast_strains`](results/yeast_strains) |
 <!-- /results -->
 
 ## Where things are

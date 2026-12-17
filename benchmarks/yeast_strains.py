@@ -1,4 +1,4 @@
-"""The growth of about 910 wild yeast strains as cohorts of the contest, with and without their structural variants.
+"""The growth of about 885 wild yeast strains as cohorts of the contest, with and without their structural variants.
 
     python -m benchmarks.yeast_strains build DATA COHORTS
     python -m benchmarks.contest fit --cohort COHORTS/fifth_* --methods svpgs ridge --traits '*' --commit COMMIT --limit SECONDS --out FITS
@@ -107,7 +107,7 @@ def copy_numbers(path: Path, strains: list[str]) -> Iterator[tuple[tuple, np.nda
     the greater depth. Genes that the reference lacks are on ``UNPLACED``."""
     with tarfile.open(path) as archive:
         table, people, packed = (archive.extractfile(f"SVcalls/full1086.CNVs.MAC1.plink.{ending}").read() for ending in ("bim", "fam", "bed"))
-    names = [line.split()[1] for line in people.decode().splitlines()]
+    names = ["_".join(dict.fromkeys(line.split()[:2])) for line in people.decode().splitlines()]  # AGA_1a is in two columns
     order, rows = [names.index(strain) for strain in strains], table.decode().splitlines()
     for line, record in zip(rows, np.frombuffer(packed[3:], dtype=np.uint8).reshape(len(rows), -1), strict=True):
         number, _, _, position, first, _ = line.split()

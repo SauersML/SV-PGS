@@ -40,13 +40,13 @@ def test_the_copy_numbers_of_the_strains_asked_for(tmp_path):
     more = np.array([[1, 0, 0, 0, 1], [0, 1, 1, 0, 1]])
     pairs = np.where(more[..., None] == [[[1]], [[0]]], 0, 1).repeat(2, axis=2)  # 0 is twice the first allele
     packed = np.packbits(np.pad(pairs.reshape(2, -1), ((0, 0), (0, 6))), axis=1, bitorder="little")
-    files = {"bim": b"1\tYX1_Cov0.75\t0\t8\t1\t2\n17\tYX2_Cov1.25\t0\t99\t2\t1\n", "fam": b"".join(b"S%d S%d 0 0 0 -9\n" % (number, number) for number in range(5)), "bed": bytes([108, 27, 1]) + packed.tobytes()}
+    files = {"bim": b"1\tYX1_Cov0.75\t0\t8\t1\t2\n17\tYX2_Cov1.25\t0\t99\t2\t1\n", "fam": b"S0 S0 0 0 0 -9\nS1 S1 0 0 0 -9\nS2 S2 0 0 0 -9\nS3 S3 0 0 0 -9\nS4 1a 0 0 0 -9\n", "bed": bytes([108, 27, 1]) + packed.tobytes()}
     with tarfile.open(tmp_path / "calls.tar.gz", "w:gz") as archive:
         for ending, content in files.items():
             entry = tarfile.TarInfo(f"SVcalls/full1086.CNVs.MAC1.plink.{ending}")
             entry.size = len(content)
             archive.addfile(entry, io.BytesIO(content))
-    fields, codes = zip(*yeast_strains.copy_numbers(tmp_path / "calls.tar.gz", ["S4", "S0", "S1", "S3"]))
+    fields, codes = zip(*yeast_strains.copy_numbers(tmp_path / "calls.tar.gz", ["S4_1a", "S0", "S1", "S3"]))
     assert fields == ((1, 8, 8, 1, 1, 1, True, "CNV"), (17, 99, 99, 1, 1, 1, True, "CNV"))
     assert np.array(codes).tolist() == (254 * more[:, [4, 0, 1, 3]]).tolist()
 

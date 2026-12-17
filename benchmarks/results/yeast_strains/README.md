@@ -10,15 +10,15 @@ behind it?
 **The data.** Loegler et al., Nature 2025 (doi 10.1038/s41586-025-09637-0), deposited under CC BY 4.0 (doi 10.5281/zenodo.15698884): the genomes of wild
 yeast strains assembled from long reads, the SVs found in them, the copy number of their genes, and their growth in many media after 24, 38, 40 or 48 hours. The deposit
 lacks the SNPs and short indels. They come from the 1,011 yeast genomes of Peter et al., Nature 2018 (doi 10.1038/s41586-018-0030-5), which are the same strains
-under the same names; about 910 strains have everything. A strain without a value for a trait counts as average in that trait's training and isn't scored. SNPs and indels pass the authors' own filter: depth 10, genotype quality 20, less than 1% missing. Every kind of record
-needs a frequency of 1% or more.
+under the same names. About 885 strains have all of these and a value for at least nine traits in ten. A strain without a value for a trait counts as average in that trait's training and isn't scored.
+SNPs and indels pass the authors' own filter: depth 10, genotype quality 20, less than 1% missing. Every kind of record needs a frequency of 1% or more.
 
 **Compared.** Each trait twice with SV-PGS and twice with ridge regression: with all records, and without the SVs and the genes' copy numbers. Outcomes are turned into
 normal scores by rank, as the authors do. A gene's copy number is given as the authors give it to their own analyses: one record for each depth of
 reads, half a copy apart, which says whether a strain has more. Covariates are the ploidy and ten components of the common SNPs, the same in both fits.
 
 **The split.** Wild strains are related in groups, some almost identical. Strains that are joined by a chain of pairs with less than 0.1% different bases stay
-together; that gives about 675 groups, the largest of 31 strains. Whole groups are held out, a fifth of the strains at a time, and every strain once.
+together; that gives several hundred groups, the largest of about 30 strains. Whole groups are held out, a fifth of the strains at a time, and every strain once.
 
 ## How it will be judged
 
@@ -34,6 +34,6 @@ them, over all five fifths.
 
 ## What was expected
 
-`predicted.tsv`. In 737 strains only strong effects can be found, and common SVs that sit among well-tagged SNPs add nothing. What SNPs tell badly are genes with many copies, such as the
+`predicted.tsv`. In about 710 strains only strong effects can be found, and common SVs that sit among well-tagged SNPs add nothing. What SNPs tell badly are genes with many copies, such as the
 ones that make strains resist copper or salt. So a few traits should gain a lot and most nothing: a sure gain for 8% of the traits, and a mean gain of .004. Somewhat more than half of
 all traits should have a gain above 0, most of them by chance.
