@@ -618,7 +618,7 @@ _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual
 # and the metric's column squares (per member, per group, and the training mask's); over the samples, the metric's
 # weights, root weights and targets, the training targets, the projected target and the cold start's residual.
 _ORACLE_MEMBER_ARRAYS = ("site_precision", "member_squares", "group_squares", "training_squares")
-_ORACLE_SAMPLE_ARRAYS = ("weights", "root", "panels_root", "targets", "training_targets", "projected_target", "cold_residual")
+_ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a factor", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
 
@@ -1036,10 +1036,11 @@ class _FullDataMeanField:
         ))
 
     def _move_sites(self, model: int, sites: BernoulliSites | None) -> None:
-        """Model ``model``'s metric at ``sites``: every metric-bound array rebuilt."""
+        """Model ``model``'s metric at ``sites``: every metric-bound array rebuilt and the old metric's panels released."""
         if sites is not self.sites[model]:
             self.sites[model] = sites
             self._install_metric()
+            self._panel_grams.drop(model)
 
     def _cold_state(self, model: int) -> None:
         """Model ``model`` back at the cold start (the recipe: zero moments or the start means, the start's sites, and

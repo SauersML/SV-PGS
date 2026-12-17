@@ -31,6 +31,7 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
   records, draws and noise in all of them; the heritability stays the same, so more for the SVs is less for the rest.
 - ``cases_50``, ``cases_10``, ``cases_2``: ``annotated`` on the liability scale, with that many percent cases. A seed has the
   same liability in all three, and only the threshold differs.
+- ``sv_10_often_binary_50``, ``_10``, ``_2``: ``sv_10_often`` as a liability, likewise.
 
     python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 5
     python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
@@ -61,7 +62,9 @@ SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "
 CASE_SCENARIOS = {"cases_50": 0.5, "cases_10": 0.1, "cases_2": 0.02}
 FEW_CASES = {f"{scenario}_binary_{share}": (scenario, float(share) / 100) for scenario in ("sparse", "infinitesimal") for share in ("0.5", "1", "2", "5")}
 """The quantitative scenario behind each, and the share of cases."""
-SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS, *CASE_SCENARIOS, *FEW_CASES)
+SV_CASES = {f"sv_10_often_binary_{share}": ("sv_10_often", share / 100) for share in (50, 10, 2)}
+BEHIND = {**FEW_CASES, **SV_CASES}
+SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS, *CASE_SCENARIOS, *BEHIND)
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
 5% is the stronger setting."""
@@ -76,13 +79,25 @@ ZERO_NODE = -40.0
 """The log variance, relative to a causal record's, that stands for no effect."""
 TAIL_FREEDOM = 2.5
 ANCESTRY_VARIANCE = 0.05
-PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2, **CASE_SCENARIOS, **{name: share for name, (_, share) in FEW_CASES.items()}}
+PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2, **CASE_SCENARIOS, **{name: share for name, (_, share) in BEHIND.items()}}
 COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
 BLOCK = 2048
 RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
 """``--measured``: the Beta law of r^2 of repeats (mean 0.75) and of other records of at least 50 bp (mean 0.6)."""
 ABSENT = 0.15
 """``--measured``: the share of records of at least 50 bp that no one measured."""
+
+
+def covariate_part(samples: dict) -> np.ndarray:
+    """What sex and age add to every person's trait, or liability."""
+    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+    return COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+
+
+def information(cases: float) -> float:
+    """How many people with a measured liability tell as much about small effects on it as one person of whom only the yes or
+    no is known, where a share ``cases`` says yes."""
+    return float(norm.pdf(norm.ppf(cases)) ** 2 / (cases * (1.0 - cases)))
 
 
 def tail_nodes(freedom: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
@@ -97,7 +112,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
     """(nodes [K], weights [classes, K], log scale [records], class [records]) of a scenario, before the heritability sets
     the level. The classes are the truth's own: the store's, or in SV_SCENARIOS other records and SVs. The nodes are
     evenly spaced, so the oracle can use them as the fit's lattice."""
-    name = FEW_CASES[name][0] if name in FEW_CASES else name
+    name = BEHIND[name][0] if name in BEHIND else name
     labels, classes = table["class_labels"], table["class_index"]
     length, frequency = np.log(table["sv_length"].astype(np.float64)), table["frequency"]
     log_variance = np.log(2.0 * frequency * (1.0 - frequency))
@@ -169,9 +184,9 @@ FIT_ANNOTATIONS = ("sv_length", "in_exon", "in_gene", "log_tss_distance", "noise
 
 def stream(scenario: str) -> int:
     """The number a scenario's random draws are seeded with: one for all of SV_SCENARIOS, one for all of CASE_SCENARIOS, and
-    in FEW_CASES that of the quantitative trait behind it."""
-    if scenario in FEW_CASES:
-        scenario = FEW_CASES[scenario][0]
+    in BEHIND that of the quantitative trait behind it."""
+    if scenario in BEHIND:
+        scenario = BEHIND[scenario][0]
     return SCENARIOS.index(next((next(iter(group)) for group in (SV_SCENARIOS, CASE_SCENARIOS) if scenario in group), scenario))
 
 
@@ -271,8 +286,7 @@ def main() -> None:
     noise = np.random.default_rng(STUDY_SEED)
     # The fits' ancestry covariates: every person's proportions as principal components would give them, not exactly.
     save(args.cohort / "pcs_truth.npz", pcs=ancestry[:, :4] + 0.03 * noise.standard_normal((people, 4)))
-    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
-    fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+    fixed = covariate_part(samples)
     for column, ((scenario, heritability, seed), truth) in enumerate(zip(keys, truths)):
         rng = np.random.default_rng([STUDY_SEED, stream(scenario), seed, 1])
         liability = genetic[:, column] + np.sqrt(1.0 - heritability) * rng.standard_normal(people)
