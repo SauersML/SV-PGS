@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy.optimize import minimize_scalar
+from scipy.special import expit
 
 from sv_pgs import single_precision, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
@@ -15,6 +15,20 @@ from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import Asked, about, terms_of
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source
+
+
+def _least_loss(chance: np.ndarray, covariates: np.ndarray, moved: np.ndarray) -> float:
+    """K itself: what people of these chances lose if their log odds move so far and the covariates' effects follow, by Newton's method."""
+    effects = -np.linalg.solve((covariates.T * (chance * (1.0 - chance))) @ covariates, covariates.T @ (chance * (1.0 - chance) * moved))
+    for _turn in range(60):
+        odds = covariates @ effects + moved
+        now = expit(np.log(chance / (1.0 - chance)) + odds)
+        step = np.linalg.solve((covariates.T * (now * (1.0 - now) + 1e-12)) @ covariates, covariates.T @ (now - chance))
+        effects -= step / max(1.0, np.abs(step).max())
+        if np.abs(step).max() < 1e-9:
+            break
+    odds = covariates @ effects + moved
+    return float((np.logaddexp(np.log1p(-chance), np.log(chance) + odds) - chance * odds).sum())
 
 
 @pytest.mark.parametrize("cases", [0.2, 0.01])
@@ -35,16 +49,33 @@ def test_a_records_own_curve_is_the_sum_over_its_people(cases: float) -> None:
         weighted = np.sqrt(reference.weights) * own
         square = weighted @ weighted - np.square(root.T @ weighted).sum()
         np.testing.assert_allclose([terms.square[record], terms.pull[record]], [square, own @ reference.pull / np.sqrt(square)], rtol=1e-6)
-        middle = own @ reference.weights / reference.weights.sum()
-        share = square / (reference.weights @ np.square(own - middle))
         for far in (-4.0, -1.5, 0.4, 1.5, 4.0):
-            step = far / np.sqrt(square) * (own - middle)
-
-            def height(constant: float, step: np.ndarray = step) -> float:
-                return float((np.log1p(reference.chance * np.expm1(constant + step)) - reference.chance * (constant + step)).sum())
-
-            exact = share * minimize_scalar(height, bracket=(-0.1, 0.1)).fun
+            exact = _least_loss(reference.chance, covariates, far / np.sqrt(square) * own)
             assert abs(yes_no_terms._lost(far, terms.bend[record], terms.share[record], 1.0) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
+
+
+@pytest.mark.parametrize(("carriers", "ill"), [((0, 5), (0, 5)), ((5, 5), (5, 5)), ((5, 5), (3, 4)), ((3, 40), (0, 0)), ((30, 0), (30, 0))])
+def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int, int]) -> None:
+    """Records whose carriers are all cases, or none, or whose chances differ tenfold, beside a covariate that takes a part of them: far out a likelihood is flat or falls, and near the truth it is the people's."""
+    group = np.repeat([0, 1], [5_000, 400])
+    labels, codes = np.zeros(group.size), np.full((1, group.size), -CODES_PER_DOSAGE, dtype=np.int8)
+    for number, (size, share, found, cases) in enumerate(zip((5_000, 400), (0.004, 0.05), carriers, ill, strict=True)):
+        own = np.flatnonzero(group == number)
+        codes[0, own[:found]], labels[own[:cases]], labels[own[-int(size * share) :]] = 0, 1.0, 1.0
+    covariates = np.column_stack([np.ones(group.size), group])
+    reference = about(labels, covariates, np.zeros(group.size), np.ones(group.size, dtype=bool))
+    terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 20).host_codes, Asked.about(reference, covariates))
+    pull, bend, share = terms.pull[0], terms.bend[0], terms.share[0]
+
+    def height(far: float) -> float:
+        return pull * far - yes_no_terms._lost(far, bend, share, 1.0)
+
+    unit = np.sqrt(terms.square[0]) * codes.std() / CODES_PER_DOSAGE  # standard errors in one log odd per allele
+    for way in (-1.0, 1.0):
+        assert height(way * 2_000.0 * unit) - height(way * 1_000.0 * unit) < 0.1
+    for effect in (-1.0, 0.5, 1.0):
+        exact = _least_loss(reference.chance, covariates, effect * (codes[0] == 0).astype(np.float64))
+        assert abs(yes_no_terms._lost(effect * unit, bend, share, 1.0) - exact) < 0.05 + 0.1 * exact, (effect, exact)
 
 
 def test_heights_in_single_precision_are_those_in_double() -> None:
