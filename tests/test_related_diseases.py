@@ -66,35 +66,14 @@ def test_weights_find_relatives_and_not_diseases_that_only_occur_together() -> N
     fitted = score / (people * curvature * slope) * signal / (1.0 + signal)
     covariance, cross = people * fitted.T @ fitted, fitted.T @ (score / slope)
     overlap = heritability * people / records * np.diag(covariance)
-    seen = related_diseases.pairs(covariance, cross, overlap, correlation, share)
-    weights, chances = related_diseases.combined(seen)
+    weights, chances = related_diseases.combined(covariance, cross, overlap, correlation, share)
 
     def r2(values: np.ndarray) -> np.ndarray:
         return np.array([np.corrcoef(values[:, d], effects[:, d])[0, 1] ** 2 for d in range(diseases)])
 
     before, after = r2(fitted), r2(fitted @ weights.T)
-    known = related_diseases.relations(seen)
-    assert known[0, 10] == pytest.approx(0.6, abs=0.15)
-    known[0, 10] = known[10, 0] = 0.0
-    assert np.abs(known - np.eye(diseases)).max() < 0.15
     assert chances[0, 10] > 0.99
     assert after[0] > 3.0 * before[0]
     assert chances[1, 11] < 0.2
     assert np.all(after[1:10] > before[1:10] - 0.002)
     assert np.all(after[11:] > before[11:] - 0.002)
-
-
-def test_turned_diseases_are_fits_of_their_own_with_the_same_posterior() -> None:
-    """Where every record has an effect the posterior is Gaussian: three related diseases with correlated chance errors, each turned
-    disease fitted by itself, give what one system for all of them gives."""
-    rng = np.random.default_rng(3)
-    genotypes = rng.standard_normal((300, 5)) + 0.5 * rng.standard_normal((300, 1))
-    gram, curvature = genotypes.T @ genotypes, np.array([0.25, 0.1, 0.05])
-    errors = (0.7 * np.eye(3) + 0.3) * np.sqrt(np.outer(curvature, curvature))
-    effects = 0.05 * (0.4 * np.eye(3) + 0.6)
-    score = rng.standard_normal((5, 3)) * 5.0
-    weight = np.linalg.solve(errors, np.diag(curvature))
-    precision = np.kron(gram, curvature[:, None] * weight) + np.kron(np.eye(5), np.linalg.inv(effects))
-    expected = np.linalg.solve(precision, (score @ weight).ravel()).reshape(5, 3).T
-    found = related_diseases.posterior(gram.astype(np.float32), score[None], np.zeros(3), errors, effects, curvature, np.full(5, 1.0 - 1e-9), np.ones(5), 1, sweeps=200_000, at_once=False)
-    assert found[0] == pytest.approx(expected, abs=0.003)

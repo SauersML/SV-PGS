@@ -49,23 +49,6 @@ So one power is too simple for small variants at `middle` and `strong`: up to a 
 beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
 187 causal SVs a strength; about their curvature it says nothing.
 
-### Predicted before it was measured
-
-`benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/d4add496`, calculates these numbers without the simulation, from the history, the
-selection on the traits and the direct harm. The h where it turns, with the predicted range, and the power for small variants:
-
-| Strength | Predicted, 17 December | Turn, predicted | Turn, measured | Power, predicted | Power, measured |
-|---|---|---|---|---|---|
-| `weak` | 01:27 | .10 (.07 to .13) | .063 (.017) | -.29 | -.36 (.04) |
-| `middle` | 01:27 | .047 | .063 (.018) | -.41 | -.34 (.05) |
-| `strong` | 01:27 | .013 (.008 to .022) | .029 (.007) | -.63 | -.48 (.04) |
-| `harsh` | 02:58 | .0035 (.002 to .008) | not yet | -.85 (-.95 to -.73) | not yet |
-
-If only the selection on the traits acted, the turn would be at .28, .20 and .13 for the first three and at .08 for `harsh`. The measured turns are far
-below that, so the direct harm of the variants makes most of the relation. At `weak` and `strong` the measured turn lies outside the predicted
-range, in opposite directions; why is open. For `harsh` the variance per allele is also predicted for each of eight classes of frequency, from the
-rarest: 1.9, 1.3, .9, .6, .24, .12, .03 and .015. Its regions had not been counted when this was written.
-
 ## The heritability
 
 A trait with a heritability of .5 spread over 2,900 Mb has .00034 in 2 Mb. Nobody finds anything there with 10,000 people. What counts for a

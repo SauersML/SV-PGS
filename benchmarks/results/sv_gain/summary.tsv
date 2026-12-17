@@ -743,10 +743,6 @@ sv_10_often	0.05	all	10000	all	all	error	one_density - one_density, without SVs	
 sv_10_often	0.05	all	10000	all	all	error per sv_share	one_density - one_density, without SVs	17	-0.31225	0.035774				1	1 one_density, without SVs: not run	13864218
 sv_10_often	0.05	all	10000	all	all	r2	full - one_density	18	0.008745	0.0043279				0		13864218
 sv_10_often	0.05	all	10000	all	all	r2	full, without SVs - one_density, without SVs	17	-0.0037535	0.0027661				0		13864218
-sv_10_often	0.05	all	10000	all	all	r2	one_density, repeated - one_density	1	0					0		13864218
-sv_10_often	0.05	all	10000	all	all	seconds	one_density, repeated - one_density	0						1	1 one_density, repeated: not measured	
-sv_10_often	0.05	all	10000	all	all	r2	one_density, without SVs, repeated - one_density, without SVs	1	0					0		13864218
-sv_10_often	0.05	all	10000	all	all	seconds	one_density, without SVs, repeated - one_density, without SVs	0						1	1 one_density, without SVs, repeated: not measured	
 sv_10_often	0.05	all	10000	all	converged	r2	full	12	0.55077	0.042631		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	all	converged	slope	full	12	1.0355	0.037353		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	all	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -793,10 +789,6 @@ sv_10_often	0.05	all	10000	EUR	all	error	one_density - one_density, without SVs	
 sv_10_often	0.05	all	10000	EUR	all	error per sv_share	one_density - one_density, without SVs	17	-0.32384	0.044742				1	1 one_density, without SVs: not run	13864218
 sv_10_often	0.05	all	10000	EUR	all	r2	full - one_density	18	0.0043444	0.0038468				0		13864218
 sv_10_often	0.05	all	10000	EUR	all	r2	full, without SVs - one_density, without SVs	17	-0.0061325	0.0060858				0		13864218
-sv_10_often	0.05	all	10000	EUR	all	r2	one_density, repeated - one_density	1	0					0		13864218
-sv_10_often	0.05	all	10000	EUR	all	seconds	one_density, repeated - one_density	0						1	1 one_density, repeated: not measured	
-sv_10_often	0.05	all	10000	EUR	all	r2	one_density, without SVs, repeated - one_density, without SVs	1	0					0		13864218
-sv_10_often	0.05	all	10000	EUR	all	seconds	one_density, without SVs, repeated - one_density, without SVs	0						1	1 one_density, without SVs, repeated: not measured	
 sv_10_often	0.05	all	10000	EUR	converged	r2	full	12	0.56557	0.04932		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EUR	converged	slope	full	12	1.0655	0.071802		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EUR	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -843,10 +835,6 @@ sv_10_often	0.05	all	10000	AFR_admixed	all	error	one_density - one_density, with
 sv_10_often	0.05	all	10000	AFR_admixed	all	error per sv_share	one_density - one_density, without SVs	17	-0.30416	0.04054				1	1 one_density, without SVs: not run	13864218
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	full - one_density	18	0.012198	0.0053471				0		13864218
 sv_10_often	0.05	all	10000	AFR_admixed	all	r2	full, without SVs - one_density, without SVs	17	-0.0028629	0.0018619				0		13864218
-sv_10_often	0.05	all	10000	AFR_admixed	all	r2	one_density, repeated - one_density	1	0					0		13864218
-sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	one_density, repeated - one_density	0						1	1 one_density, repeated: not measured	
-sv_10_often	0.05	all	10000	AFR_admixed	all	r2	one_density, without SVs, repeated - one_density, without SVs	1	0					0		13864218
-sv_10_often	0.05	all	10000	AFR_admixed	all	seconds	one_density, without SVs, repeated - one_density, without SVs	0						1	1 one_density, without SVs, repeated: not measured	
 sv_10_often	0.05	all	10000	AFR_admixed	converged	r2	full	12	0.54172	0.04334		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AFR_admixed	converged	slope	full	12	1.0338	0.032521		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AFR_admixed	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -893,10 +881,6 @@ sv_10_often	0.05	all	10000	AMR_admixed	all	error	one_density - one_density, with
 sv_10_often	0.05	all	10000	AMR_admixed	all	error per sv_share	one_density - one_density, without SVs	17	-0.29733	0.031538				1	1 one_density, without SVs: not run	13864218
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	full - one_density	18	0.0050839	0.0033528				0		13864218
 sv_10_often	0.05	all	10000	AMR_admixed	all	r2	full, without SVs - one_density, without SVs	17	-0.0055429	0.0039701				0		13864218
-sv_10_often	0.05	all	10000	AMR_admixed	all	r2	one_density, repeated - one_density	1	0					0		13864218
-sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	one_density, repeated - one_density	0						1	1 one_density, repeated: not measured	
-sv_10_often	0.05	all	10000	AMR_admixed	all	r2	one_density, without SVs, repeated - one_density, without SVs	1	0					0		13864218
-sv_10_often	0.05	all	10000	AMR_admixed	all	seconds	one_density, without SVs, repeated - one_density, without SVs	0						1	1 one_density, without SVs, repeated: not measured	
 sv_10_often	0.05	all	10000	AMR_admixed	converged	r2	full	12	0.56925	0.039738		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AMR_admixed	converged	slope	full	12	1.0481	0.051009		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	AMR_admixed	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -943,10 +927,6 @@ sv_10_often	0.05	all	10000	EAS	all	error	one_density - one_density, without SVs	
 sv_10_often	0.05	all	10000	EAS	all	error per sv_share	one_density - one_density, without SVs	17	-0.33378	0.056968				1	1 one_density, without SVs: not run	13864218
 sv_10_often	0.05	all	10000	EAS	all	r2	full - one_density	18	0.007075	0.0058301				0		13864218
 sv_10_often	0.05	all	10000	EAS	all	r2	full, without SVs - one_density, without SVs	17	-0.0023618	0.0016333				0		13864218
-sv_10_often	0.05	all	10000	EAS	all	r2	one_density, repeated - one_density	1	0					0		13864218
-sv_10_often	0.05	all	10000	EAS	all	seconds	one_density, repeated - one_density	0						1	1 one_density, repeated: not measured	
-sv_10_often	0.05	all	10000	EAS	all	r2	one_density, without SVs, repeated - one_density, without SVs	1	0					0		13864218
-sv_10_often	0.05	all	10000	EAS	all	seconds	one_density, without SVs, repeated - one_density, without SVs	0						1	1 one_density, without SVs, repeated: not measured	
 sv_10_often	0.05	all	10000	EAS	converged	r2	full	12	0.52561	0.06406		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EAS	converged	slope	full	12	1.0227	0.064401		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	EAS	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218
@@ -993,10 +973,6 @@ sv_10_often	0.05	all	10000	SAS	all	error	one_density - one_density, without SVs	
 sv_10_often	0.05	all	10000	SAS	all	error per sv_share	one_density - one_density, without SVs	17	-0.35701	0.047581				1	1 one_density, without SVs: not run	13864218
 sv_10_often	0.05	all	10000	SAS	all	r2	full - one_density	18	0.012114	0.00742				0		13864218
 sv_10_often	0.05	all	10000	SAS	all	r2	full, without SVs - one_density, without SVs	17	-0.0017618	0.0023335				0		13864218
-sv_10_often	0.05	all	10000	SAS	all	r2	one_density, repeated - one_density	1	0					0		13864218
-sv_10_often	0.05	all	10000	SAS	all	seconds	one_density, repeated - one_density	0						1	1 one_density, repeated: not measured	
-sv_10_often	0.05	all	10000	SAS	all	r2	one_density, without SVs, repeated - one_density, without SVs	1	0					0		13864218
-sv_10_often	0.05	all	10000	SAS	all	seconds	one_density, without SVs, repeated - one_density, without SVs	0						1	1 one_density, without SVs, repeated: not measured	
 sv_10_often	0.05	all	10000	SAS	converged	r2	full	12	0.51113	0.05698		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	SAS	converged	slope	full	12	1.0674	0.032522		270.25	1	6	6 not converged	13864218
 sv_10_often	0.05	all	10000	SAS	converged	seconds	full	12	265.59	16.18		270.25	1	6	6 not converged	13864218

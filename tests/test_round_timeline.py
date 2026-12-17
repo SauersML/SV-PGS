@@ -18,7 +18,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import ARM_PARTS, STEP_NAMES
 from benchmarks import profile_log, round_timeline
 from tests.sources import SOURCES
-from tests.workspace import (  # noqa: F401
+from tests.test_workspace_pipeline import (  # noqa: F401
     BUDGET,
     _bindings,
     _Recorder,
