@@ -159,6 +159,10 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
 
 
+RANK = 150
+"""The directions in which a class density's 700 coefficients moved the variants independently."""
+
+
 def mean_field_curvature(
     moves: CavityMoves, count: int, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
     residual_dimension: float | None, inverse_form: Callable[[F64Array], tuple[F64Array, float]],
@@ -174,7 +178,7 @@ def mean_field_curvature(
     the last term the noise's own response; a known noise (``residual_dimension`` None) has none. ``inverse_form`` is
     T -> T'R^-1 T and its error. A variant with no variance does not respond.
 
-    Of many coefficients few move the variants independently: a class density's 700 did so in about 150 directions. Y'U tells which, to
+    Of many coefficients few move the variants independently (``RANK``). Y'U tells which, to
     float64, and U is held on those alone; over all variants it is the largest array of a fit."""
     mean, variance, shift, third, fourth = moments
     live = variance > 0.0
