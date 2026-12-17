@@ -127,7 +127,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
             xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns], grid=problem["grid"][columns], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=_GRAM_COLUMNS, every_panel=True,
         )
 
     def tiles():
@@ -251,7 +251,7 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
         sweeps = PanelSweeps(
             np, kernels, layout, grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"], residuals=problem["residuals"],
             log_density=problem["log_density"], grid=problem["grid"], log_scale=problem["log_scale"], squares=problem["squares"],
-            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=lambda: _GRAM_COLUMNS,
+            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=_GRAM_COLUMNS,
         )
         tiles = ((start, stop, tile, device) for (start, stop), tile, device in zip(problem["bounds"], problem["tiles"], problem["devices"]))
         return *sweeps.sweep(tiles, problem["noise"]), sweeps.moments()

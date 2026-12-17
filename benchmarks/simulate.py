@@ -102,7 +102,7 @@ def recombination_map(length: int, rng: np.random.Generator, still: int = 0):
     return msprime.RateMap(position=edges.astype(float), rate=rate)
 
 
-def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool, still: int):
+def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool, still: int = 0):
     """``wanted`` sites of one chromosome: positions, map positions in cM and haplotypes [sites, 2 * people], whose
     people are reordered by ``order``. At least half of the sites have a minor allele frequency of 1% or more."""
     import msprime
@@ -166,9 +166,14 @@ def principal_components(dosages: np.ndarray, count: int, rng: np.random.Generat
     return scores.astype(np.float64) * np.sqrt(centred.shape[1])
 
 
+def causal_weight(kind: np.ndarray, in_exon: np.ndarray) -> np.ndarray:
+    """How likely each record is to be causal, relative to the others."""
+    return CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
+
+
 def causal_effects(kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, count: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     """``count`` causal records, structural ones and exons enriched, and their effects per allele before a trait's scale."""
-    weight = CAUSAL_WEIGHT[kind] * np.where(in_exon, 5.0, 1.0)
+    weight = causal_weight(kind, in_exon)
     chosen = rng.choice(kind.size, size=count, replace=False, p=weight / weight.sum())
     return chosen, rng.normal(size=count) * EFFECT_SCALE[kind[chosen]] * (2 * frequency[chosen] * (1 - frequency[chosen])) ** (FREQUENCY_POWER / 2)
 

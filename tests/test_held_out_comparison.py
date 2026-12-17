@@ -1,4 +1,4 @@
-"""Held-out comparison tests (sv_pgs.held_out_comparison), with the size gate that checks their null calibration.
+"""Held-out comparison tests (all_of_us.held_out_comparison), with the size gate that checks their null calibration.
 
 The null-calibration checks simulate frozen scores on a held-out set, the situation the primary SV-PGS claim meets.
 """
@@ -10,12 +10,10 @@ import numpy as np
 import pytest
 from scipy import special, stats
 
+from all_of_us import output_tables
 from all_of_us import report
 from all_of_us.config import ARMS
-from sv_pgs import output_tables
-from sv_pgs._typing import NDArray
-from sv_pgs.config import TraitType
-from sv_pgs.held_out_comparison import (
+from all_of_us.held_out_comparison import (
     PairedComparison,
     RecalibrationSeparationError,
     auc_components,
@@ -27,8 +25,10 @@ from sv_pgs.held_out_comparison import (
     paired_delta_r2,
     weighted_partial_r2,
 )
-from sv_pgs.output_tables import read_table
-from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
+from all_of_us.output_tables import read_table
+from all_of_us.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
+from sv_pgs._typing import NDArray
+from sv_pgs.config import TraitType
 
 
 def size_gate(null_z: NDArray, alpha: float = 0.05) -> bool:
@@ -490,6 +490,18 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
             assert float(row["estimate"]) == 0.
             assert float(row["z"]) == 0.
             assert float(row["p_value"]) == 1.
+
+
+@pytest.mark.parametrize("scales, named", [
+    ((5e-18, 1.), ["snv_indel"]), ((1., 0.), ["with_sv"]), ((0., 0.), ["snv_indel", "with_sv"]),
+    # The weakest pair that counted in the pre-registered test of SV gain is a weak signal, not none.
+    ((4e-6, 4e-6), []),
+])
+def test_the_report_names_the_arms_whose_fits_found_no_genetic_signal(tmp_path, monkeypatch, scales, named):
+    n = 200
+    score = np.random.default_rng(12).normal(size=n)
+    run = _reported(tmp_path, monkeypatch, np.tile([0., 1.], n // 2), np.arange(n) // 2 % 2, np.stack([scale * score for scale in scales]))
+    assert report.report_step(run, tmp_path)["no_genetic_signal"] == ({"disease": named} if named else {})
 
 
 def test_frozen_probabilities_include_single_class_folds_without_refitting_calibration(tmp_path, monkeypatch):

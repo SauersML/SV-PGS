@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from all_of_us.config import WorkspaceConfig
-from all_of_us.run import Run, StepPart, each, genotype_file_fingerprint, json_digest, remove_own, write_json, write_marker
+from all_of_us.run import Run, each, genotype_file_fingerprint, json_digest, remove_own, write_json, write_marker
 from all_of_us.samples import Samples, header_samples, read_samples
 from all_of_us.sites import (
     ChromosomeSites,
@@ -351,7 +351,7 @@ def chromosome_facts(directory: Path, chromosomes: Sequence[str]) -> list[dict[s
     return [json.loads((directory / "chromosomes" / f"{chromosome}.json").read_text(encoding="utf-8")) for chromosome in chromosomes]
 
 
-def store_step(run: Run, directory: Path) -> dict[str, Any]:
+def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
     """The dosage store, with its variant table, from popped BCFs checked against their strata sidecar, or from plain imputed
     VCF/BCFs checked against the first batch's records."""
     config = run.config
@@ -380,7 +380,7 @@ def store_step(run: Run, directory: Path) -> dict[str, Any]:
         remove_own(directory / "batches" / chromosome, directory)
     remaining = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     if remaining:
-        raise StepPart(f"the store holds {len(config.chromosomes) - len(remaining)} of its chromosomes; {remaining} are another shard's.")
+        return None
     facts = chromosome_facts(directory, config.chromosomes)
     measurements = ["imputed_dosage"] * len(config.imputed_halves) + (["long_read_calls"] if config.truth_calls is not None else [])
     gates = _store_gates(config, facts)

@@ -17,11 +17,11 @@ from typing import Any
 import numpy as np
 
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.device_sweep import CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import GRAM_COLUMNS, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.wide_sweeps import CardCodes, WideSweeps, entering
 
-BLOCK, GRAM_COLUMNS, COVARIATES, CLASSES, NODES, RUN = 8_192, 1_024, 8, 7, 136, 50
+BLOCK, COVARIATES, CLASSES, NODES, RUN = 8_192, 8, 7, 136, 50
 CASES = 0.5, 0.1, 0.02, 0.2
 DOSAGES = 0.2
 """The share of records between whole genotypes, which take a byte a person on the card and not two bits."""
@@ -126,7 +126,7 @@ def main() -> None:
         kept = PanelSweeps(
             cupy, kernels, layout, grams=[PanelGrams() for _trait in range(traits)], names=range(traits), masks=roots[own], residuals=residuals[own],
             log_density=np.broadcast_to(log_density, on_nodes.shape), grid=on_nodes, log_scale=zeros[:, own], squares=squares[:, own], mean=zeros[:, own],
-            covariate_factors=factors[own], regressions=list(regressions[own]), gram_columns=lambda: GRAM_COLUMNS,
+            covariate_factors=factors[own], regressions=list(regressions[own]),
         )
 
         def sweep(noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

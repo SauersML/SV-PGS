@@ -124,9 +124,9 @@ def test_a_side_that_ends_badly_is_a_fault_and_the_other_is_kept(tmp_path, capsy
     assert all(each["score_rms_change_sd"] == 0.0 and each["gains"] == {"r2": 0.0, "genetic_r2": 0.0} for each in result["differences"].values())
     assert "FAULT" not in capsys.readouterr().out
     result, rows = compared(_Stub("new"), _Stub("bad", ending))
-    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending == "another route" else ("band", "samples"))]
+    bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending in ("no route", "another route") else ("band", "samples"))]
     assert sorted(result["faults"]) == sorted(row["fault"] for row in rows if "fault" in row) == sorted(bad)
-    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending == "another route" else [])]
+    assert list(result["runs"]) == ["new band", "new samples", *(["bad samples"] if ending in ("no route", "another route") else [])]
     assert capsys.readouterr().out.count("FAULT") == len(bad)
 
 
