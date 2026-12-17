@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 
+from all_of_us import bucket, mirror
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import STEP_NAMES
@@ -103,15 +104,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
             print(f"{step}\tcomplete")
         return 0
 
-    from all_of_us import mirror  # its cloud client is an extra of the package
-
-    run_directory, remote = WorkspaceConfig.read(args.config).run_directory, mirror.GcsRemote(args.mirror)
+    run_directory, remote = WorkspaceConfig.read(args.config).run_directory, bucket.GcsRemote(args.mirror)
     if args.action == "adopt":
         if args.partner is None or args.partner.rstrip("/") == args.mirror.rstrip("/"):
             raise SystemExit("run-mirror adopt needs --partner, the other arm's run mirror.")
-        print("partner\t" + ("adopted" if mirror.adopt(run_directory, mirror.GcsRemote(args.partner)) else "waiting"))
+        print("partner\t" + ("adopted" if mirror.adopt(run_directory, bucket.GcsRemote(args.partner)) else "waiting"))
         return 0
-    bases = mirror.bases_of(args.mirror, remote, args.base or (), lambda url: mirror.Base(mirror.GcsRemote(url), url, mounted(url)))
+    bases = mirror.bases_of(args.mirror, remote, args.base or (), lambda url: mirror.Base(bucket.GcsRemote(url), url, mounted(url)))
     if args.action == "push":
         mirror.push(run_directory, remote, bases=bases, arms=args.fit_arm)
     else:
