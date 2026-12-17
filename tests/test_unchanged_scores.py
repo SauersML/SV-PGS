@@ -8,11 +8,14 @@ import pytest
 from benchmarks import correctness, harmless
 
 
-@pytest.fixture(scope="module", params=["strong_ld_0.05_causal_h0.05", "strong_ld_0.05_causal_h0.2_cases_0.05"], ids=["quantitative", "yes_no"])
+@pytest.fixture(scope="module", params=[("strong_ld_0.05_causal_h0.05", 1), ("strong_ld_0.05_causal_h0.2_cases_0.05", 3)], ids=["quantitative", "yes_no"])
 def fitted(request: pytest.FixtureRequest) -> tuple[harmless.Given, np.ndarray, np.ndarray]:
-    given = harmless.as_drawn(correctness.drawn(correctness.SETTINGS[request.param], 6))
+    setting, seed = request.param
+    draw = correctness.drawn(correctness.SETTINGS[setting], seed)
+    given = harmless.as_drawn(draw)
     score, deviation, said = harmless.scored(given)
-    assert said["converged"] and score.std() > 0.0
+    # Where a fit finds nothing, rounding is all there is to its scores.
+    assert said["converged"] and np.corrcoef(score, draw.effects @ draw.dosage[:, correctness.TRAINED :])[0, 1] ** 2 > 0.2
     return given, score, deviation
 
 
