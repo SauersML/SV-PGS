@@ -49,7 +49,10 @@ from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size, unasked_bytes
+from sv_pgs.fit_memory import (
+    OWN_PROCESS_BYTES, FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, search_bytes, set_bytes, table_size,
+    unasked_bytes,
+)
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
@@ -749,7 +752,7 @@ def _fit_group(
             empty(journal)
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
-    side_by_side(source, missing, seats, fit_one, turns, have_room)
+    side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results

@@ -379,9 +379,9 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     seated: list[int] = []
     stopping, most = [True], [1]
 
-    def seats_of(source, jobs, seats, run):
+    def seats_of(source, jobs, seats, run, *more):
         seated.append(min(seats, most[0]))
-        beside(source, jobs, seated[-1], run)
+        beside(source, jobs, seated[-1], run, *more)
 
     def watched(**arguments):
         response = np.asarray(arguments["gaussian"].targets)[:, 0]

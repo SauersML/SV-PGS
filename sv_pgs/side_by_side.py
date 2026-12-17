@@ -63,8 +63,8 @@ _Place = tuple[int, ...]
 class _Meeting:
     """Where all who are seated wait for each other."""
 
-    def __init__(self, source: Any, card_turns: int) -> None:
-        self.source, self._card_turns = source, card_turns
+    def __init__(self, source: Any, card_turns: int, process_bytes: int) -> None:
+        self.source, self._card_turns, self._process_bytes = source, card_turns, process_bytes
         self._seated: set[_Place] = {()}
         self._asked: dict[_Place, _Asked] = {}
         self._change = threading.Condition()
@@ -77,7 +77,8 @@ class _Meeting:
         self._turns = threading.Condition()
         self._inside = {False: 0, True: 0}
         """Those in a turn on the host, and on the card."""
-        self._processes: dict[_Place, OwnProcess] = {}
+        self._processes: dict[_Place, tuple[OwnProcess, contextlib.ExitStack]] = {}
+        """Each seat's, with what ends it and gives its lease back."""
         self._searching: set[_Place] = set()
 
     def elsewhere(self, seat: _Place, function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:
@@ -85,10 +86,10 @@ class _Meeting:
         with self._change:
             if seat not in self._seated:
                 raise _Stopped
-            process = self._processes.get(seat)
-            if process is None or process.ended:
+            if seat not in self._processes or self._processes[seat][0].ended:
                 self._end_process(seat)
-                process = self._processes[seat] = OwnProcess(lambda: max(1, numba.get_num_threads() // max(1, len(self._searching))))
+                self._start_process(seat)
+            process, _end = self._processes[seat]
             self._searching.add(seat)
         try:
             return process.call(function, *arguments)
@@ -96,10 +97,18 @@ class _Meeting:
             with self._change:
                 self._searching.discard(seat)
 
+    def _start_process(self, seat: _Place) -> None:
+        with contextlib.ExitStack() as held:
+            if (broker := current_broker()) is not None:
+                held.enter_context(broker.reserve(HOST, self._process_bytes, "the process of a search for a prior"))
+            process = OwnProcess(lambda: max(1, numba.get_num_threads() // max(1, len(self._searching))))
+            held.callback(process.close)
+            self._processes[seat] = process, held.pop_all()
+
     def _end_process(self, seat: _Place) -> None:
-        process = self._processes.pop(seat, None)
-        if process is not None:
-            process.close()
+        _process, held = self._processes.pop(seat, (None, None))
+        if held is not None:
+            held.close()
 
     @contextlib.contextmanager
     def turn(self, seat: _Place, nbytes: int, on_card: bool) -> Iterator[None]:
@@ -341,10 +350,11 @@ def _had_room(run: Callable[[Any, Any], None], job: Any, seat: _Seat) -> bool:
 
 def side_by_side(
     source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None], card_turns: int = 1, room: Callable[[int], bool] | None = None,
+    process_bytes: int = 0,
 ) -> None:
     """``run(job, source)`` for every one of ``jobs``, at most ``seats`` of them at a time, ``card_turns`` of which can have their turn on the card at once. What a
     job raises stops them all, but for a MemoryError beside others: they go on, one fewer at a time, and it is run again later. ``room`` says whether so
-    many have room now. Where ``source`` is a seat among other fits, the jobs sit there in its stead."""
+    many have room now, and ``process_bytes`` what the process of a seat takes by itself. Where ``source`` is a seat among other fits, the jobs sit there in its stead."""
     left = deque(jobs)
     seats = min(seats, len(left))
     if seats <= 1:
@@ -352,7 +362,7 @@ def side_by_side(
             for job in left:
                 run(job, source)
         return
-    meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source, card_turns), ())
+    meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source, card_turns, process_bytes), ())
 
     def next_job(_source: Any, requests: list[None]) -> BlockWork:
         return BlockWork(answers=lambda: [left.popleft() if left else None for _request in requests])
@@ -401,4 +411,4 @@ def side_by_side(
             meeting.stop(place)
             raise
     # Those that nobody was left to take up: the last ones may all have found no room.
-    side_by_side(source, left, seats - 1, run, card_turns, room)
+    side_by_side(source, left, seats - 1, run, card_turns, room, process_bytes)
