@@ -48,7 +48,7 @@ def _term(
     """The term of members on the ``record`` each, for a trait of the people ``own`` that adjusts for the intercept and its ``covariates``."""
     source, record = Source(codes, blocks), np.arange(codes.shape[1]) if record is None else record
     pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
-    tables = piece_sweeps.held_tables(source, pieces, record)
+    tables = piece_sweeps.held_tables(source, pieces, record).__getitem__
     basis = _basis(codes[own].shape[0], covariates)
     columns = (codes[own] - codes.mean(axis=0)) / codes.std(axis=0)
     regressions = (columns.T @ basis)[record]

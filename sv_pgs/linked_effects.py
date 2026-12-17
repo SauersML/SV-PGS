@@ -43,7 +43,7 @@ bends by no more than t_P: a move of the s_P that leaves half of sum_P t_P (thei
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import NamedTuple, Sequence
+from typing import Callable, NamedTuple
 
 import numba
 import numpy as np
@@ -71,10 +71,10 @@ class LinkedEffects(NamedTuple):
     negative: int
 
 
-def spanned_parts(tables: Sequence[np.ndarray], pieces: Pieces, regressions: F64Array, squares: F64Array) -> F32Array:
+def spanned_parts(table_of: Callable[[int], np.ndarray], pieces: Pieces, regressions: F64Array, squares: F64Array) -> F32Array:
     """Each member's c_j [members, covariates], from its ``regressions`` on an orthonormal basis of the trait's covariates and its square without them, ``squares``.
 
-    ``tables`` are of all people and the regressions of the trait's own, so C C' can hold more than R_P does, and J must not become negative by that. With
+    The tables are of all people and the regressions of the trait's own, so C C' can hold more than R_P does, and J must not become negative by that. With
     e_j = (1 - DETERMINED) (1 - |c_j|^2), R_P + diag(e) - C M C' has no negative direction where M is at most (C' (R_P + diag(e))^-1 C)^-1; in the directions
     where that is below one, C counts by so much less. With the same people it never is. What is left of R_P is then above -(1 - DETERMINED), and D is larger than
     a_j^2 times that for every a_j^2 up to ``DETERMINED``."""
@@ -86,22 +86,22 @@ def spanned_parts(tables: Sequence[np.ndarray], pieces: Pieces, regressions: F64
 
     def one(number: int) -> None:
         own = pieces.members[slice(*pieces.bounds[number : number + 2])]
-        table, among = _UNIT * tables[number], np.where(linked[own, None], parts[own], 0.0)
+        table, among = _UNIT * table_of(number), np.where(linked[own, None], parts[own], 0.0)
         table[np.diag_indices_from(table)] += (1.0 - DETERMINED) * np.where(linked[own], left[own], 1.0)
         held, axes = np.linalg.eigh(among.T @ np.linalg.solve(table, among))
         found[own[linked[own]]] = (among @ axes / np.sqrt(np.maximum(held, 1.0)))[linked[own]]
 
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
-        list(pool.map(one, range(len(tables))))
+        list(pool.map(one, range(pieces.bounds.size - 1)))
     return found
 
 
 def linked_effects(
-    tables: Sequence[np.ndarray], pieces: Pieces, shares: F64Array, spanned: F32Array, free: int, weights: F64Array | None, tolerance: float,
+    table_of: Callable[[int], np.ndarray], pieces: Pieces, shares: F64Array, spanned: F32Array, free: int, weights: F64Array | None, tolerance: float,
 ) -> LinkedEffects:
-    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares`` and whose c_j are ``spanned`` (``spanned_parts``). ``tables`` are
-    those of ``pieces`` (``piece_sweeps.held_tables``), ``free`` the trait's people less its covariates' rank, ``weights`` its weights of the people, 0 for one it
-    leaves out."""
+    """T within about ``tolerance`` nats of its formula, for members whose a_j^2 are ``shares`` and whose c_j are ``spanned`` (``spanned_parts``).
+    ``table_of`` gives the table of each of ``pieces`` when its turn comes (``piece_sweeps.held_tables``, ``wide_sweeps.card_tables``); a member can have either sign
+    there, and its c_j has the same. ``free`` are the trait's people less its covariates' rank, ``weights`` its weights of the people, 0 for one it leaves out."""
     parts, across = (np.split(own[pieces.members], pieces.bounds[1:-1]) for own in (shares, spanned))
     people = float(free)
     # The covariates take as large a share of the people at every weight.
@@ -118,7 +118,7 @@ def linked_effects(
     # Each piece has a thread of its own, and none for its matrix products.
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
         while True:
-            found = list(pool.map(lambda table, part, own, scale: _inverted(_filled(table, part, own, scale)), tables, parts, across, scales))
+            found = list(pool.map(lambda piece, part, own, scale: _inverted(_filled(table_of(piece), part, own, scale)), range(len(parts)), parts, across, scales))
             values, pivots, negative = map(np.array, zip(*(one[:-1] for one in found)))
             if np.any(negative):
                 return LinkedEffects(np.nan, np.full(shares.shape, np.nan), pivots, int(np.sum(negative)))

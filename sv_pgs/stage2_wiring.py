@@ -271,14 +271,14 @@ def _sets(training: BoolArray, covariate_columns: BoolArray) -> list[tuple[bytes
     return [(people.tobytes(), columns.tobytes()) for people, columns in zip(np.asarray(training, dtype=bool).T, np.asarray(covariate_columns, dtype=bool))]
 
 
-def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, sets: Counter, genotypes: int, threads: int) -> FitSize:
+def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, sets: Counter, genotypes: int, budget: ComputeBudget) -> FitSize:
     """What decides the memory of fits on ``candidates``, whose packed codes for so many ``people`` take ``genotypes`` bytes; ``sets`` says how many models each has (``_sets``)."""
     table = store.variant_table
     return FitSize(
         people=people, covariates=covariates, genotypes=genotypes, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
-        chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=threads, sets=len(sets),
-        traits=max(sets.values()),
+        chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
+        traits=max(sets.values()), tables=len(budget.device_ids) != 1,
     )
 
 
@@ -292,7 +292,7 @@ def fit_size(store: DosageStore, columns: I64Array, covariates: int, sets: Count
     reading = read_together(store, candidates.shape[0]) * store.n_samples
     if reading > budget.host_bytes:
         raise TooLittleMemory(f"reading {store.n_samples:,} people's genotypes takes {reading / GB:.1f} GB of memory at a time, and {budget.host_bytes / GB:.1f} GB are free")
-    return _fit_size(store, candidates, columns.shape[0], covariates, sets, held_bytes(store, candidates, columns), budget.cpu_threads)
+    return _fit_size(store, candidates, columns.shape[0], covariates, sets, held_bytes(store, candidates, columns), budget)
 
 
 def request_size(
@@ -519,7 +519,7 @@ def _fit_group(
     for column, own_set in enumerate(_sets(training[:, genetic], covariate_columns[genetic])):
         kinds.setdefault(own_set, []).append(column)
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
-    size = _fit_size(store, candidates, training_columns.shape[0], max(widths), Counter({own_set: len(columns) for own_set, columns in kinds.items()}), codes.nbytes, budget.cpu_threads)
+    size = _fit_size(store, candidates, training_columns.shape[0], max(widths), Counter({own_set: len(columns) for own_set, columns in kinds.items()}), codes.nbytes, budget)
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)

@@ -125,7 +125,7 @@ def _drawn_node(weights, count, uniform):
 
 
 class Law(NamedTuple):
-    """What a trait's effects are drawn from, its members in the order of their pieces. A member has the log variance ``log_scale`` [members] + ``grid`` [classes, nodes] with
+    """What a trait's effects are drawn from, its members in the fit's own order. A member has the log variance ``log_scale`` [members] + ``grid`` [classes, nodes] with
     the log weight ``log_density`` [classes, nodes]. With ``acting`` [members], each one's chance to act, a node's weight is times that chance where the node ``acts`` [nodes],
     and times 1 less it elsewhere. ``rates`` and ``stretches`` [numbers, nodes]: how a node's log weight and log variance change with each of the numbers that the law is made
     of. The chains then sum the log evidence's slope in each, a part from every member; the loop knows nothing else of them."""
@@ -372,7 +372,7 @@ class PieceChains(PieceSweeps):
     """The models of ``parts`` as chains, each from the means its ``Part`` holds: ``begin``, ``step`` and ``end`` as for sweeps, at ``end`` the residuals alone.
 
     ``names`` [chains, 2]: each one's trait and its number among the trait's chains. With the ``seed`` they alone decide its random numbers, so a trait's chains are the same to
-    the bit whatever stands beside them. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
+    the bit whatever stands beside them. All that is told of members is in the fit's own order, whichever pieces they are in. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
     more, which count. ``laws`` [trait]: at first the ``Part``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read."""
 
     def __init__(
@@ -384,11 +384,12 @@ class PieceChains(PieceSweeps):
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
             raise ValueError(f"{self.model_count} chains need a name of their own and a set of sums each")
         state, (traits, self._first, self._owner) = self._models, np.unique(self._names[:, 0], return_index=True, return_inverse=True)
+        place = np.argsort(self._pieces.members)  # of each member among the pieces', the order of a ``Part``
         self.laws = {
-            int(trait): Law(state.log_density[one, :, : state.node_counts[one]], state.grid[one, :, : state.node_counts[one]], state.log_scale[one])
+            int(trait): Law(state.log_density[one, :, : state.node_counts[one]], state.grid[one, :, : state.node_counts[one]], state.log_scale[one][place])
             for trait, one in zip(traits, self._first)
         }
-        self.effect = np.stack([own[_MEAN].astype(np.float32) for own in state.held])
+        self.effect = np.stack([own[_MEAN, place].astype(np.float32) for own in state.held])
         self.sizes = np.zeros(self.model_count)
         self.sums = np.zeros((int(self._sets.max()) + 1, len(SUMS) + numbers, self.effect.shape[1]))
         self.visits = np.zeros((self.sums.shape[0], len(self._pieces.bounds) - 1), dtype=np.int64)
@@ -413,8 +414,10 @@ class PieceChains(PieceSweeps):
 
     def averages(self) -> np.ndarray:
         """[sets, ``SUMS`` and then the law's numbers, members]: the sums over the passes since ``restart``. A piece that no read has moved has none."""
+        visits = np.empty((self.sums.shape[0], 1, self.sums.shape[2]))
+        visits[:, 0, self._pieces.members] = np.repeat(self.visits, np.diff(self._pieces.bounds), axis=1)
         with np.errstate(invalid="ignore"):
-            return self.sums / np.repeat(self.visits, np.diff(self._pieces.bounds), axis=1)[:, None]
+            return self.sums / visits
 
     def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
         """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
@@ -438,10 +441,8 @@ class PieceChains(PieceSweeps):
         return [range(first, pieces, share) for first in range(min(share, max(pieces, 1)))]
 
     def states(self) -> np.ndarray:
-        """Every chain's effects as they stand [chains, members], in the order of ``averages``, which is the pieces'. To be read, not written, and only until the next read."""
-        states = self.effect.view()
-        states.flags.writeable = False
-        return states
+        """Every chain's effects as they stand [chains, members]."""
+        return self.effect.copy()
 
     def held(self) -> dict[str, np.ndarray]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
@@ -475,19 +476,19 @@ class PieceChains(PieceSweeps):
             self._links[number] = links(genotypes.table)
             for load, left, directions in zip(self._load, self._left, self._directions):
                 load[here, : directions.shape[1]], left[here] = _loads(genotypes, directions)
-        state, laws, members = self._models, self.laws.values(), here.stop - here.start
+        state, laws, members = self._models, self.laws.values(), self._pieces.members[here]
         own = _Laws(
-            *self._laid, np.stack([state.classes[one][here] for one in self._first]), np.stack([law.log_scale[here] for law in laws]),
-            np.stack([np.ones(members) if law.acting is None else law.acting[here] for law in laws]),
+            *self._laid, np.stack([state.classes[one][here] for one in self._first]), np.stack([law.log_scale[members] for law in laws]),
+            np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
         )
-        effect, squares = np.ascontiguousarray(self.effect[:, here]), np.stack([values[here] for values in state.squares])
-        steps, found = effect.astype(np.float64), np.empty((self.model_count, self.sums.shape[1], members))
+        effect, squares = self.effect.take(members, axis=1), np.stack([values[here] for values in state.squares])
+        steps, found = effect.astype(np.float64), np.empty((self.model_count, self.sums.shape[1], members.size))
         keys = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads, number]).generate_state(1)[0] for trait, chain in self._names.tolist()], dtype=np.int64)
         launch(
             _draw, products, genotypes.record, self._signs[here], genotypes.table, np.ascontiguousarray(self._load[:, here]), np.ascontiguousarray(self._left[:, here]),
             *self._links[number], own, self._owner, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
         )
-        self.effect[:, here] = effect
+        self.effect[:, members] = effect
         for one, into in zip(found, self._sets):
-            self.sums[into][:, here] += one
+            self.sums[into][:, members] += one
         return steps

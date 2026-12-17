@@ -298,6 +298,9 @@ class _Seat(DualTileSource):
         self.meeting, self.seat = meeting, seat
         self.array_module, self.sample_count, self.variant_count, self.block_bounds = source.array_module, source.sample_count, source.variant_count, source.block_bounds
 
+    def kept(self) -> dict[Any, Any]:
+        return self.meeting.source.kept()
+
     def together(self, work: Work, request: Any) -> Any:
         return self.meeting.ask(self.seat, work, request)
 

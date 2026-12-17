@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import threading
 import weakref
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
@@ -83,6 +84,11 @@ class CardCodes:
         genotypes, on_card = self._held(source).genotypes, self.on_card(weights)
         return genotypes, People(self.cupy, covariates, on_card, on_card[:0], np.arange(0))
 
+    def tables(self, source: Any) -> Callable[[int], np.ndarray]:
+        """What brings a piece's correlations to the host, in its members' own order: those that the sweeps go by, times the members' ``signs`` on both sides."""
+        tables, place, widths = self._held(source).tables, np.argsort(self._order), np.diff(self._pieces.bounds)
+        return lambda piece: _on_host(tables[place[piece]], widths[piece])
+
     def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
             self._sweeps = self._loaded(source)
@@ -127,20 +133,32 @@ class CardCodes:
             )
 
 
-_CODES: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
-"""Each source's codes by their pieces, for as long as an oracle that visits in them holds them."""
+def _on_host(table: Any, count: int) -> np.ndarray:
+    """The correlations of a block's ``count`` records from its ``table`` on the card, whose whole rows come without a copy there."""
+    return np.ascontiguousarray(to_host(table[:count])[:, :count])
+
+
+_FIRST = threading.Lock()
+"""Fits side by side ask for their codes at any time, and the first one's are for all."""
 
 
 def card_codes(source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray) -> CardCodes | None:
-    """The codes in ``pieces`` on the card that ``source`` is on, or None on the host and for a source on several cards."""
+    """The codes in ``pieces`` on the card that ``source`` is on, or None on the host and for a source on several cards. All fits on these genotypes have the same,
+    for as long as one of them holds them."""
     cupy = source.array_module
     if cupy is np or isinstance(source, ShardedDualSource):
         return None
-    held = _CODES.setdefault(source, weakref.WeakValueDictionary())
-    codes = held.get(pieces.key)
-    if codes is None:
-        codes = held[pieces.key] = CardCodes(cupy, pieces, group, sign, source.sample_count)
-    return codes
+    with _FIRST:
+        held = source.kept().setdefault(CardCodes, weakref.WeakValueDictionary())
+        codes = held.get(pieces.key)
+        if codes is None:
+            codes = held[pieces.key] = CardCodes(cupy, pieces, group, sign, source.sample_count)
+        return codes
+
+
+def card_tables(source: Any, wanted: Sequence[CardCodes]) -> BlockWork:
+    """``CardCodes.tables`` of each of ``wanted``."""
+    return BlockWork(answers=lambda: [codes.tables(source) for codes in wanted])
 
 
 class _Images:
@@ -329,8 +347,8 @@ _LAW, _FOUND = ("squares", "log_scale", "mean", "shift"), ("variance", "third", 
 def codes_bytes(people: int, records: int, pieces: int) -> int:
     """The card's bytes of what all models' sweeps share beside the genotypes, for ``records`` in so many ``pieces``: the tile of the pieces that are
     multiplied as one, their products with each other, every piece's correlations, and where each record's genotypes are and in which units."""
-    width, half, single, double = PIECE * _beside(people), *(np.dtype(kind).itemsize for kind in (np.float16, np.float32, np.float64))
-    return width * people * half + (width**2 + pieces * PIECE**2) * single + records * (6 * single + 3 * double)
+    width, short, half, single, double = PIECE * _beside(people), *(np.dtype(kind).itemsize for kind in (np.int16, np.float16, np.float32, np.float64))
+    return width * people * half + width**2 * single + pieces * PIECE**2 * short + records * (6 * single + 3 * double)
 
 
 def model_bytes(people: int, records: int, covariates: int) -> int:
@@ -465,8 +483,7 @@ class WideSweeps:
         def look(at: int) -> float:
             (_models, classes, squares, log_scale, log_density, grid, _counts, noise), laws = stands[at].prior, stands[at].laws[0]
             count = classes.shape[0]
-            table = np.ascontiguousarray(to_host(tables[numbers[at]][:count, :count]))
-            return _look(table, np.ones(count), squares[0], classes, log_scale[0], log_density[0], grid[0], noise[0], laws, tolerance, steps[at])
+            return _look(_on_host(tables[numbers[at]], count), np.ones(count), squares[0], classes, log_scale[0], log_density[0], grid[0], noise[0], laws, tolerance, steps[at])
 
         widths = np.array([own.shape[0] for own in steps])
         fell = sum((self._go(model, alone, stands[at], steps[at]) for at in ways_on(look, widths, tolerance)), 0.0)

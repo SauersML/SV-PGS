@@ -476,3 +476,9 @@ def test_a_fit_s_own_job_that_raises_stops_that_fit_alone(raising: int) -> None:
     assert together.pop(0) == "a fit's own job"
     for fit in (1, 2):
         np.testing.assert_allclose(together[fit], alone[fit], rtol=1e-12, atol=1e-12)
+
+
+def test_what_one_fit_leaves_with_the_source_is_there_for_those_beside_it() -> None:
+    source, found = _Counted(), []
+    side_by_side(source, range(3), 3, lambda _job, seat: found.append(seat.kept()))
+    assert len(found) == 3 and all(kept is source.kept() for kept in found)

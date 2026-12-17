@@ -63,7 +63,7 @@ from sv_pgs.progress import log
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
+from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, card_tables, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
@@ -1369,8 +1369,11 @@ class _FullDataMeanField:
         return Pieces(self.member_blocks)
 
     @cached_property
-    def _correlations(self) -> tuple[np.ndarray, ...]:
-        return held_tables(self.gaussian.source, self.pieces, self.ties.group)
+    def _correlations(self) -> Callable[[int], np.ndarray]:
+        """What gives each piece's correlations on the host. One card has them all, and they come from there one at a time."""
+        source = self.gaussian.source
+        codes = self.card_codes(source)
+        return held_tables(source, self.pieces, self.ties.group).__getitem__ if codes is None else source.together(card_tables, codes)
 
     def _spanned_parts(self, model: int) -> F32Array:
         """Each member's part in the covariates of ``model``, a measured trait (``linked_effects``), by one read of the genotypes where nothing holds its regressions.
@@ -1383,7 +1386,10 @@ class _FullDataMeanField:
                 own = np.empty((gaussian.source.variant_count, 1, int(gaussian.covariates.shape[1])))
                 column_squares(gaussian.source, single, gaussian.count, own)
                 regressions = own[:, 0]
-            self._spanned[model] = spanned_parts(self._correlations, self.pieces, regressions[self.ties.group], self.member_squares[:, model])
+            of_members = regressions[self.ties.group]
+            if self.card_codes(self.gaussian.source) is not None:
+                of_members = self.sign[:, None] * of_members  # as in a card's tables
+            self._spanned[model] = spanned_parts(self._correlations, self.pieces, of_members, self.member_squares[:, model])
         return self._spanned[model]
 
     def weigh(self, component: "_Component", model: int, coefficients: F64Array, log_factor: float) -> "_Component":
@@ -1393,9 +1399,9 @@ class _FullDataMeanField:
         def term() -> float:
             prior = replace(self.prior, log_variance_offset=self.prior.log_variance_offset + log_factor)
             variance, = self._law_moments(coefficients, component.omega, component.shift, ("variance",), prior)
-            shares, tables, spanned = np.minimum(variance * component.omega, DETERMINED), self._correlations, self._spanned_parts(model)
+            shares, table_of, spanned = np.minimum(variance * component.omega, DETERMINED), self._correlations, self._spanned_parts(model)
             with self.gaussian.source.apart():
-                return float(linked_effects(tables, self.pieces, shares, spanned, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
+                return float(linked_effects(table_of, self.pieces, shares, spanned, int(self.residual_dimension[model]), None, 0.5 / self.draw_count).term)
 
         if self.sites[model] is None:
             component.linked = once("linked effects", term, whole=True)

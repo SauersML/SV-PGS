@@ -131,7 +131,7 @@ class DualTileSource(Protocol):
     """Whether no other fit was beside this one when it began (``side_by_side``): then what it finds no room for has none here."""
 
     def kept(self) -> dict[Any, Any]:
-        """What its readers keep for as long as it lives."""
+        """What its readers keep for as long as it lives, whichever fit they read for."""
         return vars(self).setdefault("_kept", {})
 
     def apart(self) -> contextlib.AbstractContextManager[None]:
