@@ -1,6 +1,7 @@
 """The ways to average a posterior with many solutions (``benchmarks.averages``), where the answer is known."""
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -312,9 +313,20 @@ def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_nor
     solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
     assert np.abs(solution - exact).max() < 1e-4
     for start in (solution, np.zeros(count)):
-        chains = np.mean([means for turn, (means, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
+        chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
         error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
         assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error
+
+
+def test_intervals_from_free_states_hold_nine_people_in_ten(capsys):
+    rng, people = np.random.default_rng(11), 4000
+    mean = 2.0 * rng.standard_normal(people)
+    states = {way: mean + rng.standard_normal((12, 32, people)) for way in ("fitted", "moving")}
+    reads_needed.planned("trait law", {way: mean + 0.1 * (own - mean) for way, own in states.items()}, states, mean + rng.standard_normal(people))
+    told = [json.loads(line.split(" ", 4)[4]) for line in capsys.readouterr().out.splitlines()]
+    assert len(told) == 2 and set(told[0]) == {"8 x (2+8)", "16 x (2+4)", "32 x (2+2)", "8 x (4+8)", "16 x (4+4)", "32 x (4+2)", "32 x (2+8)", "32 x (9+2)"}
+    for plan in (own for way in told for own in way.values()):
+        assert abs(plan["truth"] - 0.88) < 0.03 and abs(plan["draws"] - 0.88) < 0.02 and abs(plan["loss"]) < 0.002
 
 
 def test_a_distance_from_the_limit_has_no_chance_in_it():
