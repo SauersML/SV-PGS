@@ -1,12 +1,15 @@
 """How many passes over the genotypes a mean-field fit of yes/no traits needs, by the width of a block and by whose Gram corrects inside it.
 
     uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK > passes.tsv
+    uv run --with msprime==1.4.5 python -m benchmarks.wide_blocks WORK --orders 8 > orders.tsv
 
 A pass goes through the records in blocks. A block starts from exact products x'W e, updates its members in order for some rounds, each step
 corrected by a Gram, and then moves e by the true genotypes. So the Gram has no part where every step is zero. ``own`` is each trait's X'WX;
 ``common`` is the genotypes' correlation without weights, one for all traits, scaled by each trait's exact x'Wx. The noise, the prior and the
 weights are held: this is the inner problem of a fit. ``reference`` is the first method; the last, panels of 32 with their own Gram, is the package's.
-Per block the exact change of the objective is known at no cost; ``rises`` counts the blocks that raised it.
+Per block the exact change of the objective is known at no cost; ``rises`` counts the blocks that raised it. A fit has several solutions, and the
+order of the records decides which one it reaches: with ``--orders`` the methods of ``ORDERED`` run over the same random orders (of the blocks, and
+of the records in each), and ``test_r2`` is the squared correlation of each solution's scores with the genetic values of new people.
 """
 from __future__ import annotations
 
@@ -32,26 +35,30 @@ METHODS = (
     (256, "common", 1, 1), (32, "own", 1, 1),
 )
 """The records of a block, whose Gram, the rounds in a block, and how many members of it step at once, each from its own stretch."""
+ORDERED = ((1_024, "common", 1, 1), (1_024, "common", 1, 8), (1_024, "common", 4, 1), (1_024, "common", 4, 8))
 MOST = 400
 SETTLED = 3e-6
 """The change of the fitted values in a pass, as a share of them, that ends a run."""
 NEAR = (1e-2, 1e-3, 1e-4)
-COLUMNS = ("cases", "covariates", "weights_cv", "block", "gram", "rounds", "beside", "passes", *(f"passes_to_{near:g}" for near in NEAR), "objective_above_reference", "apart_from_reference", "rises", "largest_curvature_ratio", "seconds")
+COLUMNS = ("order", "cases", "covariates", "weights_cv", "block", "gram", "rounds", "beside", "passes", "objective", "test_r2", *(f"passes_to_{near:g}" for near in NEAR), "objective_above_reference", "apart_from_reference", "rises", "largest_curvature_ratio", "seconds")
 
 
-def cohort(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Standardized genotypes [record, person] in float32, covariates with a constant, and the genetic value."""
+def cohort(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Standardized genotypes [record, person] in float32, covariates with a constant, and the genetic value; then new people's genotypes, on the
+    same scale, and their genetic value."""
     simulate(SIZE, 1, work)
     people = np.load(work / "people.npz")
     training = people["training"]
     codes = np.load(work / "codes.npy", mmap_mode="r")
-    genotypes = np.empty((SIZE.records, int(training.sum())), dtype=np.float32)
+    genotypes, fresh = np.empty((SIZE.records, SIZE.training), dtype=np.float32), np.empty((SIZE.records, SIZE.test), dtype=np.float32)
     for start in range(0, SIZE.records, 1_000):
-        rows = codes[start : start + 1_000][:, training].astype(np.float32) / CODES_PER_ALLELE
-        rows -= rows.mean(axis=1, keepdims=True)
-        genotypes[start : start + 1_000] = rows / np.maximum(rows.std(axis=1, keepdims=True), 1e-6)
+        rows = codes[start : start + 1_000].astype(np.float32) / CODES_PER_ALLELE
+        rows -= rows[:, training].mean(axis=1, keepdims=True)
+        rows /= np.maximum(rows[:, training].std(axis=1, keepdims=True), 1e-6)
+        genotypes[start : start + 1_000], fresh[start : start + 1_000] = rows[:, training], rows[:, ~training]
     covariates = np.column_stack([np.ones(genotypes.shape[1]), people["covariates"][training]])
-    return genotypes, covariates, np.load(work / "traits.npz")["genetic"][training]
+    genetic = np.load(work / "traits.npz")["genetic"]
+    return genotypes, covariates, genetic[training], fresh, genetic[~training]
 
 
 def traits(covariates: np.ndarray, genetic: np.ndarray) -> tuple[np.ndarray, np.ndarray, list[tuple[float, float]]]:
@@ -144,6 +151,11 @@ class Problem:
         scaled = residuals * np.sqrt(self.weights)
         return np.array([row - basis @ (basis.T @ row) for row, basis in zip(scaled, self.bases)])
 
+    def reorder(self, order: np.ndarray) -> None:
+        """The records in another order."""
+        self.genotypes, self.squares, self.root = self.genotypes[order], self.squares[:, order], self.root[:, order]
+        self.base, self.conditional = self.base[order], self.conditional[order]
+
     def gram(self, first: int, last: int, kind: str) -> np.ndarray:
         """The correlation of the block's members, each trait's or the common one, without the covariates' part."""
         rows, found = self.genotypes[first:last], []
@@ -190,34 +202,46 @@ class Problem:
             size = np.linalg.norm(fitted[-1], axis=1)
             if not np.isfinite(size).all() or (np.linalg.norm(residual - before, axis=1) <= SETTLED * size).all():
                 break
-        return {"fitted": np.array(fitted), "objective": np.array(objective), "rises": rises, "ratio": ratio, "seconds": np.full(count, time.perf_counter() - started)}
+        return {"mean": mean, "fitted": np.array(fitted), "objective": np.array(objective), "rises": rises, "ratio": ratio, "seconds": np.full(count, time.perf_counter() - started)}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("work", type=Path)
+    parser.add_argument("--orders", type=int, default=0, help="random orders for the methods of ORDERED, instead of every method once")
     given = parser.parse_args()
-    genotypes, covariates, genetic = cohort(given.work)
+    genotypes, covariates, genetic, fresh, truth = cohort(given.work)
     weights, residuals, names = traits(covariates, genetic)
     problem = Problem(genotypes, covariates, weights, residuals)
     print("\t".join(COLUMNS), flush=True)
-    reference = None
-    for block, kind, rounds, beside in METHODS:
-        found = problem.run(block, kind, rounds, beside)
-        reference = reference or found
-        rows = []
-        for trait, (share, spread) in enumerate(names):
-            path, last = found["fitted"][:, trait], reference["fitted"][-1, trait]
-            away = np.linalg.norm(path - path[-1], axis=1) / np.linalg.norm(path[-1])
-            rows.append({
-                "cases": share, "covariates": spread, "weights_cv": weights[trait].std() / weights[trait].mean(), "block": block, "gram": kind, "rounds": rounds, "beside": beside, "passes": len(path),
-                **{f"passes_to_{near:g}": int(np.argmax(away <= near)) + 1 for near in NEAR},
-                "objective_above_reference": found["objective"][-1, trait] - reference["objective"][-1, trait],
-                "apart_from_reference": np.linalg.norm(path[-1] - last) / np.linalg.norm(last), "rises": int(found["rises"][trait]),
-                "largest_curvature_ratio": found["ratio"][trait], "seconds": found["seconds"][trait],
-            })
-        print("\n".join(table_text(COLUMNS, rows).splitlines()[1:]), flush=True)
-        print(f"{block} {kind} {rounds} {beside}: {len(found['fitted'])} passes in {found['seconds'][0]:.0f} s", file=sys.stderr, flush=True)
+    placed, rng = np.arange(SIZE.records), np.random.default_rng(7)
+    for order in range(max(given.orders, 1)):
+        if given.orders:
+            blocks = [rng.permutation(np.arange(first, min(first + 1_024, SIZE.records))) for first in range(0, SIZE.records, 1_024)]
+            # The short last block stays last, so that every block still holds neighbours.
+            wanted = np.concatenate([blocks[number] for number in (*rng.permutation(len(blocks) - 1), len(blocks) - 1)])
+            back = np.empty_like(placed)
+            back[placed] = np.arange(placed.size)
+            problem.reorder(back[wanted])
+            placed = wanted
+        reference = None
+        for block, kind, rounds, beside in ORDERED if given.orders else METHODS:
+            found = problem.run(block, kind, rounds, beside)
+            reference = reference or found
+            scores, rows = found["mean"] @ fresh[placed], []
+            for trait, (share, spread) in enumerate(names):
+                path, last = found["fitted"][:, trait], reference["fitted"][-1, trait]
+                away = np.linalg.norm(path - path[-1], axis=1) / np.linalg.norm(path[-1])
+                rows.append({
+                    "order": order, "cases": share, "covariates": spread, "weights_cv": weights[trait].std() / weights[trait].mean(), "block": block, "gram": kind,
+                    "rounds": rounds, "beside": beside, "passes": len(path), "objective": f"{found['objective'][-1, trait]:.3f}",
+                    "test_r2": float(np.corrcoef(scores[trait], truth)[0, 1] ** 2), **{f"passes_to_{near:g}": int(np.argmax(away <= near)) + 1 for near in NEAR},
+                    "objective_above_reference": found["objective"][-1, trait] - reference["objective"][-1, trait],
+                    "apart_from_reference": np.linalg.norm(path[-1] - last) / np.linalg.norm(last), "rises": int(found["rises"][trait]),
+                    "largest_curvature_ratio": found["ratio"][trait], "seconds": found["seconds"][trait],
+                })
+            print("\n".join(table_text(COLUMNS, rows).splitlines()[1:]), flush=True)
+            print(f"order {order}, {block} {kind} {rounds} {beside}: {len(found['fitted'])} passes in {found['seconds'][0]:.0f} s", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
