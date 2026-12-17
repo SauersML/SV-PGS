@@ -229,32 +229,41 @@ def exposed_device_count() -> int:
 
 
 def detect_compute_budget() -> ComputeBudget:
-    """This process's budget as it stands: every CUDA device CuPy can compute on, else the host's processors."""
+    """This process's budget as it stands: every CUDA device CuPy can compute on that has room for a fit, else the host's processors."""
+    from sv_pgs.memory_broker import DEVICE_PIECE_BYTES  # it imports this module
+
     cupy = _try_import_cupy()
-    device_ids = () if cupy is None else tuple(range(int(cupy.cuda.runtime.getDeviceCount())))
-    exposed = exposed_device_count()
-    if len(device_ids) < exposed:
-        why = f"{len(device_ids)} of {exposed} graphics cards can be used: {_cupy()[1] if cupy is None else 'CUDA does not list the others'}"
-        if "CUDA_VISIBLE_DEVICES" in os.environ:
-            raise InputError(f"{why}. CUDA_VISIBLE_DEVICES asks for them; with CUDA_VISIBLE_DEVICES= the work runs on the processors.")
-        log(f"  {why}{'' if device_ids else '. The work runs on the processors'}")
-    names: list[str] = []
-    usable: list[int] = []
-    capabilities: list[tuple[int, int]] = []
-    for device_id in device_ids:
+    listed = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
+    exposed = max(exposed_device_count(), listed)
+    in_the_way = [] if listed == exposed else [_cupy()[1] if cupy is None else "CUDA does not list the others"]
+    cards: list[tuple[int, str, int, tuple[int, int]]] = []
+    for device_id in range(listed):
         with _cupy_device_context(cupy, device_id):
             cupy.get_default_memory_pool().free_all_blocks()
             free_bytes, _total_bytes = cupy.cuda.runtime.memGetInfo()
             properties = cupy.cuda.runtime.getDeviceProperties(device_id)
-        names.append(properties["name"].decode("utf-8"))
-        usable.append(int(free_bytes))
-        capabilities.append((int(properties["major"]), int(properties["minor"])))
+        # A fit's jobs and its reads get half the card each, and no piece of a sum over the records is made smaller to fit.
+        if free_bytes < 2 * DEVICE_PIECE_BYTES:
+            in_the_way.append(f"card {device_id} has {free_bytes / 1e6:.0f} MB of its memory free, and a fit needs {2 * DEVICE_PIECE_BYTES / 1e6:.0f} MB")
+        else:
+            cards.append((device_id, properties["name"].decode("utf-8"), int(free_bytes), (int(properties["major"]), int(properties["minor"]))))
+    asked_for = "CUDA_VISIBLE_DEVICES" in os.environ
+    if cards and cards[0][0] != 0:
+        # What a fit keeps on one card is on CuPy's current one, the first. Among cards asked for, CuPy's numbers are not the user's.
+        others = "" if asked_for else f": CUDA_VISIBLE_DEVICES={','.join(str(card[0]) for card in cards)} leaves it out"
+        in_the_way.append(f"a fit cannot do without the first of its cards{others}")
+        cards = []
+    if in_the_way:
+        why = f"{len(cards)} of {exposed} graphics cards can be used: {'; '.join(in_the_way)}"
+        if asked_for:
+            raise InputError(f"{why}. CUDA_VISIBLE_DEVICES asks for them; with CUDA_VISIBLE_DEVICES= the work runs on the processors.")
+        log(f"  {why}{'' if cards else '. The work runs on the processors'}")
     budget = ComputeBudget(
-        device_kind="cuda" if device_ids else "cpu",
-        device_ids=device_ids,
-        device_names=tuple(names),
-        device_bytes=tuple(usable),
-        device_compute_capabilities=tuple(capabilities),
+        device_kind="cuda" if cards else "cpu",
+        device_ids=tuple(card[0] for card in cards),
+        device_names=tuple(card[1] for card in cards),
+        device_bytes=tuple(card[2] for card in cards),
+        device_compute_capabilities=tuple(card[3] for card in cards),
         host_bytes=_usable_host_bytes(),
         cpu_threads=len(os.sched_getaffinity(0)),
     )

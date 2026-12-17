@@ -39,7 +39,7 @@ over that of the covariates alone. The contest's r2 is given beside it.
 ## What came out
 
 `summary.tsv` has every number, `gains.tsv` every gene. Both fits of 319 genes ended. Fifty genes are left out by rule 5, all because a fit took more than 40 minutes with this version of
-SV-PGS; they needn't be like the others. Of the 638 fits, 101 ended without having converged. Over the genes whose fits both converged the mean gain is -0.0008 (-0.009 to 0.003).
+SV-PGS; the last paragraphs of this section say how 33 of them came out with newer code. Of the 638 fits, 101 ended without having converged. Over the genes whose fits both converged the mean gain is -0.0008 (-0.009 to 0.003).
 
 1. **On average nothing is shown.** The median gain is 0, and in the contest's r2 the mean gain is 0.0003.
 2. **No gene is sure.** Eleven genes gain more than 0.01 and eight lose more. If the SVs did nothing, it would be 5 to 15 on each side.
@@ -66,6 +66,15 @@ For the other 177 genes, of which 151 could be compared:
 | Slope on that part | 0.8 (0.4 to 1.1) | -3.6, wrong because of the one gene |
 
 The one sure loss is sure only among these 151 genes and not among all 319.
+
+**The slow genes, with newer code.** For 48 of the fifty genes left out, both fits were asked for again with 975db33a, under the same limit of 40 minutes. For 33 genes both ended, mostly within two
+minutes (`slow.tsv`). The other 17 stay out: a fit took too long again, or was never run.
+
+- **The answer stays.** With these 33 genes the mean gain over 352 is 0.0002 (-0.007 to 0.003), and still no gene is sure. This mixes two versions of SV-PGS and was not planned, so the
+  answer above keeps to the 319.
+- **They aren't like the others.** Without SVs their scores explain 3.9% on average instead of 10.6%, and less than 1% in 25 of the 33 (127 of the 319 before). So the older code took longest mostly where there
+  was little to find. Expected was 10% (6 to 15%), which was wrong.
+- **Their mean gain is 0.003.** One gene gains 0.08 (ENSG00000272977.1), and none loses more than 0.02. Of the 33 genes, 17 have two fits that converged.
 
 ## What was expected
 
