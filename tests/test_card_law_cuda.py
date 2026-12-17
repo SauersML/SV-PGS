@@ -1,4 +1,4 @@
-"""The laws of many traits on a card and the slopes of their numbers are those of ``learn_law``."""
+"""The laws of many traits on a card and the slopes of their numbers are those of ``effect_law``."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks.averages import learn_law
 from benchmarks.averages.card_law import NUMBERS, CardLaws
+from sv_pgs import effect_law
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.piece_chains import SUMS
 
@@ -30,9 +30,9 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
         genotypes=SimpleNamespace(groups=[SimpleNamespace(starts=[0, *np.cumsum(LENGTHS[group]).tolist()]) for group in GROUPS]),
     )
     laws = CardLaws(cupy, columns, base, cupy.ones((records, LAWS), dtype=np.float32), layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES, PARTS)
-    numbers = np.stack([learn_law.start(name, 1e-5, annotations) for name in ("few", "many", "wide")])
+    numbers = np.stack([effect_law.start(name, 1e-5, annotations) for name in ("few", "many", "wide")])
     numbers[:, NUMBERS:] = rng.normal(0.0, 0.7, (LAWS, 2 * annotations))
-    prior, expected = laws.at(numbers), [learn_law.nodes_of(own, columns, base) for own in numbers]
+    prior, expected = laws.at(numbers), [effect_law.nodes_of(own, columns, base) for own in numbers]
     for law, nodes in enumerate(expected):
         np.testing.assert_allclose(prior.acting[:, law].get(), nodes.acting, rtol=1e-6)
         np.testing.assert_allclose(prior.log_scale[:, law].get(), nodes.log_scale, rtol=1e-6, atol=1e-6)
@@ -49,4 +49,4 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
     for law, own in enumerate(laws.slopes(moved)):
         for piece, found in zip(moved, own, strict=True):
             here = members[piece]
-            np.testing.assert_allclose(found, learn_law.slopes_of(np.moveaxis(halves[:, law][:, :, here], 0, 1), columns[here], PARTS), rtol=1e-4, atol=1e-4)
+            np.testing.assert_allclose(found, effect_law.slopes_of(np.moveaxis(halves[:, law][:, :, here], 0, 1), columns[here], PARTS), rtol=1e-4, atol=1e-4)

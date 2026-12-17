@@ -233,11 +233,12 @@ class FitCertificate:
     # search's solves that ended unresolved, and one where the empirical Bayes spent its allowance of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's
     # solve is in ``unresolved`` only, since the state returned is one whose own solve converged);
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
-    # fixed-point terms report;
+    # fixed-point terms report; ``best_other``: how far the best of its other solutions lies above the fit's own, in nats (``_Average.best_other``), NaN where there is none;
     # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
     restored_best: BoolArray
     budget_unresolved: I64Array
     mixture_components: I64Array
+    best_other: F64Array
     state_digest: np.ndarray
     # What stands beside the criterion, per model (``prior_search.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
@@ -2454,6 +2455,7 @@ def _searched_fit(
             restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,
+            best_other=np.array([average.best_other for average in mixture.averages]),
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
@@ -2747,6 +2749,14 @@ class _Average(NamedTuple):
     @property
     def components(self) -> list[_Component]:
         return [component for one in self.priors for component in one.held.components]
+
+    @property
+    def best_other(self) -> float:
+        """How far the best other solution lies above the first, the fit's own, in nats, by their weights: averaged over the members, and over several priors by their shares. NaN where there is no other."""
+        shares, places = np.ones(1) if self.several is None else self.several.shares, np.atleast_2d(self.place)
+        weights = self.weights @ sum(share * np.bincount(own, minlength=self.weights.shape[1]) for share, own in zip(shares, places, strict=True))
+        with np.errstate(divide="ignore"):  # a weight too small to be held is infinitely far below
+            return float(np.log(np.max(weights[1:])) - np.log(weights[0])) if weights.size > 1 else np.nan
 
 
 def _mixed(averages: Sequence[_Average], unresolved: I64Array, refusals: Sequence[str] = ()) -> _Mixture:

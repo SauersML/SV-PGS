@@ -5,6 +5,9 @@ Europeans. Where effects differ between populations it isn't: with 100,000 peopl
 to 0.96 in Europeans. No tool here models such differences, and all of them lose about as much.** The cause of what else is lost, and a repair, are still open. All SV-PGS fits here are of
 commit 86ca4dd4, from before a repair of how it compares priors. Whether that repair changes this table is being tested.
 
+**Of the 337 fits of SV-PGS only 3 converged** (`converged` in `fits.tsv`). So each of its numbers here is over all fits, and nearly all of them are of a fit that ended before it
+met its own criterion. How much of its gap to ridge, where every variant acts, comes from that can't be read from this table.
+
 *Design, bar and expectation were written before a trait was drawn.*
 
 ## The first table

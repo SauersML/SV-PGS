@@ -487,6 +487,7 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     assert groups == [[0, 1, 2]] * 2
     alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
+    assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
     for found in (together, turned):
         for model, expected in enumerate(alone):
             for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):

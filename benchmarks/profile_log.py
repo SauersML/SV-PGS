@@ -248,7 +248,7 @@ def row(text: str) -> dict:
 def verdict(folder: Path, model: int = 0) -> dict:
     """``converged``, ``open_gain`` and ``best_other`` of a saved model, the last two in nats: the gain its last check still
     saw, empty where it saw none that is finite, and how far the best other solution of the search lies above the fit's own,
-    empty where it found none. ``model`` counts the traits fitted together."""
+    empty where it found none or the posterior was sampled, over all solutions at once. ``model`` counts the traits fitted together."""
     import numpy as np
 
     from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
@@ -256,20 +256,11 @@ def verdict(folder: Path, model: int = 0) -> dict:
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
     with np.load(folder / "arrays.npz") as arrays:
         terms = {name.split("/", 1)[1]: arrays[name][[model]] for name in arrays.files if name.startswith("certificate/")}
-        # A solution's weight at a place of the genome is exp(its evidence there), normalized: averaged over the records and, where the trait is averaged
-        # over several priors, each with places of its own, by their shares. The fit's own comes first; a shorter mixture of traits fitted together ends
-        # in zeros.
-        law = f"scoring/{model}/draw_law/"
-        weights, places = arrays[law + "weights"], np.atleast_2d(arrays[law + "place"])
-        records = sum(share * np.bincount(own, minlength=weights.shape[1]) for share, own in zip(arrays.get(law + "shares", np.ones(1)), places))
-        weights = (weights @ records / max(1, places.shape[1]))[: int(terms["mixture_components"][0])]
     alone = len(content["model_names"]) == 1
     decision = content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model]))
     state = "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"
-    gain = float(terms["remaining_gain"][0])
-    with np.errstate(divide="ignore"):  # a weight too small to be held is infinitely far below
-        best_other = f"{np.log(weights[1:].max()) - np.log(weights[0]):.3g}" if weights.size > 1 else ""
-    return {"converged": state, "open_gain": f"{gain:.3g}" if math.isfinite(gain) else "", "best_other": best_other}
+    gain, other = (float(terms[name][0]) for name in ("remaining_gain", "best_other"))
+    return {"converged": state, "open_gain": f"{gain:.3g}" if math.isfinite(gain) else "", "best_other": "" if math.isnan(other) else f"{other:.3g}"}
 
 
 def _quantile(values: list, share: float) -> float:

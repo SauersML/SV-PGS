@@ -30,6 +30,15 @@ from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
 
 
+def test_the_best_other_solution_counts_by_the_share_of_its_prior() -> None:
+    # A quarter on the fitted prior, whose own solution has .2 at both of its places and the other one .8; three quarters on a prior with one.
+    average = _Average((), np.zeros(2), (np.zeros(0), np.zeros(0)), np.array([[0.2, 0.2, 0.0], [0.8, 0.8, 0.0], [0.0, 0.0, 1.0]]), np.array([[0, 1], [2, 2]]), 1.0, None, 1.0,
+                       AveragedPriors(((np.zeros(1), 0.0), (np.zeros(1), 0.0)), np.array([0.25, 0.75]), np.array([0, 0, 1])))
+    assert average.best_other == pytest.approx(np.log(0.75 / 0.05))
+    alone = average._replace(weights=np.ones((1, 1)), place=np.zeros(2, dtype=np.int64), several=None)
+    assert np.isnan(alone.best_other)
+
+
 def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> None:
     """To the last bit, and whatever its records' places and scales in the group: its result can't depend on which traits it is fitted beside."""
     generator, nodes = np.random.default_rng(8), np.linspace(-16.0, 12.0, 57)
@@ -399,7 +408,7 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
 
     # Its draws are of the average itself, and a trait's own records among a group's draw the numbers they draw alone.
     count, own = prior.variant_count, np.arange(1, prior.variant_count, 2)
-    posterior = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 4_000, 13, None, 1 << 22, None)
+    posterior = _drawn_posterior(prior, fitted[1], average, average.mean, 1.0, 4_000, 13, None, 1 << 26, None)
     mixing = np.random.default_rng(14).choice([-1.0, 1.0], (count, 20))  # sums over the effects: one effect alone can be far off, where a few draws hold most of its variance
     np.testing.assert_array_equal(posterior.mean, average.mean)
     scores = posterior.draws.T.astype(np.float64) @ mixing
