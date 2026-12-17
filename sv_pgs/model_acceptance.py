@@ -2,8 +2,8 @@
 
 A fit is certified where the state it returns meets the outer criterion with every solve and search finished and every
 diagnostic finite. A model that misses this is still scored and reported, since held-out accuracy measures it whatever
-its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
-returned its covariates alone; no ``ScoringModel`` holds a value that cannot be scored.
+its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed;
+no ``ScoringModel`` holds a value that cannot be scored.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 
 
 FIT_FAILED = "the fit failed: "
-"""How the refusal begins of a model whose fit has no solution on any route: the model is its covariates alone, with no genetics."""
+"""How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
