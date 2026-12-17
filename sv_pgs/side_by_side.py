@@ -14,6 +14,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from typing import Any
 
 from sv_pgs.dual_solve import BlockWork, DualTileSource, Work, one_read
@@ -146,12 +147,15 @@ def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[An
     """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all. Where ``source`` is a
     seat among other fits, the jobs sit there in its stead. Several jobs' source is one that they ``share``, also one at a time."""
     left = deque(jobs)
-    if len(left) > 1:
+    several = len(left) > 1
+    if several:
         source = source.shared()
     seats = min(seats, len(left))
     if seats <= 1:
-        for job in left:
-            run(job, source)
+        # The last digits of a product go by the threads, and the free memory decides how many jobs go at a time: so one of several has as many as beside others.
+        with one_processor_free() if several else nullcontext():
+            for job in left:
+                run(job, source)
         return
     meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source), ())
 

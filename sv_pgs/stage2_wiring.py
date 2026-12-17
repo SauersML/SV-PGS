@@ -53,6 +53,7 @@ from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.phase_timer import timing
+from sv_pgs.piece_sweeps import table_bytes
 from sv_pgs.product_statistics import BLOCK_RECORDS, compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
@@ -389,12 +390,12 @@ model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
-    packed genotypes, the fit's state and, ``on_host``, the likelihood's arrays, else the two blocks being uploaded."""
+    packed genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two blocks being uploaded."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
-    working = likelihood_bytes(people, records, 0 if binary else covariates) if on_host else 2 * people * min(records, BLOCK_RECORDS)
+    working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * people * min(records, BLOCK_RECORDS)
     beside = state_bytes(people, records, covariates) + working
     # The genotypes are read as bytes before they are packed, also the sample that says how small they become.
     sample = sampled(candidates)
@@ -405,10 +406,10 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
 
 
-def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
+def _share(budget: ComputeBudget, codes: TrainingCodes, members: int) -> int:
     """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
-    genotypes leave. Those are in the host's memory; a card's own copy of them gives way to what a fit needs there."""
-    return (budget.working_bytes - (codes.nbytes if budget.device_kind == "cpu" else 0)) // 2
+    genotypes and the correlations within pieces of the ``members`` leave. Those are in the host's memory; a card's own copies give way to what a fit needs there."""
+    return (budget.working_bytes - (codes.nbytes + table_bytes(members) if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
@@ -555,7 +556,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    share = _share(budget, codes)
+    share = _share(budget, codes, member_rows.shape[0])
     source = stage2_source(codes, statistics, budget, share, fits=count)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)

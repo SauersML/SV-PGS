@@ -49,7 +49,7 @@ from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, timing
-from sv_pgs.piece_sweeps import PIECE, Pieces, PieceSweeps, entering, swept_bytes
+from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
 from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
@@ -592,10 +592,11 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
 def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> list[_Swept]:
     """``_begun_together`` for sweeps over pieces: models that go on are laid beside the others as they stand."""
     oracles = [oracle for oracle, _requests in asked]
-    held = [oracle._swept if oracle._swept is not None and isinstance(oracle._swept.sweeps, PieceSweeps) and oracle._swept.goes_on(requests) else None for oracle, requests in asked]
+    held = [oracle._swept for oracle in oracles]
     ends = np.cumsum([len(requests) for _oracle, requests in asked]).tolist()
-    if any(swept is None or swept.sweeps is not held[0].sweeps for swept in held) or held[0].sweeps.model_count != ends[-1]:
-        parts = [oracle._entering(requests) if swept is None else swept.sweeps.part(swept.rows) for (oracle, requests), swept in zip(asked, held)]
+    goes_on = all(swept is not None and swept.sweeps is held[0].sweeps and swept.goes_on(requests) for swept, (_oracle, requests) in zip(held, asked))
+    if not goes_on or held[0].sweeps.model_count != ends[-1]:
+        parts = [oracle._part(requests) for oracle, requests in asked]
         sweeps = PieceSweeps(source, oracles[0].ties.group, oracles[0].sign, oracles[0].class_index, oracles[0].gaussian.covariates, parts)
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]
     # As in ``_begun_together``: a sweep that fails leaves the oracles as they were.
@@ -1111,15 +1112,22 @@ class _FullDataMeanField:
         """The visiting order as pieces (``piece_sweeps``)."""
         return Pieces(self.member_blocks)
 
-    def _entering(self, requests: dict[int, MixtureHyperparameters]) -> Any:
-        """The models of ``requests`` as they stand here, for their first sweep over pieces."""
-        self._fetch_moments()
+    def _part(self, requests: dict[int, MixtureHyperparameters]) -> Part:
+        """The models of ``requests`` for their next sweep over pieces: as the last one left them, whichever models were beside them there, or as they stand here
+        where it had another prior."""
+        swept = self._swept
+        goes_on = swept is not None and all(swept.requests.get(model) is own for model, own in requests.items())
+        if not goes_on or requests.keys() != swept.requests.keys():
+            self._fetch_moments()
+        if goes_on:
+            return swept.sweeps.part(swept.rows.start + np.searchsorted(sorted(swept.requests), sorted(requests)))
         models, coefficients = sorted(requests), [requests[model].coefficients for model in sorted(requests)]
         densities = np.stack([class_log_density(self.prior, own) for own in coefficients])
         return entering(
             self.pieces, masks=self.root[:, models].T, residuals=np.stack([self.residual[model] for model in models]),
             factors=[self.regressions[model][1] for model in models], log_density=densities, grid=np.broadcast_to(self.prior.log_variance_grid, densities.shape),
             log_scale=np.column_stack([log_scale(self.prior, own) for own in coefficients]), squares=self.member_squares[:, models], mean=self.mean[:, models],
+            shift=self.shift[:, models],
         )
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:

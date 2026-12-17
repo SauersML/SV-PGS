@@ -433,8 +433,9 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
 
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
     codes = SimpleNamespace(nbytes=3 << 30)
-    assert stage2_wiring._share(cpu_budget(4 << 30), codes) == 1 << 29
-    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes) == 1 << 29
+    assert stage2_wiring._share(cpu_budget(4 << 30), codes, 0) == 1 << 29
+    assert stage2_wiring._share(cpu_budget(4 << 30), codes, 1 << 18) == 1 << 28  # 2 kB a record for the correlations within pieces
+    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes, 1 << 18) == 1 << 29
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

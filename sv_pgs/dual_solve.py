@@ -127,9 +127,14 @@ class DualTileSource(Protocol):
         """This source for several who ``share`` it."""
         if self.share:
             return self
+        self.kept()
         own = copy.copy(self)
         own.share = True
         return own
+
+    def kept(self) -> dict[Any, Any]:
+        """What its readers keep for as long as it or one that is ``shared`` from it lives."""
+        return vars(self).setdefault("_kept", {})
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
