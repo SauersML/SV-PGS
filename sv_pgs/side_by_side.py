@@ -8,6 +8,8 @@ alone its last digits are others than beside them: by up to 1e-8 of an array's l
 A fit is in step but where it works for long by itself, as on its prior. Of those ``apart`` nobody knows when they ask again. So the others wait for
 them no longer than a read takes: the machine is then theirs for up to half of the time, and one that never ends holds nobody up.
 
+Some work takes hardly longer for many fits than for one, as sampling on a card does. Who asks for it as their ``last`` waits until all in step have come so far, and it is done for all.
+
 A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done. What takes much
 memory a fit does in its ``turn``: the others go on, and who needs one too waits until there is room for it. Nobody waits for who waits for a turn.
 
@@ -40,6 +42,7 @@ from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
+from sv_pgs.shared_codes import HeldRecords
 
 
 class _Stopped(BaseException):
@@ -47,10 +50,10 @@ class _Stopped(BaseException):
 
 
 class _Asked:
-    """One fit's request and, once ``answered``, its answer or what it raised."""
+    """One fit's request and, once ``answered``, its answer or what it raised. One that is its fit's ``last`` lets all others go first."""
 
-    def __init__(self, work: Work, request: Any) -> None:
-        self.work, self.request = work, request
+    def __init__(self, work: Work, request: Any, last: bool) -> None:
+        self.work, self.request, self.last = work, request, last
         self.answer: Any = None
         self.error: BaseException | None = None
         self.answered = False
@@ -157,11 +160,11 @@ class _Meeting:
         except MemoryError:  # somebody was faster
             return None
 
-    def ask(self, seat: _Place, work: Work, request: Any) -> Any:
+    def ask(self, seat: _Place, work: Work, request: Any, last: bool) -> Any:
         with self._change:
             if seat not in self._seated:
                 raise _Stopped
-            asked = self._asked[seat] = _Asked(work, request)
+            asked = self._asked[seat] = _Asked(work, request, last)
             self._changed()
             while not asked.answered and seat in self._seated:
                 left = self._patience()
@@ -255,12 +258,14 @@ class _Meeting:
                 last.error, last.answered, self._ready = error, True, None
                 self._change.notify_all()
                 return
-        waiting = [self._asked[seat] for seat in sorted(self._asked)]
-        self._asked, self._ready = {}, None
+        last = all(asked.last for asked in self._asked.values())
+        seats = [seat for seat in sorted(self._asked) if self._asked[seat].last == last]
+        waiting, self._ready = [self._asked.pop(seat) for seat in seats], None
         with LAUNCH:
             started = time.monotonic()
             self._read([[asked for asked in waiting if asked.work is work] for work in dict.fromkeys(asked.work for asked in waiting)])
-            self._read_seconds = time.monotonic() - started
+            if not last:
+                self._read_seconds = time.monotonic() - started
         for asked in waiting:
             asked.answered = True
         self._change.notify_all()
@@ -301,8 +306,11 @@ class _Seat(DualTileSource):
     def kept(self) -> dict[Any, Any]:
         return self.meeting.source.kept()
 
-    def together(self, work: Work, request: Any) -> Any:
-        return self.meeting.ask(self.seat, work, request)
+    def held_records(self) -> HeldRecords:
+        return self.meeting.source.held_records()
+
+    def together(self, work: Work, request: Any, last: bool = False) -> Any:
+        return self.meeting.ask(self.seat, work, request, last)
 
     def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
         # A card runs one kernel at a time, whoever sent it, and has no room for the library's own share of every process.

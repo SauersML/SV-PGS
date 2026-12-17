@@ -7,9 +7,14 @@ and each has a noise variance of its own, drawn given its residual after every r
 After every read a chain also draws the overall size of its effects (``_factor``), for with few cases the data can hardly tell it. All effects times c and all their variances times c^2 leave the
 prior's density of the effects as it was. What changes is the likelihood, a parabola in c, and the prior of the heritability that these variances expect (``prior_average.size_prior``).
 
-A score's interval needs the effects together, linked ones above all, so the draws kept are whole states of the chains."""
+A score's interval needs the effects together, linked ones above all, so the draws kept are whole states of the chains.
+
+Where cards hold the genotypes, the chains are there too (``card_sampler``), and only their averages, their states and the sizes of their residuals come here. Fits side by side are sampled
+together there, for a card has hardly more work with many traits than with one. On several cards all run this file's loop side by side, each for its own people and with the same random
+numbers."""
 from __future__ import annotations
 
+import hashlib
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Sequence
@@ -18,12 +23,16 @@ import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.card_genotypes import People
+from sv_pgs.card_sampler import CardSampler, LaidOut, Prior
+from sv_pgs.card_shares import Share
+from sv_pgs.dual_solve import BlockWork
+from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_chains import SUMS, PieceChains, chain_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import size_prior
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
+from sv_pgs.scale_mixture import OwnPlaces, kind_log_density, log_scale, prior_second_moment
 
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
@@ -65,21 +74,23 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 
 def rescaled(
-    moving: PieceChains, targets: Sequence[Any], whole: float, noise: F64Array, beside: F64Array, prior: Callable[[float], float], random: np.random.Generator,
+    moving: PieceChains | CardSampler, targets: Sequence[Any], wholes: Sequence[float], noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]],
+    randoms: Sequence[np.random.Generator],
 ) -> None:
-    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it, ``whole`` its square. ``beside``: the variances that the
-    heritability is held against."""
+    """A new overall size of every chain's effects given all else, of equally many chains of each trait. ``targets``: the traits' targets as ``moving`` takes them, ``wholes`` their squares.
+    ``beside``: the variances that the heritability is held against."""
     left, both = moving.measured(targets)
-    scores, products = whole - 2.0 * both + left, whole - both
+    owner = np.arange(noise.size) * len(priors) // noise.size
+    scores, products = np.asarray(wholes)[owner] - 2.0 * both + left, np.asarray(wholes)[owner] - both
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
             factor = np.exp(log_factor)
-            return factor * (products[chain] - 0.5 * factor * scores[chain]) / noise[chain] + prior(moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
+            return factor * (products[chain] - 0.5 * factor * scores[chain]) / noise[chain] + priors[owner[chain]](moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
 
         return at
 
-    moving.resize(np.exp([_factor(density(chain), random) for chain in range(noise.size)]), targets)
+    moving.resize(np.exp([_factor(density(chain), randoms[owner[chain]]) for chain in range(noise.size)]), targets)
 
 
 @dataclass(frozen=True)
@@ -96,15 +107,37 @@ class Posterior:
     error: float
 
 
+class _Asked(NamedTuple):
+    """The posterior of ``model`` at ``hyperparameters``, from its fixed point in ``main``: the ``prior`` of its effects' overall size, and ``draws`` [members, K], which take its draws."""
+
+    main: Any
+    model: int
+    hyperparameters: Any
+    prior: Callable[[float], float]
+    draws: F32Array
+    seed: int
+
+    def alike(self) -> bytes:
+        """The same for those that one sampler on a card takes side by side."""
+        main, digest = self.main, hashlib.sha256(repr((self.seed, self.draws.shape[1])).encode())
+        for values in (main.ties.group, main.sign, main.prior.kinds, to_host(main.gaussian.covariates)):
+            digest.update(np.ascontiguousarray(values))
+        return digest.digest()
+
+
 def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int, own: OwnPlaces | None = None) -> Posterior:
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
-    part, broker = main._part({model: hyperparameters}), current_broker()
-    prior, expected = size_prior(main.prior, hyperparameters.coefficients, own), prior_second_moment(main.prior, hyperparameters)
+    asked = _Asked(main, model, hyperparameters, size_prior(main.prior, hyperparameters.coefficients, own), draws, seed)
+    expected, broker = prior_second_moment(main.prior, hyperparameters), current_broker()
+    if main.gaussian.array_module is not np:
+        main.leave_cards()
+        return _ended(main, model, main.gaussian.source.together(_sampled, asked, last=True), expected, draws)
+    part = main._part({model: hyperparameters})
     nbytes = sampling_bytes(draws.shape[0], main.sample_count, part.grid.shape[-1])
     with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
         moving = chains_from(main, part, CHAINS, _HALVES, PASSES, seed)
-        walk = _walked(main, model, moving, [np.asarray(main.projected_targets[model], dtype=np.float64)], prior, draws, seed)
+        walk, = _walked([asked], moving, [np.asarray(main.projected_targets[model], dtype=np.float64)])
         return _ended(main, model, walk, expected, draws)
 
 
@@ -117,11 +150,69 @@ class _Walk(NamedTuple):
     sizes: F64Array
 
 
-def _walked(main: Any, model: int, moving: PieceChains, targets: Sequence[Any], prior: Callable[[float], float], draws: F32Array, seed: int) -> _Walk:
-    """All reads of the ``moving`` chains, which leave their states in ``draws``. ``targets``: the model's target as they take it."""
-    random, noise, degrees = np.random.default_rng([seed, model]), np.full(CHAINS, float(main.noise[model])), float(main.residual_dimension[model])
-    draw_count, noises, sizes, above = draws.shape[1], [], [], np.zeros(len(draws), dtype=np.int64)
-    whole, measured = float(np.sum(np.square(main.projected_targets[model], dtype=np.float64))), main.sites[model] is None
+def _sampled(source: Any, requests: list[_Asked]) -> BlockWork:
+    """The walk of each of ``requests`` on the cards of ``source``. All that are alike go side by side, which changes nothing for any of them."""
+
+    def answers() -> list[_Walk]:
+        found, names = dict[int, _Walk](), [asked.alike() for asked in requests]
+        for name in dict.fromkeys(names):
+            places = [place for place, own in enumerate(names) if own == name]
+            found.update(zip(places, _on_cards(source, [requests[place] for place in places]), strict=True))
+        return [found[place] for place in range(len(requests))]
+
+    return BlockWork(answers=answers)
+
+
+def _on_cards(source: Any, asked: Sequence[_Asked]) -> list[_Walk]:
+    main = asked[0].main
+    covariates = np.asarray(to_host(main.gaussian.covariates), dtype=np.float64)
+    laid = LaidOut(source.array_module, source.held_records(), main.ties.group, main.sign, covariates, CHAINS * len(asked))
+    found = laid.shares.run(lambda share: _walked(asked, *_seated(source.array_module, laid, share, asked), keeps=share.number == 0))
+    return [walks[0]._replace(averages=laid.together([walk.averages for walk in walks])) for walks in zip(*found, strict=True)]
+
+
+def _seated(cupy: Any, laid: LaidOut, share: Share, asked: Sequence[_Asked]) -> tuple[CardSampler, Any]:
+    """The chains of all of ``asked`` from where these stand, on the current card, which has this ``share`` of the people, and there the targets [asked][person], both in units of
+    r = W (z - X m - C g)."""
+    (covariates, layouts), (owner, chain) = laid.on_card[share.number], np.divmod(np.arange(CHAINS * len(asked)), CHAINS)
+
+    def each(values: Callable[[Any, int], Any]) -> list[Any]:
+        return [values(own.main, own.model) for own in asked]
+
+    def of_people(values: Callable[[Any, int], Any]) -> Any:
+        return share.placed(cupy, np.stack(each(values)))
+
+    def of_records(values: Sequence[Any]) -> Any:
+        return cupy.asarray(np.stack([np.asarray(own, dtype=np.float32) for own in values], axis=1))
+
+    # Each trait has classes and a lattice of its own: the group's kinds of records are the same for all, and nothing has the nodes past a trait's last.
+    densities = [np.exp(kind_log_density(own.main.prior, own.hyperparameters.coefficients)) for own in asked]
+    nodes = max(own.shape[1] for own in densities)
+    density, node_exp = np.zeros((len(asked), len(densities[0]), nodes)), np.zeros((len(asked), nodes))
+    for own, of_kinds, variances, here in zip(asked, density, node_exp, densities, strict=True):
+        of_kinds[:, : here.shape[1]], variances[: here.shape[1]] = here, np.exp(own.main.prior.log_variance_grid)
+    law = Prior(
+        of_records(each(lambda main, model: main.member_squares[:, model])), of_records([log_scale(own.main.prior, own.hyperparameters.coefficients) for own in asked]),
+        cupy.asarray(asked[0].main.prior.kinds, dtype=np.int32), cupy.asarray(density, dtype=np.float32), cupy.asarray(node_exp, dtype=np.float32),
+    )
+    residuals = of_people(lambda main, model: main.root[:, model] * main.residual[model])
+    targets = of_people(lambda main, model: main.root[:, model] * main.projected_targets[model])
+    state = People(cupy, [covariates] * len(asked), of_people(lambda main, model: main.weights[:, model]), residuals[cupy.asarray(owner)], owner, share)
+    return CardSampler(
+        cupy, layouts, state, law, cupy.repeat(of_records(each(lambda main, model: main.mean[:, model])), CHAINS, axis=1),
+        names=np.column_stack([0 * chain, chain]), sets=_HALVES * owner + chain * _HALVES // CHAINS, passes=PASSES, seed=asked[0].seed,
+    ), targets
+
+
+def _walked(asked: Sequence[_Asked], moving: PieceChains | CardSampler, targets: Any, keeps: bool = True) -> list[_Walk]:
+    """All reads of the ``moving`` chains, ``CHAINS`` for each of ``asked``, one's after the other's, which leave their states in its ``draws`` where it ``keeps`` them: of cards side by side only one
+    does. ``targets``: the models' targets as the chains take them."""
+    mains, own = [(one.main, one.model) for one in asked], [slice(first, first + CHAINS) for first in range(0, CHAINS * len(asked), CHAINS)]
+    randoms, priors = [np.random.default_rng([one.seed, one.model]) for one in asked], [one.prior for one in asked]
+    noise, measured = np.repeat([float(main.noise[model]) for main, model in mains], CHAINS), [main.sites[model] is None for main, model in mains]
+    wholes = [float(np.sum(np.square(main.projected_targets[model], dtype=np.float64))) for main, model in mains]
+    noises, sizes, above = [], [], [np.zeros(len(one.draws), dtype=np.int64) for one in asked]
+    draw_count = asked[0].draws.shape[1]
     states = -(-draw_count // CHAINS)
     # The states kept lie evenly over the reads that count, the last one among them.
     keeping = {BURN + READS * (number + 1) // states - 1: number for number in range(states)}
@@ -129,25 +220,33 @@ def _walked(main: Any, model: int, moving: PieceChains, targets: Sequence[Any], 
         if read == BURN:
             moving.restart()
         moving.read(noise)
-        rescaled(moving, targets, whole, noise, noise if measured else np.full(CHAINS, LOGISTIC_VARIANCE), prior, random)
-        if measured:
+        rescaled(moving, targets, wholes, noise, np.where(np.repeat(measured, CHAINS), noise, LOGISTIC_VARIANCE), priors, randoms)
+        if any(measured):
             # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
-            drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=CHAINS)
-            gain = [prior(size - np.log(new)) - prior(size - np.log(old)) for size, new, old in zip(moving.sizes, drawn, noise)]
-            noise = np.where(np.log(random.random(CHAINS)) < gain, drawn, noise)
+            left, noise = moving.measured(targets)[0], noise.copy()
+            for place in np.flatnonzero(measured):
+                (main, model), here, random, prior = mains[place], own[place], randoms[place], priors[place]
+                drawn = left[here] / random.chisquare(float(main.residual_dimension[model]), size=CHAINS)
+                gain = [prior(size - np.log(new)) - prior(size - np.log(old)) for size, new, old in zip(moving.sizes[here], drawn, noise[here])]
+                noise[here] = np.where(np.log(random.random(CHAINS)) < gain, drawn, noise[here])
         if read >= BURN:
             noises.append(noise)
             sizes.append(moving.sizes.copy())
-            above += moving.above()
-        if (number := keeping.get(read)) is not None:
+            for so_far, here in zip(above, own):
+                so_far += moving.above(here)
+        if keeps and (number := keeping.get(read)) is not None:
             first = number * CHAINS
-            draws[:, first : first + CHAINS] = moving.states()[: draw_count - first].T
-    return _Walk(moving.averages(), above, np.array(noises), np.array(sizes))
+            for one, here in zip(asked, own):
+                one.draws[:, first : first + CHAINS] = moving.states(here)[: draw_count - first].T
+    averages = moving.averages()
+    return [
+        _Walk(averages[_HALVES * place : _HALVES * (place + 1)], above[place], np.array(noises)[:, here], np.array(sizes)[:, here]) for place, here in enumerate(own)
+    ]
 
 
 def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
     """The posterior that the chains' ``walk`` found. ``expected``: each effect's variance under the prior at a size of 0."""
-    averages, noises, sizes = walk.averages, walk.noises, walk.sizes
+    averages, noises, sizes = np.asarray(walk.averages, dtype=np.float64), walk.noises, walk.sizes
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * CHAINS)

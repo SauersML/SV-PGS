@@ -9,8 +9,7 @@ Haseman-Elston moments (``moment_starts``), so the genetic variance never starts
 less evidence than a start without penalty is taken back to that start (``restore_best``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back.
 
-Its ``search`` then finds the posterior at the learned prior. On processors a measured trait's is sampled (``posterior_chains``). A yes/no trait's, and on cards every trait's,
-is an average over the fixed points that coordinate ascent has there (``_mode_mixture``), each place of the genome with weights of its own (``place_weights``). The evidence often can't tell the learned prior
+Its ``search`` then finds the posterior at the learned prior. A measured trait's is sampled (``posterior_chains``). A yes/no trait's is an average over the fixed points that coordinate ascent has there (``_mode_mixture``), each place of the genome with weights of its own (``place_weights``). The evidence often can't tell the learned prior
 from one variance for every effect, nor one overall variance from another, so the average goes over both and over each one's overall variance
 (``_average_priors``). With K draws at scoring, everything is solved to 1 / (2K) nats, the draws' own resolution.
 
@@ -1405,6 +1404,11 @@ class _FullDataMeanField:
             self._card_covariates = codes.covariates(self.gaussian.covariates)
         return self._card_covariates
 
+    def leave_cards(self) -> None:
+        """What the sweeps have on the cards goes, and comes again with the next one."""
+        self._fetch_moments()
+        self._ended = self._codes = None
+
     def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
         """The models of ``requests`` as they stand on the host, for their first sweep there."""
         models = sorted(requests)
@@ -2351,8 +2355,7 @@ def fit_empirical_bayes(
     def search(models: Sequence[int]) -> FullDataFit:
         started, read = time.perf_counter(), gaussian.count.passes
         posteriors: dict[int, Posterior] = {}
-        sampling = ~binary & (gaussian.array_module is np)
-        averaged, measured, without = [model for model in models if not sampling[model]], [model for model in models if sampling[model]], []
+        averaged, measured, without = [model for model in models if binary[model]], [model for model in models if not binary[model]], []
         for model in measured:
             draws = _filed((prior.variant_count, draw_count), np.float32, folder)
             posteriors[model] = once("posterior", lambda: sample_posterior(fixed_points, model, hyperparameters[model], draws, seed, places), keeps=True)

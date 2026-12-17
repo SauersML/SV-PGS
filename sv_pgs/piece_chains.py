@@ -691,15 +691,15 @@ class PieceChains(PieceSweeps):
         pieces = len(self._pieces.bounds) - 1
         return [range(first, pieces, share) for first in range(min(share, max(pieces, 1)))]
 
-    def states(self) -> np.ndarray:
-        """Every chain's effects as they stand until the next read [chains, members]."""
-        states = self.effect.view()
+    def states(self, own: slice = slice(None)) -> np.ndarray:
+        """The effects as they stand until the next read of every chain, or of its ``own`` [chains, members]."""
+        states = self.effect[own].view()
         states.flags.writeable = False
         return states
 
-    def above(self) -> np.ndarray:
-        """How many chains have each effect above 0 [members]."""
-        return np.count_nonzero(self.effect > 0.0, axis=0)
+    def above(self, own: slice = slice(None)) -> np.ndarray:
+        """How many of the chains, or of its ``own``, have each effect above 0 [members]."""
+        return np.count_nonzero(self.effect[own] > 0.0, axis=0)
 
     def read(self, noise: np.ndarray) -> np.ndarray:
         """One read of all genotypes, each chain at its ``noise``: the residuals [chains, n]."""

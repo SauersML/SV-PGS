@@ -15,10 +15,11 @@ from numpy.typing import NDArray
 from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
-from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device
+from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
+from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.training_codes import TrainingCodes
 
 
@@ -119,6 +120,12 @@ class StoreGenotypeBlockSource:
     @property
     def array_module(self) -> Any:
         return self._cupy if self._cupy is not None else np
+
+    def held_records(self) -> HeldRecords:
+        """The blocks' rows, one after the other, on this source's card."""
+        assert self.packed is not None
+        places = np.concatenate([np.zeros(0, dtype=np.int64), *self._positions])
+        return HeldRecords(self._codes, places, self._offsets, to_host(self.means), to_host(self.scales), (self.packed.device,), self.packed)
 
     @property
     def block_variant_indices(self) -> Sequence[NDArray[np.int64]]:

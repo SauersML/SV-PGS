@@ -9,7 +9,8 @@ import pytest
 
 from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Prior, squares
+from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
+from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
@@ -24,10 +25,11 @@ cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
 
 PEOPLE, PADDED, TRAITS, PASSES = 3_900, 4_096, 2, 2
+MANY = 2 * CHUNK + 3_900
 NOISE, SIZE = np.array([1.0, 1.3]), 0.7
 
 
-def _problem(members: int, seed: int):
+def _problem(members: int, seed: int, people: int = PEOPLE, dosages: bool = True):
     """Records in runs of eight that share nineteen twentieths of their alleles with the one before; every third counts the
     other allele, every fifth has codes between whole genotypes. In every other run the alleles are commoner among people of one ancestry, which a covariate follows, so
     these records are correlated everywhere until the covariates are out. The last record has twelve carriers, none of whom counts for the second trait. The first trait is measured, the second has people of unequal weight that follow the same
@@ -36,19 +38,20 @@ def _problem(members: int, seed: int):
     weights, free of the covariates."""
     rng, records = np.random.default_rng(seed), members - 2
     group, sign = np.append(np.arange(records), [1, 254 if records > 254 else records // 2]), np.append(np.ones(members - 1), -1.0)
-    ancestry = rng.random(PEOPLE) < 0.4
-    alleles, of_allele = np.zeros((records, 2 * PEOPLE), dtype=np.int8), np.repeat(ancestry, 2)
+    ancestry = rng.random(people) < 0.4
+    alleles, of_allele = np.zeros((records, 2 * people), dtype=np.int8), np.repeat(ancestry, 2)
     for record in range(records):
-        fresh = rng.random(2 * PEOPLE) < rng.uniform(0.1, 0.5) + (0.35 * of_allele if record // 8 % 2 == 0 else 0.0)
-        alleles[record] = fresh if record % 8 == 0 else np.where(rng.random(2 * PEOPLE) < 0.95, alleles[record - 1], fresh)
-    carriers = rng.choice(PEOPLE, 12, replace=False)
+        fresh = rng.random(2 * people) < rng.uniform(0.1, 0.5) + (0.35 * of_allele if record // 8 % 2 == 0 else 0.0)
+        alleles[record] = fresh if record % 8 == 0 else np.where(rng.random(2 * people) < 0.95, alleles[record - 1], fresh)
+    carriers = rng.choice(people, 12, replace=False)
     alleles[-1], alleles[-1, 2 * carriers] = 0, 1
     codes = 127 * (alleles[:, ::2] + alleles[:, 1::2] - 1)
-    codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
+    if dosages:
+        codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
     codes[1::3] *= -1
     codes = codes.astype(np.int8)
-    covariates = np.stack([np.ones(PEOPLE), ancestry + 0.2 * rng.standard_normal(PEOPLE), rng.standard_normal(PEOPLE)])
-    weights = np.stack([np.ones(PEOPLE), 0.25 / np.cosh(0.6 * covariates[1]) ** 2])
+    covariates = np.stack([np.ones(people), ancestry + 0.2 * rng.standard_normal(people), rng.standard_normal(people)])
+    weights = np.stack([np.ones(people), 0.25 / np.cosh(0.6 * covariates[1]) ** 2])
     weights[1, carriers] = 0.0
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     design, rows, residuals = (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]), [], []
@@ -57,24 +60,21 @@ def _problem(members: int, seed: int):
         basis = np.linalg.qr((covariates * root).T)[0]
         own = design * root
         rows.append(own - (own @ basis) @ basis.T)
-        effects = np.where(rng.random(members) < min(1.0, 8.0 / members), rng.normal(0.0, 5.0 / np.sqrt(PEOPLE), members), 0.0)
-        residual = effects @ rows[-1] + rng.standard_normal(PEOPLE) * (weight > 0.0)
+        effects = np.where(rng.random(members) < min(1.0, 8.0 / members), rng.normal(0.0, 5.0 / np.sqrt(people), members), 0.0)
+        residual = effects @ rows[-1] + rng.standard_normal(people) * (weight > 0.0)
         residuals.append(residual - basis @ (basis.T @ residual))
     return codes, group, sign, means, scales, covariates, weights, np.stack(residuals), rows
 
 
-def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, shared: int = 1, beside: int = 1, before: int = 0, **more: np.ndarray):
+def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, shared: int = 1, beside: int = 1, before: int = 0, share: Share | None = None, **more: np.ndarray):
     """``chains`` of each trait, ``shared`` of them to a set of sums, and the residuals without any effect. ``density`` [class][node], ``log_scale`` [record], the
-    classes in turn; a part of every variance is the chains' own size. ``more``: what else a ``Prior`` has, without the axis of the traits."""
+    classes in turn; a part of every variance is the chains' own size. ``more``: what else a ``Prior`` has, without the axis of the traits. With a ``share`` they are one card's."""
     codes, group, sign, means, scales, covariates, weights, residuals, rows = problem
-
-    def padded(values: np.ndarray) -> object:
-        return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
-
+    share = share or alone(codes.shape[1])
     records, owner = group.size, np.repeat(np.arange(TRAITS), chains)
-    packed, adjusting, targets = packed_genotypes(cupy, codes), Covariates(cupy, padded(covariates)), padded(np.sqrt(weights) * residuals)
-    layouts = [Layout(cupy, PEOPLE, packed, means, scales, group, sign, adjusting, owner.size, first, beside) for first in (card_sampler.PIECE, card_sampler.PIECE // 2)]
-    state = People(cupy, [adjusting] * TRAITS, padded(weights), targets[owner], owner)
+    packed, adjusting, targets = packed_genotypes(cupy, codes, people=share.people), Covariates(cupy, share.placed(cupy, covariates)), share.placed(cupy, np.sqrt(weights) * residuals)
+    layouts = two_layouts(cupy, len(share.people), packed, means, scales, group, sign, adjusting, owner.size, beside, share)
+    state = People(cupy, [adjusting] * TRAITS, share.placed(cupy, weights), targets[owner], owner, share)
     prior = Prior(
         squares(cupy, layouts[1], state), cupy.asarray(np.tile(log_scale[:, None], TRAITS), dtype=np.float32), cupy.arange(records, dtype=np.int32) % len(density),
         cupy.asarray(np.tile(density, (TRAITS, 1, 1)), dtype=np.float32), cupy.asarray(np.tile(np.exp(grid - SIZE), (TRAITS, 1)), dtype=np.float32),
@@ -90,11 +90,12 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
 
 
 def _drift(problem, sampler: CardSampler) -> float:
-    """How far a column's r is from what its effects leave of its start, over that start; the largest."""
-    weights, residuals, rows = problem[-3:]
+    """How far a column's r is from what its effects leave of its start, over that start, among the people of the sampler's card; the largest."""
+    here = sampler.state.share.people
+    weights, residuals, rows = ([own[..., here.start : here.stop] for own in values] for values in problem[-3:])
     effect, found = sampler.effect.get(), []
     for column, trait in enumerate(sampler.state.owner.get()):
-        left = sampler.state.residuals[column, :PEOPLE].get() / np.sqrt(np.where(weights[trait] > 0.0, weights[trait], np.inf))
+        left = sampler.state.residuals[column, : len(here)].get() / np.sqrt(np.where(weights[trait] > 0.0, weights[trait], np.inf))
         found.append(np.linalg.norm(left - (residuals[trait] - effect[:, column] @ rows[trait])) / np.linalg.norm(residuals[trait]))
     return max(found)
 
@@ -124,9 +125,9 @@ def _off(each: np.ndarray, exact: np.ndarray) -> np.ndarray:
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(card_sampler, "PIECE", 256)
-    codes, group, sign, means, scales, covariates, _weights, _residuals, (own, _other) = _problem(600, 4)
+    codes, group, sign, means, scales, covariates, _weights, _residuals, (own, _own) = _problem(600, 4)
     adjusting = Covariates(cupy, cupy.asarray(np.pad(covariates, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32))
-    layout = Layout(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 128, 2)
+    _other, layout = two_layouts(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 2)
     unit = own / np.linalg.norm(own, axis=1)[:, None]
     raw = np.corrcoef(sign[:, None] * codes[group])
     assert np.array_equal(np.sort(np.concatenate(layout.numbers)), np.arange(600))
@@ -309,3 +310,82 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     np.testing.assert_array_equal(other.states(), sampler.states())
     np.testing.assert_allclose(gathered, sampler.sums.get(), rtol=1e-6)
     assert "sums" not in other.held() and not other.visits.any()
+
+
+@pytest.mark.parametrize("devices", [(0, 0), (0, 0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
+@pytest.mark.parametrize("dosages", (False, True))
+def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytest.MonkeyPatch, dosages: bool, devices: tuple[int, ...]) -> None:
+    """The same bits, with copies, a trait of unequal weights, and pieces drawn side by side. A record at the border of two cards' stretches is drawn by both in turn."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, noise, factors = _problem(1_100, 6, MANY, dosages), np.array([1.0, 0.9, 1.1, 1.0, 1.3, 1.2, 1.4, 1.3]), np.linspace(0.8, 1.2, 8)
+
+    def work(share: Share) -> tuple[np.ndarray, ...]:
+        sampler, targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100), 4, 2, 2, share=share)
+        layout = sampler.layouts[0]
+        tables = [np.zeros((len(group.blocks), 256, 256), dtype=np.int16) for group in layout.genotypes.groups]
+        for whole, own, group, found in zip(tables, layout.own, layout.genotypes.groups, layout.correlations, strict=True):
+            for number, table in zip(range(own.start, own.stop), found.get(), strict=True):
+                count = group.starts[number + 1] - group.starts[number]
+                whole[number, :count, :count] = table[:count, :count]
+        for number in range(3):
+            sampler.read(noise)
+            noises = sampler.measured(targets)
+            if number == 0:
+                sampler.resize(factors, targets)
+        sampler.read(noise * noises[0] / noises[0].mean(), sampler.rounds(2)[1])
+        assert _drift(problem, sampler) <= 1e-5
+        averages = np.zeros((TRAITS * 4 // 2, len(SUMS), 1_100))
+        averages[..., sampler.kept] = sampler.averages()
+        return sampler.states(), noises, averages, np.concatenate(tables), sampler.state.residuals[:, : len(share.people)].get(), sampler.kept
+
+    one, shares = work(alone(MANY)), Shares(cupy, devices, MANY)
+    found = shares.run(work)
+    assert [len(share.people) for share in shares.cards] == ([CHUNK, CHUNK + 3_900] if len(devices) == 2 else [CHUNK, CHUNK, 3_900])
+    for of_card in found[1:]:
+        for values, first in zip(of_card[:2], found[0][:2], strict=True):
+            np.testing.assert_array_equal(values, first)
+    tables = np.stack([of_card[3] for of_card in found])
+    assert np.all(np.count_nonzero(tables.any(axis=(2, 3)), axis=0) == 1) and tables.any(axis=(1, 2, 3)).all()  # each on one card alone, and every card draws
+    assert np.array_equal(np.sort(np.concatenate([of_card[5] for of_card in found])), np.arange(1_100)) and all(of_card[5].size for of_card in found)  # and so are its sums
+    averages, residuals = sum(of_card[2] for of_card in found), np.concatenate([of_card[4] for of_card in found], axis=1)
+    apart = np.abs(found[0][0] - one[0]).max(axis=1) / one[0].std(axis=1)
+    print("devices", devices, "dosages", dosages, "largest difference of an effect over their spread, by chain", apart)
+    for name, values, expected in zip(("tables", "states", "noises", "averages", "residuals"), (tables.sum(axis=0), *found[0][:2], averages, residuals), (one[3], *one[:3], one[4]), strict=True):
+        np.testing.assert_array_equal(values, expected, err_msg=name)
+
+
+@pytest.mark.parametrize("devices", [(0,), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
+def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.MonkeyPatch, devices: tuple[int, ...]) -> None:
+    """The two layouts and the sampler after a read, and with its averages the most there ever was. The count isn't far above either: it decides whether a fit begins."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, chains, noise = _problem(3_000, 6, MANY), 16, np.repeat(NOISE, 16)
+    records, covariates = problem[1].size, len(problem[5])
+
+    def work(share: Share) -> tuple[int, int, int]:
+        pool = cupy.get_default_memory_pool()
+        pool.free_all_blocks()
+        before = pool.used_bytes()
+        sampler, _targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(records), chains, 8, share=share)
+        sampler.read(noise)
+        held = pool.used_bytes() - before
+        sampler.averages()
+        given = sampler.layouts[0].genotypes.packed.held + sum(partners.nbytes for layout in sampler.layouts for _starts, partners in layout.partners)
+        return held - given, pool.total_bytes() - before - given, given
+
+    counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(MANY, records, covariates, TRAITS, chains, chains // 8, cards=len(devices))
+    for held, most, given in Shares(cupy, devices, MANY).run(work):
+        print("devices", devices, "held", held, "most", most, "counted", counted, "genotypes and partners", given)
+        assert held <= counted <= 1.5 * most
+
+
+def test_a_card_that_fails_ends_the_others_waiting() -> None:
+    shares = Shares(cupy, (0, 0), MANY)
+
+    def work(share: Share) -> object:
+        if share.number:
+            raise ValueError("this card")
+        return share.total(cupy.ones(3))
+
+    with pytest.raises(ValueError, match="this card"):
+        shares.run(work)
+    assert [found.tolist() for found in shares.run(lambda share: share.total(cupy.full(2, 1.0 + share.number)))] == [[3.0, 3.0]] * 2

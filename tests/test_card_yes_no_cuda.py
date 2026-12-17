@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_sampler import Layout, likelihoods, squares
+from sv_pgs.card_sampler import likelihoods, squares, two_layouts
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
@@ -74,7 +74,7 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
     adjusting = Covariates(cupy, single(covariates))
-    layout = Layout(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 128, 2)
+    _other, layout = two_layouts(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 2)
     people = People(cupy, [adjusting] * 2, single(np.stack([own.weights for own in references])), cupy.zeros((1, PADDED), dtype=np.float32), np.zeros(1, dtype=np.int64))
     weighed = squares(cupy, layout, people)
     np.testing.assert_allclose(weighed.get(), np.stack(exact, axis=1), rtol=1e-4)

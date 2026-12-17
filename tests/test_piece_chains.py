@@ -133,7 +133,7 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-        rescaled(chains, problem["residuals"][:1], float(np.sum(np.square(problem["residuals"][0]))), noise, noise, prior, random)
+        rescaled(chains, problem["residuals"][:1], [float(np.sum(np.square(problem["residuals"][0])))], noise, noise, [prior], [random])
         if turn >= 100:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)

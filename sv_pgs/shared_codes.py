@@ -135,12 +135,12 @@ def _signed(codes, records, people, out):
 
 
 @compiled(parallel=True, nogil=True)
-def _places(codes, records, people, out):
+def _places(codes, records, start, stop, out):
     for k in numba.prange(records.shape[0]):
         # Numba leaves out what is written to an array it finds in the tuple, so each record's part is taken first.
         words, ahead, others, at = out.words[k].reshape(-1), out.ahead[k], out.others[out.first[k] : out.first[k + 1]], 0
         line = np.full(words.shape[0] * WORD, -SIGNED_CODE_OFFSET, np.int8)
-        stretch(codes, records[k], 0, people, line)
+        stretch(codes, records[k], start, stop, line)
         for w in range(words.shape[0]):
             if w % WARP == 0:
                 ahead[w // WARP] = at
@@ -156,6 +156,16 @@ def _places(codes, records, people, out):
                     if _differs(np.int64(part[i]) + SIGNED_CODE_OFFSET, True, 0):
                         others[at] = part[i]
                         at += 1
+
+
+@compiled(parallel=True, nogil=True)
+def _count_between(codes, records, start, stop, counts):
+    for k in numba.prange(records.shape[0]):
+        line, between = np.empty(stop - start, np.int8), 0
+        stretch(codes, records[k], start, stop, line)
+        for i in range(stop - start):
+            between += _differs(np.int64(line[i]) + SIGNED_CODE_OFFSET, True, 0)
+        counts[k] = between
 
 
 @compiled(nogil=True)
@@ -495,8 +505,29 @@ class SharedCodes:
         launch(_signed, self.arrays, records, self.people, out)
         return out
 
-    def places(self, records: NDArray[np.int64], out: Places) -> None:
-        """``records`` as a card takes them, into ``out``, whose ``others`` have room for as many codes as these records have ``fractions``."""
-        out.first[0] = 0
-        np.cumsum(self.fractions[records], out=out.first[1:])
-        launch(_places, self.arrays, records, self.people, out)
+    def fractions_among(self, records: NDArray[np.int64], people: range) -> NDArray[np.int64]:
+        """How many codes of each of ``records`` are no whole number of copies among ``people``."""
+        found = self.fractions[records]
+        if len(people) < self.people:
+            some = np.flatnonzero(found)
+            counts = np.empty(some.size, np.int64)
+            launch(_count_between, self.arrays, records[some], people.start, people.stop, counts)
+            found[some] = counts
+        return found
+
+    def places(self, records: NDArray[np.int64], out: Places, people: range) -> None:
+        """``records`` as a card takes them for these ``people``, into ``out``, where ``first`` stands already, by their ``fractions_among`` them."""
+        launch(_places, self.arrays, records, people.start, people.stop, out)
+
+
+class HeldRecords(NamedTuple):
+    """A source's records in their order: number i is number ``places`` [i] of the host's ``codes``, with ``means`` [i] and ``scales`` [i] on the host, and no packed piece crosses
+    one of the ``borders``. ``devices`` are the source's cards. Of a single one ``packed`` are these records there, for all people (``packed_genotypes``), else None."""
+
+    codes: SharedCodes
+    places: NDArray[np.int64]
+    borders: NDArray[np.int64]
+    means: NDArray[np.float64]
+    scales: NDArray[np.float64]
+    devices: tuple[int, ...]
+    packed: Any
