@@ -9,8 +9,9 @@ draws. What is about these people comes from the effects that were drawn; the ra
 effects come from, from the law they were drawn from.
 
 FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies; ``traits.tsv``, rows for each trait with its
-genetic variance and the SVs' share and ratio; and ``knobs.tsv``, the same three over the studies in each third of each knob, which
-shows what fools the report. ``benchmarks/results/variant_effects`` says what is judged and how."""
+genetic variance and the SVs' share and ratio; ``knobs.tsv``, the same three over the studies in each third of each knob, which
+shows what fools the report; and ``counts.tsv``, how many fits stopped, gave a trait no model or did not converge: the first two have
+no effects to report on and are in no other table. ``benchmarks/results/variant_effects`` says what is judged and how."""
 from __future__ import annotations
 
 import argparse
@@ -41,6 +42,7 @@ COVARIATES = 0.2**2 + 0.2**2 / 4
 JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
 SUMMARY = ("fit", "people", "studies", "strength", "type", "quantity", *JUDGED)
 BY_KNOB = ("knob", "from", "to", "fit", "people", "type", "quantity", *JUDGED)
+COUNTS = ("fit", "studies", "stopped", "traits", "without_a_model", "not_converged")
 TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "quantity", "estimate", "low", "high", "says", "truth")
 
 
@@ -91,6 +93,8 @@ def studied(path: Path, line: Mapping[str, Any]) -> list[Row]:
     classes = np.array(CLASSES)[records["kind"]]
     classes = np.char.replace(classes.astype(str), "sv_", "").astype(object)
     for trait in range(study.traits.shape[1]):
+        if not line[fit][trait]["components"]:
+            continue
         names = [name.removeprefix(f"trait{trait}_") for name in kept.files if name.startswith(f"trait{trait}_")]
         arrays = {name: kept[f"trait{trait}_{name}"] for name in names}
         fitted, scales = arrays.pop("store_rows"), arrays.pop("signed_scales").astype(np.float64)
@@ -170,6 +174,20 @@ def summary(rows: Sequence[Row]) -> list[dict[str, object]]:
     return [dict(zip(SUMMARY, (*key, *judged(members)))) for key, members in sorted(groups.items())]
 
 
+def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
+    """``COUNTS`` for each fit that was asked for; the last three are about the studies whose fit did not stop."""
+    made = []
+    for fit in ("package", "without_svs"):
+        ended = [line[fit] for line in studies if fit in line]
+        stopped = sum(fit not in line and not {fit, "point"}.isdisjoint(line["failed"]) for line in studies)
+        traits = [trait for fitted in ended for trait in fitted]
+        if ended or stopped:
+            made.append(dict(zip(COUNTS, (
+                fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits), sum(not trait["converged"] for trait in traits),
+            ))))
+    return made
+
+
 def table(columns: Sequence[str], rows: Iterable[Mapping[str, object]]) -> str:
     def cell(value: object) -> str:
         if isinstance(value, (bool, np.bool_)):
@@ -186,12 +204,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
     arguments = parser.parse_args()
-    lines = {}
-    for path in arguments.rows:
-        for line in map(json.loads, path.read_text(encoding="utf-8").splitlines()):
-            for method in ("package", "without_svs"):
-                if method in line:
-                    lines["_".join([str(line["point"]), str(line["seed"]), method, *line["moved"]])] = line
+    studies = [json.loads(line) for path in arguments.rows for line in path.read_text(encoding="utf-8").splitlines()]
+    lines = {"_".join([str(line["point"]), str(line["seed"]), fit, *line["moved"]]): line for line in studies for fit in ("package", "without_svs") if fit in line}
     files = sorted(path for path in arguments.kept.glob("*.npz"))
     if missing := sorted(set(lines) - {path.stem for path in files}):
         print(f"{len(missing)} fits have no kept posterior: {' '.join(missing[:20])}", file=sys.stderr)
@@ -206,6 +220,7 @@ def main() -> None:
                 print(f"FAILED {waiting[done]}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     rows.sort()
     arguments.out.mkdir(parents=True, exist_ok=True)
+    (arguments.out / "counts.tsv").write_text(table(COUNTS, counts(studies)), encoding="utf-8")
     chosen = [row for row in rows if row.quantity == "genetic_variance" or row.kind == ALL_STRUCTURAL and row.quantity in ("share", "ratio_to_small")]
     (arguments.out / "traits.tsv").write_text(table(TRAITS, [row._asdict() for row in chosen]), encoding="utf-8")
     valued, named = ([row for row in some if np.isfinite(row.truth) and np.isfinite(row.estimate)] for some in (rows, chosen))
