@@ -59,7 +59,7 @@ def test_a_slope_with_a_sampling_error_says_less_and_a_traits_own_numbers_are_in
 def test_laws_whose_numbers_mean_different_things_are_not_joined(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(6)
     whole = _traits(rng.standard_normal((2, 8)), np.array([5.0, 9.0]), rng)
-    same = {"names": np.array(["frequency", "SV"]), "means": np.array([-1.2, 0.03]), "average": np.array(0.4), "linear_error": 0.1 * np.eye(8), "numbers": np.zeros(8)}
+    same = {"names": np.array(["frequency", "SV"]), "means": np.array([-1.2, 0.03]), "spreads": np.ones(2), "average": np.array(0.4), "linear_error": 0.1 * np.eye(8), "numbers": np.zeros(8)}
 
     def join(**other: np.ndarray) -> dict[str, object]:
         for at, name in enumerate(("a_0", "b_0")):
@@ -70,7 +70,7 @@ def test_laws_whose_numbers_mean_different_things_are_not_joined(tmp_path: Path,
 
     monkeypatch.setattr(join_laws, "crowd", lambda traits, alone, odd, seed: crowd(traits, alone, odd, seed, 40, 10))
     assert {name: set(prior) for name, prior in join().items()} == dict.fromkeys(("a_0", "b_0"), {"log odds of acting", "log width", "frequency", "SV"})
-    for other in ({"names": np.array(["SV", "frequency"])}, {"means": np.array([-1.2, 0.04])}, {"average": np.array(0.5)}):
+    for other in ({"names": np.array(["SV", "frequency"])}, {"means": np.array([-1.2, 0.04])}, {"spreads": np.array([1.0, 2.0])}, {"average": np.array(0.5)}):
         with pytest.raises(ValueError, match=f"b_0 .*: other {next(iter(other))}"):
             join(**other)
 
