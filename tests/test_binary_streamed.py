@@ -114,6 +114,31 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.parametrize("off", [1.0, -1.0])
+def test_a_solve_ends_the_same_with_carried_sums_that_are_off_by_a_nat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: float) -> None:
+    """Single precision's sums on a card (``wide_sweeps``) are off by a part that stays, and every update of the sites starts from an exact value. The
+    sweep after it neither loses nor gains by that part: finding it once costs one more round of sweeps, and the solve ends where it did."""
+    ends = []
+    for wrong in (0.0, off):
+        folder = tmp_path / str(wrong)
+        folder.mkdir()
+        _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, 5)
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        if wrong:
+            sweeps = _FullDataMeanField._sweeps
+
+            def carried(self, requests):
+                self._exact = sweeps(self, requests)
+                return {model: (divergence + off, *others) for model, (divergence, *others) in self._exact.items()}
+
+            monkeypatch.setattr(_FullDataMeanField, "_sweeps", carried)
+        (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])
+        assert point is not None and oracle.reweights > 1 and oracle.mean_move[0] <= 1.0 / DRAWS
+        ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0])))
+    (elbo, passes), (other, more) = ends
+    assert abs(other - elbo) <= 0.5 / DRAWS and more <= passes + 4
+
+
 @pytest.mark.parametrize("apart", [1e-2, 1e-5])
 def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly_a_variant(tmp_path: Path, apart: float) -> None:
     """They are a difference of sums which hold the covariates' share of every column. A covariate that explains all of a
