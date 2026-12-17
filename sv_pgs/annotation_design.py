@@ -16,7 +16,7 @@ A column is left out where it adds nothing resolvable to those before it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterator, Mapping, NamedTuple, Sequence
+from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -217,6 +217,7 @@ class _LawColumn(NamedTuple):
     name: str
     at: Callable[[I64Array | slice], np.ndarray]
     """The values at some of all records."""
+    mean: float
     spread: float = 1.0
     """What they are divided by."""
 
@@ -230,19 +231,19 @@ def _law_annotation(name: str, values: np.ndarray, legend: Sequence[str] | None)
         level = np.where((codes < 0) | (codes >= len(legend)), len(legend), codes).astype(np.min_scalar_type(len(legend)))
         counts = np.bincount(level, minlength=len(legend) + 1)
         return [
-            _LawColumn(f"{name} {label}", lambda rows, code=code: level[rows] == code)
+            _LawColumn(f"{name} {label}", lambda rows, code=code: level[rows] == code, counts[code] / len(level))
             for code, label in enumerate([*legend, "missing"]) if counts[code] and code != np.argmax(counts)
         ]
     known = np.isfinite(values)
     if not known.any():
         return []
     of_known = values if known.all() else values[known]
-    middle, found = of_known.mean(dtype=np.float64), []
+    middle, found = float(of_known.mean(dtype=np.float64)), []
     spread = 1.0 if np.all((of_known == 0) | (of_known == 1)) else float(of_known.std(dtype=np.float64))
     if of_known.min() < of_known.max() and 0.0 < spread < np.inf:
-        found.append(_LawColumn(name, values.__getitem__ if known.all() else lambda rows: np.where(known[rows], values[rows], middle), spread))
+        found.append(_LawColumn(name, values.__getitem__ if known.all() else lambda rows: np.where(known[rows], values[rows], middle), middle, spread))
     if not known.all():
-        found.append(_LawColumn(f"{name} missing", lambda rows: ~known[rows]))
+        found.append(_LawColumn(f"{name} missing", lambda rows: ~known[rows], np.count_nonzero(~known) / len(known)))
     return found
 
 
@@ -251,16 +252,10 @@ def _law_annotations(annotations: Mapping[str, np.ndarray], legends: Mapping[str
     found = [column for name, values in annotations.items() if name not in LOG_SCALE_ANNOTATIONS for column in _law_annotation(name, values, legends.get(name))]
     if not found:
         return []
-    count = max(len(values) for values in annotations.values())
-    step = max(HOST_PIECE_BYTES // (np.dtype(np.float64).itemsize * len(found)), 1)
-
-    def pieces() -> Iterator[F64Array]:
-        for first in range(0, count, step):
-            yield np.stack([column.at(slice(first, first + step)).astype(np.float64) for column in found], axis=1)
-
-    middle, gram = sum(piece.sum(axis=0) for piece in pieces()) / count, np.zeros((len(found), len(found)))
-    for piece in pieces():
-        piece -= middle
+    count, means, gram = max(len(values) for values in annotations.values()), np.array([column.mean for column in found]), np.zeros((len(found), len(found)))
+    step = max(HOST_PIECE_BYTES // (means.itemsize * len(found)), 1)
+    for first in range(0, count, step):
+        piece = np.stack([column.at(slice(first, first + step)) for column in found], axis=1) - means
         gram += piece.T @ piece
     # Each column at length 1, so that a level of a few records isn't rounding beside a quantity in large units.
     size = np.sqrt(np.where(np.diagonal(gram) > 0.0, np.diagonal(gram), 1.0))
@@ -273,11 +268,11 @@ class LawColumns:
     ones in the same order, less the same means, and the same record is the average one: so a number of a law means the same in every trait.
 
     "frequency" is log(Var(G) + ``bend``). An effect of one unit of G has a variance that goes with (Var(G) + ``bend``) to the published power, so its number is
-    how far a trait is from that. "SV" is the step to a structural variant. "SV length" is the log of its length less the mean of theirs, so that the step keeps
-    its own number, and 0 for every other record and where the length isn't known. Then come the columns of the annotations, a factor's by its legend, a quantity
+    how far a trait is from that. "SV" is the step to a structural variant. "SV length" is the log of its length, and the mean of theirs for every other record
+    and where the length isn't known, so that the step keeps its own number. Then come the columns of the annotations, a factor's by its legend, a quantity
     in units of its standard deviation, and a yes or no as 0 or 1.
 
-    A law's numbers go with the ``means``, ``spreads``, ``level`` and ``middle_length``: whoever keeps the numbers has to keep these too."""
+    A law's numbers go with the ``means``, ``spreads`` and ``level``: whoever keeps the numbers has to keep these too."""
 
     names: tuple[str, ...]
     means: F64Array
@@ -285,8 +280,6 @@ class LawColumns:
     """What every column is divided by once its mean is taken off."""
     level: float
     """The log of the scale's mean."""
-    middle_length: float
-    """The mean log length of the structural variants, from which "SV length" counts."""
     _columns: tuple[_LawColumn, ...]
     """Those after the frequency."""
     _log_reliability: F64Array
@@ -301,14 +294,12 @@ class LawColumns:
         (``imputation_reliability``)."""
         length, known = np.log(np.maximum(np.asarray(lengths, dtype=np.float64), 1.0)), structural & np.isfinite(lengths)
         middle = float(length[known].sum() / max(np.count_nonzero(known), 1))
-        length = np.where(known, length - middle, 0.0)
-        always = (_LawColumn(name, values.__getitem__) for name, values in zip(_ALWAYS[1:], (structural, length)))
-        columns = (*always, *_law_annotations(annotations, legends))
+        always = ((structural, float(structural.mean())), (np.where(known, length, middle), middle))
+        columns = (*(_LawColumn(name, values.__getitem__, mean) for name, (values, mean) in zip(_ALWAYS[1:], always)), *_law_annotations(annotations, legends))
         frequency, scale = _frequency_and_scale(variance, log_reliability, bend)
         return cls(
-            names=(_ALWAYS[0], *(column.name for column in columns)),
-            means=np.array([frequency.mean(), *(column.at(slice(None)).mean(dtype=np.float64) for column in columns)]),
-            spreads=np.array([1.0, *(column.spread for column in columns)]), level=float(np.log(np.exp(scale).mean())), middle_length=middle,
+            names=(_ALWAYS[0], *(column.name for column in columns)), means=np.array([frequency.mean(), *(column.mean for column in columns)]),
+            spreads=np.array([1.0, *(column.spread for column in columns)]), level=float(np.log(np.exp(scale).mean())),
             _columns=columns, _log_reliability=log_reliability, _bend=bend,
         )
 

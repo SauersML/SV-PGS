@@ -420,6 +420,7 @@ def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genoty
     np.testing.assert_allclose(np.diff(scale), np.diff(np.log(variance) + FREQUENCY_SLOPE[0] * np.log(true)))
     # A length that isn't known is the mean of those that are.
     np.testing.assert_allclose(columns[:, 2], np.log([1.0, 0.1, 1.0, 10.0]), atol=1e-12)
+    np.testing.assert_allclose(law.means, [np.log(true).mean(), 0.75, np.log(1000.0)])
     # A trait with fewer records has the same values for them, but for what its own people say of the variance.
     rows = np.array([3, 1])
     some, its_scale = law.at(rows, variance[rows])
