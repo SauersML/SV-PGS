@@ -7,6 +7,8 @@ one that wasn't, to the bit.
 Calculations can lie within one another; those within go once the outer one has its answer. Arrays of the size of the records are kept apart (``Apart``), each
 written once and only while the fit holds it. What nothing held any more is ``Gone`` when the fit goes on, so whatever reads such arrays has to be ``recorded``.
 
+A search in another process has its answers here too (``carried``). What it holds of the fit's arrays, it holds here (``own_process``).
+
 A journal is written where the fit says it can go on from there (``pause``), as units (``units``): the newest course whose arrays are all there counts."""
 from __future__ import annotations
 
@@ -66,19 +68,125 @@ class _Answer:
         return 1 if self.found is not None else sum(answer.count() for answer in self.within)
 
 
-class Journal:
-    """The journal in ``folder`` of the one fit that ``facts`` name, for one thread."""
+class _Course:
+    """What is calculated in one process: the calculation under way there, if nothing in it is recorded, and the values there that answers name by a number."""
 
-    def __init__(self, folder: Path, facts: Mapping[str, str]) -> None:
-        self._folder, self._facts = folder, dict(facts)
-        self._here: list[_Answer] = []
-        self._answers, self._place = self._here, 0
+    def __init__(self) -> None:
         self._whole: _Answer | None = None
-        self._owners: list[Any] = []
-        # Values that answers name by a number: each one's weak reference, and its number by its id.
+        # Each value's weak reference by its number, and its number by its id.
         self._values: dict[int, weakref.ref] = {}
         self._numbers: dict[int, int] = {}
         self._next = 0
+
+    def _tried(self, compute: Callable[[], Any], whole: _Answer | None) -> tuple[Any, Exception | None]:
+        """The value, or what was raised in its place."""
+        self._whole = whole
+        try:
+            return compute(), None
+        except MemoryError:
+            # No answer: a fit that goes on elsewhere may have the room.
+            raise
+        except Exception as error:
+            return None, error
+        finally:
+            self._whole = None
+
+    def _put(self, answer: _Answer, value: Any, error: Exception | None, owner: Any = None) -> None:
+        found: dict[str, Any] = {"error": _error(error)} if error is not None else {"value": self._encode(value, answer)}
+        if owner is not None:
+            found["owner"] = self._encode(owner.journal_state(), answer)
+        answer.found = {**found, "next": self._next}
+
+    def _again(self, answer: _Answer, owner: Any = None) -> Any:
+        """What ``answer`` holds, and what it did beside."""
+        assert answer.found is not None
+        for number, act, arguments in answer.told:
+            getattr(self._value(number), act)(*self._decode(arguments, answer))
+        self._next = answer.found["next"]
+        if owner is not None:
+            owner.journal_take(self._decode(answer.found["owner"], answer))
+        if "error" in answer.found:
+            module, name, message = answer.found["error"]
+            raise getattr(import_module(module), name)(message)
+        return self._decode(answer.found["value"], answer)
+
+    def tell(self, value: Any, act: str, *arguments: Any) -> None:
+        number = self._numbers.get(id(value))
+        if self._whole is not None and number is not None:
+            self._whole.told.append([number, act, self._encode(arguments, self._whole)])
+
+    def _encode(self, value: Any, answer: _Answer) -> Any:
+        def keep(array: np.ndarray) -> int:
+            answer.arrays.append(np.array(array, order="K"))
+            return len(answer.arrays) - 1
+
+        return encode(value, keep, lambda value: {"calculation": value.__qualname__} if isinstance(value, FunctionType) else self._number(value))
+
+    def _decode(self, value: Any, answer: _Answer) -> Any:
+        return decode(value, lambda place: answer.arrays[place].copy(order="K"), self._value)
+
+    def _number(self, value: Any) -> int | None:
+        return self._numbers.get(id(value))
+
+    def _name(self, value: Any, number: int) -> None:
+        numbers, key = self._numbers, id(value)
+        self._values[number] = weakref.ref(value, lambda _gone: numbers.pop(key, None))
+        numbers[key] = number
+
+    def named(self, value: Any) -> None:
+        if self._whole is None:
+            self._name(value, self._next)
+            self._next += 1
+
+    def _value(self, number: Any) -> Any:
+        if isinstance(number, dict):
+            return _calculation(number["calculation"])
+        reference = self._values.get(number)
+        value = None if reference is None else reference()
+        return Gone() if value is None else value
+
+
+class _CourseElsewhere(_Course):
+    """The part of a fit that another process than its journal's does. Its answers go to the journal by ``once``, in their place among those of the
+    fit's own process, and only this reads them: the values that they name are here."""
+
+    def __init__(self, once: Callable[..., Any], pause: Callable[[], None]) -> None:
+        super().__init__()
+        self._once, self._pause = once, pause
+
+    def once(self, name: str, compute: Callable[[], Any], owner: Any = None, whole: bool = False, keeps: bool = False) -> Any:
+        if self._whole is not None:
+            return compute()
+        answer, made = _Answer(name), []
+
+        def calculated() -> tuple[Any, ...]:
+            made.append(self._tried(compute, answer if whole else None))
+            self._put(answer, *made[0])
+            return answer.found, answer.arrays, answer.told
+
+        found = self._once(name, calculated, owner, whole, keeps)
+        if not made:
+            answer.found, answer.arrays, answer.told = found
+            return self._again(answer)
+        value, error = made[0]
+        if error is not None:
+            raise error
+        return value
+
+    def pause(self) -> None:
+        if self._whole is None:
+            self._pause()
+
+
+class Journal(_Course):
+    """The journal in ``folder`` of the one fit that ``facts`` name, for one thread."""
+
+    def __init__(self, folder: Path, facts: Mapping[str, str]) -> None:
+        super().__init__()
+        self._folder, self._facts = folder, dict(facts)
+        self._here: list[_Answer] = []
+        self._answers, self._place = self._here, 0
+        self._owners: list[Any] = []
         self._written: set[int] = set()
         self._lasting: set[int] = set()
         # What the answer that is written down names, held until then.
@@ -103,24 +211,17 @@ class Journal:
             raise OtherCourse(f"{self._folder.name}: {name} in place of {answer.name}")
         self._place = place + 1
         if answer.found is not None:
+            self._left -= 1
             return self._again(answer, owner)
-        self._here, self._place, self._whole = answer.within, 0, answer if whole else None
+        self._here, self._place = answer.within, 0
         self._owners.append(owner)
-        error = None
         try:
-            value = compute()
-        except MemoryError:
-            # No answer: a fit that goes on elsewhere may have the room.
-            raise
-        except Exception as raised:
-            error = raised
+            value, error = self._tried(compute, answer if whole else None)
         finally:
-            self._here, self._place, self._whole = here, place + 1, None
+            self._here, self._place = here, place + 1
             self._owners.pop()
-        found: dict[str, Any] = {"error": _error(error)} if error is not None else {"value": self._encode(value, answer)}
-        if owner is not None:
-            found["owner"] = self._encode(owner.journal_state(), answer)
-        answer.found, answer.within, self._new = {**found, "next": self._next}, [], True
+        self._put(answer, value, error, owner)
+        answer.within, self._new = [], True
         if error is not None:
             self._mentioned.clear()
             raise error
@@ -130,55 +231,14 @@ class Journal:
         self._mentioned.clear()
         return value
 
-    def _again(self, answer: _Answer, owner: Any) -> Any:
-        """What ``answer`` holds, and what it did beside."""
-        assert answer.found is not None
-        self._left -= 1
-        for number, act, arguments in answer.told:
-            getattr(self._value(number), act)(*self._decode(arguments, answer))
-        self._next = answer.found["next"]
-        if owner is not None:
-            owner.journal_take(self._decode(answer.found["owner"], answer))
-        if "error" in answer.found:
-            module, name, message = answer.found["error"]
-            raise getattr(import_module(module), name)(message)
-        return self._decode(answer.found["value"], answer)
-
-    def tell(self, value: Any, act: str, *arguments: Any) -> None:
-        number = self._numbers.get(id(value))
-        if self._whole is not None and number is not None:
-            self._whole.told.append([number, act, self._encode(arguments, self._whole)])
-
-    def _encode(self, value: Any, answer: _Answer) -> Any:
-        def keep(array: np.ndarray) -> int:
-            answer.arrays.append(np.array(array, order="K"))
-            return len(answer.arrays) - 1
-
-        def other(value: Any) -> Any:
-            if isinstance(value, FunctionType):
-                return {"calculation": value.__qualname__}
-            if isinstance(value, Apart):
-                if id(value) not in self._numbers:
-                    self.named(value)
-                self._mentioned[self._numbers[id(value)]] = value
-            return self._numbers.get(id(value))
-
-        return encode(value, keep, other)
-
-    def _decode(self, value: Any, answer: _Answer) -> Any:
-        return decode(value, lambda place: answer.arrays[place].copy(order="K"), self._value)
-
     # values that answers name
 
-    def _name(self, value: Any, number: int) -> None:
-        numbers, key = self._numbers, id(value)
-        self._values[number] = weakref.ref(value, lambda _gone: numbers.pop(key, None))
-        numbers[key] = number
-
-    def named(self, value: Any) -> None:
-        if self._whole is None:
-            self._name(value, self._next)
-            self._next += 1
+    def _number(self, value: Any) -> int | None:
+        if isinstance(value, Apart):
+            if id(value) not in self._numbers:
+                self.named(value)
+            self._mentioned[self._numbers[id(value)]] = value
+        return super()._number(value)
 
     def kept(self, make: Callable[[], Any]) -> Any:
         if self._whole is None and self._left:
@@ -189,16 +249,10 @@ class Journal:
         return value
 
     def _value(self, number: Any) -> Any:
-        if isinstance(number, dict):
-            return _calculation(number["calculation"])
-        reference = self._values.get(number)
-        value = None if reference is None else reference()
-        if value is not None:
-            return value
-        if number not in self._written:
-            return Gone()
-        value = read(self._unit(f"held{number}").place, in_memory=True)
-        self._name(value, number)
+        value = super()._value(number)
+        if isinstance(value, Gone) and number in self._written:
+            value = read(self._unit(f"held{number}").place, in_memory=True)
+            self._name(value, number)
         return value
 
     # the files
@@ -258,7 +312,7 @@ class Journal:
 _OPEN: weakref.WeakSet[Journal] = weakref.WeakSet()
 """The journals that are written now. They share the time, since each fit that writes keeps those in step with it waiting."""
 
-_CURRENT: ContextVar[Journal | None] = ContextVar("fit_journal", default=None)
+_CURRENT: ContextVar[Any] = ContextVar("fit_journal", default=None)
 
 
 def _error(error: Exception) -> list[str]:
@@ -334,12 +388,16 @@ def keeping(folder: Path, facts: Mapping[str, str]) -> Iterator[None]:
         _OPEN.discard(journal)
 
 
-@contextlib.contextmanager
-def in_one_piece() -> Iterator[None]:
-    """Nothing within has an answer of its own: a fit that is stopped here does all of it again."""
-    before = _CURRENT.set(None)
+def carried(function: Callable[..., Any], arguments: tuple[Any, ...]) -> tuple[Callable[..., Any], tuple[Any, ...]]:
+    """What another process has to call, and on what, so that ``function(*arguments)`` there has its answers in this journal (``own_process``)."""
+    journal = _CURRENT.get()
+    return (function, arguments) if journal is None else (_there, (journal.once, journal.pause, function, *arguments))
+
+
+def _there(once: Callable[..., Any], pause: Callable[[], None], function: Callable[..., Any], *arguments: Any) -> Any:
+    before = _CURRENT.set(_CourseElsewhere(once, pause))
     try:
-        yield
+        return function(*arguments)
     finally:
         _CURRENT.reset(before)
 

@@ -34,7 +34,7 @@ import numpy as np
 
 from sv_pgs.compiled import LAUNCH
 from sv_pgs.dual_solve import BlockWork, DualTileSource, Work, one_read
-from sv_pgs.fit_journal import in_one_piece
+from sv_pgs.fit_journal import carried
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.own_process import OwnProcess
@@ -296,9 +296,7 @@ class _Seat(DualTileSource):
         # A card runs one kernel at a time, whoever sent it, and has no room for the library's own share of every process.
         if self.array_module is not np:
             return function(*arguments)
-        # What is calculated there has no place among the answers here, and those here would hold arrays that it still needs as gone.
-        with in_one_piece():
-            return self.meeting.elsewhere(self.seat, function, arguments)
+        return self.meeting.elsewhere(self.seat, *carried(function, arguments))
 
     @contextlib.contextmanager
     def apart(self, apart: bool = True) -> Iterator[None]:

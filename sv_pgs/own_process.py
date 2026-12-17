@@ -46,8 +46,8 @@ _MOST_FILES = 253
 """The most open files that Linux sends with a message (SCM_MAX_FD)."""
 
 
-class _Ended(Exception):
-    """The other side is gone."""
+class _Ended(BaseException):
+    """The other side is gone. No Exception, since it is nothing that a calculation here came to (``fit_journal``)."""
 
 
 class _There:
@@ -282,7 +282,7 @@ class OwnProcess:
         except _Ended:
             code = self._process.wait()
             kind = MemoryError if code == -signal.SIGKILL else RuntimeError
-            raise kind(f"the process of {getattr(function, '__name__', function)} ended with {code}") from None
+            raise kind(f"a fit's own process ended with {code}") from None
         finally:
             self._line.clear()
 

@@ -127,9 +127,32 @@ def die(how: int):
 @pytest.mark.parametrize(("how", "raised"), [(signal.SIGKILL, MemoryError), (signal.SIGTERM, RuntimeError)])
 def test_the_end_of_the_process_ends_the_call(how: int, raised: type[Exception]) -> None:
     own = OwnProcess(lambda: 1)
-    with pytest.raises(raised, match="the process of die ended"):
+    with pytest.raises(raised, match="a fit's own process ended"):
         own.call(die, how)
     assert own.ended
+    own.close()
+
+
+def end_when_asked(ask):
+    def end():
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    ask(end)
+
+
+def test_the_end_of_the_process_is_no_error_of_what_it_was_asked() -> None:
+    """A fit's journal would keep that as the calculation's answer."""
+    own, heard = OwnProcess(lambda: 1), []
+
+    def ask(end):
+        try:
+            end()
+        except Exception as error:
+            heard.append(error)
+
+    with pytest.raises(MemoryError, match="own process ended"):
+        own.call(end_when_asked, ask)
+    assert own.ended and not heard
     own.close()
 
 
