@@ -51,6 +51,7 @@ from sv_pgs.progress import log
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.window_rounds import CohortWindows, Laws, Members, Problem, cohort_windows, divergence, members_of, shortened, swept, wide_records, wide_rows
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
     Cavity,
@@ -566,14 +567,17 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
     return held
 
 
-_ORDER_STATES = ("where it began", "where it ended", "the sweep's", "the common read's")
+_ORDER_STATES = ("where it began", "where it ended", "the round's start", "the round's end", "the best place between them", "the place tried")
+_ORDER_ROUND_ARRAYS = ("log scales", "squares", "moves", "products before", "products after", "the common read's copy")
 
 
 def order_bytes(members: int, samples: int, covariates: int) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares and regressions at the sites it moves to, and its model's state as often as ``_ORDER_STATES`` says."""
+    column squares and regressions at the sites it moves to, its model's state as often as ``_ORDER_STATES`` says, and what a round has over the members."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * (
+        (1 + covariates + len(_ORDER_STATES) * state + len(_ORDER_ROUND_ARRAYS)) * members + len(_ORDER_STATES) * samples
+    )
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
@@ -590,6 +594,8 @@ class _FullDataMeanField:
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
+    # The cohort's windows (``window_rounds``), where a fit has made them for all its oracles.
+    windows: CohortWindows | None = None
 
     """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route: each model's product
     q = prod_j q_j by coordinate ascent on the ELBO, one pass over the streamed LD blocks per sweep, with the noise
@@ -700,6 +706,9 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
+        # On processors: what a round reads of each model's prior, and X'M r with the residual r it belongs to.
+        self._problems: dict[int, tuple[MixtureHyperparameters, tuple[F64Array, F64Array, F64Array]]] = {}
+        self._products: dict[int, tuple[F64Array, F64Array]] = {}
         self.version = 0
         # Per model, 1 once its allowance is spent (the reason is in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
@@ -1073,6 +1082,8 @@ class _FullDataMeanField:
         A model's sweep reads and moves only its own columns, residual, mask, sites and noise, whichever models share its launches,
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
+        if self.gaussian.array_module is np:
+            return self._round(requests)
         models = sorted(requests)
         residuals, totals = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
@@ -1085,6 +1096,76 @@ class _FullDataMeanField:
             model: (float(divergence), float(weighted_variance), float(residual @ residual), float(sizes))
             for model, residual, (divergence, weighted_variance, sizes) in zip(models, residuals, totals)
         }
+
+    @cached_property
+    def _windows(self) -> CohortWindows:
+        """The records' windows, the fit's own or, without a fit, made here."""
+        if self.windows is not None:
+            return self.windows
+        firsts = [int(self._ld.block(index).reduced_columns[0]) for index in range(self._ld.block_count) if self._ld.starts_chromosome(index)]
+        return cohort_windows(self.gaussian.source, self.gaussian.covariates, firsts)
+
+    @cached_property
+    def _members(self) -> Members:
+        return members_of(self._windows, self.member_blocks, self.ties.group, self.sign)
+
+    def _problem(self, model: int, hyperparameters: MixtureHyperparameters) -> Problem:
+        """What a round of ``model`` reads of its prior and metric, formed once for each prior."""
+        held = self._problems.get(model)
+        if held is None or held[0] is not hyperparameters:
+            density = class_log_density(self.prior, hyperparameters.coefficients)
+            grid = np.ascontiguousarray(np.broadcast_to(self.prior.log_variance_grid, density.shape))
+            held = self._problems[model] = hyperparameters, (np.ascontiguousarray(density), grid, np.ascontiguousarray(log_scale(self.prior, hyperparameters.coefficients)))
+        return Problem(*held[1], self.class_index, np.ascontiguousarray(self.group_squares[:, model]), float(self.noise[model]))
+
+    def _records_products(self, models: Sequence[int]) -> None:
+        """X'M r of each of ``models`` at its residual, held for as long as that is its residual: one read for those that lack it."""
+        missing = [model for model in models if self._products.get(model, (None,))[0] is not self.residual[model]]
+        if missing:
+            back = _transposed_times(self.gaussian.source, self.root[:, missing] * np.column_stack([self.residual[model] for model in missing]))
+            self.gaussian.count.note(len(missing), "residual")
+            for model, products in zip(missing, back.T):
+                self._products[model] = self.residual[model], np.ascontiguousarray(products)
+
+    def _round(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
+        """``_sweeps`` on processors: one round of each model (``window_rounds``), all of them in one read there and back."""
+        models, source, windows, started = sorted(requests), self.gaussian.source, self._windows, time.perf_counter()
+        self._records_products(models)
+        problems = {model: self._problem(model, requests[model]) for model in models}
+        begin = {
+            model: Laws(*(np.ascontiguousarray(getattr(self, name)[:, model]) for name in ("shift", "mean", "variance", "third", "fourth")), np.zeros(self.class_index.shape[0]))
+            for model in models
+        }
+        wide = np.unique(np.concatenate([wide_records(windows, self._members, problems[model], begin[model]) for model in models]))
+        missing = np.array([record for record in wide.tolist() if record not in windows.remainders], dtype=np.int64)
+        if missing.size:
+            windows.remainders.update(source.together(wide_rows, (windows, self.gaussian.covariates, missing)))
+        prepared = time.perf_counter()
+        ends = {model: swept(windows, self._members, problems[model], begin[model], self._products[model][1], 0.5 / self.draw_count) for model in models}
+        inside = time.perf_counter()
+        image = self._in_metric(_times(source, np.column_stack([ends[model][1] for model in models])), models)
+        ahead = np.column_stack([self.residual[model] for model in models]) - image
+        back = _transposed_times(source, self.root[:, models] * ahead)
+        read = time.perf_counter()
+        found, shares = {}, []
+        for column, model in enumerate(models):
+            before, after = self._products[model][1], np.ascontiguousarray(back[:, column])
+            share, laws = shortened(problems[model], self._members, begin[model], ends[model][0], before, after, self.residual[model], image[:, column])
+            residual = self.residual[model] - share * image[:, column]
+            self.residual[model], shares = residual, [*shares, share]
+            self._products[model] = residual, (1.0 - share) * before + share * after
+            for name, values in zip(Laws._fields[:-1], laws):
+                getattr(self, name)[:, model] = values
+            apart, weighted, sizes = divergence(problems[model], laws, self.ties.group)
+            found[model] = apart, weighted, float(residual @ residual), sizes
+        self.gaussian.count.note(len(models), "sweep")
+        self.passes += 1
+        self.model_passes[models] += 1
+        timing(
+            "round", time.perf_counter() - started, models=len(models), prepared_s=prepared - started, inside_s=inside - prepared, read_s=read - inside,
+            visits=max(end[2] for end in ends.values()), wide=int(wide.size), new=int(missing.size), least_share=min(shares),
+        )
+        return found
 
     def _sweep_layout(self, source: Any) -> SweepLayout:
         if self._layout is None:
@@ -1675,6 +1756,7 @@ def fit_empirical_bayes(
         extra["sites"] = list(start_sites)
         oracle = _FullDataMeanField(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra)
         oracle.pass_allowance = allowance.copy()
+        oracle.windows = windows
         return oracle
 
     def charge(oracle: Any) -> None:
@@ -1730,6 +1812,7 @@ def fit_empirical_bayes(
 
     if directions is None:
         directions = fitted_directions(gaussian.source, gaussian.covariates, statistics, seed)
+    windows = directions.windows
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
     if starts is not None:
@@ -1990,6 +2073,7 @@ def _mode_mixture(
 
     def solved(oracle: "_FullDataMeanField", models: Sequence[int]) -> tuple[dict[int, tuple], I64Array]:
         """What stays of the oracle once it has solved ``models``: the pieces of those with a fixed point, and each model's unresolved solves."""
+        oracle.windows = main.windows
         found = {model: pieces(oracle, model) for model in oracle._solved(list(hyperparameters), models)}
         oracle._panel_grams.clear()
         return found, oracle.unresolved
