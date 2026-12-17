@@ -60,7 +60,7 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 | `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
 | `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
 | `open_gain` | What the last check still saw to gain, in nats. |
-| `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the fit had stopped at a worse one. Empty if it found no other. |
+| `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the prior was learned at a solution that isn't the best one found. That doesn't have to mean a worse score. Empty if it found no other. |
 | `residual_off` | How far the carried residual is from one formed anew, relative to the trait. Empty before 62c9cb66. |
 
 Traits fitted together share one log, so their rows show the time of all of them.
