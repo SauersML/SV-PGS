@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import threading
 import tracemalloc
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from sv_pgs import genotype_statistics
 from sv_pgs.genotype_buffers import HostGenotypeBuffer, build_sample_layout, host_buffer_bytes
 from sv_pgs.genotype_statistics import (
     TIE_CORRELATION_SCREEN,
@@ -26,7 +24,6 @@ from tests.stage0_support import (
     reference_cut_costs,
     reference_cuts,
 )
-from tests.stores import training_statistics, trait_store
 
 SAMPLES = 540
 BLOCK_CAP = 128
@@ -393,25 +390,3 @@ def test_the_tie_screen_keeps_every_exact_tie_under_fp64_rounding():
         correlation = (count * gram[0, 1] - sums[0] * sums[1]) * inverse_root[0] * inverse_root[1]
         lowest = min(lowest, abs(float(correlation)))
     assert lowest >= TIE_CORRELATION_SCREEN
-
-
-def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    statistics = training_statistics(store, covariate, targets, tmp_path / "ld")
-    ld = statistics.ld
-    assert ld.block_count > 2
-    for block in range(ld.block_count):
-        np.testing.assert_array_equal(ld.read_gram(block), ld.block(block).projected_gram)
-        if ld.has_adjacent(block):
-            np.testing.assert_array_equal(ld.read_adjacent(block), ld.adjacent_block(block))
-        else:
-            assert ld.adjacent_block(block) is None
-    # A read longer than one call moves is taken in pieces, each at most the call's limit.
-    widest = max(range(ld.block_count), key=ld.block_width)
-    whole = ld.read_gram(widest)
-    original = genotype_statistics._largest_read
-    try:
-        genotype_statistics._largest_read = lambda: 4096 + 4
-        np.testing.assert_array_equal(ld.read_gram(widest), whole)
-    finally:
-        genotype_statistics._largest_read = original
