@@ -135,6 +135,24 @@ def test_a_preempted_fit_is_resubmitted_on_a_free_slot_and_a_driver_error_never(
     assert follower.state(plan.finishes[0]) == "FAILED"
 
 
+@pytest.mark.parametrize("written, progress", [
+    ("run/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/score/batches/a/values", True), ("run/effects/batches/a/handoff.json", True),
+    ("run/regions/apoe/fit/models/snv_indel/ldl/_COMPLETE.json", True), ("run/samples/samples.json", False),
+])
+def test_a_run_has_progressed_once_its_last_steps_hold_something_new(tmp_path, cloud, written, progress) -> None:  # noqa: F811
+    plan, fake = _round(tmp_path)
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    path = fake / "gcs" / BUCKET / "svpgs/aou-r7-l1" / written
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+    _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50005], hours=8)
+    record = follower.record("svpgs-aou-r7-l1-train-1")
+    assert not follower.progressed("aou-r7-l1", record)
+    os.utime(path, None)
+    assert follower.progressed("aou-r7-l1", record) is progress
+
+
 def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_submissions(tmp_path, cloud) -> None:  # noqa: F811
     plan, fake = _round(tmp_path, spend_cap_usd=50)
     gcloud = planner.Gcloud(BUCKET, True)
@@ -454,7 +472,7 @@ def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked_and_not_merged(tmp_path
     trait, merge = plan.finishes[0]["trait"], plan.finishes[0]["name"]
 
     def model(run: str, arm: str, scale: float) -> None:
-        folder = svpgs / run / "run/fit.partial/models" / arm / trait
+        folder = svpgs / run / "run/fit/models" / arm / trait
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "model.json").write_text("{}")
         _arrays(folder / "arrays.npz", scale)
@@ -464,8 +482,8 @@ def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked_and_not_merged(tmp_path
     model("aou-r7-l1", "snv_indel", 2.8e-21)
     model("aou-r7-l2", "with_sv", 4e-3)
     for run in ("aou-r7-l1", "aou-r7-l2"):
-        (svpgs / run / "run/effects.partial/batches/a").mkdir(parents=True)
-        (svpgs / run / "run/effects.partial/batches/a/handoff.json").write_text("{}")
+        (svpgs / run / "run/effects/batches/a").mkdir(parents=True)
+        (svpgs / run / "run/effects/batches/a/handoff.json").write_text("{}")
     _set(fake, "svpgs-aou-r7-l1-train-1", "SUCCEEDED")
     _set(fake, "svpgs-aou-r7-l2-train-1", "SUCCEEDED")
     follower = planner.Follower(plan, gcloud, cloud, "p", "r", log=tmp_path / "follow.log")

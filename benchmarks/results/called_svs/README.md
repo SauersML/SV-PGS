@@ -38,7 +38,10 @@ standard deviations from 0. `stated_r2` and `true_r2` are medians over the rows 
 
 ## Make it again
 
-    uv run python -m benchmarks.called_svs --seeds 0 40 --workers 5 > benchmarks/results/called_svs/fits.tsv
-    uv run python -m benchmarks.summarize
+The script and its test are at commit 6b27f6da:
 
-It needs no data. The first command took 21 minutes on 16 cores (EPYC 9534), with 3.3 GB of memory for each of its five workers.
+    git checkout 6b27f6da
+    uv run python -m benchmarks.called_svs --seeds 0 40 --workers 5 > fits.tsv
+
+The fits need no data. They took 21 minutes on 16 cores (EPYC 9534), with 3.3 GB of memory for each of the five workers. With this `fits.tsv` in
+`benchmarks/results/called_svs`, `uv run python -m benchmarks.summarize` on main makes the other tables.
