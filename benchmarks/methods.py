@@ -39,7 +39,7 @@ import tempfile
 
 import numpy as np
 
-from benchmarks import compare_commits
+from benchmarks import compare_commits, profile_log
 
 WINDOW_CM = 3.0  # LDpred2's tutorial
 BLOCK_CM = 4.0  # SBayesRC's default blocks
@@ -367,8 +367,8 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
 
 
 def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root: pathlib.Path, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
-    """The seconds and peak GB of a commit of SV-PGS from the dosages to the scores, whether its fit converged, and its
-    scores with the effect of each record on one unit of the cohort's codes."""
+    """The seconds and peak GB of a commit of SV-PGS from the dosages to the scores, what its saved model says of the fit
+    (``profile_log.verdict``), and its scores with the effect of each record on one unit of the cohort's codes."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="work.", dir=root))
     steps = {"store": commit.run("store", cohort, work, limit=limit), **{step: commit.run(step, cohort, work, trait, limit=limit) for step in ("fit", "score")}}
     people = int((~np.load(cohort / "people.npz")["training"]).sum())
@@ -378,7 +378,8 @@ def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root
     scores["effects"] = np.zeros(np.load(cohort / "codes.npy", mmap_mode="r").shape[0])
     with np.load(work / "model" / "arrays.npz") as model:
         scores["effects"][model["scoring/0/store_rows"]] = model["scoring/0/coefficients"] / model["scoring/0/signed_scales"]
-    return {"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "converged": converged, "steps": steps}, scores
+    spent = {"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values())}
+    return {**spent, **profile_log.verdict(work / "model"), "converged": converged, "steps": steps}, scores
 
 
 def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
