@@ -192,12 +192,11 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
     covariates, targets = (np.asarray(values)[:TRAINING] for values in (samples.gaussian.covariates, samples.gaussian.targets))
     design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
     for oracle in (samples, band):
-        began = [values.copy() for values in oracle.residual]
         assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
         for model in range(2):
             dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
             assert dense > 1.0
-            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle.residual[model] - began[model], model), dense, rtol=1e-6)
+            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle._predictor(oracle.residual[model], model), model), dense, rtol=1e-6)
             alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
             np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
 
@@ -353,7 +352,7 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
 
     def terms(omega: float) -> tuple[np.ndarray, np.ndarray]:
         base, conditional = np.empty((2, 1, nodes))
-        node_terms(np.array([0.4]), grid, np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
+        node_terms(np.array([0.4]), grid[None], np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
         return base[0], conditional[0]
 
     def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:

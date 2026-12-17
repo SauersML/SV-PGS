@@ -118,11 +118,10 @@ def test_a_kept_code_is_the_signed_code_the_reads_make_and_undoes_to_the_store_s
     assert unfilled.positions(np.array([2, 3])) is not None and unfilled.positions(np.array([3, 5])) is None
 
 
-def test_a_tile_the_codes_cannot_take_turns_them_off_and_never_fails_stage0(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_tile_whose_rows_do_not_follow_each_other_among_the_candidates_is_refused() -> None:
     codes = TrainingCodes(np.arange(10, dtype=np.int64), np.arange(4, dtype=np.int64))
-    codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
-    assert codes.off is not None and codes.positions(np.array([3])) is None
-    assert "training codes: off: a Stage 0 tile could not be kept" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="not consecutive candidates"):
+        codes.capture(np.array([3, 7], dtype=np.int64), np.zeros((2, 8), dtype=np.uint8))
 
 
 def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_codes(tmp_path: Path) -> None:
