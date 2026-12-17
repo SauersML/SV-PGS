@@ -34,8 +34,12 @@ AUTOSOMES = (249, 242, 198, 190, 182, 171, 159, 145, 138, 134, 135, 133, 114, 10
 SPAN = 2.35e-8 / 1.25e-8
 """The history was estimated with 2.35e-8 mutations a base and generation (Gutenkunst et al. 2009), and the simulation uses 1.25e-8. With both its
 rates times this, one of its generations stands for ``SPAN`` real ones."""
-SOURCES = {"simulation as it is": (1.0, False), "both rates times 1.88": (SPAN, False), "real maps": (1.0, True), "both rates times 1.88, real maps": (SPAN, True)}
-"""What the rates are multiplied by, and whether recombination is that of the real window instead of ``simulate.recombination_map``."""
+SOURCES = {
+    "simulation as it is": (1.0, 1.0, False), "both rates times 1.88": (SPAN, 1.0, False), "real maps": (1.0, 1.0, True), "both rates times 1.88, real maps": (SPAN, 1.0, True),
+    "2.4 times the mutations": (1.0, 2.4, False), "both rates times 1.88, real maps, 1.3 times the mutations": (SPAN, 1.3, True),
+}
+"""What both rates are multiplied by, what the mutations are multiplied by besides, to have as many common variants as people, and whether
+recombination is that of the real window instead of ``simulate.recombination_map``."""
 
 
 def place(window: int) -> tuple[int, int]:
@@ -88,13 +92,13 @@ def real(panels: Path, people: list[str], window: int) -> np.ndarray | None:
     return reach(np.array(position), np.array(dosages), window) if position else None
 
 
-def simulated(span: float, maps: Path | None, people: int, window: int) -> np.ndarray | None:
+def simulated(span: float, more: float, maps: Path | None, people: int, window: int) -> np.ndarray | None:
     import msprime
 
     rates = recombination_map(WINDOW, np.random.default_rng([2, window])) if maps is None else real_map(maps, *place(window), WINDOW)
     rates = msprime.RateMap(position=rates.position, rate=rates.rate * span)
     trees = msprime.sim_ancestry({GROUP: people}, demography=demography(), recombination_rate=rates, random_seed=window + 1)
-    trees = msprime.sim_mutations(trees, rate=1.25e-8 * span, model=msprime.BinaryMutationModel(), random_seed=window + 1)
+    trees = msprime.sim_mutations(trees, rate=1.25e-8 * span * more, model=msprime.BinaryMutationModel(), random_seed=window + 1)
     copies = trees.genotype_matrix()
     return reach(trees.sites_position, copies[:, 0::2] + copies[:, 1::2], window)
 
@@ -112,7 +116,7 @@ def main() -> None:
         rows = list(csv.DictReader(handle, delimiter=" "))
     unrelated = [row["SampleID"] for row in rows if row["Population"] == GROUP and row["FatherID"] == row["MotherID"] == "0"]
     sources: dict[str, Callable[[int], np.ndarray | None]] = {f"{len(unrelated)} real people": partial(real, arguments.panels, unrelated)}
-    sources |= {name: partial(simulated, span, arguments.maps if real_maps else None, len(unrelated)) for name, (span, real_maps) in SOURCES.items()}
+    sources |= {name: partial(simulated, span, more, arguments.maps if real_maps else None, len(unrelated)) for name, (span, more, real_maps) in SOURCES.items()}
     labels = [*(f"r2, {low // 1000} to {high // 1000} kb" for low, high in zip(EDGES, EDGES[1:])), "common variants a megabase"]
     with ProcessPoolExecutor(arguments.workers) as pool, open(arguments.out, "w") as out:
         print("source", "windows", "measure", "mean", "se", sep="\t", file=out)
