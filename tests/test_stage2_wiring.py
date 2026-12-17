@@ -33,9 +33,10 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from sv_pgs.fit_memory import FitSize, once_bytes
 from sv_pgs.full_data_fit import fit_bytes, order_bytes
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.memory_broker import HOST_PIECE_BYTES
+from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.stage2_wiring import fit_places
 from sv_pgs.units import discard
@@ -432,10 +433,10 @@ def test_who_does_not_count_for_a_disease_changes_nothing_about_it(tmp_path: Pat
 
 
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
-    codes = SimpleNamespace(nbytes=3 << 30)
-    assert stage2_wiring._share(cpu_budget(4 << 30), codes, 0) == 1 << 29
-    assert stage2_wiring._share(cpu_budget(4 << 30), codes, 1 << 18) == 1 << 28  # 2 kB a record for the correlations within pieces
-    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes, 1 << 18) == 1 << 29
+    size = FitSize(people=1_000, covariates=2, genotypes=3 << 30, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2)
+    host = once_bytes(size) + (1 << 30)
+    assert stage2_wiring._share(cpu_budget(host), size) == 1 << 29
+    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=host), size) == 1 << 29
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
@@ -459,16 +460,51 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
 
 
 @pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
-def test_a_trait_whose_blocks_have_no_room_is_refused_before_anything_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType) -> None:
-    """It gets no smaller blocks, which would be another fit: its reason says how much is needed and how much is free."""
+def test_a_machine_that_is_too_small_ends_the_request_before_anything_is_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait_type: TraitType) -> None:
+    """With one sentence: what is needed, what is free and what would do. On a machine of the size it names, the same request is fitted, and what an
+    earlier run finished is still there."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     if trait_type is TraitType.BINARY:
         targets = (targets > np.median(targets)).astype(np.float64)
-    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: pytest.fail("Stage 0 was begun"))
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(trait_type,), budget=cpu_budget(100_000))
-    (reason,) = failures(fitted.certificate.refusals, 1)
-    assert re.search(rf"{training.sum():,} people and {store.n_variants:,} records need 0\.\d+ GB of memory, and 0\.000 GB are free", reason), reason
-    assert fitted.scoring[0].store_rows.size == 0
+    keep = {"restart": tmp_path / "restart", "identity": {"store": "made up"}, "trait_types": (trait_type,)}
+    with monkeypatch.context() as patched:
+        patched.setattr(stage2_wiring, "_fit_group", lambda *arguments, **keywords: pytest.fail("a fit was begun"))
+        with pytest.raises(TooLittleMemory) as refusal:
+            _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=cpu_budget(100_000_000), **keep)
+    said = re.fullmatch(
+        rf"{training.sum():,} people and [\d,]+ records need (\d+\.\d) GB of memory for a trait, and 0\.1 GB are free\. What would fit: a machine with (\d+) GB free",
+        str(refusal.value))
+    assert said and float(said[1]) <= int(said[2])
+    roomy = cpu_budget(int(said[2]) * 10**9)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=roomy, **keep)
+    assert not any(failures(fitted.certificate.refusals, 1)) and fitted.scoring[0].store_rows.size
+    again = _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=cpu_budget(100_000_000), **keep)  # nothing is left to fit
+    np.testing.assert_array_equal(again.scoring[0].coefficients, fitted.scoring[0].coefficients)
+
+
+def test_too_little_memory_in_one_fit_ends_the_request_and_keeps_the_finished_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
+    """The model that had no room isn't kept as a failed one, so the same request fits it on a larger machine and reads the first one back."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.column_stack([np.arange(store.n_samples) >= 5, np.arange(store.n_samples) >= 10])
+    keep = {"restart": tmp_path / "restart", "identity": {"store": "made up"}}
+    engine, begun = stage2_wiring.fit_empirical_bayes, []
+
+    def watched(room: bool):
+        def fit(**arguments):
+            people = np.asarray(arguments["gaussian"].targets).shape[0]
+            begun.append(people)
+            if people == store.n_samples - 10 and not room:
+                raise TooLittleMemory("the curvature needs 90.0 GB")
+            return engine(**arguments)
+        return fit
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched(room=False))
+    with pytest.raises(TooLittleMemory, match="90.0 GB"):
+        _fit(store, covariate, np.column_stack([trait] * 2), training, tmp_path / "work", 5, **keep)
+    assert begun == [store.n_samples - 5, store.n_samples - 10]
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched(room=True))
+    fitted = _fit(store, covariate, np.column_stack([trait] * 2), training, tmp_path / "work", 5, **keep)
+    assert set(begun[2:]) == {store.n_samples - 10} and all(scoring.store_rows.size for scoring in fitted.scoring)
 
 
 def test_an_error_without_text_fails_its_trait_all_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

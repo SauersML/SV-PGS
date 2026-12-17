@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
+from sv_pgs.memory_broker import HOST, Lease, TooLittleMemory, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
@@ -601,6 +601,9 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
     return held
 
 
+_SOLVING_BLOCKS = ("the right side", "by groups", "the image", "the remainder", "orthogonal to the blocks", "of length one", "solved", "solved at length one")
+"""What a curvature's solve holds at once in blocks of its columns, beside those it keeps (``band_solve.inverse_form``)."""
+
 _ORDER_STATES = ("where it began", "where it ended")
 
 
@@ -1035,6 +1038,10 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
+    def _reserved(self, nbytes: int, purpose: str) -> contextlib.AbstractContextManager[Any]:
+        """``nbytes`` of the host asked for while the context lasts."""
+        return contextlib.nullcontext() if self._broker is None else self._broker.reserve(HOST, nbytes, purpose)
+
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
         """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
@@ -1053,6 +1060,8 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
+        if self._broker is not None:
+            leases.append(self._broker.reserve(HOST, len(_SOLVING_BLOCKS) * grouped.nbytes, "the curvature solve's working blocks"))
 
         def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
             def call(values: F64Array) -> F64Array:
@@ -1565,17 +1574,18 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
-                with self.gaussian.source.turn():
+                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit. The derivatives stay until its end.
+                derivatives = 2 * _FLOAT_BYTES * self.prior.variant_count * self.prior.grid_size
+                with self.gaussian.source.turn(), self._reserved(derivatives, "the derivatives of the records' laws"):
                     answer = mean_field_curvature(
                         moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
-            except (np.linalg.LinAlgError, MemoryError) as error:
-                # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
-                if isinstance(error, MemoryError) and self.refreshes == 1:
-                    raise
-                raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
+            except MemoryError as error:
+                # The memory that is free never chooses between two results, so this refuses no trial.
+                raise TooLittleMemory(f"{error}. What would fit: fewer traits in one run, or a machine with more memory; finished traits are kept") from error
+            except np.linalg.LinAlgError as error:
+                raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
             self._responds(model, state.version)
             return answer
 

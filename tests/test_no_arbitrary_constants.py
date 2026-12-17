@@ -272,6 +272,9 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_ascend_evidence'): (frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
     ('full_data_fit.py', 'EB_PASSES'): (frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture: derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
     ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): (frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
+    ('fit_memory.py', 'PROCESS_BYTES'): (frozenset({30}), "1 GB: measured (benchmarks.held_memory --plain); replaced once the process's own memory is read before a fit and its compiled kernels' is counted"),
+    ('fit_memory.py', 'CURVATURE_NUMBERS'): (frozenset({3032}), "the most of 2,449 measured solves; replaced by the room itself once a curvature is solved in portions that keep to one"),
+    ('fit_memory.py', 'NODES'): (frozenset({300}), "twice the most that a fit began with; replaced once the derivatives are made in pieces and no longer held at every node"),
     ('memory_broker.py', 'HOST_PIECE_BYTES'): (frozenset({25}), "32 MB, a quarter of the least memory a fit is tested with: where a sum is cut has to be one number for all, and no number is the right one"),
     ('memory_broker.py', 'DEVICE_PIECE_BYTES'): (frozenset({28}), "256 MB, so that a card has thousands of records at once: where a sum is cut has to be one number for all, and no number is the right one"),
     ('scale_mixture_ep.py', 'PLAN_PASSES'): (frozenset({50_000}), "a work allowance for one plan of an empirical Bayes, whose loops end in exact arithmetic but after no known number of rounds, seven times the most that a traced plan which ended by itself has taken (7,275 [sim]): bound each loop's rounds by what its next round can gain instead"),
@@ -298,7 +301,7 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('genotype_statistics.py', 'plan_genotype_pass'): (frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
     ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): (frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
     ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): (frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
-    ('annotation_design.py', 'spline_basis'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
+    ('annotation_design.py', '_INTERIOR_KNOTS'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
     ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
