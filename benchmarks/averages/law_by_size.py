@@ -235,7 +235,10 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
         gaps = np.array([judged[chain][0][0] - judged[own + order[chain]][0][0] for one, other, chain in asked if (one, other) == (parts, together)])
         noise = np.array([judged[chain][1][0] - judged[chain][2][0] for one, other, chain in asked if (one, other) == (parts, together)])
         if gaps.size > 1:
-            print("LOSS", kind, "parts", parts or "-", "together", together, "draws", gaps.size, "r2 less the truth", round(float(gaps.mean()), 5), "standard error", round(float(gaps.std(ddof=1) / np.sqrt(gaps.size)), 5),
+            # Draws that share a law share its luck, so the error is that between groups; one group alone has none.
+            groups = gaps.reshape(-1, together if parts != "" else 1).mean(axis=1)
+            error = round(float(groups.std(ddof=1) / np.sqrt(groups.size)), 5) if groups.size > 1 else "none, one law"
+            print("LOSS", kind, "parts", parts or "-", "together", together, "draws", gaps.size, "r2 less the truth", round(float(gaps.mean()), 5), "standard error", error,
                   "by draw", np.round(gaps, 4).tolist(), "chains apart", round(float(np.sqrt(np.mean(np.square(noise)))), 5), flush=True)
     print("TRUTH", kind, "r2", [round(judged[own + draw][0][0], 4) for draw in range(len(drawn))], f"most memory {peak} GB [{time.perf_counter() - began:.0f} s]", flush=True)
     for learner, law in zip(learners, found):
