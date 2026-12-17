@@ -1111,13 +1111,13 @@ class _FullDataMeanField:
             for model, residual, (divergence, weighted_variance, sizes) in zip(models, residuals, totals)
         }
 
-    @cached_property
+    @property
     def _windows(self) -> CohortWindows:
-        """The records' windows, the fit's own or, without a fit, made here."""
-        if self.windows is not None:
-            return self.windows
-        firsts = [int(self._ld.block(index).reduced_columns[0]) for index in range(self._ld.block_count) if self._ld.starts_chromosome(index)]
-        return cohort_windows(self.gaussian.source, self.gaussian.covariates, firsts)
+        """The records' windows, the fit's own or, without a fit, made here, for the oracles beside this one too."""
+        if self.windows is None:
+            firsts = [int(self._ld.block(index).reduced_columns[0]) for index in range(self._ld.block_count) if self._ld.starts_chromosome(index)]
+            self.windows = cohort_windows(self.gaussian.source, self.gaussian.covariates, firsts)
+        return self.windows
 
     @cached_property
     def _members(self) -> Members:
