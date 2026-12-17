@@ -193,11 +193,11 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     """Send a completed step, and then remove what it no longer needs, unless it was brought from a base, which has the same
     COMPLETE_FILE. A whole mirrored copy under the same key is the same step, made again from the same inputs: it is kept, never
     removed to be sent again, so the mirror always holds one. That a file of a finished step is missing here is no reason to remove it
-    there: only its batches go."""
+    there: only its batches go. A record without a file is no step, and is not sent."""
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
-    if name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
+    if not sizes or name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
         return
     key = json.loads(content)["key"]
     _refuse_other(remote, name, key)

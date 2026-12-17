@@ -842,6 +842,20 @@ def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothin
     assert _tree(mirror) == pushed
 
 
+@pytest.mark.parametrize("finished_there", [True, False])
+def test_a_disk_that_holds_only_a_step_s_record_changes_nothing_on_the_mirror(tmp_path: Path, finished_there: bool) -> None:
+    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
+    push(run, DirectoryRemote(mirror))
+    record = (run / "store" / COMPLETE_FILE).read_text()
+    shutil.rmtree(run / "store")
+    _write(run / "store" / COMPLETE_FILE, record)
+    if not finished_there:
+        (mirror / "store" / COMPLETE_FILE).unlink()
+    held = _tree(mirror)
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror) == held
+
+
 def test_a_finished_step_of_another_key_is_replaced_only_where_the_driver_set_it_aside(tmp_path: Path) -> None:
     """A disk that never held the mirror's finished store makes one under another key, as a job of other code would: its push stops, whether
     the new store is begun or finished, and nothing there is removed."""
