@@ -2241,9 +2241,9 @@ def fit_empirical_bayes(
                 wanted |= {f"{acting:.3g} acting": lambda acting=acting: acting_peak(acting, averaged) for acting in ACTING_SHARES if acting * prior.variant_count >= 1.0}
             for name, make in wanted.items():
                 if name not in kept_peaks:
-                    began = time.perf_counter()
+                    began = METER()
                     kept_peaks[name] = make()
-                    PEAK_SECONDS[name] = time.perf_counter() - began
+                    PEAK_SPENT[name] = METER() - began
                 peak, lost = kept_peaks[name]
                 peaks += [] if peak is None else [peak]
                 without += lost
@@ -2365,10 +2365,16 @@ class Arm(NamedTuple):
     laws: int = 0
     fitted: bool = True
     linked: bool = False
+    only: int | None = None
+    """The one of its priors that it is, alone (None: all, averaged)."""
 
 
 ARM = Arm(levels=True)
-PEAK_SECONDS: dict[str, float] = {}
+METER: Callable[[], Any] = time.perf_counter
+PEAK_SPENT: dict[str, Any] = {}
+"""What making each peak took, by ``METER``."""
+WALKED: list[dict[str, float]] = []
+"""Every solve of the last average over a factor on the variances, and what it is weighed by."""
 
 MODE_ORDERS = 16
 """The random member orders a mode search tries beside the main fixed point and the ridge start. With weights per place, the r2 of 240 small simulated
@@ -2426,6 +2432,8 @@ class _Component:
     noise_gain: float
     noise: float
     effective: float
+    own_noise: float
+    """The noise variance of its own solve; ``noise`` is the main fixed point's."""
 
     def apart(self, other: "_Component | F64Array") -> float:
         """How far it is from ``other`` or a state with that image, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
@@ -2437,7 +2445,7 @@ class _Component:
         return cls(
             shift=oracle.shift[:, model].astype(np.float32), omega=(oracle.member_squares[:, model] / noise).astype(np.float32),
             image=main._in_metric(oracle._predictor(oracle.residual[model], model)[:, None], [model])[:, 0], elbo=float(oracle.elbo[model]), mean_move=float(oracle.mean_move[model]),
-            noise_gain=float(oracle.noise_gain[model]), noise=float(main.noise[model]), effective=float(oracle.effective[model]),
+            noise_gain=float(oracle.noise_gain[model]), noise=float(main.noise[model]), effective=float(oracle.effective[model]), own_noise=noise,
         )
 
 
@@ -2803,8 +2811,16 @@ def _over_variances(
     own = prior if own_prior is None else on_records(prior, records_of(own_prior), own_prior.log_variance_offset)
     expected = expected_heritability(own, given.coefficients)
 
-    def odds(at: float) -> float:
-        return expected(at - float(np.log(main.noise[model] if main.sites[model] is None else LOGISTIC_VARIANCE)))
+    def odds(at: float, point: _Component) -> float:
+        return expected(at - float(np.log(point.own_noise if main.sites[model] is None else LOGISTIC_VARIANCE)))
+
+    def weighed(point: _Component, at: float) -> tuple[float, float]:
+        value = evidence(point, at)
+        WALKED.append({
+            "at": at, "elbo": point.elbo, "penalty": penalty, "term": value - point.elbo if ARM.linked else np.nan, "log_odds": odds(at, point),
+            "noise": point.own_noise, "sweeps": EB_PASSES - left,
+        })
+        return value - penalty, odds(at, point)
 
     def oracle_at(point: _Component) -> "_FullDataMeanField":
         start = np.zeros((prior.variant_count, main.model_count))
@@ -2832,10 +2848,10 @@ def _over_variances(
 
     first = step
     # Above a fit near no effect, the first variance with any of the prior below it.
-    while heritability_prior(odds(first)) <= tolerance:
+    while heritability_prior(odds(first, ranked[0])) <= tolerance:
         first += step
     highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-    walk = variance_walk((evidence(ranked[0], 0.0) - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    walk = variance_walk(weighed(ranked[0], 0.0), min(float(lattice[0]) - highest, -step), first, step, tolerance)
     solved: dict[float, _Held] = {0.0: held}
     oracle, at = oracle_at(ranked[0]), next(walk)
     while True:
@@ -2843,7 +2859,7 @@ def _over_variances(
         if point is not None:
             solved[at] = _Held(point, len(ranked), held.folder)
         try:
-            at = walk.send(None if point is None else (evidence(point, at) - penalty, odds(at)))
+            at = walk.send(None if point is None else weighed(point, at))
         except StopIteration as ended:
             masses = ended.value
             break
@@ -2909,6 +2925,8 @@ def _average_priors(
             refusals.extend(refused)
             parts += averaged
             owner += [index] * len(averaged)
+        if ARM.only is not None:
+            parts, owner = [parts[ARM.only]], [owner[ARM.only]]
         masses = np.array([part.share for part in parts])
         chosen, shares = _held_shares(masses, tolerance)
         held = np.bincount(owner, weights=np.exp(masses - np.logaddexp.reduce(masses)), minlength=len(peaks))
