@@ -1,6 +1,11 @@
 """Whether imputed SVs raise the held-out accuracy of standard PGS methods: the paired tests of two arms, each method fitted
-on the snv_indel records and on every kept record by aou_fastpgs.py, which can be read at the tag poster-ashg2026. Aggregates only, every count of people as sv_gain_meta's ``shown``
-writes it.
+on the snv_indel records and on every kept record by aou_fastpgs.py. Aggregates only, every count of people as sv_gain_meta's
+``shown`` writes it.
+
+aou_fastpgs.py is at the tag poster-ashg2026, with its R script and test. Before it is run again: it takes a record for constant only
+if nothing at all is left of it beside the covariates, and rounding always leaves something. A record that is the same in every
+training person can so get an effect in the millions, which counts for held-out people who differ. ``methods.Marginal`` had the same
+fault until 99c22057. A run whose frequency floor keeps such records out is not affected.
 
 Per method, trait and ancestry group (``group_rows``): both arms' partial r^2, their paired difference with its family bootstrap interval,
 one-sided p and one-sided upper 95% bound, and for a disease the AUCs of the scores residualized on the covariates. Then sv_gain_meta's
