@@ -276,7 +276,7 @@ def products(card: Card) -> None:
         del tile, right, out
         cupy.get_default_memory_pool().free_all_blocks()
 
-    from sv_pgs.genotype_buffers import int8_products
+    from sv_pgs.code_products import int8_products
 
     tile = generator.integers(-1, 2, (RECORDS, people), dtype=np.int8)
     right, out = generator.integers(-127, 128, (COLUMNS, people), dtype=np.int8), cupy.empty((COLUMNS, RECORDS), np.int32)
