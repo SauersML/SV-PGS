@@ -15,6 +15,7 @@ import pytest
 from scipy import integrate
 from scipy.special import logsumexp
 from scipy.stats import multivariate_normal, norm
+from threadpoolctl import threadpool_info, threadpool_limits
 
 from all_of_us import phenotype_measurement
 from all_of_us.phenotype_measurement import (
@@ -467,6 +468,28 @@ def test_a_trait_without_a_certified_fit_is_refused_by_name_of_what_failed(monke
     monkeypatch.setattr(_Model, "fit", fit)
     with pytest.raises(ValueError, match="no Box-Cox exponent reaches a certified maximum"):
         fit_occasion_model(_as_recorded(person_index, values, design))
+
+
+def test_the_matrix_library_has_one_thread_in_the_fit_and_its_own_number_after_it(monkeypatch):
+    person_index, values, _gross, design, _mask = _simulated(60, 4.0, 1.0, 15)
+
+    def threads():
+        return [library["num_threads"] for library in threadpool_info() if library["user_api"] == "blas"]
+
+    seen = []
+
+    def fit(model, start):
+        seen.append(threads())
+        return start, None, -np.square(model.exponent)
+
+    monkeypatch.setattr(_Model, "fit", fit)
+    monkeypatch.setattr(phenotype_measurement, "_averaged", lambda model, *_fit: model.exponent)
+    with threadpool_limits(3, user_api="blas"):
+        before = threads()
+        fit_occasion_model(_as_recorded(person_index, values, design))
+        assert threads() == before
+    assert before and seen
+    assert all(set(during) == {1} for during in seen)
 
 
 def test_the_few_people_who_start_the_search_only_set_its_cost(monkeypatch):
