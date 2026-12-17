@@ -31,16 +31,15 @@ one for each annotation of ``USEFUL``. The square root of a factor raises p_j an
 That is more than in real traits. ``published``, ``faint`` and ``disease`` have the numbers of acting records found for a measured trait (11,800 in a
 genome, 140 here) and a disease (5,300, so 65), a frequency power of -.5, and factors that raise p_j alone, because enrichment is mostly in how many
 records act (O'Connor et al. 2019). ``faint`` also has the heritability of such a stretch when a genome's is .5; the other two are eight times as strong.
-``sparse``, ``sparse5``, ``dense`` and ``dense5`` are the realistic ones: that heritability, as many acting records as a measured trait, a disease and,
-twice, the trait with the most (51,000 in a genome, 620 here), and factors that give the published enrichments against all records, 13 times the
-heritability in conserved places and 7.5 times in exons.
+``sparse``, ``sparse5``, ``dense``, ``dense5`` and ``few`` are the realistic ones: that heritability, as many acting records as a measured trait, a
+disease, the measured trait and the disease with the most (51,000 and 30,400 in a genome, 620 and 370 here), and a disease studied with few cases
+(1,300, so 16), and factors that give the published enrichments against all records, 13 times the heritability in conserved places and 7.5 times in exons.
 ``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort``
 doesn't make them unless asked.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import json
 import os
@@ -79,7 +78,8 @@ TRAITS = {
     "measured": (0.05, None, 4, DENSE), "weak": (0.01, None, 2, DENSE), "cases5": (0.05, 0.05, 2, DENSE), "cases1": (0.05, 0.01, 2, DENSE), "nothing": (0.0, None, 1, DENSE),
     "nothing5": (0.0, 0.05, 1, DENSE), "published": (0.05, None, 2, PUBLISHED), "faint": (0.006, None, 2, PUBLISHED), "disease": (0.05, 0.05, 2, DISEASE),
     "sparse": (0.006, None, 2, (140 / 100_000, 1.0, -0.5, ENRICHED)), "sparse5": (0.006, 0.05, 2, (65 / 100_000, 1.0, -0.5, ENRICHED)),
-    "dense": (0.006, None, 2, (620 / 100_000, 1.0, -0.5, ENRICHED)), "dense5": (0.006, 0.05, 2, (620 / 100_000, 1.0, -0.5, ENRICHED)),
+    "dense": (0.006, None, 2, (620 / 100_000, 1.0, -0.5, ENRICHED)), "dense5": (0.006, 0.05, 2, (370 / 100_000, 1.0, -0.5, ENRICHED)),
+    "few": (0.006, 0.01, 2, (16 / 100_000, 1.0, -0.5, ENRICHED)),
 }
 """Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, how many draws, and the law's form. New ones
 go to the end: a trait's draws depend on its place."""
