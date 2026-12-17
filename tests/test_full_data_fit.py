@@ -45,15 +45,14 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
         assert certificate.remaining_gain[0] <= 0.5 / DRAWS
-    assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == len(fit.member_components) >= 1
+    assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == fit.member_components[0][0].shape[0] >= 1
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / DRAWS
     from sv_pgs.full_data_fit import state_digest
 
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
              np.array([float(fit.noise_variance[0])])]
-    parts += [part[:, 0] for shift, omega in fit.member_components for part in (shift, omega)]
-    parts += [fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0]]
+    parts += [*fit.member_components[0], fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0]]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
     scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
@@ -61,6 +60,9 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     from sv_pgs.draw_laws import ProductMixtureDraws
 
     assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
+    # The solutions' laws are held once: what is scored is what the search kept.
+    for scored, kept in zip((scoring[0].posterior_draws.shift, scoring[0].posterior_draws.omega), fit.member_components[0], strict=True):
+        assert np.shares_memory(scored, kept) and kept.dtype == np.float32
     scores = score_genetic(problem.store, ScoringPlan.from_models(scoring), cpu_budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the Gaussian mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
@@ -88,7 +90,7 @@ def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
         moves = components[:, own] - mean[own]
         between += weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0)
     expected = np.sum((targets - columns @ mean) ** 2) + variance @ np.sum(columns**2, axis=0) + between
-    assert len(fit.member_components) > 1
+    assert components.shape[0] > 1
     np.testing.assert_allclose(fit.noise_variance[0], expected / (TRAINING - basis.shape[1]), rtol=1e-9)
 
 
@@ -757,7 +759,7 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     for model in range(2):
         count, weights = int(mixture.counts[model]), mixture.weights[model]
         np.testing.assert_allclose(weights.sum(axis=0), 1.0, rtol=1e-12)
-        assert np.all(weights >= 0.0) and np.all(weights[count:] == 0.0) and mixture.places[model].max() == weights.shape[1] - 1
+        assert np.all(weights >= 0.0) and weights.shape[0] == count and mixture.places[model].max() == weights.shape[1] - 1
         assert np.all(np.isfinite(mixture.mean[:, model]))
 
 
@@ -815,10 +817,10 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
 
     weighed = []
 
-    def average(_main, _model, components, _hyperparameters, _resolution):
-        weighed.append([(float(component.mean[0]), component.elbo) for component in components])
-        weights = np.full((len(components), 1), 1.0 / len(components))
-        return full_data_fit._Average(components[0].mean, weights, np.zeros(1, dtype=np.int64), 1.0, None)
+    def average(main, model, held, _hyperparameters, _resolution):
+        weighed.append([(float(component.image[0]), component.elbo) for component in held.components])
+        weights = np.full((len(held.components), 1), 1.0 / len(held.components))
+        return full_data_fit._Average(main.mean[:, model], weights, np.zeros(1, dtype=np.int64), 1.0, None)
 
     monkeypatch.setattr(full_data_fit, "_average", average)
     return full_data_fit._mode_mixture(oracle, _Unread(), None, None, search.pop("draws"), 1 << 22, 13, (None, None), **search), weighed
@@ -856,9 +858,8 @@ class _TwoModels:
     def _predictor(self, residual, model):
         return -residual
 
-    def _move_square(self, move, predictor_move, model):
-        np.testing.assert_array_equal(predictor_move, move)
-        return float(move @ move)
+    def _in_metric(self, image, models):
+        return image
 
 
 def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -876,9 +877,9 @@ def test_the_mode_mixture_holds_each_mode_once(monkeypatch: pytest.MonkeyPatch) 
     assert Oracle.calls == [(order, [0, 1]) for order in range(1, 5)]
     assert weighed == [[(0.0, 0.0), (2.1, 3.0), (9.0, 0.0)], [(0.0, 0.0), (9.0, 0.0)]]
     assert mixture.counts.tolist() == [3, 2] and mixture.unresolved.tolist() == [1, 1]
-    # The shorter mixture's last component is its first again, at weight zero.
-    np.testing.assert_allclose(mixture.weights[1][:, 0], [0.5, 0.5, 0.0])
-    assert mixture.components[2][0].tolist() == [[9.0, 0.0]]
+    # Each model's laws are its own solutions', in their order, and the better of two that repeat each other is the one there.
+    for (shift, omega), modes in zip(mixture.components, ([0.0, 2.1, 9.0], [0.0, 9.0]), strict=True):
+        assert shift.tolist() == [[mode] for mode in np.float32(modes)] and omega.tolist() == [[1.0]] * len(modes)
 
 
 def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -923,9 +924,8 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
         alone = mixture([column])
         count = int(alone.counts[0])
         assert together.counts[column] == count
-        np.testing.assert_allclose(together.weights[column][:count], alone.weights[0], rtol=1e-9, atol=1e-11)
+        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-9, atol=1e-11)
         np.testing.assert_array_equal(together.places[column], alone.places[0])
-        assert np.all(together.weights[column][count:] == 0.0)
         np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-10, atol=1e-12)
         assert together.unresolved[column] == alone.unresolved[0]
 
