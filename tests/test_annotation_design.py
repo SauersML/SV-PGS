@@ -8,8 +8,9 @@ from scipy.integrate import quad
 from sv_pgs.annotation_design import (
     FREQUENCY, RARE_VARIANCE, annotation_design, frequency_annotation, law_columns, smooth_shift_record, spline_basis, structural_records,
 )
+from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
-from sv_pgs.prior_search import FREQUENCY_SLOPE, fit_hyperparameters, hyper_step
+from sv_pgs.prior_search import fit_hyperparameters, hyper_step
 from sv_pgs.scale_mixture import (
     _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters,
     scale_mixture_prior, without_annotations,

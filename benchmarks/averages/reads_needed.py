@@ -30,6 +30,7 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import score_beyond
 from benchmarks.law_test import Law, Trait
 from benchmarks.simulate import CODES_PER_ALLELE
+from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
 from sv_pgs.piece_chains import SUMS, _draw, _Laws, all_measured, laid, links
@@ -79,7 +80,7 @@ def numbers_of(law: str, trait: Trait, plain: np.ndarray, offset: np.ndarray, pe
     word, width = law.split("@")[0], float(law.split("@")[1])
     place = float(word) if word else np.log((trait.variance - trait.noise) / np.exp(offset[plain > 0.0]).sum()) - 0.5 * width**2
     log_scale = np.maximum(place + offset - np.where(plain > 0.0, np.log(np.maximum(plain, 1.0) / people), 0.0), LOWEST)
-    return Numbers(np.zeros(plain.size, dtype=np.int64), squares, log_scale, np.log(learn_law.SHARES)[None], width * learn_law.SPREAD[None], trait.noise)
+    return Numbers(np.zeros(plain.size, dtype=np.int64), squares, log_scale, np.log(effect_law.SHARES)[None], width * effect_law.SPREAD[None], trait.noise)
 
 
 @compiled(nogil=True, error_model="numpy")

@@ -27,10 +27,11 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.averages.learn_law import RARE_VARIANCE, SIDE_BY_SIDE, Law, Products, Update, columns_of, each, slopes_of, told, true_law
+from benchmarks.averages.learn_law import RARE_VARIANCE, SIDE_BY_SIDE, Law, Products, columns_of, each, told, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.contest import processor
 from benchmarks.law_test import Trait, commit
+from sv_pgs.effect_law import Update, slopes_of
 
 SIZES = ((10, 1), (3, 1), (1, 1), (1, 3), (1, 10), (10, 10))
 """Into how many parts the records are cut for a law of their own, and how many draws share one."""

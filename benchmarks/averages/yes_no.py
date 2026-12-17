@@ -20,9 +20,10 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.averages.learn_law import SHARES, SPREAD, Products
+from benchmarks.averages.learn_law import Products
 from benchmarks.law_test import Trait, pieces
 from sv_pgs.compiled import compiled
+from sv_pgs.effect_law import SHARES, SPREAD
 
 FAR = 0.1 * np.sinh(np.arange(-75, 76) * 0.08)
 """The points, close together around zero, where most effects are, and a twelfth of their size apart further out."""

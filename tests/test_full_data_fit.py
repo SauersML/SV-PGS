@@ -541,7 +541,8 @@ def test_a_number_of_the_start_is_learned_at_the_top_of_its_evidence(tmp_path: P
     of its own: no shift has more evidence with its own prior than the one returned, though the place was not searched again for it."""
     from sv_pgs.full_data_fit import _FullDataMeanField, learned_shift
     from sv_pgs.annotation_design import RARE_VARIANCE
-    from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, fit_place
+    from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+    from sv_pgs.prior_search import fit_place
     from sv_pgs.stage2_wiring import _target_view
 
     oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)

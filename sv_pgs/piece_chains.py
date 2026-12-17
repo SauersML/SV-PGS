@@ -28,7 +28,9 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.single_precision import _exponentials
-from sv_pgs.yes_no_terms import BEYOND, DEVIATIONS, NARROW, Asked, Reference, Terms, _heights, _law_at, _leaning, _points, _together, _wide_masses, terms_of
+from sv_pgs.yes_no_terms import (
+    BEYOND, CURVE, NARROW, Asked, Reference, Terms, _end, _heights, _law_at, _leaning, _peak, _points, _together, _wide_masses, in_units, terms_of,
+)
 
 SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
@@ -259,11 +261,11 @@ def _slope(rates, stretches, least, loss, share, seen):
 
 
 @compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _weigh_own(line, mass, close, pull, shift, bend, share, tight, centre, weights, lines, powers, exponents):
-    """The ``weights`` of a yes/no trait's narrow nodes and then of its points, their sum, and the effect's mean and variance under them, in standard errors. ``close`` [2, nodes]: the log weights
+def _weigh_own(line, mass, close, pull, bend, share, square, shift, tight, centre, weights, lines, powers, exponents):
+    """The ``weights`` of a yes/no trait's narrow nodes and then of its points, their sum, and the effect's mean and variance under them, in its unit. ``close`` [2, nodes]: the log weights
     of the narrow nodes, -inf for the others, and their variances. The effect has the mean ``centre`` and the variance ``tight`` times its own under a narrow node."""
     nodes, one, half = close.shape[1], np.float32(1.0), np.float32(0.5)
-    slope, curvature = _leaning(shift, bend, share)
+    slope, curvature = _leaning(shift, bend, share, square)
     steep, bent = np.float32(pull - slope), np.float32(curvature)
     for node in range(nodes):
         tight[node] = one / (one + close[1, node] * bent)
@@ -271,7 +273,7 @@ def _weigh_own(line, mass, close, pull, shift, bend, share, tight, centre, weigh
         weights[node] = close[0, node] + half * steep * centre[node]
     if line.shape[0]:
         heights = weights[nodes:]
-        _heights(line, np.float32(shift), np.float32(pull), np.float32(bend), np.float32(share), heights, lines, powers, exponents)
+        _heights(line, np.float32(shift), np.float32(pull), np.float32(bend), np.float32(share), np.float32(square), heights, lines, powers, exponents)
         base = heights[line.shape[0] // 2]
         for p in range(line.shape[0]):
             heights[p] += mass[p] - base
@@ -308,7 +310,7 @@ def _count_own(weights, often, tight, centre, steep, seen):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _trade_own(products, k, record, signs, table, load, linked, bounds, partners, terms, law, root, size, per, effect, node, moved, way):
+def _trade_own(products, k, record, signs, table, load, linked, bounds, partners, curve, law, root, size, per, effect, node, moved, way):
     """``_trade`` for a yes/no trait. The densities are those of the effects under their narrow nodes, or under all wide ones together. An effect of a node that is narrow for one of the two records and
     not for the other stays where it is."""
     for _proposal in range(linked.shape[0]):
@@ -318,13 +320,13 @@ def _trade_own(products, k, record, signs, table, load, linked, bounds, partners
         if (a >= 0 and law[i, 1, a] > NARROW) or (b >= 0 and law[j, 1, b] > NARROW):
             continue
         link = root[i] * root[j] * (table[j, i] * _UNIT - _along(load[j], load[i, : way.shape[0]]))
-        sign, beside = 1.0 if link > 0.0 else -1.0, link * per[j] * per[i]
+        sign, link_j, link_i = 1.0 if link > 0.0 else -1.0, link * per[j] / size[i], link * per[i] / size[j]
         held_j, held_i = np.float64(effect[j]), np.float64(effect[i])
         at_j, at_i = _pull(j, k, products, record, signs, root, load, moved, way), _pull(i, k, products, record, signs, root, load, moved, way)
         far_j, far_i, new_j, new_i = held_j * size[j], held_i * size[i], sign * held_i * size[j], sign * held_j * size[i]
-        shift_j = np.float64(terms[0, j]) - at_j * per[j] - far_j - beside * far_i
-        shift_i = np.float64(terms[0, i]) - at_i * per[i] - far_i - beside * far_j
-        change = _together(terms, j, i, shift_j, shift_i, beside, new_j, new_i) - _together(terms, j, i, shift_j, shift_i, beside, far_j, far_i)
+        shift_j = curve[0, j] / curve[3, j] - at_j * per[j] - far_j - link_j * far_i
+        shift_i = curve[0, i] / curve[3, i] - at_i * per[i] - far_i - link_i * far_j
+        change = _together(curve, j, i, shift_j, shift_i, link_j, link_i, new_j, new_i) - _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i)
         change += _law_at(new_j, b, law[j, 0], law[j, 1]) + _law_at(new_i, a, law[i, 0], law[i, 1])
         change -= _law_at(far_j, a, law[j, 0], law[j, 1]) + _law_at(far_i, b, law[i, 0], law[i, 1])
         if change >= 0.0 or np.random.random() < np.exp(change):
@@ -339,13 +341,15 @@ def _own_passes(
     effect, moved, way, sums,
 ):
     """The passes of a yes/no trait's chain (``_draw``). An effect lies under one of the narrow nodes, ``node``, or at a point of all wide ones together, -1. The points are the same for all members; each
-    goes as far out as its own law."""
+    goes only as far out as its own law and likelihood, beside what the others are now or without them. ``size``: how many of a member's units its effect of 1 is, and ``per`` how many units a product of 1 with the residuals shifts it."""
     members, count, numbers = effect.shape[0], grid.shape[1], rates.shape[0]
     nodes, summed = -(-count // _LANES) * _LANES, sums.shape[0] - numbers
     size, per, widest, node = np.empty(members), np.empty(members), np.zeros(members), np.zeros(members, dtype=np.int64)
-    law, close, reach = np.empty((members, 2, count)), np.zeros((members, 2, nodes), dtype=np.float32), 0.0
+    law, close, curve, reach, ends = np.empty((members, 2, count)), np.zeros((members, 2, nodes), dtype=np.float32), np.empty((len(CURVE), members)), 0.0, np.zeros(members)
+    in_units(terms, curve)
     for j in range(members):
-        size[j], per[j] = np.sqrt(max(squares[j], _LEAST)), 1.0 / np.sqrt(squares[j]) if squares[j] > 0.0 else 0.0
+        size[j] = np.sqrt(max(squares[j], _LEAST) / curve[3, j])
+        per[j] = size[j] / squares[j] if squares[j] > 0.0 else 0.0
         close[j, 0] = -np.inf
         for m in range(count):
             law[j, 0, m] = _worth(log_density[classes[j]], acts, acting[j], resting[j], m)
@@ -354,8 +358,12 @@ def _own_passes(
                 close[j, 0, m], close[j, 1, m] = law[j, 0, m], law[j, 1, m]
             else:
                 widest[j] = max(widest[j], law[j, 1, m])
-        reach = max(reach, abs(_pull(j, k, products, record, signs, root, load, moved, way) * per[j] + np.float64(effect[j]) * size[j]))
-    far, apart = _points(reach + BEYOND, DEVIATIONS * np.sqrt(np.max(widest)))
+        if squares[j] > 0.0:
+            shift = curve[0, j] / curve[3, j] - _pull(j, k, products, record, signs, root, load, moved, way) * per[j] - np.float64(effect[j]) * size[j]
+            peak = _peak(curve[0, j], curve[1, j], curve[2, j], curve[3, j])
+            for start in (0.0, shift):
+                reach, ends[j] = max(reach, abs(peak - start)), max(ends[j], _end(start, peak, curve[0, j], curve[1, j], curve[2, j], curve[3, j], widest[j]))
+    far, apart = _points(reach + BEYOND, np.max(ends))
     middle = far.shape[0] - 1
     line, first, points = np.empty(2 * middle + 1, dtype=np.float32), np.empty(members, dtype=np.int64), np.empty(members, dtype=np.int64)
     for p in range(middle + 1):
@@ -363,7 +371,7 @@ def _own_passes(
     mass, slopes = np.empty((members, line.shape[0]), dtype=np.float32), np.empty((members, numbers, line.shape[0]), dtype=np.float32)
     for j in range(members):
         half = 0
-        while half < middle and far[half] < DEVIATIONS * np.sqrt(widest[j]):
+        while half < middle and far[half] < ends[j]:
             half += 1
         first[j], points[j] = middle - half, 2 * half + 1 if widest[j] > 0.0 else 0
         if points[j]:
@@ -377,11 +385,9 @@ def _own_passes(
         for j in range(members):
             held, whole = np.float64(effect[j]), nodes + points[j]
             at = _pull(j, k, products, record, signs, root, load, moved, way)
-            pull = np.float64(terms[0, j])
-            here = slice(first[j], first[j] + points[j])
+            shift, here = curve[0, j] / curve[3, j] - at * per[j] - held * size[j] if squares[j] > 0.0 else 0.0, slice(first[j], first[j] + points[j])
             total, mean, spread, steep = _weigh_own(
-                line[here], mass[j, here], close[j], pull, pull - at * per[j] - held * size[j] * (per[j] > 0.0), np.float64(terms[1, j]), np.float64(terms[2, j]), tight, centre, weights[:whole],
-                lines, powers, exponents,
+                line[here], mass[j, here], close[j], curve[0, j], curve[1, j], curve[2, j], curve[3, j], shift, tight, centre, weights[:whole], lines, powers, exponents,
             )
             if turn >= before:
                 sums[0, j] += mean / size[j]
@@ -399,7 +405,7 @@ def _own_passes(
                 node[j], new = -1, np.float64(line[first[j] + chosen - nodes])
             effect[j] = new / size[j]
             _step(j, np.float64(effect[j]) - held, root, table, load, moved, way)
-        _trade_own(products, k, record, signs, table, load, linked, bounds, partners, terms, law, root, size, per, effect, node, moved, way)
+        _trade_own(products, k, record, signs, table, load, linked, bounds, partners, curve, law, root, size, per, effect, node, moved, way)
     for number in range(numbers):
         for j in range(members):
             found = 0.0

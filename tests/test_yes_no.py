@@ -8,6 +8,7 @@ from scipy.optimize import minimize_scalar
 
 from benchmarks import law_test
 from benchmarks.averages import learn_law, yes_no
+from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 
 
@@ -84,8 +85,8 @@ def compared(folder, people=1200, sweeps=60_000, follows=2):
             if turn < follows:
                 products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool, found)
     products = first
-    own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * learn_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
-    log_weight = np.log(np.concatenate([[0.5], 0.5 * learn_law.SHARES])) - 0.5 * np.log(own)
+    own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * effect_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
+    log_weight = np.log(np.concatenate([[0.5], 0.5 * effect_law.SHARES])) - 0.5 * np.log(own)
     error = 1.0 / (products.weight * np.sqrt(np.diag(gram).astype(float) * products.noise(np.zeros(1))))
     halves = _by_people(codes, values, design, own, log_weight, np.concatenate([error, np.array([0.12, 0.25]) * np.sqrt(1200 / people)]), np.argwhere(np.triu(np.corrcoef(codes) > 0.6, 1)), sweeps, 7)
     return found / error, halves.mean(axis=0) / error, halves / error
