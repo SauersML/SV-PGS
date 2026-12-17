@@ -39,11 +39,12 @@ SIZES = np.array([0.25, 25.0])
 INSIDE = 0.97
 """The correlation of neighbouring records inside a place."""
 DESIGNS = {
-    # name: (people, places, the correlation across a cut, traits for each one asked for)
-    "apart, 1 place": (4000, 1, 0.0, 6), "apart, 4 places": (4000, 4, 0.0, 2), "apart, 16 places": (4000, 16, 0.0, 1),
-    "apart, 16 places, 1,000 people": (1000, 16, 0.0, 1), "natural cuts, 16 places": (4000, 16, 0.5, 1),
-    "apart, 64 places": (4000, 64, 0.0, 1), "natural cuts, 64 places": (4000, 64, 0.5, 1),
-    "cut through LD, 4 places": (4000, 4, INSIDE, 2), "cut through LD, 16 places": (4000, 16, INSIDE, 1),
+    # name: (people, places, the correlation across a cut, at every how many cuts, traits for each one asked for)
+    "apart, 1 place": (4000, 1, 0.0, 1, 6), "apart, 4 places": (4000, 4, 0.0, 1, 2), "apart, 16 places": (4000, 16, 0.0, 1, 1),
+    "apart, 16 places, 1,000 people": (1000, 16, 0.0, 1, 1), "natural cuts, 16 places": (4000, 16, 0.5, 1, 1),
+    "apart, 64 places": (4000, 64, 0.0, 1, 1), "natural cuts, 64 places": (4000, 64, 0.5, 1, 1),
+    "cuts of .8, 64 places": (4000, 64, 0.8, 1, 1), "cuts of .9, 64 places": (4000, 64, 0.9, 1, 1), "every fourth cut .9, 64 places": (4000, 64, 0.9, 4, 1),
+    "cut through LD, 4 places": (4000, 4, INSIDE, 1, 2), "cut through LD, 16 places": (4000, 16, INSIDE, 1, 1),
 }
 BURNED, KEPT = 100, 1000
 COLUMNS = ("design", "seed", "way", "orders", "r2", "slope", "off", "spread", "covered", "count")
@@ -211,10 +212,10 @@ def chained(alone: list[np.ndarray], couplings: dict, near: int, rounds: int = 1
 
 def one_trait(name: str, seed: int) -> dict:
     """Every way's row for one trait, the couplings between its places, and the checks."""
-    people, places, across, _share = DESIGNS[name]
+    people, places, across, every, _share = DESIGNS[name]
     rng = np.random.default_rng([seed, people, places, int(100 * across)])
     count = places * RECORDS
-    link = np.where(np.arange(count) % RECORDS == 0, across, INSIDE)
+    link = np.where(np.arange(count) % RECORDS, INSIDE, np.where(np.arange(count) % (every * RECORDS), 0.0, across))
     columns = rng.standard_normal((people + HELD_OUT, count))
     for j in range(1, count):
         columns[:, j] = link[j] * columns[:, j - 1] + np.sqrt(1 - link[j] ** 2) * columns[:, j]

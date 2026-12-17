@@ -1,8 +1,8 @@
 # Should each place in the genome have its own weights when a fit averages over its solutions?
 
-**After the first round: not with 4 orders, as planned, but with 16 it looks that way. That is tested again on fresh traits.** Weights per place with 4 orders missed
-the rule set beforehand. With 16 orders they came nearer to the exact score than whole-solution weights with 64, wherever the cuts avoid strong linkage. Cuts through
-strong linkage make them worse than whole-solution weights, even when neighbours are summed exactly.
+**Yes, with 16 orders, as long as the cuts avoid strong linkage.** On fresh traits, weights per place with 16 orders come nearer to the exact score than whole-solution
+weights with 64, by 6 to 22 standard errors, and the gain grows with the genome: with 64 places r2 rises by .009. Four orders, as first planned, were too few. Cuts straight
+through strong linkage (.97) made them worse than whole-solution weights. Where between .5 and .97 that turns is the third round's question.
 
 ## The question
 
@@ -93,3 +93,42 @@ distance grows by at most .03 from 16 to 64 places.
 | `alone`, 16 orders | .28 | .28 | .30 | .30 |
 
 r2 of `alone` with 16 orders less `whole` with 64: +.003 at 16 places, +.005 at 64.
+
+## Second round: what came out
+
+The rule is met in all four settings. Distance from the exact score (`off`), 40 fresh traits each, standard errors .005 to .012 (first line .011 to .022):
+
+| | 16 places | 64 places | 16 places, .5 | 64 places, .5 |
+|---|---|---|---|---|
+| one solution | .596 | .584 | .580 | .600 |
+| `whole`, 16 orders | .372 | .458 | .372 | .462 |
+| `whole`, 64 orders | .334 | .444 | .329 | .452 |
+| `alone`, 16 orders | .261 | .290 | .280 | .298 |
+| `alone`, 64 orders | .238 | .269 | .261 | .275 |
+
+`alone` with 16 orders less `whole` with 64, trait by trait (standard error):
+
+| | 16 places | 64 places | 16 places, .5 | 64 places, .5 |
+|---|---|---|---|---|
+| off | -.073 (.011) | -.155 (.008) | -.048 (.008) | -.153 (.007) |
+| r2 | +.0020 (.0007) | +.0092 (.0011) | +.0036 (.0010) | +.0092 (.0012) |
+
+- From 16 to 64 places `alone` moves away by .029 (.012) and .018 (.013), just inside the .03 allowed; `whole` with 64 orders by .111 and .123.
+- **With 64 places more orders hardly help whole-solution weights:** .458 with 16, .444 with 64. A stopping rule that waits until their average stands still would stop, and be wrong.
+- The forecasts of `off` were right within .03 but one: `whole` with 64 orders at 64 places and .5 is at .45, not .41. r2 gains more at 64 places than expected (.009, not .005).
+- Intervals stay too wide in every average: spreads 1.20 to 1.27 times the exact one, 92 to 96 % of true values inside 90 % intervals.
+
+## Third round: the rule and the forecast (written before it was run)
+
+In real genomes the strongest link across a well-chosen cut usually lies between .7 and 1. So, with 64 places and seeds 2000 to 2039: .8 across every cut, .9 across every cut, and .9 across
+every fourth cut with none elsewhere.
+
+Weights per place are built if `alone` with 16 orders is, with .8 and with every fourth cut at .9, not further from the exact score than `whole` with 64 orders and not lower in r2, each by more
+than two paired standard errors. If only .9 across every cut fails, cuts are chosen so that few carry that much. If .8 fails, neighbouring places need one weight together.
+
+| forecast of `off` | .8 everywhere | .9 everywhere | .9 at every fourth |
+|---|---|---|---|
+| `whole`, 64 orders | .45 | .45 | .45 |
+| `alone`, 16 orders | .34 | .41 | .32 |
+
+r2 of `alone` with 16 orders less `whole` with 64: +.006, +.002 and +.008.

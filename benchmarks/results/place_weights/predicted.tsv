@@ -25,3 +25,9 @@ natural cuts, 16 places, seeds from 1000		all	4000	all	off	whole, 64 orders	0.34
 natural cuts, 16 places, seeds from 1000		all	4000	all	off	alone, 16 orders	0.3	
 natural cuts, 64 places, seeds from 1000		all	4000	all	off	whole, 64 orders	0.41	
 natural cuts, 64 places, seeds from 1000		all	4000	all	off	alone, 16 orders	0.3	
+cuts of .8, 64 places, seeds from 2000		all	4000	all	off	whole, 64 orders	0.45	
+cuts of .8, 64 places, seeds from 2000		all	4000	all	off	alone, 16 orders	0.34	
+cuts of .9, 64 places, seeds from 2000		all	4000	all	off	whole, 64 orders	0.45	
+cuts of .9, 64 places, seeds from 2000		all	4000	all	off	alone, 16 orders	0.41	
+every fourth cut .9, 64 places, seeds from 2000		all	4000	all	off	whole, 64 orders	0.45	
+every fourth cut .9, 64 places, seeds from 2000		all	4000	all	off	alone, 16 orders	0.32	
