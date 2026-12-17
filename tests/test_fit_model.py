@@ -109,7 +109,7 @@ class _StubDriver:
                     posterior_draws=normal_law(coefficients, np.full(store.n_variants, np.abs(coefficients).mean()), _DRAWS),
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
-                    covariate_covariance=np.zeros((alpha.size, alpha.size)),
+                    covariate_spread=np.zeros((alpha.size, alpha.size)),
                     trait_type=trait_type,
                     predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
                 )

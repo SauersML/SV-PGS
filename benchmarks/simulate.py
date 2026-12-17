@@ -180,6 +180,8 @@ def causal_effects(kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray,
 
 
 def liability(genetic: np.ndarray, age: np.ndarray, sex: np.ndarray, heritability: float, rng: np.random.Generator) -> np.ndarray:
+    if not 0 <= heritability <= 1:
+        raise ValueError(f"a heritability lies between 0 and 1, not at {heritability:g}")
     return genetic + 0.2 * age + 0.2 * (sex - 0.5) + np.sqrt(1 - heritability) * rng.normal(size=genetic.size)
 
 

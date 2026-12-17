@@ -1,4 +1,4 @@
-// Genotypes as the host sends them (``packed_codes.Places``): 2 bits a person, and a byte more for each code that is no whole genotype.
+// Genotypes as the host sends them (``shared_codes.Places``): 2 bits a person, and a byte more for each code that is no whole genotype.
 //
 // A record is [group][32] words of 16 people: person 512 g + 16 w + i at bit 2 i of word [g][w], as 0, 1 or 2 copies, or 3 for any other code. Those
 // others stand in a list, a record's from ``first[record]`` on in the order of its people; ``ahead[record][group]`` counts the ones of the record's

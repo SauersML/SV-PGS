@@ -36,7 +36,7 @@ import contextlib
 import copy
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Mapping, Protocol, Self, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
 import numpy as np
 
@@ -57,6 +57,11 @@ class DualTile(Protocol):
     `accumulate_matmat(right, image, relative_error)` adds X_b R~ into the read's image; `matmat` is
     exact. The error budget is normwise per column: ||L~_k - L_k||_2 <= relative_error ||L_k||_2.
     """
+
+    @property
+    def means(self) -> Any:
+        """The mean of each record's codes, below 0 where the allele it counts is the rarer one: (p_b,)."""
+        ...
 
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         ...
@@ -117,19 +122,10 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
-    fits: int = 1
-    """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
-    follows from the free memory, the host chooses its way of sweeping."""
-    share: bool = False
-    """Whether several may ask for products side by side: the host then makes each column as it is whichever stand beside it."""
 
-    def shared(self) -> Self:
-        """This source for several who ``share`` it."""
-        if self.share:
-            return self
-        own = copy.copy(self)
-        own.share = True
-        return own
+    def kept(self) -> dict[Any, Any]:
+        """What its readers keep for as long as it lives."""
+        return vars(self).setdefault("_kept", {})
 
     def apart(self) -> contextlib.AbstractContextManager[None]:
         """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
@@ -230,8 +226,8 @@ class StreamedDualSource(DualTileSource):
     must be contiguous runs of the model's variant axis, in order.
     """
 
-    def __init__(self, source: Any, fits: int = 1) -> None:
-        self.source, self.fits, self.share = source, fits, fits > 1
+    def __init__(self, source: Any) -> None:
+        self.source = source
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]
@@ -243,8 +239,6 @@ class StreamedDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
-            if self.array_module is np:
-                tile.host_codes.share = self.share
             yield start, stop, tile
 
 
