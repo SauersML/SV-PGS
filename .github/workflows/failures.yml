@@ -1,0 +1,53 @@
+name: failures
+run-name: "Strange data sets ${{ inputs.first || '0' }} to ${{ inputs.end || '400' }} at ${{ github.sha }}"
+
+# How often does a fit crash, hang, die, come out otherwise after a stop, or fall clearly behind ridge regression? The same small, strange data
+# sets for every version of main (benchmarks/failures.py), four times a day; and by hand:
+#   gh workflow run failures.yml -f first=0 -f end=400
+# The run's page has the counts and every trait that didn't end well, its artifact has the whole table. A count isn't a test: the run is
+# red only where nothing was fitted. What has to stay repaired is in tests/test_failures.py.
+on:
+  schedule:
+    - cron: "52 3,9,15,21 * * *"
+  workflow_dispatch:
+    inputs:
+      first:
+        description: "The first data set's seed"
+        default: "0"
+      end:
+        description: "The seed after the last one"
+        default: "400"
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.12"
+
+jobs:
+  failures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      FIRST: ${{ inputs.first || '0' }}
+      END: ${{ inputs.end || '400' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: uv sync (the locked versions, CPU only)
+        run: uv sync --locked
+
+      - name: Fit them
+        shell: bash
+        run: |
+          uv run python -m benchmarks.failures --seeds "$FIRST" "$END" --minutes 100 --workers 4 --out fits.tsv | tee said.txt
+          { echo '```'; tail -n 1 said.txt; head -n 1 fits.tsv; head -n -1 said.txt | cut -c1-300 | head -n 150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fits
+          path: fits.tsv

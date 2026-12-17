@@ -18,7 +18,10 @@
   5.2) less often than those from 5 % on, and explain 3.9 times (3.5 to 4.4) less variance each.
 - Wainschtein et al. 2025 (Nature 649:1219, abstract), whole genomes of 347,630 people, 34 traits: rare variants, down to a frequency of .01 %, explain 20 of the 88 % of the pedigree's heritability that were found.
 
-**Records below 1 %, an assumption.** They act as often as the others, and the power of -.5 holds for them too. No paper read here gives their number. By a rough count this gives them somewhat more than the 20 of 88.
+**Records below 1 %, an assumption.** They act as often as the others. No paper read here gives their number. The power of -.5 is printed for common variants and must NOT be carried down to them:
+- Schoech et al. derive a variance per allele that goes with (p + T)^(-2 tau), so it is nearly constant below T. Their forward simulation has T = .006. With variants above 5 % only, the power stays at -.35 (.02).
+- Zeng et al. find a weaker power in rare variants in simulations; their data end at 1 %.
+Neither has a number for rare variants of real traits. The programs here still use one straight power, which gives a variant at .1 % about 13 times the variance per allele of one above 10 %; with the bend it is about 5.
 O'Connor's 3.9 is another description of the same decline with frequency: whoever lets fewer rare records act has to take a power near -1 with it.
 
 **What is ours.** The two methods differ by a factor of 2 for diseases, so ``ACTING`` lies in their middle. For measured traits it is the middle of 9,500 (the median of the 19 traits of Zhang et al. 2018) and 14,600
@@ -59,7 +62,7 @@ SPREAD = {"disease": 0.45, "measured": 0.45, "few cases": float(LOGS.std(ddof=1)
 FLOOR = 0.05
 """The weight outside the printed range."""
 POWER, POWER_SPREAD = -0.5, 0.15
-"""The middle of the four methods; the spread holds the one between traits (.08) and the one between methods (.13)."""
+"""For common variants: the middle of the four methods; the spread holds the one between traits (.08) and the one between methods (.13)."""
 
 
 def acting_per_piece(kind: str) -> float:
