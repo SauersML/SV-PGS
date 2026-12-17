@@ -58,9 +58,12 @@ from what acts in it, before anybody reads a fit. A third prediction there, `cal
 
 ## What this can't show
 
-- **Two cells have few SVs:** 19 above 5% with neighbours under .3, and 21 between .5 and 1% with neighbours from .3 to .8. All eight sets then have the same SVs, so the error over the sets shows the luck
-  with people, noise and effects, and not that with the choice of SVs. The two traits that need 25 and 22 acting SVs get all 19 or 21. Their share is still exact, but the true prior given to the exact
-  posterior counts on 25 and 22, so its variance per SV is 5 to 24% too small there. These traits stay in, and the answer names them if they decide anything.
+- **Two cells have few SVs:** 19 above 5% with neighbours under .3, and 21 between .5 and 1% with neighbours from .3 to .8. All eight sets then have the same SVs, so more sets or more people would not help.
+  Decided before any score was read:
+  - They can test the predictions, which are made for these very SVs, so they stay in for that.
+  - They can't speak for other SVs of their frequency. What the page says about frequency is also given without them.
+  - Their two traits that want 25 and 22 acting SVs aren't judged. They get all 19 or 21, and the true prior given to the exact posterior then has a variance per SV that is 5 to 24% too small. Their scores are in
+    `fits.tsv`.
 - How large the SVs' share is in real traits. That is put in here.
 - The haplotypes of a few hundred Europeans stand behind all people. A rare SV with three copies among them has neighbours that tell it better than they would in a large population.
 - All genotypes are right, and all people are Europeans. `sv_pays` has errors and other ancestries.
