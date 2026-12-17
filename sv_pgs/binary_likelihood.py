@@ -151,12 +151,13 @@ def _wide_expectations(mean: F64Array, spread: F64Array) -> F64Array:
     e^(a^2 / (2 s^2)) <= sqrt(e), so the step 2 pi a / ln(1 + 4 sqrt(e) / eps) errs by eps of each expectation. The mass past u is
     2 e^-u. In E sigmoid' it counts up to e^(u |m| / s^2) times as much as at zero, so twice the range that leaves eps is enough for
     |m| <= s^2 / 2. Farther out E sigmoid' is below e^(-s^2 / 8) and comes out too small."""
-    total = np.zeros((3, mean.shape[0]))
-    for node in _LOGISTIC_STEP * np.arange(-_LOGISTIC_HALF_WIDTH, _LOGISTIC_HALF_WIDTH + 1):
+
+    def terms(node: float) -> F64Array:
         t = (mean - node) / spread
         below, at = ndtr(t), _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * t * t)
-        total += _LOGISTIC_STEP * expit(node) * expit(-node) * np.stack([below, at / spread, spread * (t * below + at)])
-    return total
+        return _LOGISTIC_STEP * expit(node) * expit(-node) * np.stack([below, at / spread, spread * (t * below + at)])
+
+    return sum(terms(node) for node in _LOGISTIC_STEP * np.arange(-_LOGISTIC_HALF_WIDTH, _LOGISTIC_HALF_WIDTH + 1))
 
 
 def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
@@ -170,8 +171,8 @@ def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
     # The count itself is only formed up to the farthest standard deviation: beyond any integer's range it would wrap.
     fewer = _trapezoid_rule(np.minimum(square, _FARTHEST_NORMAL**2))[1] > _LOGISTIC_HALF_WIDTH
     wide = fewer & ((np.abs(center) <= 0.5 * square) | (spread > _FARTHEST_NORMAL))
-    values = np.empty((3, center.shape[0]))
-    values[:, ~wide] = normal_expectation(_logistic_terms, center[~wide], square[~wide])
+    # The wide entries stand in at variance 0, a few nodes each, and get their own values after it.
+    values = normal_expectation(_logistic_terms, center, np.where(wide, 0.0, square))
     values[:, wide] = _wide_expectations(center[wide], spread[wide])
     return values
 
