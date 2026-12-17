@@ -73,4 +73,6 @@ dev = [
     # on synthetic OMOP tables: sqlglot transpiles it to DuckDB.
     "duckdb>=1.1",
     "sqlglot>=30",
+    # NVIDIA's compiler, without a card or CuPy: tests/test_kernels_compile.py.
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux'",
 ]
