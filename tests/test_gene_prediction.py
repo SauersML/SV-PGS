@@ -36,11 +36,10 @@ def test_the_closed_form_of_unlinked_equally_frequent_variants():
 def test_a_case_has_every_row_and_only_shared_effects_reach_variants_without_a_carrier():
     rows = gene_prediction.case(("gene_70", 10.0, "EUR", 10_000, 50))
     value = {(row["scored"], row["measure"], row["what"]): row["predicted"] for row in rows}
-    assert len(rows) == len(value) == 6 * 3 * 3
+    assert len(rows) == len(value) == 3 * 2 * 3
     whole = gene_prediction.PART
     assert value["AFR_admixed", whole, "own effects only"] == 0.0 < value["AFR_admixed", whole, "genes only"] < value["EUR", whole, "both"] < 1.0
-    unseen = [value[place, f"{whole} from variants without a carrier in training", "own effects only"] for place in ("all", *gene_prediction.GROUPS)]
-    assert unseen == [0.0] * 6
+    assert [value[place, gene_prediction.UNSEEN, "own effects only"] for place in gene_prediction.REPORTED] == [0.0] * 3
 
 
 def test_the_spread_between_sets_of_genes_is_found_beside_that_between_traits():

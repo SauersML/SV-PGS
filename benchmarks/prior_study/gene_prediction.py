@@ -1,8 +1,8 @@
 """What the best scores hold of variants that break the same gene, calculated before the first trait was drawn (benchmarks/results/gene_sharing).
 
-    python -m benchmarks.prior_study.gene_prediction law --out benchmarks/results/gene_sharing/predicted.tsv
+    python -m benchmarks.prior_study.gene_prediction law --out benchmarks/results/gene_sharing/predicted_law.tsv
     python -m benchmarks.prior_study.gene_prediction spread --out benchmarks/results/gene_sharing/predicted_spread.tsv
-    python -m benchmarks.prior_study.gene_prediction cohort --root <cohort of genes> --out benchmarks/results/gene_sharing/predicted_drawn.tsv
+    python -m benchmarks.prior_study.gene_prediction cohort --root <genes> <second genes> --out benchmarks/results/gene_sharing/predicted.tsv
 
 The setting is that of ``genes``: an effect per allele is b_j = sqrt(rho) c + sqrt(1 - rho) d_j, with one c for a gene's lost copies and one
 for its added ones, and CAUSAL of the c and of the d_j not 0. Variants are unlinked, so a variant with k copies in training says
@@ -16,8 +16,9 @@ L(x) = x / (1 + x) and k = rho + (1 - rho) / m, the scores hold the shares L(l),
 
 ``law``: each row is a mean over ``--traits`` traits, each with 100 genes of its own, ``low`` and ``high`` two standard errors of a mean over 16.
 ``spread``: how far the mean over many traits moves from one set of 100 genes to the next. ``cohort``: the same scores for the very genes and
-people of a cohort that ``genes`` wrote, as an expectation over new effects and for the traits drawn there, from their phenotypes. No fit
-is read. Rare variants of different genes count as unlinked, and the rest of the genome stays in the noise.
+people of a cohort that ``genes`` wrote. ``predicted`` is for the traits drawn there, from their phenotypes, and between ``low`` and ``high`` lie 95%
+of what as many traits with new effects would give. No fit is read. Rare variants of different genes count as unlinked, and the
+rest of the genome stays in the noise.
 """
 from __future__ import annotations
 
@@ -42,7 +43,9 @@ SCENARIOS = {"gene_0": 0.0, "gene_30": 0.3, "gene_70": 0.7, "gene_100": 1.0}
 METHODS = "own effects only", "genes only", "both"
 AT_ONCE = 50
 PART = "r2 of the genes' part"
-PLACES = {f"{PART}{suffix}": suffix for suffix in ("", " in carriers", " from variants without a carrier in training")}
+UNSEEN = f"{PART} from variants without a carrier in training"
+REPORTED = "all", "EUR", "AFR_admixed"
+"""Where the law's rows are for. With Europeans in training every other group is like the Africans, and with all groups all are alike."""
 
 
 def draw(rng: np.random.Generator, traits: int, people: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -119,20 +122,14 @@ def estimates(rng: np.random.Generator, effect: np.ndarray, carried: np.ndarray)
     return np.where(carried > 0.0, effect + rng.standard_normal(effect.size) / np.sqrt(np.where(carried > 0.0, carried, 1.0)), 0.0)
 
 
-def judged(trait: np.ndarray, copies: np.ndarray, score: np.ndarray, effect: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """r2 of each trait's score with its truth among all people and among those who carry a variant, whose number is Poisson."""
+def judged(trait: np.ndarray, copies: np.ndarray, score: np.ndarray, effect: np.ndarray) -> np.ndarray:
+    """r2 of each trait's score with its truth."""
     def total(values: np.ndarray) -> np.ndarray:
         return np.bincount(trait, copies * values, AT_ONCE)
 
-    def ratio(shared: np.ndarray, of_score: np.ndarray, of_truth: np.ndarray) -> np.ndarray:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.where(of_truth > 0.0, np.where(of_score > 1e-300, shared**2 / (of_score * of_truth), 0.0), np.nan)
-
-    products = [total(one * other) for one, other in ((score, effect), (score, score), (effect, effect))]
-    means, carriers = (total(score), total(effect)), -np.expm1(-total(np.ones(trait.size)))
-    pairs = (0, 1), (0, 0), (1, 1)
-    among = [(product_ + means[a] * means[b]) / carriers - means[a] * means[b] / carriers**2 for product_, (a, b) in zip(products, pairs)]
-    return ratio(*products), ratio(*among)
+    products, of_score, of_truth = (total(one * other) for one, other in ((score, effect), (score, score), (effect, effect)))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(of_truth > 0.0, np.where(of_score > 1e-300, products**2 / (of_score * of_truth), 0.0), np.nan)
 
 
 def case(task: tuple[str, float, str, int, int]) -> list[dict[str, object]]:
@@ -147,11 +144,9 @@ def case(task: tuple[str, float, str, int, int]) -> list[dict[str, object]]:
         columns = 2 * AT_ONCE * GENES
         effect = new_effects(rng, column, columns, rho, variance)
         scores = posterior_means(column, columns, carried, estimates(rng, effect, carried), rho, variance)
-        for (method, score), (place, mean) in product(scores.items(), {"all": copies @ SHARES, **dict(zip(GROUPS, copies.T))}.items()):
-            everybody, carriers = judged(trait, mean, score, effect)
-            unseen, _carriers = judged(trait, mean * (carried == 0.0), score, effect)
-            for measure, values in zip(PLACES, (everybody, carriers, unseen)):
-                found.setdefault((place, measure, method), []).append(values)
+        places = {"all": copies @ SHARES, **dict(zip(GROUPS, copies.T))}
+        for (method, score), place, (measure, counted) in product(scores.items(), REPORTED, ((PART, 1.0), (UNSEEN, carried == 0.0))):
+            found.setdefault((place, measure, method), []).append(judged(trait, places[place] * counted, score, effect))
     rows = []
     for (place, measure, method), parts in found.items():
         values = np.concatenate(parts)
@@ -179,7 +174,7 @@ def spread(task: tuple[str, float, str, int, int]) -> list[dict[str, object]]:
         effect = new_effects(rng, every, names.size * AT_ONCE, rho, variance)
         scores = posterior_means(every, names.size * AT_ONCE, carried, estimates(rng, effect, carried), rho, variance)
         for place, mean in {"all": copies @ SHARES, **dict(zip(GROUPS, copies.T))}.items():
-            values = {method: judged(trait, mean, score, effect)[0] for method, score in scores.items()}
+            values = {method: judged(trait, mean, score, effect) for method, score in scores.items()}
             values["both less own"], values["both less genes"] = values["both"] - values["own effects only"], values["both"] - values["genes only"]
             for name, value in values.items():
                 found.setdefault((place, name), []).append(value)
@@ -193,12 +188,21 @@ def spread(task: tuple[str, float, str, int, int]) -> list[dict[str, object]]:
     return rows
 
 
-DRAWN = "genes", "scenario", "heritability", "trained", "people", "scored", "measure", "what", "expected", "between_traits", "drawn_traits", "traits", "commit"
+FITTED = {"both": "oracle", "own effects only": "oracle, own effects only", "genes only": "oracle, genes only"}
+"""The scores as the study's tables name them."""
+SETS = "", ", second genes"
 
 
-def of_cohort(task: tuple[Path, int, str, float, str, int, int]) -> list[dict[str, object]]:
+def summed(parts: list[tuple[np.ndarray, np.ndarray]], traits: np.ndarray, pooled: bool) -> np.ndarray:
+    """What each row of ``traits`` gives together: with ``pooled`` 1 - sum of errors / sum of true squares, otherwise the mean of single values."""
+    above, below = (np.concatenate(values)[traits] for values in zip(*parts))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return 1.0 - above.sum(axis=-1) / below.sum(axis=-1) if pooled else np.nanmean(above / below, axis=-1)
+
+
+def of_cohort(task: tuple[Path, str, str, float, str, int, int]) -> list[dict[str, object]]:
     """The rows for the genes and people of one cohort: over new effects, and for the traits drawn there."""
-    root, genes, scenario, heritability, trained, people, traits = task
+    root, name, scenario, heritability, trained, people, traits = task
     rho, cohort = SCENARIOS[scenario], arms.Cohort.open(root, "truth", people, trained)
     part, records = cohort.table["part"], np.flatnonzero(cohort.table["part"] == VARIANT)
     samples = dict(np.load(root / "samples.npz"))
@@ -215,7 +219,10 @@ def of_cohort(task: tuple[Path, int, str, float, str, int, int]) -> list[dict[st
     genotypes, tested, inside = cohort.dosages(records, cohort.training), cohort.dosages(records, cohort.test).T.astype(np.float64), basis(cohort.training)
     seen, left = genotypes.any(axis=1), residual(genotypes.T.astype(np.float64), inside)
     squares = np.where(seen, np.square(left).sum(axis=0), 0.0)
+    # A set of genes may have been drawn for some of the scenarios only.
     folders = sorted((root / "study").glob(f"{scenario}_h{heritability:g}_s*"), key=lambda folder: int(folder.name.rsplit("_s", 1)[1]))
+    if not folders:
+        return []
     phenotypes, drawn = [], []
     for folder in folders:
         with np.load(folder / "truth.npz") as truth:
@@ -231,11 +238,12 @@ def of_cohort(task: tuple[Path, int, str, float, str, int, int]) -> list[dict[st
 
     group = samples["group"][cohort.test]
     places = {"all": np.arange(group.size), **{str(name): np.flatnonzero(group == index) for index, name in enumerate(samples["group_names"])}}
-    bases = {name: basis(cohort.test[who]) for name, who in places.items()}
+    everywhere = basis(cohort.test)
     only_unseen = tested[:, ~seen].any(axis=1) & ~tested[:, seen].any(axis=1)
 
-    def assess(effect: np.ndarray, estimate: np.ndarray, error: np.ndarray) -> dict[tuple[str, str, str], np.ndarray]:
-        """Each trait's values; ``effect``, ``estimate`` [variants, traits], ``error`` the noise variance of each trait."""
+    def assess(effect: np.ndarray, estimate: np.ndarray, error: np.ndarray) -> dict[tuple[str, str, str], tuple[np.ndarray, np.ndarray]]:
+        """For each trait two numbers whose ratio is r2, or the part of the squares that is not kept. ``effect``, ``estimate`` [variants, traits],
+        ``error`` the noise variance of each trait."""
         count = effect.shape[1]
         every = (column[records][:, None] + columns * np.arange(count)).ravel()
         means = posterior_means(every, columns * count, (squares[:, None] / error).ravel(), estimate.ravel(), rho, variance, as_fitted=True)
@@ -243,36 +251,34 @@ def of_cohort(task: tuple[Path, int, str, float, str, int, int]) -> list[dict[st
         for method, values in means.items():
             score = values.reshape(effect.shape)
             given = tested @ score
+            one, other = residual(true, everywhere), residual(given, everywhere)
+            of_truth, of_score = np.square(one).sum(axis=0), np.square(other).sum(axis=0)
+            result["all", "part_r2", FITTED[method]] = np.where(of_score > 1e-18, (one * other).sum(axis=0) ** 2 / np.where(of_score > 1e-18, of_score, 1.0), 0.0), of_truth
             for place, who in places.items():
-                for measure, one, other in ((PART, true, given), (f"{PART} from variants without a carrier in training", tested[:, ~seen] @ effect[~seen], tested[:, ~seen] @ score[~seen])):
-                    one, other = residual(one[who], bases[place]), residual(other[who], bases[place])
-                    truth_squares, score_squares = np.square(one).sum(axis=0), np.square(other).sum(axis=0)
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        r2 = np.where(score_squares > 1e-18, (one * other).sum(axis=0) ** 2 / (truth_squares * score_squares), 0.0)
-                    result[place, measure, method] = np.where(truth_squares > 1e-18, r2, np.nan)
-                for measure, members in (("kept in carriers", who), ("kept in carriers of nothing seen in training", who[only_unseen[who]])):
-                    squares_true = np.square(true[members]).sum(axis=0)
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        result[place, measure, method] = np.where(squares_true > 0.0, 1.0 - np.square(true[members] - given[members]).sum(axis=0) / squares_true, np.nan)
+                for measure, members in (("carriers kept", who), ("unseen kept", who[only_unseen[who]])):
+                    result[place, measure, FITTED[method]] = np.square(true[members] - given[members]).sum(axis=0), np.square(true[members]).sum(axis=0)
+        for other in ("own effects only", "genes only"):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                one, two = (np.divide(*result["all", "part_r2", FITTED[method]]) for method in ("both", other))
+            result["all", "part_r2", f"{FITTED['both']} - {FITTED[other]}"] = one - two, np.ones(count)
         return result
 
-    rng = np.random.default_rng([20261218, genes, int(1e4 * heritability), people, int(10 * rho), trained == "all"])
-    many: dict[tuple[str, str, str], list[np.ndarray]] = {}
+    rng = np.random.default_rng([20261218, len(name), int(1e4 * heritability), people, int(10 * rho), trained == "all"])
+    many: dict[tuple[str, str, str], list[tuple[np.ndarray, np.ndarray]]] = {}
     for _ in range(0, traits, AT_ONCE):
         every = (column[records][:, None] + columns * np.arange(AT_ONCE)).ravel()
         effect = new_effects(rng, every, columns * AT_ONCE, rho, variance)
-        error = np.full(AT_ONCE, noise.mean() if noise.size else 1.0)
+        error = np.full(AT_ONCE, noise.mean())
         estimate = estimates(rng, effect, (squares[:, None] / error).ravel())
         for key, values in assess(effect.reshape(-1, AT_ONCE), estimate.reshape(-1, AT_ONCE), error).items():
             many.setdefault(key, []).append(values)
-    these = assess(np.array(drawn).T, measured, noise) if folders else {}
-    rows = []
-    for (place, measure, method), parts in many.items():
-        values = np.concatenate(parts)
-        of_these = these.get((place, measure, method))
-        rows.append({"genes": genes, "scenario": scenario, "heritability": f"{heritability:g}", "trained": trained, "people": people, "scored": place, "measure": measure, "what": method,
-                     "expected": round(float(np.nanmean(values)), 4), "between_traits": round(float(np.nanstd(values, ddof=1)), 4),
-                     "drawn_traits": None if of_these is None else round(float(np.nanmean(of_these)), 4), "traits": len(folders)})
+    these, rows = assess(np.array(drawn).T, measured, noise), []
+    sets = rng.integers(0, traits, (2_000, len(folders)))
+    for (place, measure, what), parts in many.items():
+        pooled = measure != "part_r2"
+        low, high = np.nanquantile(summed(parts, sets, pooled), (0.025, 0.975))
+        rows.append({"scenario": f"{scenario}{name}", "heritability": f"{heritability:g}", "trained": trained, "people": people, "scored": place, "measure": measure, "what": what,
+                     "predicted": round(float(summed([these[place, measure, what]], np.arange(len(folders)), pooled)), 4), "low": round(float(low), 4), "high": round(float(high), 4)})
     return rows
 
 
@@ -280,18 +286,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("of", choices=("law", "spread", "cohort"))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--root", type=Path, nargs="+", default=[], help="cohort: the sets of genes, in their order")
+    parser.add_argument("--root", type=Path, nargs="+", default=[], help="cohort: the first set of genes, and the second")
     parser.add_argument("--traits", type=int, help="law: 10,000 traits; spread: 400 sets of genes; cohort: 1,000 traits")
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
     if args.of == "cohort" and not args.root:
         parser.error("cohort needs --root")
     studies = ("all", TRAINING), ("EUR", TRAINING), ("all", 99_999)
-    make, columns, traits = {"law": (case, (*PREDICTED[:-1], "low", "high", "commit"), 10_000), "spread": (spread, SPREAD, 400), "cohort": (of_cohort, DRAWN, 1_000)}[args.of]
+    predicted = (*PREDICTED[:-1], "low", "high", "commit")
+    make, columns, traits = {"law": (case, predicted, 10_000), "spread": (spread, SPREAD, 400), "cohort": (of_cohort, predicted, 1_000)}[args.of]
     settings = product((1.0, 10.0), studies, SCENARIOS)
     tasks = [(scenario, strength, trained, people, args.traits or traits) for strength, (trained, people), scenario in settings]
     if args.of == "cohort":
-        tasks = [(root, index, scenario, CAUSAL * GENES * strength / TRAINING, *rest) for (index, root), (scenario, strength, *rest) in product(enumerate(args.root), tasks)]
+        tasks = [(root, name, scenario, CAUSAL * GENES * strength / TRAINING, *rest) for (name, root), (scenario, strength, *rest) in product(zip(SETS, args.root), tasks)]
     with ProcessPoolExecutor(args.workers) as pool:
         rows = [row for part in pool.map(make, tasks) for row in part]
     args.out.write_text(table_text(columns, rows), encoding="utf-8")
