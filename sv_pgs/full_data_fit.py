@@ -532,7 +532,7 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
             mean=np.column_stack([oracle.mean[:, model] for oracle, model, _hyperparameters in rows]),
             covariate_factors=[oracle.regressions[model][1] for oracle, model, _hyperparameters in rows],
             regressions=[oracle.regressions[model][0] for oracle, model, _hyperparameters in rows],
-            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL),
+            gram_columns=lambda: max(PANEL, oracles[0]._dense_columns() // PANEL * PANEL), node_counts=[oracle.prior.grid_size for oracle, _model, _hyperparameters in rows],
             every_panel=kernels.checking > 0 and not all(oracle.gaussian.panels_checked[model] for oracle, model, _hyperparameters in rows),
         )
         held = [_Swept(dict(requests), sweeps, slice(end - len(requests), end)) for (_oracle, requests), end in zip(asked, ends)]

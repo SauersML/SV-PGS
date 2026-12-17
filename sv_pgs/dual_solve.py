@@ -106,7 +106,7 @@ class BlockWork:
 
 
 Work = Callable[[Any, list[Any]], BlockWork]
-"""work(source, requests): what answers each of ``requests`` as it is answered alone, but for rounding."""
+"""work(source, requests): what answers each of ``requests`` as it is answered alone, to the bit on the host and elsewhere but for rounding."""
 
 
 class DualTileSource(Protocol):
@@ -201,11 +201,11 @@ class StreamedDualSource(DualTileSource):
     """A streamed block source (store_block_source.StoreGenotypeBlockSource) as a DualTileSource.
 
     Its tiles are code_products.CodeBlockTile, which already has the DualTile interface; the blocks
-    must be contiguous runs of the model's variant axis, in order.
+    must be contiguous runs of the model's variant axis, in order. ``share``: several fits read it (``HostCodes.share``).
     """
 
-    def __init__(self, source: Any) -> None:
-        self.source = source
+    def __init__(self, source: Any, share: bool = False) -> None:
+        self.source, self.share = source, share
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]
@@ -221,6 +221,8 @@ class StreamedDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
+            if self.array_module is np:
+                tile.host_codes.share = self.share
             yield start, stop, tile
 
 

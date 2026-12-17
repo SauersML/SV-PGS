@@ -99,7 +99,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('host_kernels.py', '_dot2'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', '_dot4'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', 'HostCodes.accumulate'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
-    ('host_kernels.py', 'HostCodes._listed'): ('derived', frozenset({90}), 'the break-even of a carrier list and a block, fitted to products with 8 to 256 columns, 99,999 samples and 0.05 to 50 percent carriers on an EPYC 7763 with 1 and 8 threads; it changes the time alone'),
+    ('host_kernels.py', 'HostCodes._listed'): ('derived', frozenset({64, 90}), 'the break-even of a carrier list and a block in products with 64 columns, fitted to products with 8 to 256 columns, 99,999 samples and 0.05 to 50 percent carriers on an EPYC 7763 with 1 and 8 threads; it changes the time alone'),
     ('host_kernels.py', 'HostCodes.__init__'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('code_products.py', 'DIGIT_BITS'): ('derived', frozenset({7}), 'the widest balanced digit that fits int8 with room for the sign'),
     ('code_products.py', 'OPERAND_DIGITS'): ('derived', frozenset({8}), '7 x 8 - 2 >= 53 fp64 mantissa bits (math-epeb)'),

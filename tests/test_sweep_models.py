@@ -128,16 +128,18 @@ def swept(sweeps, xp, problem, noise):
 
 def batched_sweeps(xp, kernels, problem, models, count, grams=None):
     """``count`` batched sweeps of ``models`` (columns of the problem's model axis) from zero moments and the problem's
-    residuals: each sweep's (residuals, totals, moments)."""
+    residuals: each sweep's (residuals, totals, moments). Where the problem has ``node_counts``, on lattices as long as the longest one's."""
     columns, layout = list(models), _layout(xp, problem)
+    own_nodes = problem["node_counts"][columns] if "node_counts" in problem else np.full(len(columns), problem["grid"].shape[2])
+    nodes = int(own_nodes.max())
     grams = PanelGrams() if grams is None else grams
 
     def sweeps(mean, residuals):
         return PanelSweeps(
             xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
-            log_density=problem["log_density"][columns], grid=problem["grid"][columns], log_scale=problem["log_scale"][:, columns],
+            log_density=problem["log_density"][columns][:, :, :nodes], grid=problem["grid"][columns][:, :, :nodes], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
         )
 
     kept = sweeps(np.zeros((problem["group"].shape[0], len(columns))), problem["residuals"][columns])
@@ -210,8 +212,27 @@ def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
     assert_same_as_alone(batched_sweeps(np, kernels, problem, range(3), 3), lambda model: batched_sweeps(np, kernels, problem, (model,), 3))
 
 
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 7, 9])
+def test_a_model_of_a_fit_beside_others_sweeps_to_the_bit_as_it_does_alone(count: int) -> None:
+    """Each with a lattice of its own length, in codes that several fits share."""
+    problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), ((0, 1, 2) * 3)[:count]
+    problem["node_counts"] = np.array([_NODES - 6, _NODES, _NODES - 13])
+    for model, own in enumerate(problem["node_counts"]):
+        problem["log_density"][model, :, own:], problem["grid"][model, :, own:] = -np.inf, problem["grid"][model, :, own - 1 : own]
+    for tile in problem["tiles"]:
+        tile.host_codes.share = True
+    alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]
+    for sweep, (residuals, totals, moments) in enumerate(batched_sweeps(np, kernels, problem, columns, 3)):
+        for row, model in enumerate(columns):
+            own_residuals, own_totals, own_moments = alone[model][sweep]
+            np.testing.assert_array_equal(residuals[row], own_residuals[0])
+            np.testing.assert_array_equal(totals[row], own_totals[0])
+            for name in MOMENTS:
+                np.testing.assert_array_equal(moments[name][:, row], own_moments[name][:, 0], err_msg=name)
+
+
 def test_many_models_sweep_as_they_do_alone_to_rounding() -> None:
-    """More models than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
+    """More models of one fit than go straight from the codes: their blocks are matrix products, whose sums run in another order."""
     problem, kernels, columns = sweep_problem(np, 5), CpuPanelKernels(), (0, 1, 2) * 3
     assert len(columns) > host_sweep._FOUR
     alone = [batched_sweeps(np, kernels, problem, (model,), 3) for model in range(3)]

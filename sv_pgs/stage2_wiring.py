@@ -348,21 +348,21 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
 
 def stage2_source(
     store: DosageStore, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, training_columns: I64Array,
-    code_cache: CodeCache | None = None, codes: TrainingCodes | None = None,
+    code_cache: CodeCache | None = None, codes: TrainingCodes | None = None, share: bool = False,
 ) -> StreamedDualSource | ShardedDualSource:
     """Stage 2's reads of the store on a model's training samples: sharded by LD block over every CUDA device of the
     budget where it has several (``device_plan.ShardedDualSource``: each block's products on its own device, a read's
     images summed on the first), else streamed on the one device or the host; on a device each block's codes are kept
     as a restart unit where ``code_cache`` names the store (``StoreGenotypeBlockSource._iter_prepared``). A read takes
     its blocks from their restart units where every block has one, else from ``codes``, the training codes Stage 0's
-    pass kept (``training_codes``), while they are held, else from the store."""
+    pass kept (``training_codes``), while they are held, else from the store. ``share``: several fits read it (``StreamedDualSource``)."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
         return ShardedDualSource.from_statistics(
             store, statistics, budget, workspace_bytes, sample_indices=training_columns, code_cache=code_cache, codes=codes,
         )
     return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(
         store, statistics, budget, workspace_bytes, sample_indices=training_columns, code_cache=code_cache, codes=codes,
-    ))
+    ), share)
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
@@ -559,7 +559,7 @@ def _fit_group(
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
-    source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
+    source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes, share=count > 1)
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
     # fit's first pass is then a device pass.
     _fill_resident(source)

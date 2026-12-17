@@ -130,12 +130,12 @@ def _parts(answer) -> list[np.ndarray]:
     return [answer] if isinstance(answer, np.ndarray) else [part for own in answer for part in _parts(own)]
 
 
-def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
+def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
+    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26), share=True)
     generator = np.random.default_rng(6)
-    lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3)]
-    rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1)]
+    lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
+    rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
     models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates) for own in ([0, 3], [1])]
     held = generator.normal(size=(source.variant_count, covariates.shape[1]))
     wanted = {
@@ -150,12 +150,12 @@ def test_every_read_answers_each_of_several_requests_as_it_does_alone() -> None:
         for request, answer in zip(requests, together, strict=True):
             alone = source.together(work, request)
             for own, expected in zip(_parts(answer), _parts(alone), strict=True):
-                np.testing.assert_allclose(own, expected, rtol=1e-10, atol=1e-12, err_msg=work.__name__)
+                np.testing.assert_array_equal(own, expected, err_msg=work.__name__)
     together, alone = ([np.empty((source.variant_count, own.model_count, covariates.shape[1])) for own in models] for _way in range(2))
     dual_solve.one_read(source, [(dual_solve._column_squares, list(zip(models, together, strict=True)))])
     for own, regressions, expected in zip(models, together, alone, strict=True):
         source.together(dual_solve._column_squares, (own, expected))
-        np.testing.assert_allclose(regressions, expected, rtol=1e-10, atol=1e-12)
+        np.testing.assert_array_equal(regressions, expected)
 
 
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -161,6 +161,8 @@ def _remainders(source: Any, wanted: list[tuple[CohortDirections, Any, np.ndarra
         for number, (directions, _covariates, records) in enumerate(wanted):
             own = records[(records >= start) & (records < stop)] - start
             if own.size:
+                # Which records another fit has asked for before is chance: in whole fours each one's are the same to the bit beside any others.
+                own = np.pad(own, (0, host_kernels._fours(own.size) - own.size), mode="edge")
                 image, basis = tile.columns(own), shared[str(number)]
                 image = image - _product(module, basis, _cross(module, basis, image))
                 part = directions.loadings[places[start]].astype(np.float64)
