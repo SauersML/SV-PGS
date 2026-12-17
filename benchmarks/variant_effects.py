@@ -233,7 +233,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         fine = drawn(law, CODES_PER_ALLELE / scales, split, lambda start, stop: genotypes(start, stop)[:, :training], training, WORKING_BYTES, 1)[1]
         true = np.array([effects[split.index == place] @ study.genotypes[fitted[split.index == place], :training] for place in range(len(split.types))])
         by_draw, truths = carried(fine, groups, size), carried(true[:, :, None], groups, 1.0)
-        by_link += [Part(*study_of(line), fit, trait, settled, *key, float(np.median(values)), float(truths[key][0])) for key, values in by_draw.items()]
+        by_link += [Part(*study_of(line), fit, trait, settled, *key, float(np.mean(values)), float(truths[key][0])) for key, values in by_draw.items()]
     return rows, by_link
 
 
