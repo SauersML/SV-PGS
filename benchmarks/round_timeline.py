@@ -52,9 +52,8 @@ step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")
 """A scoring batch (its models loaded, read with the store and committed) and an arm's whole (its batches made or read
 back, ``all_of_us.score._arm_scores``)."""
-OTHER_PHASES = ("store_restore", "fetch", "tree_digest")
-"""The job's restore (run_step.sh, before the driver's first step), a finished step brought from a mirror by the step that reads it
-(``all_of_us.run.fetch_step``) and a store's digest (a fit's, a score's)."""
+OTHER_PHASES = ("store_restore", "tree_digest")
+"""The job's restore (run_step.sh, before the driver's first step) and a store's digest (a fit's, a score's)."""
 JOB_PHASES = ("store_restore",)
 """The phases of a job, not of its driver's steps: the restore before the driver."""
 KNOWN_PHASES = frozenset((*ENGINE_PHASES, *FIT_PHASES, *KEY_PHASES, *SCORE_PHASES, *OTHER_PHASES, *JOB_PHASES, *(STEP + name for name in STEP_NAMES)))

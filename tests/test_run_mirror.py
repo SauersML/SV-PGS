@@ -14,9 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from all_of_us import bucket, mirror as run_mirror
-from all_of_us.bucket import GcsRemote
-from all_of_us.mirror import Base, PushIncomplete, bases_of, push, restore
+from all_of_us import mirror as run_mirror
+from all_of_us.mirror import Base, GcsRemote, PushIncomplete, bases_of, push, restore
 from all_of_us.run import COMPLETE_FILE, KEY_FILE
 from sv_pgs.units import RECORD, Unit, discard, facts
 from tests.directory_remote import DirectoryRemote
@@ -156,6 +155,15 @@ def test_a_push_sends_only_what_changed_and_a_step_that_ends_keeps_what_the_mirr
     assert _tree(mirror / "fit") == _tree(run / "fit") and remote.sent == []
 
 
+def test_a_begun_step_of_another_key_replaces_the_mirrored_one(tmp_path: Path) -> None:
+    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
+    push(run, DirectoryRemote(mirror))
+    _write(run / "fit" / KEY_FILE, "newkey")
+    shutil.rmtree(run / "fit" / "models")
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "fit") == {KEY_FILE: b"newkey"}
+
+
 def test_an_interrupted_push_is_never_restored_and_a_restore_keeps_what_the_disk_holds(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
@@ -243,6 +251,21 @@ def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, un
     again = _Recording(mirror)
     push(run, again)
     assert again.sent == []
+
+
+def test_a_complete_step_of_another_key_leaves_nothing_of_the_first_on_the_mirror(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    for shard in range(3):
+        _write(run / "store" / "store" / str(shard), bytes([shard]) * 100)
+    _complete(run / "store", "b")
+    push(run, DirectoryRemote(mirror))
+    _write(run / "store" / "store" / "1", b"y" * 100)
+    (run / "store" / "store" / "2").unlink()
+    _complete(run / "store", "c")
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "store") == _tree(run / "store")
+    restore(tmp_path / "restored", DirectoryRemote(mirror))
+    assert _tree(tmp_path / "restored" / "store") == _tree(run / "store")
 
 
 class _FailingRemote(DirectoryRemote):
@@ -419,8 +442,8 @@ def spawned(monkeypatch) -> tuple[list[str], list[tuple[str, str]]]:
             calls.append((function.__name__, name))
             return super().submit(there, name, *arguments)
 
-    monkeypatch.setattr(bucket, "_process_remote", _served)
-    monkeypatch.setattr(bucket, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(run_mirror, "_process_remote", _served)
+    monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
     return contexts, calls
 
 
@@ -444,7 +467,7 @@ def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, 
 
 def test_a_region_s_mirror_in_a_bucket_is_the_one_at_its_own_url(monkeypatch) -> None:
     opened = []
-    monkeypatch.setattr(bucket, "_process_remote", opened.append)
+    monkeypatch.setattr(run_mirror, "_process_remote", opened.append)
     for url in ("gs://ops/svpgs/run", "gs://ops/svpgs/run/"):
         remote = GcsRemote.__new__(GcsRemote)
         remote._url = url
@@ -464,8 +487,8 @@ def _pieced_run(root: Path) -> Path:
 def test_a_restore_s_piece_is_its_bytes_over_its_workers_squared_and_at_least_the_client_s_chunk() -> None:
     transfer_manager = pytest.importorskip("google.cloud.storage.transfer_manager")
     # The AoU fit job's restore: 568 GB on 24 CPUs, about 0.99 GB a piece.
-    assert bucket._piece_bytes(568 * 10**9, 24) == 568 * 10**9 // 576
-    assert bucket._piece_bytes(10**6, 24) == transfer_manager.TM_DEFAULT_CHUNK_SIZE
+    assert run_mirror._piece_bytes(568 * 10**9, 24) == 568 * 10**9 // 576
+    assert run_mirror._piece_bytes(10**6, 24) == transfer_manager.TM_DEFAULT_CHUNK_SIZE
 
 
 def test_a_large_file_is_restored_in_pieces_queued_by_their_place_in_it_and_hashed_as_written(tmp_path: Path, monkeypatch) -> None:
@@ -473,7 +496,7 @@ def test_a_large_file_is_restored_in_pieces_queued_by_their_place_in_it_and_hash
     so all of them grow together; each is hashed in file order and its digest recorded like a whole download's."""
     run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
-    monkeypatch.setattr(bucket, "_piece_bytes", lambda _total, _workers: 100)
+    monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
     # One worker, so the pieces are read in the order they were queued.
     monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
     ranges, whole, receipts = [], [], {}
@@ -507,7 +530,7 @@ def test_a_large_file_is_restored_in_pieces_queued_by_their_place_in_it_and_hash
 def test_a_piece_whose_bytes_differ_from_the_object_stops_the_restore_before_any_step_is_published(tmp_path: Path, monkeypatch) -> None:
     run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
-    monkeypatch.setattr(bucket, "_piece_bytes", lambda _total, _workers: 100)
+    monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
 
     class Damaging(DirectoryRemote):
         def download_range(self, name, path, start, stop, generation):
@@ -523,8 +546,8 @@ def test_a_piece_whose_bytes_differ_from_the_object_stops_the_restore_before_any
     # A restart unit's files and an adopted model's are checked alike, without the SHA-256 that nothing reads.
     (name, size), = [(name, size) for name, size in DirectoryRemote(mirror).sizes("store/").items() if "/chr1/" in name and size > 100]
     with pytest.raises(OSError, match="CRC32C"):
-        bucket.download([(Damaging(mirror), name, tmp_path / "unit", size)], hashed=False)
-    assert bucket.download([(DirectoryRemote(mirror), name, tmp_path / "unit", size)], hashed=False) == [None]
+        run_mirror._download([(Damaging(mirror), name, tmp_path / "unit", size)], hashed=False)
+    assert run_mirror._download([(DirectoryRemote(mirror), name, tmp_path / "unit", size)], hashed=False) == [None]
     assert (tmp_path / "unit").read_bytes() == (mirror / name).read_bytes()
 
 
@@ -554,7 +577,7 @@ def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets_and_m
 
     remote = GcsRemote.__new__(GcsRemote)
     remote._bucket, remote._root, remote._url = Bucket(), "svpgs/run/", "gs://ops/svpgs/run"
-    assert remote.version("store/chr1") == bucket.Version(10, 1712, bytes([0, 0, 0, 42]))
+    assert remote.version("store/chr1") == run_mirror.Version(10, 1712, bytes([0, 0, 0, 42]))
     target = _write(tmp_path / "chr1", b"0123456789")
     remote.download_range("store/chr1", target, 2, 7, 1712)
     (name, generation, options), = calls
@@ -567,7 +590,7 @@ def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets_and_m
 def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(tmp_path: Path, monkeypatch, spawned) -> None:
     run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
-    monkeypatch.setattr(bucket, "_piece_bytes", lambda _total, _workers: 100)
+    monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
     restore(tmp_path / "restored", _GcsOverDirectory("gs://ops/svpgs/run", DirectoryRemote(mirror)))
     assert _tree(tmp_path / "restored") == _tree(run)
     # The small files and the pieces share one spawned pool.
@@ -580,7 +603,7 @@ def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) 
     """With one worker, a file whose first piece fails is reported before any later piece is read."""
     run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
-    monkeypatch.setattr(bucket, "_piece_bytes", lambda _total, _workers: 100)
+    monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
     monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
     failing, read = threading.Event(), []
 
@@ -622,13 +645,13 @@ def test_a_gcs_download_retries_a_broken_read_without_a_deadline_and_hashes_the_
 
 def test_a_download_started_again_from_its_first_byte_is_hashed_again_and_any_other_seek_is_not_hashed(tmp_path: Path) -> None:
     with open(tmp_path / "codes", "wb") as handle:
-        written = bucket._HashingFile(handle)
+        written = run_mirror._HashingFile(handle)
         written.write(b"transcoded once")
         written.seek(0)
         written.write(b"codes")
     assert (tmp_path / "codes").read_bytes() == b"codes" and written.hexdigest() == hashlib.sha256(b"codes").hexdigest()
     with open(tmp_path / "codes", "wb") as handle:
-        written = bucket._HashingFile(handle)
+        written = run_mirror._HashingFile(handle)
         written.write(b"codes")
         written.seek(2)
     assert written.hexdigest() is None
@@ -991,11 +1014,14 @@ def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: P
     _write(run / "samples" / COMPLETE_FILE, '{"key": "a", "finished": "later"}')
     push(run, remote)
     assert (mirror / "samples" / COMPLETE_FILE).read_bytes() == pushed
-    # A begun step of the completed one's own key leaves the mirrored step.
+    # A begun step of the completed one's own key leaves the mirrored step; one of another key does not.
     other = tmp_path / "other"
     _write(other / "store" / KEY_FILE, "b")
     push(other, remote)
     assert (mirror / "store" / COMPLETE_FILE).is_file()
+    _write(other / "store" / KEY_FILE, "newstore")
+    push(other, remote)
+    assert _tree(mirror / "store") == {KEY_FILE: b"newstore"}
 
 
 def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(tmp_path: Path, monkeypatch) -> None:
@@ -1045,7 +1071,7 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
     monkeypatch.setattr(transfer_manager, "TM_DEFAULT_CHUNK_SIZE", 2)
     remote = GcsRemote.__new__(GcsRemote)
     remote._bucket, remote._root, remote._url = Bucket(), "svpgs/run/", "gs://bucket/svpgs/run"
-    monkeypatch.setattr(bucket, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
     whole: list[str] = []
     monkeypatch.setattr(remote, "upload", lambda path, name: whole.append(name))
     tiny = _write(tmp_path / "tiny", bytes(2))
@@ -1057,10 +1083,10 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
     assert whole == ["restart/snv_indel/stage0/key/tiny"]
     prefix = "svpgs/run/restart/snv_indel/stage0/key/"
     assert objects == {prefix + "small": small.read_bytes(), prefix + "large": large.read_bytes()}
-    assert all(name.startswith(f"svpgs/run/{bucket.COMPOSING}/restart/") for name in deleted)
+    assert all(name.startswith(f"svpgs/run/{run_mirror.COMPOSING}/restart/") for name in deleted)
     # Parts of at least the default chunk, and no more than compose takes: 4 of 7 bytes, 32 of 768.
     assert sum(name.split("/")[-1].startswith("small.part") for name in deleted) == 4
-    assert sum(name.split("/")[-1].startswith("large.part") for name in deleted) == bucket.COMPOSE_SOURCES
+    assert sum(name.split("/")[-1].startswith("large.part") for name in deleted) == run_mirror.COMPOSE_SOURCES
 
 
 def test_a_released_unit_stays_on_the_mirror_while_what_replaced_it_moves_during_the_push(tmp_path: Path) -> None:

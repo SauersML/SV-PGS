@@ -18,9 +18,8 @@ import pandas as pd
 
 from all_of_us.config import ARMS, ARM_KEEPS_STRUCTURAL, KEY_HINTS, WorkspaceConfig
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES, final_measurement_model, final_store
-from all_of_us.mirror import fetch_restart
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import RESTART_DIRECTORY, Run, StepPart, remove_own
+from all_of_us.run import Run, StepPart, remove_own
 from sv_pgs import fit_model
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.artifact import cohort_digest, model_subset, sites_digest
@@ -35,6 +34,10 @@ from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
+
+RESTART_DIRECTORY = "restart"
+"""What a stopped fit goes on from, restart/<arm>/ (``units``), beside the run's steps and in none of them: a fit step
+set aside keeps its Stage 0, band, codes and finished models (``fit_step``)."""
 
 
 def structural_lengths(lengths: F64Array) -> BoolArray:
@@ -306,13 +309,13 @@ def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
     return dataclasses.replace(budget, host_bytes=host, device_bytes=(card,) * len(budget.device_bytes))
 
 
-def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path, budget: ComputeBudget) -> FitRequest:
+def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path) -> FitRequest:
     """One arm's fit of every trait's models, with their mode seeds where configured (``_mode_seeds``). Both arms have the same models
     in the same order and the same seed, so their probes and draws are the same random numbers wherever the models' layouts permit."""
     config = run.config
     request = FitRequest(
         **_fit_problem(config, cohort), store=store, log_variance_offset=arm_log_reliability(store.variant_table, reliability, arm),
-        budget=budget, work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
+        budget=fit_budget(config, run.budget), work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
         annotated_prior=config.annotated_prior,
     )
     return dataclasses.replace(request, mode_seeds=_mode_seeds(run, cohort, store, request, arm), mode_orders=config.mode_orders)
@@ -322,8 +325,6 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
     """Fit each of ``arms`` and keep every trait's models that ``saved`` lacks, adding their values there. An arm is one request, so
     that models with the same training rows and covariates share their store passes; each trait's models are then a unit of their
     own (``saved_model``). A stopped fit goes on from restart/<arm>, outside this step's directory; work/<arm> is only its scratch."""
-    # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
-    budget = fit_budget(run.config, run.budget)
     names, opened = cohort.trait_names, time.perf_counter()
     with DosageStore.open(final_store(run)) as store:
         reliability = _fitted_reliability(run, store)
@@ -335,7 +336,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
             work = directory / "work" / arm
             work.mkdir(parents=True, exist_ok=True)
             started = time.perf_counter()
-            request = _arm_request(run, cohort, store, reliability, arm, work, budget)
+            request = _arm_request(run, cohort, store, reliability, arm, work)
             timing("fit_request", time.perf_counter() - started)
             LOGGER.info("workspace pipeline: fitting %s: %d models of %d traits", arm, len(request.model_names), len(names))
             fitted = run.bindings.fit(request)
@@ -365,8 +366,6 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any]:
         raise ValueError(f"the fit lacks {missing}'s models, and a finishing run fits nothing: adopt them first (run-mirror adopt).")
     own = [arm for arm in missing if run.fit_arms is None or arm in run.fit_arms]
     for arm in own:
-        if run.mirror is not None:
-            fetch_restart(run.mirror, run.config.run_directory, arm)
         if saved[arm] and not places(run.config.run_directory / RESTART_DIRECTORY / arm):
             lacking = [name for name in cohort.trait_names if name not in saved[arm]]
             raise ValueError(
@@ -377,8 +376,6 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any]:
         _fit_models(run, directory, cohort, saved, own)
     for arm in ARMS:
         if len(saved[arm]) == len(cohort.trait_names):
-            # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
-            (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)
             empty(run.config.run_directory / RESTART_DIRECTORY / arm)
     if own != missing:
         raise StepPart(f"the fit holds its arms but {[arm for arm in missing if arm not in own]}, which are another run's.")

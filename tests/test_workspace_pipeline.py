@@ -48,7 +48,7 @@ from all_of_us.effects import (
     read_locus_panel,
     variant_effects,
 )
-from all_of_us.fit import fit_budget, fit_filtered, region_records, structural_lengths, structural_records
+from all_of_us.fit import RESTART_DIRECTORY, fit_budget, fit_filtered, region_records, structural_lengths, structural_records
 from all_of_us.held_out import (
     HeldOutCell,
     HeldOutTrait,
@@ -68,8 +68,8 @@ from all_of_us.held_out import (
 from all_of_us.measurement import _group_code_moments, group_moments
 from all_of_us.mirror import adopt, push, restore
 from all_of_us.people import Cohort, development_calibration, read_cohort
-from all_of_us.pipeline import _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
-from all_of_us.run import COMPLETE_FILE, FINISH_INPUTS, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, StepPart
+from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
 from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
@@ -748,7 +748,7 @@ def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_re
 
     def stopped(name: str, refit: bool = False) -> str:
         config = SimpleNamespace(run_directory=tmp_path, truth_calls=None, diseases=("gout",), traits=(), fit_regions=None, model_folds=lambda: (0,))
-        run = Run(config, None, BUDGET, {}, repeats=frozenset({"fit"} if refit else ()))
+        run = SimpleNamespace(config=config, repeats={"fit"} if refit else set())
         try:
             _stop_before_repeating(run, steps[name])
         except RuntimeError as error:
@@ -1065,6 +1065,22 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
     assert merged["store"] == whole["store"] and tree(run / "store") == expected
     with pytest.raises(ValueError, match="store_shard"):
         run_pipeline(config, _bindings(_Recorder(), client), BUDGET, store_shard=len(CHROMOSOMES))
+
+
+@pytest.mark.parametrize("begun_with", [None, "the key before"])
+def test_a_finished_step_has_the_key_of_its_record_whatever_it_was_begun_with(workspace, begun_with: str | None) -> None:
+    """A store made before a change of its key alone is kept by today's key in its record; what it was begun with stays or is gone."""
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    first = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
+    for step in ("samples", "store"):
+        place = config.run_directory / step
+        (place / KEY_FILE).unlink()
+        if begun_with is not None:
+            (place / KEY_FILE).write_text(begun_with)
+    before = {path: path.stat().st_mtime_ns for path in config.run_directory.rglob("*")}
+    assert run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store") == first
+    assert {path: path.stat().st_mtime_ns for path in config.run_directory.rglob("*")} == before
 
 
 def test_a_run_restored_from_a_base_mirror_makes_none_of_its_steps_again_and_pushes_none_of_them(workspace, monkeypatch) -> None:

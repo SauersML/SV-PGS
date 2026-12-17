@@ -21,7 +21,7 @@ def test_run_mirror_reads_the_bases_it_is_given_and_those_its_mirror_names(monke
     """run-mirror --base: each gs:// mirror is opened as a GcsRemote, here a local directory per URL."""
     from types import SimpleNamespace
 
-    from all_of_us import bucket, cli as study_cli
+    from all_of_us import cli as study_cli, mirror
     from all_of_us.config import WorkspaceConfig
     from all_of_us.run import COMPLETE_FILE
     from tests.directory_remote import DirectoryRemote
@@ -35,7 +35,7 @@ def test_run_mirror_reads_the_bases_it_is_given_and_those_its_mirror_names(monke
     base = tmp_path / "ops/svpgs/base/run"
     (base / "store").mkdir(parents=True)
     (base / "store" / COMPLETE_FILE).write_text('{"key": "store"}')
-    monkeypatch.setattr(bucket, "GcsRemote", remote)
+    monkeypatch.setattr(mirror, "GcsRemote", remote)
     monkeypatch.setattr(WorkspaceConfig, "read", staticmethod(lambda _path: SimpleNamespace(run_directory=tmp_path / "run")))
     arguments = ["--config", "config.json", "--mirror", "gs://ops/svpgs/run/run"]
     assert study_cli.main(["run-mirror", "restore", *arguments, "--base", "gs://ops/svpgs/base/run"]) == 0

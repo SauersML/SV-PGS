@@ -1,4 +1,4 @@
-"""A run mirror in a local directory for the tests, in place of GCS (``all_of_us.bucket.GcsRemote``)."""
+"""A run mirror in a local directory for the tests, in place of GCS (``all_of_us.mirror.GcsRemote``)."""
 from __future__ import annotations
 
 import copy
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import google_crc32c
 
-from all_of_us.bucket import Version, _HashingFile, _RangeWriter
+from all_of_us.mirror import Version, _HashingFile, _RangeWriter
 
 
 class DirectoryRemote:
@@ -18,10 +18,6 @@ class DirectoryRemote:
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
-
-    @property
-    def url(self) -> str:
-        return str(self._root)
 
     def within(self, prefix: str) -> DirectoryRemote:
         inside = copy.copy(self)
