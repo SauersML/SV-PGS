@@ -71,5 +71,10 @@ ancestries, for whom the right variant matters more than a good tag.
 
 ## What this can't show
 
+**What SVs do in general.** Three of the 176 SVs hold 91% of the variance that is expected from all SVs, and 48% of that from all records. Each changes 252 to
+628 conserved elements outside exons, so it almost surely has an effect, in every trait. The traits differ in the sizes and signs of these three effects, not in
+which SVs matter. So a difference between two priors for SVs is about three very large ones, and its standard error over the traits is too small for any wider
+statement. (Counted before any pair of fits was read.)
+
 Whether real effects follow function in this way: the traits are drawn to do so. `function_expression` asks that in real data. The enrichments were
 measured for common SNVs; that SVs follow them through what they remove is an assumption.
