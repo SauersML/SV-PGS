@@ -150,10 +150,11 @@ def test_the_means_moves_over_condensed_records_are_the_sums_over_every_record()
     for length in (0.01, 1.0, 100.0):
         place = x + length * generator.standard_normal(x.shape[0])
         moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(place, hyperparameters.log_smoothing), cavity, _WORKING_BYTES)
-        squares = np.square(moments.mean - derivatives.mean)
-        (against_start, _), (against_own, _) = engine._move_sums(prior, place, cavity, _WORKING_BYTES, start)
-        assert against_start == pytest.approx(np.sum(squares / derivatives.variance), rel=1e-6)
-        assert against_own == pytest.approx(np.sum(squares / moments.variance), rel=1e-6)
+        moves, away = moments.mean - derivatives.mean, mapping @ place - center
+        sums = engine._move_sums(prior, place, away, cavity, _WORKING_BYTES, start)[0]
+        first = derivatives.mean_by_density @ away
+        wanted = [np.sum(moves**2 / derivatives.variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / derivatives.variance)]
+        np.testing.assert_allclose(sums, wanted, rtol=1e-6)
 
 
 def test_a_hyper_step_of_many_records_is_certified():

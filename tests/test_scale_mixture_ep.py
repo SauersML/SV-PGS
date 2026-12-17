@@ -3310,7 +3310,8 @@ def _response_by_hand(prior, cavity, center, matrix, place):
     first_moves, against_start, against_own = np.sum(first**2 / variances_k), np.sum((means - means_k) ** 2 / variances_k), np.sum((means - means_k) ** 2 / variances)
     if response > 0.0:
         return 0.5 / (max(first_moves / response - 1.0, 0.0) / against_start + 1.0 / against_own)
-    return 0.5 * response * min(against_start / first_moves, 1.0)
+    along = max(float(np.sum(first * (means - means_k) / variances_k)) / first_moves, 0.0)
+    return 0.5 * response * min(max(2.0 * along**2 - against_start / first_moves, 0.0), 1.0)
 
 
 def _responses_to_try(prior, x, cavity):
