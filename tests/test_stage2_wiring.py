@@ -329,7 +329,7 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
 def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_they_are_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point,
 ) -> None:
-    """Five diseases of the same people. One has no case and one no certified start: both are failed, by name, and cost no other.
+    """Five diseases of the same people. One has no case and is failed, by name, and one no certified start and is ridge: neither costs another.
     The job stops in the last one's fit, and the next goes on there, on the same Stage 0."""
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     noise = np.random.default_rng(3).standard_normal((store.n_samples, 2))
@@ -368,8 +368,9 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     stopping[0] = False
     together = fit([0, 1, 2, 3, 4], "together")
     assert set(fitted) == {4} and len(passes) == 1
-    assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
-    assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
+    assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, False, False]
+    assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, True, True]
+    assert not together.certificate.outer_criterion_met[3] and np.std(together.scoring[3].coefficients) > 0.0
     for disease in (0, 2, 4):
         alone, own = fit([disease], f"alone{disease}").scoring[0], together.scoring[disease]
         for name in ("coefficients", "alpha", "covariate_draws", "covariate_covariance", "predictive_intercept_shift"):
@@ -577,10 +578,13 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
         assert fitted.scoring[model].store_rows.shape[0] > 0
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, one_fixed_point) -> None:
+@pytest.mark.parametrize(("route", "solvable"), [("samples", True), ("gram", False)])
+def test_a_model_with_no_fit_on_any_route_is_ridge_and_costs_the_group_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, solvable: bool, one_fixed_point,
+) -> None:
     """A stub refuses the joint fit's start and every start of the second model alone: the first model of the group is
-    fitted, and only the second is failed, with both failures in its refusal."""
+    fitted, and the second is ridge, uncertified, with both failures in its refusals. Where ridge has no solution either
+    (a second stub), only that model is failed."""
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     pin_route(monkeypatch, route)
     engine = stage2_wiring.fit_empirical_bayes
@@ -594,15 +598,33 @@ def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Pat
             raise FloatingPointError("a starting point has no certified fixed point (stub)")
         return engine(**arguments)
 
+    def unsolvable(**arguments):
+        raise FloatingPointError("an exact residual is not finite (stub)")
+
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
+    if not solvable:
+        monkeypatch.setattr(stage2_wiring, "ridge_fit", unsolvable)
     fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
-    assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
+    assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, solvable]
     assert not fitted.certificate.outer_criterion_met[1]
     reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
     assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
     assert any("alone on the sample route it had no certified start" in reason for reason in reasons)
     first, second = failures(fitted.certificate.refusals, 2)
-    assert not first and "a starting point has no certified fixed point (stub)" in second
+    if not solvable:
+        assert not first and "a starting point has no certified fixed point (stub)" in second and "ridge has no solution either" in second
+        return
+    assert not first and not second
+    # Its effects b solve (X'X / s + diag(1 / v)) b = X'y / s, up to 1 / K in that matrix's norm.
+    rows, scoring, noise = np.flatnonzero(training[:, 0]), fitted.scoring[1], float(fitted.noise_variance[1])
+    covariates = np.column_stack([np.ones(rows.size), covariate[rows]])
+    project = np.eye(rows.size) - covariates @ np.linalg.pinv(covariates)
+    codes = np.asarray(store.read_codes(0, store.n_variants), dtype=np.float64)[scoring.store_rows][:, rows]
+    columns = project @ (codes.T / scoring.signed_scales)
+    law = scoring.posterior_draws
+    precision = columns.T @ columns / noise + np.diag(np.exp(-law.log_variance_grid[0] - law.log_scale))
+    apart = scoring.coefficients - np.linalg.solve(precision, columns.T @ (project @ model_targets[rows, 2]) / noise)
+    assert apart @ precision @ apart <= 1.0 / 16
 
 
 def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

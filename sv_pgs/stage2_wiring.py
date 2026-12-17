@@ -42,7 +42,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, ridge_fit, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED, acceptance
@@ -751,10 +751,11 @@ def _fit_group(
     banded: set[int] = set()
     noted: dict[int, tuple[str, ...]] = {}
 
-    def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
+    def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...], ridge: bool = False) -> None:
         """The models ``columns`` (positions in ``genetic``) fitted together on one dual Gaussian with a column each, on
         the band route where ``on_band``, each with ``notes`` (why it is fitted apart from its group, or on the samples)
-        among its refusals; raises ``FloatingPointError`` where the fit has no certified start."""
+        among its refusals; raises ``FloatingPointError`` where the fit has no certified start. ``ridge``: one model by
+        ``full_data_fit.ridge_fit`` instead, which has no search."""
         view = statistics if len(columns) == count else _target_view(statistics, columns)
         fit_band = None
         if on_band:
@@ -815,6 +816,12 @@ def _fit_group(
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
             closing.append(time.perf_counter() - started)
+
+        if ridge:
+            fit, one_node = ridge_fit(
+                gaussian=gaussian, statistics=view, prior=start_prior(columns), draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1), sites=fit_sites,
+            )
+            return finish(fit, one_node, [0], {})
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
@@ -898,7 +905,8 @@ def _fit_group(
 
     def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...]) -> None:
         """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
-        certified start. With none its fit failed, and the group's other models keep theirs."""
+        certified start. With none it is ridge, and where that has no solution either its fit failed. The group's other models
+        keep theirs."""
         model = genetic[column]
         for on_band in routes:
             try:
@@ -909,7 +917,10 @@ def _fit_group(
                     f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band
                     else f"alone on the sample route it had no certified start: {error}"
                 ))
-        results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join(notes))
+        try:
+            fitted([column], False, (*notes, "it is ridge instead, with one variance for every effect"), ridge=True)
+        except (ArithmeticError, np.linalg.LinAlgError) as error:
+            results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, "; ".join((*notes, f"ridge has no solution either: {error}")))
 
     everyone = list(range(count))
     routes = [False] if band is None else [True, False]

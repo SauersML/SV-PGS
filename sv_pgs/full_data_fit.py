@@ -2245,6 +2245,51 @@ def _ridge_mean(
     return mean
 
 
+def ridge_fit(
+    *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
+    sites: Sequence[BernoulliSites | None] | None = None,
+) -> tuple[FullDataFit, ScaleMixturePrior]:
+    """Ridge for the one model of ``gaussian`` whose empirical Bayes has no state to return, uncertified, and its prior:
+    beta_j ~ N(0, v u_j), one variance v for every effect, ``prior`` on a lattice of that one node.
+
+    The posterior mean under a Gaussian prior is the one solution of a linear system, certified by its residual
+    (``_ridge_mean``), and coordinate ascent's fixed point has the same mean. So there is no search here, and no start that
+    could have no fixed point. v and the noise are the moment estimate's (``moment_starts``); a binary model keeps the
+    sites it starts from, where that estimate is exact."""
+    (moment,) = moment_starts(statistics, prior)
+    node = np.log([moment.mean_variance])
+    one_node = replace(
+        prior, scale_design=np.zeros((prior.variant_count, 0)), annotation_groups=(), log_variance_grid=node, kernel_floor=float(node[0]),
+        kernel_top=float(node[0]), coefficient_map=np.zeros((prior.class_count, 0)), smoothing_blocks=(), pooled_size=0, null_basis=np.zeros((0, 0)),
+        offset_groups=None,
+    )
+    hyperparameters = MixtureHyperparameters(coefficients=np.zeros(0), log_smoothing=np.zeros(0))
+    binary = sites is not None and sites[0] is not None
+    noise = np.array([1.0 if binary else moment.noise])
+    oracle = _FullDataMeanField(
+        gaussian, statistics, one_node, draw_count, working_bytes, seed, noise,
+        start_mean=_ridge_mean(gaussian, statistics, one_node, [moment], draw_count, noise), sites=sites,
+    )
+    omega = oracle.member_squares / noise
+    oracle.variance = 1.0 / (omega + np.exp(-(prior.log_variance_offset + node))[:, None])
+    oracle.shift = oracle.mean / oracle.variance
+    oracle.fourth = 3.0 * np.square(oracle.variance)
+    oracle.effective = np.sum(omega * oracle.variance, axis=0)
+    oracle.best[0] = oracle._state(0), hyperparameters
+    mixture = _Mixture(
+        mean=oracle.mean, components=((oracle.shift, omega),), weights=np.ones((1, 1)), binaries=((oracle.binary_component(0) if binary else None,),),
+        counts=np.ones(1, dtype=np.int64),
+        # Twice the ELBO's distance to its maximum is the mean's squared error in the posterior precision's norm, which the
+        # solve bounds. Nothing measures what another noise would gain.
+        mean_move=np.full(1, 1.0 / draw_count), noise_gain=np.full(1, np.inf),
+        unresolved=np.zeros(1, dtype=np.int64), refusals=(), component_noises=(oracle.noise,), settled=np.zeros(1, dtype=bool),
+    )
+    return _searched_fit(
+        gaussian, oracle, _ended_fits(oracle, 0.5 / draw_count), (hyperparameters,), np.zeros(1, dtype=bool), [Course()], np.zeros(1, dtype=np.int64), (),
+        mixture, draw_count, working_bytes, False,
+    ), one_node
+
+
 @dataclass(frozen=True)
 class _Mixture:
     """``_mode_mixture``'s result: the weighted mean (members x models), each component's (shift h, omega), members x
