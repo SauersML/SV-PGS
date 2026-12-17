@@ -1802,6 +1802,16 @@ def _objective_ceiling(prior: ScaleMixturePrior, penalty: F64Array, cavity: Cavi
     return data_bound - min(minimum, 0.0)
 
 
+def _left_out(left_out: F64Array | float, step: F64Array, before: _Response, after: _Response) -> F64Array | float:
+    """What ``_Response.curvature`` leaves out of the term's second derivative, from its gradients at both ends of a step: the symmetric
+    rank-one update (Nocedal and Wright, 6.24, skipped by 6.26)."""
+    missed = after.gradient - before.gradient - (after.curvature + left_out) @ step
+    along = float(missed @ step)
+    if not abs(along) > _HALF_PRECISION * float(np.linalg.norm(missed)) * float(np.linalg.norm(step)):
+        return left_out
+    return left_out + np.outer(missed, missed) / along
+
+
 def _maximize_coefficients(
     prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, working_bytes: int, tolerance: float, refused: float = np.inf
 ) -> tuple[F64Array, _Objective]:
@@ -1819,6 +1829,9 @@ def _maximize_coefficients(
     gradient instead, taken where its decrement in the current metric falls, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
     engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
 
+    Away from its fixed point the local model's term has more curvature than ``_penalized`` gives; Newton's steps without it close only a fixed
+    share of the way each. The climb learns it from the term's gradients on the way (``_left_out``).
+
     It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
     never comes back below it.
     """
@@ -1826,7 +1839,8 @@ def _maximize_coefficients(
     ceiling = _objective_ceiling(prior, penalty, cavity)
     coefficients = np.array(start, dtype=np.float64, copy=True)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, gradient, hessian, _term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
+    value, gradient, hessian, term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
+    left_out: F64Array | float = np.zeros_like(hessian)
     # -H changes only when a step is accepted: its one eigendecomposition serves the test, the ascent direction and
     # every trust-region trial at that point; a direction flat to rounding counts as flat (``_resolved_spectrum``).
     spectrum = _resolved_spectrum(_spectrum(-hessian))
@@ -1866,7 +1880,7 @@ def _maximize_coefficients(
                 return coefficients, objective
             candidate = coefficients + step
             candidate_objective = _data_objective(prior, candidate, cavity, working_bytes)
-            candidate_value, candidate_gradient, candidate_hessian, _term = _penalized(prior, candidate_objective, log_smoothing, penalty, cavity, working_bytes, candidate)
+            candidate_value, candidate_gradient, candidate_hessian, candidate_term = _penalized(prior, candidate_objective, log_smoothing, penalty, cavity, working_bytes, candidate)
             decrement = 0.5 * float(gradient @ ascent)
             if definite:
                 candidate_decrement = 0.5 * float(candidate_gradient @ _ascent_direction(-hessian, candidate_gradient, spectrum))
@@ -1886,7 +1900,9 @@ def _maximize_coefficients(
             if float(np.linalg.norm(step)) >= radius * (1.0 - _HALF_PRECISION) and trapezoid > 0.75 * predicted:
                 radius = 2.0 * radius
             coefficients, objective = candidate, candidate_objective
-            value, gradient, hessian = candidate_value, candidate_gradient, candidate_hessian
+            if prior.anchor is not None:
+                left_out = _left_out(left_out, step, term, candidate_term)
+            value, gradient, hessian, term = candidate_value, candidate_gradient, candidate_hessian - left_out, candidate_term
             spectrum = _resolved_spectrum(_spectrum(-hessian))
             ascent = _ascent_direction(-hessian, gradient, spectrum)
             if definite and decrement > 0.0:
@@ -1914,7 +1930,11 @@ def _maximize_coefficients(
                 # The data no longer see x: every tilted moment has saturated (the density is a point mass on the
                 # lattice to rounding), and what is left moves only by rounding. The point certifies nothing (``_evidence_once``).
                 return coefficients, objective
-            value, gradient, hessian, _term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
+            before = term
+            value, gradient, hessian, term = _penalized(prior, objective, log_smoothing, penalty, cavity, working_bytes, coefficients)
+            if prior.anchor is not None:
+                left_out = _left_out(left_out, step, before, term)
+            hessian = hessian - left_out
             spectrum = _resolved_spectrum(_spectrum(-hessian))
             ascent = _ascent_direction(-hessian, gradient, spectrum)
 
