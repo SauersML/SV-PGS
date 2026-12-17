@@ -49,6 +49,8 @@ SOLUTIONS = ("linked_most", "nodewise", "nodewise_most", "nodewise_sd", "nodewis
 MEASURES = ("bound", "evidence", *REACH, *SOLUTIONS, "exact", "sampled", "sampled_error", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
 NODE_DRAWS = 64
+EACH = ("weight", "above_first", "variance_most", "least_eigenvalue", "linked", "nodewise", "capped")
+"""``solutions.tsv``: a fit's solutions one by one; ``above_first`` is a solution's bound less the first one's."""
 RARE = 0.01
 
 
@@ -100,7 +102,7 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     products, count = genotypes @ genotypes.T, len(genotypes)
     apart = np.abs(np.subtract.outer(np.arange(count), np.arange(count)))
     parts: dict[str, list[float]] = {name: [] for name in REACH}
-    largest, nodewise, capped, spread, rng = 0.0, [], [], [], np.random.default_rng(draw.seed)
+    largest, nodewise, capped, spread, least, rng = 0.0, [], [], [], [], np.random.default_rng(draw.seed)
     variance = np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid))
     log_density = np.atleast_2d(np.asarray(law.log_density))[np.asarray(law.class_index)]
     held = np.flatnonzero(law.weights)
@@ -112,6 +114,7 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
         largest = max(largest, float(np.square(known).max()))
         whole = known[:, None] * products * known
         np.fill_diagonal(whole, 1.0)
+        least.append((float(np.square(known).max()), float(np.linalg.eigvalsh(whole)[0])))
         for name, reach in REACH.items():
             try:
                 parts[name].append(-float(np.log(np.diag(np.linalg.cholesky(whole if reach is None else np.where(apart <= reach, whole, 0.0)))).sum()))
@@ -136,6 +139,7 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
         "nodewise_sd": max(own for own, _move in spread), "nodewise_move_sd": max(move for _own, move in spread),
         "capped": float(np.logaddexp.reduce(above + capped)), "capped_most": float((above + capped).max()),
         "solutions": int(held.size), "unfactored": float(weights[~factored].sum()), "variance_most": largest,
+        "each": [dict(zip(EACH, values)) for values in zip(weights.tolist(), above.tolist(), *zip(*least), [part if np.isfinite(part) else None for part in parts["linked"]], nodewise, capped)],
     }
 
 
@@ -239,6 +243,8 @@ def fits(out: Path, methods: dict[str, str], chosen: list[str], at_once: int, sw
     for row in rows:
         row["converged"] = {True: "yes", False: "no"}.get(row.get("converged"), "")
     (out / "fits.tsv").write_text(table_text((*FITS, *MEASURES), sorted(rows, key=lambda row: (row["method"], row["seed"]))))
+    each = [{"seed": row["seed"], "method": row["method"], "solution": place, **solution} for row in rows for place, solution in enumerate(row.get("each") or ())]
+    (out / "solutions.tsv").write_text(table_text(("seed", "method", "solution", *EACH), each))
     print(tables(out)["cures.tsv"])
 
 
