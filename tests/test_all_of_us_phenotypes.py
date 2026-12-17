@@ -17,13 +17,14 @@ import re
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from google.cloud import bigquery
 
 from all_of_us.output_tables import read_table
-from all_of_us.phenotype_measurement import Occasions, box_cox, marginal_transform
+from all_of_us.phenotype_measurement import Occasions
 from all_of_us.phenotypes import (
     CKD_EPI_2021_SEX_COEFFICIENTS,
     DISEASE_COVARIATES,
@@ -64,7 +65,9 @@ from all_of_us.phenotypes import (
     trait_named,
     workspace_client,
 )
+from all_of_us.traits import phenotypes_step
 from tests.oracles import fit_at_exponent
+from tests.phenotype_bounds import sampling_bound
 from tests.phenotype_bounds import (
     rounding_gamma,
     within_rounding,
@@ -219,16 +222,16 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
     training rows and summary it built from the stand-in's levels (each person's index, reliability one half)."""
     captured: dict[str, Occasions] = {}
 
-    def stand_in(occasions: Occasions, working_bytes: int):
+    def stand_in(occasions: Occasions):
         captured["occasions"] = occasions
         persons = occasions.person_count
         return type("Fit", (), {
-            "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "split_identified": True,
+            "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "repeatability": 0.5, "repeatability_deviation": 0.1,
             "level_mean": np.arange(persons, dtype=np.float64), "reliability": np.full(persons, 0.5),
         })()
 
     monkeypatch.setattr("all_of_us.phenotypes.fit_occasion_model", stand_in)
-    training_rows, summary = measurement_targets(definition, rows, 1 << 28)
+    training_rows, summary = measurement_targets(definition, rows)
     return captured["occasions"], training_rows, summary
 
 
@@ -776,7 +779,7 @@ def test_treated_only_persons_are_dropped_when_no_correction_exists(monkeypatch)
 def test_treated_occasions_for_a_trait_without_a_medication_rule_raise():
     height = trait_named("height")
     with pytest.raises(ValueError, match="without a medication rule"):
-        measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]), 1 << 28)
+        measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]))
 
 
 def test_person_occasions_gives_each_occasion_its_age_and_treatment():
@@ -812,7 +815,7 @@ def test_the_model_target_tracks_the_true_level_better_than_the_raw_mean():
     # The full fit, the Box-Cox exponent included.
     rows, levels = _synthetic_person_rows(150, level_variance=1.0, noise_variance=2.0, seed=7)
     definition = trait_named("mean_corpuscular_volume")
-    training_rows, summary = measurement_targets(definition, rows, 1 << 28)
+    training_rows, summary = measurement_targets(definition, rows)
     people = {person.person_id: person for person in person_occasions(rows)}
     # At the fitted transform, both are compared with the true level on that scale's own standardization.
     targets = np.array([row["target"] for row in training_rows])
@@ -836,45 +839,20 @@ def _replicate_rows(person_count: int, repeated: int, seed: int) -> list[dict[st
     return rows
 
 
-def test_single_readings_give_the_transformed_reading_with_reliability_one(caplog):
-    # Without replicates only tau^2 + E[s] is identified: the target is the transformed reading.
-    rows = _replicate_rows(120, 0, seed=8)
-    definition = trait_named("mean_corpuscular_volume")
-    with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
-        training_rows, summary = measurement_targets(definition, rows, 1 << 28)
-    assert summary["measurement_model"] == "transformed reading: no person has a repeated occasion"
-    assert "no person has a repeated occasion" in caplog.text
-    assert summary["level_variance"] is None and summary["repeatability"] is None
-    people = {person.person_id: person for person in person_occasions(rows)}
-    values = np.array([people[row["person_id"]].values[0] for row in training_rows])
-    ages = np.array([people[row["person_id"]].ages[0] for row in training_rows])
-    female = np.array([people[row["person_id"]].sex_at_birth_name == "female" for row in training_rows], dtype=np.float64)
-    sexes = [str(people[row["person_id"]].sex_at_birth_concept_id) for row in training_rows]
-    exponent, transformed = marginal_transform(values, _occasion_design(ages, female, sexes))
-    assert summary["box_cox_exponent"] == exponent
-    np.testing.assert_array_equal([row["target"] for row in training_rows], transformed)
-    np.testing.assert_array_equal(transformed, box_cox(values, exponent)[0])
-    assert all(row["target_reliability"] == 1.0 for row in training_rows)
-
-
-def test_sparse_replicates_give_a_certified_split_or_the_logged_fallback(caplog, monkeypatch):
+def test_what_the_readings_leave_open_is_averaged_over_however_few_people_have_two(monkeypatch):
+    """Nobody, three or sixty of 120 people with three readings each: one model for all, whose uncertainty about the level's share is the
+    greater the fewer they are, and no person's target is taken as exact."""
     _identity_transform_fit(monkeypatch)
-    definition = trait_named("mean_corpuscular_volume")
-    for repeated in (3, 60):
-        caplog.clear()
-        with caplog.at_level("INFO", logger="all_of_us.phenotypes"):
-            training_rows, summary = measurement_targets(definition, _replicate_rows(120, repeated, seed=9), 1 << 28)
+    deviations = []
+    for repeated in (0, 3, 60):
+        rows = _replicate_rows(120, repeated, seed=9)
+        training_rows, summary = measurement_targets(trait_named("mean_corpuscular_volume"), rows)
         reliabilities = np.array([row["target_reliability"] for row in training_rows])
-        if summary["measurement_model"] == "per-occasion model":
-            # The model's targets: every level shrunk (reliability below 1), and the split's variances reported.
-            assert np.all(reliabilities < 1.0) and summary["level_variance"] > 0.0
-        else:
-            # Never a silent pooling: the fallback is the transformed reading, logged.
-            assert summary["measurement_model"] == "transformed reading: the data do not certify the level/noise split"
-            assert "do not certify the level/noise split" in caplog.text
-            assert np.all(reliabilities == 1.0) and summary["level_variance"] is None
-    # With half the persons replicated three times the split is identified.
-    assert summary["measurement_model"] == "per-occasion model"
+        assert np.all((0.0 < reliabilities) & (reliabilities < 1.0)) and summary["level_variance"] > 0.0
+        deviations.append(summary["repeatability_sd"])
+    assert deviations[0] > deviations[1] > deviations[2]
+    # The level variance is 4 and the noise's 1.
+    assert abs(summary["repeatability"] - 0.8) < sampling_bound(deviations[2])
 
 
 def test_no_statistic_of_the_occasions_is_a_trait_covariate(monkeypatch):
@@ -914,11 +892,29 @@ def test_training_rows_carry_targets_covariates_and_sex_at_birth(monkeypatch):
 
 
 def _identity_transform_fit(monkeypatch) -> None:
-    """The occasion model at the identity transform in a 256 MiB budget, for tests of the plumbing around it (the
+    """The occasion model at the identity transform, for tests of the plumbing around it (the
     exponent's search is tested in test_the_model_target_tracks_the_true_level_better_than_the_raw_mean)."""
     monkeypatch.setattr(
-        "all_of_us.phenotypes.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
+        "all_of_us.phenotypes.fit_occasion_model", lambda occasions: fit_at_exponent(occasions, 1.0)
     )
+
+
+def test_every_trait_without_a_table_is_named_at_once(tmp_path: Path, monkeypatch):
+    """Each is a query of its own, so one round names all that have to leave the run config."""
+    made = []
+
+    def prepare(definition, path, client):
+        if definition.canonical_name in ("mean_corpuscular_volume", "asthma"):
+            raise ValueError("no readings")
+        made.append(path.name)
+
+    monkeypatch.setattr("all_of_us.traits.prepare_sample_table", prepare)
+    run = SimpleNamespace(
+        config=SimpleNamespace(diseases=("asthma",), traits=("mean_corpuscular_volume", "total_bilirubin")), bindings=SimpleNamespace(bigquery_client=lambda: None)
+    )
+    with pytest.raises(ValueError, match="2 of the run config's.*asthma: no readings; mean_corpuscular_volume: no readings"):
+        phenotypes_step(run, tmp_path)
+    assert made == ["total_bilirubin.tsv"]
 
 
 def test_prepare_measurement_sample_table_writes_table_sql_and_metadata(tmp_path: Path, monkeypatch):
