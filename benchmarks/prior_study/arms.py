@@ -164,7 +164,7 @@ def best_gaussian(moments, prior, starts, oracle, working_bytes, tolerance, _cou
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     The search begins below ``moments``, the log variances of the engine's moment estimates, and goes above only where the
     ELBO still rises: at a variance far too large one mean-field solve takes hundreds of sweeps.
-    A start that is a density already (the band fit's, continued on the samples) is kept."""
+    A start that is a density already is kept."""
     if any(np.any(start.coefficients) for start in starts):
         return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
     nodes = np.asarray(prior.log_variance_grid)
@@ -361,8 +361,8 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
         return production_fit(**{"starts": [start] * models, **arguments})
 
-    def keep_moments(statistics, prior):
-        found = production_moments(statistics, prior)
+    def keep_moments(*arguments):
+        found = production_moments(*arguments)
         members["moments"] = np.log([moment.mean_variance for moment in found])
         return found
 
@@ -547,8 +547,7 @@ class Stage:
 def learning_watched() -> Iterator[list[Stage]]:
     """Every stage, as it ends. The outer loop holds the weights at infinity, where every annotation starts, until x is at
     its maximum, and it certifies a fit whose first plan has nothing left to gain: an annotation can stay out unseen.
-    A band-route fit the engine would not release is fitted again from the prior on the samples: only the last fit's
-    stages are kept."""
+    Where a fit begins again from the prior, only the last one's stages are kept."""
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
     learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
@@ -599,9 +598,8 @@ def learning_watched() -> Iterator[list[Stage]]:
         yield stages
 
 
-def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[dict]:
-    """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned; ``band``
-    pins the route over the summary band, which the engine otherwise takes where it times it the faster one."""
+def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
+    """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
     truth = truth_of(folders[0], cohort.measurement)
@@ -634,8 +632,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        route = replaced(stage2_wiring, pass_costs=lambda *_arguments: (np.inf, 0.0)) if band else contextlib.nullcontext()
-        with store, arm_prior(arm, truth, cohort.quality, len(folders), near), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture), route:
+        with store, arm_prior(arm, truth, cohort.quality, len(folders), near), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
@@ -660,7 +657,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
             "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
             "scores": None if prior is None else engine_scores(scoring, cohort),
             "meta": {
-                "arm": arm, "band": band, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
+                "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
                 # The certificate speaks for the last stage of the empirical Bayes alone.
                 "converged": bool(certificate.outer_criterion_met[index]) and all(stage.outcomes[index] == "certified" for stage in stages),
                 "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.outcomes[index] for stage in stages],
@@ -944,7 +941,6 @@ def main() -> None:
     fit.add_argument("--scenarios", nargs="+", choices=(*traits.SCENARIOS, *genes.SCENARIOS), required=True)
     fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
     fit.add_argument("--seeds", nargs="+", type=int, default=list(range(5)))
-    fit.add_argument("--band", action="store_true", help="pin the band route")
     fit.add_argument("--out", type=Path, required=True)
     commands.add_parser("table").add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -967,7 +963,7 @@ def main() -> None:
         each = [[folder] for folders in each for folder in folders]
     each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
     for folders in each:
-        for result in fit_exact(cohort, folders, args.arm) if args.arm.startswith("exact") else fit_arm(cohort, folders, args.arm, args.band):
+        for result in fit_exact(cohort, folders, args.arm) if args.arm.startswith("exact") else fit_arm(cohort, folders, args.arm):
             record = {**assess(cohort, result), "measurement": args.measurement, "train_group": args.train_group, **provenance()}
             out = args.out / f"{args.arm}_{args.measurement}_{args.train_group}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)

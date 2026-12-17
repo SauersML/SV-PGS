@@ -400,7 +400,7 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
 
     monkeypatch.setattr(arms, "replaced", required)
     scenario = "sv_30" if arm == "svs_given" else "infinitesimal"
-    options = ["--train", "600", "--scenarios", scenario, "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
+    options = ["--train", "600", "--scenarios", scenario, "--heritabilities", "0.5", "--seeds", "0"]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
     record = json.loads((tmp_path / f"{arm}_truth_all_n600" / f"{scenario}_h0.5_s0" / "result.json").read_text())
