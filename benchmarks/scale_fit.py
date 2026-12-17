@@ -467,14 +467,16 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
             return replace(hyperparameters, coefficients=coefficients)
 
         full_data_fit.initial_hyperparameters = narrower
-    measured = stage2_wiring.pass_costs
+    # A package that always sweeps the genotypes has no pass costs, and no route to pin.
+    measured = getattr(stage2_wiring, "pass_costs", None)
 
     def forced(*given) -> tuple[float, float]:
         samples, band = measured(*given)
         print("ROUTE", json.dumps({"forced": route, "samples_seconds": samples, "band_seconds": band}), flush=True)
         return (0.0, 1.0) if route == "samples" else (1.0, 0.0)
 
-    stage2_wiring.pass_costs = forced
+    if measured is not None:
+        stage2_wiring.pass_costs = forced
     if cap is not None:
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
