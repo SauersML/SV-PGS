@@ -34,7 +34,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -44,7 +44,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, lattice_end, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, order_bytes, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
@@ -261,8 +261,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         untried_weights=np.array([""]),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
-        closed_places=((),),
-        closed_gains=((),),
     )
     return _ModelFit(
         scoring=scoring,
@@ -553,9 +551,10 @@ def _fit_group(
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
-    # A binary model's start is an equal-weight problem (``BernoulliSites.start``).
+    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
+    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
     share = _share(budget, codes)
     source = stage2_source(codes, statistics, budget, share, fits=count)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
@@ -626,8 +625,7 @@ def _fit_group(
                 sites=[own_sites], directions=directions, mode_orders=mode_orders, orders_beside=orders_beside, **start,
             )
 
-        end = lattice_end(float(start_noise[column]), offsets, own_sites)
-        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, end, int(mask[:, column].sum()))
+        nodes, floor, top = stage0_lattice(statistics, column, float(start_noise[column]), offsets, tolerance, highest, int(mask[:, column].sum()))
         prior = scale_mixture_prior(
             class_index=class_index.astype(np.int64), log_variance_offset=offsets, annotation_design=annotations.design, annotation_groups=annotations.groups,
             nodes=nodes, floor=floor, top=top,
@@ -641,7 +639,7 @@ def _fit_group(
             # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
             gc.collect()
             check = lattice_check(
-                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, end,
+                prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
             )
             log(f"stage2 wiring: lattice check of {label} on {prior.grid_size} nodes: {check.record()}")
             if not check.refine and not check.extend:
@@ -654,7 +652,7 @@ def _fit_group(
             try:
                 # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                 # penalty weight is another weight: nothing has tried it yet.
-                courses = [dataclasses.replace(course, tried={}, refused=set()) for course in fit.courses]
+                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
                 refit = solve(moved, **(modes | fit.continuation() | {"starts": [start], "courses": courses}))
             except (ArithmeticError, np.linalg.LinAlgError) as error:
                 # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check

@@ -409,8 +409,8 @@ def objective_statistics(
     precision: np.ndarray,
     shift: np.ndarray,
     scale_design: np.ndarray,
-) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float]:
-    """sum_j log Z_j, its gradient and Hessian in z = (eta_1, ..., eta_C, theta), each class's sum_j (w_j - pi)(w_j - pi)', and sum_j |log Z_j| (host float64),
+) -> tuple[float, np.ndarray, np.ndarray, float]:
+    """sum_j log Z_j, its gradient and Hessian in z = (eta_1, ..., eta_C, theta), and sum_j |log Z_j| (host float64),
     as ``scale_mixture_ep._data_objective`` defines them, over pieces of rows (``memory_broker.DEVICE_PIECE_BYTES``)."""
     class_count, node_count = log_density.shape
     scale_size = int(scale_design.shape[1])
@@ -500,4 +500,4 @@ def objective_statistics(
     hessian[scale_span, scale_span] = take(scale_size * scale_size).reshape(scale_size, scale_size)
     scalars = take(int(trailing.shape[0]))
     _raise_if_improper(scalars[-1:])
-    return float(scalars[0]), gradient, hessian, host_outers, float(scalars[1])
+    return float(scalars[0]), gradient, hessian, float(scalars[1])
