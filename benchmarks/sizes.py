@@ -4,6 +4,7 @@ A fit that failed counts as 0 in ``r2`` and in the log loss saved, and as endles
 the same effects and noise in the measured trait and its yes/no traits, so over several kinds of trait the unit is the seed.
 """
 import csv
+from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import numpy as np
 from scipy.stats import t as student
 
 LIKE_OURS = "bayesr"
-"""The tool whose time and memory SV-PGS must not exceed."""
+"""The tool whose time and memory SV-PGS must not exceed, where it was run."""
 RIDGES = "ridge", "logistic_ridge"
 SIGNAL = 0.01
 """A ridge has found a signal where its ``r2`` is at least this."""
@@ -19,6 +20,7 @@ STRONG = 0.05
 """The slope counts where SV-PGS's mean ``r2`` is at least this."""
 SLOPES = 0.9, 1.1
 LEVEL = 0.05
+MEANS = "slope", "expected_slope", "log_loss_saved", "score_size", "seconds", "peak_gb"
 NOTHING = 0.01
 """A score with less than this share of the true genetic values' spread counts as empty (CONTEST.md), and has no slope."""
 NAMED, AFTERWARDS = "named beforehand", "best run per trait, picked afterwards"
@@ -39,6 +41,22 @@ def slopes(rows: Iterable[dict[str, str]], kind: str) -> list[float]:
     return [float(row[column]) for row in rows if row["r2"] and not empty(row) and row.get(column)]
 
 
+def one_of_several(fits: Iterable[dict[str, str]]) -> list[dict[str, str]]:
+    """The fits, with several runs of one method on one trait as one row: a tool that depends on chance is run more than once, and the mean over its runs counts. A run that failed
+    has an ``r2`` of 0 in it, and only a fit that failed in every run is a failed one."""
+    runs = defaultdict(list)
+    for row in fits:
+        runs[row["people"], row["heritability"], row["scenario"], row["seed"], row["method"], row["commit"]].append(row)
+    together = []
+    for same in runs.values():
+        ended = [row for row in same if row["r2"]]
+        if len(same) > 1 and ended:
+            means = {column: repr(float(np.mean([float(row[column]) for row in ended if row.get(column)]))) for column in MEANS if any(row.get(column) for row in ended)}
+            same = [ended[0] | means | {"r2": repr(sum(float(row["r2"]) for row in ended) / len(same))}]
+        together.append(same[0])
+    return together
+
+
 def interval(gaps: np.ndarray, level: float) -> tuple[float, float]:
     """Where the mean of these differences lies, but for a chance of ``level``."""
     half = student.ppf(1 - level / 2, gaps.size - 1) * gaps.std(ddof=1) / np.sqrt(gaps.size) if gaps.size > 1 else np.inf
@@ -53,7 +71,7 @@ def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: every method on every kind of trait. ``gaps.tsv``: each version of SV-PGS less each other tool, by kind and over
     all; ``low`` and ``high`` hold for all tools and kinds together, over all kinds for one tool, and for ``NAMED`` and ``AFTERWARDS`` one by one. ``bar.tsv``: the five conditions, one by one."""
     with (folder / "fits.tsv").open(newline="") as handle:
-        fits = list(csv.DictReader(handle, delimiter="\t"))
+        fits = one_of_several(csv.DictReader(handle, delimiter="\t"))
     for row in fits:
         row["method"] = f"svpgs {row['commit'][:8]}" if row["method"] == "svpgs" else row["method"]
     with (folder / "named.tsv").open(newline="") as handle:
@@ -125,7 +143,7 @@ def tables(folder: Path) -> dict[str, str]:
                 ("4 every fit ends", not lost and not blank, "; ".join([*([f"lost: {', '.join(lost)}"] if lost else []), *([f"empty: {', '.join(blank)}"] if blank else [])])),
                 ("5 fast enough", all(own <= other for own, other in zip(spent[ours], spent[LIKE_OURS], strict=True)),
                  " against ".join(f"{seconds:.0f} s and {gigabytes:.1f} GB" for seconds, gigabytes in spent.values())),
-            ):
+            )[: 5 if LIKE_OURS in names else 4]:
                 bar.append([people, heritability, ours, condition, ("met" if met else "missed") if complete else "not all fits are there", words])
     return {"summary.tsv": text("people heritability scenario method fits lost empty converged r2 slope log_loss_saved median_seconds median_peak_gb", summary),
             "gaps.tsv": text("people heritability scenario svpgs other pairs svpgs_less_other low high", gaps),

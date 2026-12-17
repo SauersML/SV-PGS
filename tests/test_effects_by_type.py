@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
-    partners, quantities, variant_types, verdict,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
+    partners, quantities, record_lengths, variant_types, verdict,
 )
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
@@ -26,7 +28,7 @@ def study() -> dict[str, np.ndarray]:
     codes -= codes.mean(axis=1, keepdims=True)
     law = ProductMixtureDraws(
         class_index=rng.integers(0, 2, RECORDS), log_scale=rng.normal(size=RECORDS), log_density=np.log(np.array([[0.7, 0.2, 0.1], [0.3, 0.3, 0.4]])),
-        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([0.7, 0.3]),
+        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([[0.7, 0.2], [0.3, 0.8]]), place=np.arange(RECORDS) * 2 // RECORDS,
         key=seed_key(5), draw_count=DRAWS,
     )
     return {
@@ -56,6 +58,14 @@ def test_types_by_class_and_length() -> None:
     assert variant_types(classes, lengths).tolist() == [SNV, SHORT_INDEL, "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]
 
 
+def test_lengths_come_from_the_store_or_from_the_alleles() -> None:
+    kinds = [VARIANT_CLASS_LEGEND.index(name) for name in (SNV, "deletion", "insertion", "inversion", "deletion")]
+    table = SimpleNamespace(ref_length=np.array([1, 80, 1, 600, 1]), alt_length=np.array([1, 1, 5, 600, 1]), variant_class=np.array(kinds, dtype=np.uint8), annotations={})
+    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, np.nan, np.nan])
+    table.annotations["sv_length"] = np.array([np.nan, np.nan, 4, 600, 3_000])
+    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, 600, 3_000])
+
+
 def test_partners_are_the_nearest_small_variants_of_the_same_frequency(study) -> None:
     level = np.digitize(np.minimum(study["frequency"], 1 - study["frequency"]), FREQUENCY_EDGES[1:-1], right=True)
     small = np.isin(study["types"], SMALL)
@@ -81,6 +91,7 @@ def test_shares_are_covariances_and_add_up_to_one(study) -> None:
         total = total + found[name, "share"]
     np.testing.assert_allclose(total, 1.0, rtol=1e-12)
     np.testing.assert_allclose(found[ALL, "genetic_variance"], whole.var(axis=0), rtol=1e-9)
+    np.testing.assert_allclose(found[ALL_SMALL, "share"], sum(found[name, "share"] for name in SMALL), rtol=1e-9)
     small = sum(found[name, "share"] for name in (*SMALL, REPEAT))
     np.testing.assert_allclose(found[ALL_STRUCTURAL, "share"], 1.0 - small, rtol=1e-9)
 
@@ -138,7 +149,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     plan = Layout.of(types, np.ones(records, dtype=np.int64), np.arange(records), np.full(records, 0.3), np.where(types == SNV, 1.0, 500.0))
     held = 0
     for repeat in range(200):
-        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
+        law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), place=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
         tally.add(0, square, square, law.random_weights(0, records))

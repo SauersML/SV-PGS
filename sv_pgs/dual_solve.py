@@ -90,6 +90,10 @@ class DualTile(Protocol):
         """X_b[:, local] as dense float64: (n, len(local))."""
         ...
 
+    def part(self, start: int, stop: int) -> DualTile:
+        """The tile of its columns ``start`` to ``stop``."""
+        ...
+
 
 @dataclass(frozen=True)
 class BlockWork:

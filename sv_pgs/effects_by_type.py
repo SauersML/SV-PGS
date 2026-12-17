@@ -13,24 +13,27 @@ adds the luck of which variants were hit."""
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import sparse
+from scipy import sparse, stats
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.config import VariantClass
+from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
+from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 SNV, SHORT_INDEL, REPEAT, COPY_NUMBER = VariantClass.SNV.value, "short_indel", VariantClass.STR_VNTR_REPEAT.value, VariantClass.COPY_NUMBER.value
 SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
-ALL, ALL_STRUCTURAL = "all", "all_structural"
+ALL, ALL_STRUCTURAL, ALL_SMALL = "all", "all_structural", "small"
 """Every record; and every one of 50 bp or more outside repeats with every copy number."""
 LEVEL = 0.9
 """The level of every interval."""
@@ -118,9 +121,10 @@ class Layout:
         )
 
     def groups(self) -> dict[str, list[int]]:
-        """Each type, and the structural ones together, as places in ``types``."""
-        structural = [place for place, name in enumerate(self.types) if name not in (*SMALL, REPEAT)]
-        return {name: [place] for place, name in enumerate(self.types)} | ({ALL_STRUCTURAL: structural} if structural else {})
+        """Each type, the structural ones together, and the SMALL ones together where there are both, because the data often can't tell them
+        apart; as places in ``types``."""
+        structural, small = ([place for place, name in enumerate(self.types) if chosen(name)] for chosen in (lambda name: name not in (*SMALL, REPEAT), SMALL.__contains__))
+        return {name: [place] for place, name in enumerate(self.types)} | ({ALL_STRUCTURAL: structural} if structural else {}) | ({ALL_SMALL: small} if len(small) > 1 else {})
 
 
 class Tally:
@@ -225,9 +229,9 @@ def quantities(tally: Tally, values: F64Array, size: float = 1.0) -> dict[tuple[
             for effect in SIZES:
                 found[name, f"above_{effect:g}"] = tally.above(group, effect / size) / count
             found[name, "slope_with_frequency"] = tally.slope("frequency", group)
-        if name not in (*SMALL, COPY_NUMBER):
+        if name not in (*SMALL, ALL_SMALL, COPY_NUMBER):
             found[name, "ratio_to_small"] = tally.ratio(group)
-        if name not in (*SMALL, REPEAT, COPY_NUMBER):
+        if name not in (*SMALL, ALL_SMALL, REPEAT, COPY_NUMBER):
             found[name, "slope_with_length"] = tally.slope("length", group)
     return found
 
@@ -302,3 +306,65 @@ def drawn(
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
         list(pool.map(add, range(0, law.shape[0], step)))
     return tally, values
+
+
+def record_lengths(table: VariantTable) -> F64Array:
+    """Each record's length in bases: its ``sv_length`` where the store has one, else by how much its alleles differ in length; NaN for a
+    record other than an SNV where neither says anything."""
+    lengths = np.abs(np.asarray(table.ref_length, dtype=np.float64) - np.asarray(table.alt_length, dtype=np.float64))
+    lengths[(lengths == 0) & (np.asarray(table.variant_class) != VARIANT_CLASS_LEGEND.index(SNV))] = np.nan
+    stated = np.asarray(table.annotations.get("sv_length", lengths), dtype=np.float64)
+    return np.where(np.isfinite(stated), stated, lengths)
+
+
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "note")
+STATUS = "experimental, no interval"
+"""What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
+an interval nor a ``verdict``."""
+TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
+
+
+def effect_report(
+    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, settled: BoolArray, nothing: BoolArray, store: DosageStore, people: I64Array,
+    prevalence: F64Array | None, working_bytes: int, workers: int,
+) -> list[tuple[object, ...]]:
+    """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
+    covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
+    the whole variance is given nor are effects above a size counted. A model whose search for the prior did not settle says so in each line, and one that found
+    ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
+    table, reader = store.variant_table, StoreRowReader(store, people)
+    classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
+    lengths = record_lengths(table)
+    frequency = np.asarray(table.sum_code, dtype=np.float64) / (2.0 * CODES_PER_DOSAGE * store.n_samples)
+    lines: list[tuple[object, ...]] = []
+    laid: tuple[I64Array, Layout] | None = None
+    for place, (name, model) in enumerate(zip(model_names, scoring)):
+        rows, law = model.store_rows, model.posterior_draws
+        if nothing[place]:
+            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, "the fit found no genetic variance it can measure"))
+            continue
+        if laid is None or not np.array_equal(laid[0], rows):
+            laid = rows, Layout.of(
+                variant_types(classes[rows], lengths[rows]), np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
+                frequency[rows], lengths[rows],
+            )
+        layout = laid[1]
+
+        def genotypes(start: int, stop: int) -> NDArray:
+            codes = reader.read(rows[start:stop]).astype(np.float32)
+            return (codes - codes.mean(axis=1, keepdims=True)) / model.signed_scales[start:stop, None].astype(np.float32)
+
+        unit = np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
+        tally, values = drawn(law, unit, layout, genotypes, people.size, working_bytes, workers)
+        if model.trait_type == TraitType.BINARY:
+            cases = np.nan if prevalence is None else float(prevalence[place])
+            size = 1.0 if np.isnan(cases) else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases))
+        else:
+            cases, size = np.nan, 1.0 / np.sqrt(np.median(values.sum(axis=0).var(axis=0)) + noise_variance[place])
+        counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
+        for (group, quantity), draws in quantities(tally, values, size).items():
+            if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
+                continue
+            notes = [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the search for the prior did not settle"] * (not settled[place])
+            lines.append((name, STATUS, group, counts[group], quantity, finding(quantity, draws).estimate, "; ".join(notes)))
+    return lines

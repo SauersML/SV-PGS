@@ -108,10 +108,12 @@ best. Four reasons are known so far, the largest first.
   standardized genotype, 25 of them were at -0.38 on average (Schoech et al. 2019). That the loss is nearly all the
   prior is shown on 28 traits with an earlier version. The yes/no part is a hint, from five traits of each kind, and so
   is the SVs' missing prior until [`medium_svs`](../benchmarks/results/medium_svs) is done.
-- **What follows:** learning the size of effects over frequency first is not in the package yet. On 68 traits outside
-  strong LD it changed r2 by -0.003 (95% interval -0.009 to 0.003), too few to show a small gain or a small loss
-  ([`prior_slope`](../benchmarks/results/prior_slope)). It is decided on new traits when the search over the prior is
-  repaired. Trying every part before a fit may end goes into the package only if it also helps SVs and harms no other kind of trait
+- **What follows:** a fit now learns two numbers before anything else, the size of effects over frequency and the SVs'
+  own size. Both have a prior of their own from published traits: -0.5 ± 0.15 for the first, and for the second a size
+  that may differ from other variants' by a factor of 4.5 either way. Neither is measured in whole fits yet. In traits
+  whose effects don't depend on frequency the first costs a little; no such trait is among the 69 published ones. An
+  earlier version changed r2 by -0.003 (95% interval -0.009 to 0.003) on 68 traits outside strong LD
+  ([`prior_slope`](../benchmarks/results/prior_slope)). Trying every part before a fit may end goes into the package only if it also helps SVs and harms no other kind of trait
   ([`prior_untried`](../benchmarks/results/prior_untried)). A prior for SVs alone is being tested too
   ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). With a few hundred cases, compare with ridge regression
   before you trust a score. [`error_profile`](../benchmarks/results/error_profile) will measure the same loss on more
