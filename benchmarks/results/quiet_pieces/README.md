@@ -32,6 +32,21 @@ Change of r2 with the genetic value in 10,000 people held out, against the fit's
 - **The last trait** was found by looking, one of four. A mix of the full fit and one variance predicts better there than either alone. A plain average of the two scores may do the same; that and
   fresh traits come next.
 
+## Where do different orders of the search end apart?
+
+The search for other solutions visits the records in 64 random orders. One and the same trait was fitted among more and more records of 30,000 simulated people, heritability .05, its causal
+records always in the same 10,000. A stretch of 256 neighbouring records counts as apart if any order's effects lie more than 1/64 nats from the main solution's there.
+
+| Trait | 10,000 records, 39 stretches | 20,000 records, 78 | 50,000 records, 195 | 100,000 records, 389 |
+|---|---|---|---|---|
+| measured, 200 causal | 37 | 41 | 44 | 46 |
+| measured, 1,000 causal | 36 | 41 | no result | 55 |
+| yes/no, 10 % cases, 200 causal | 18 | 18 | 14 | not run |
+
+- **The number of such stretches hardly grows while the genome gets ten times as long,** so their share falls: from 95 to 12 % in the first row. That was expected.
+- The added records have no effects here. In a real genome signals are spread over all of it, so this is the cheap end, not a forecast for millions of records.
+- One trait and one fit per cell. The measured trait with 1,000 causal records ran out of time at 50,000. A fit with 300,000 records and 200 causal ones hit its limit of ten hours on 32 cores.
+
 ## What was compared
 
 Simulated people of mixed ancestry and about 99,500 records, heritability .05. Each fit's effects are the last place its search had saved. The genome is cut into stretches of 256 neighbouring
@@ -60,3 +75,8 @@ The program is at `602fb0c7`, which isn't in main: `git fetch origin tag experim
 `COHORT` is a folder made by `benchmarks.simulate`, `TRAITS` an `.npz` with `quantitative` and `genetic` for its people, and `STATE` a pickled dictionary with a fit's `mean` for each record and its
 `noise`. The four saved places are not in the repository, so these exact rows can't be made again from it, only the same measurement on a new fit. All rows together took 11 minutes on 16 cores
 (AMD EPYC 7763) with less than 44 GB.
+
+The count of stretches is made by `benchmarks.quiet_pieces` at `a6b97a43`, where main's history has it; the program isn't in main any more. `HOME` holds a cohort of `benchmarks.simulate`, and `--every` 10, 5, 2
+and 1 give the four sizes:
+
+    uv run python -m benchmarks.quiet_pieces HOME OUT --people 30000 --every 1 --causal 200 --among 10 --within 100000 --heritability 0.05 --seed 21 --count
