@@ -9,7 +9,8 @@
 // and ``propose`` writes the new laws beside the old ones. Once r has moved, the step's true curvature Q = d'X'WXd / noise is known beside the foreseen Q~, and
 // ``judge`` sets the length a. With D = sum of P d^2 and C the objective's change without Q / 2, going from the old laws to the new ones by a changes the
 // objective by at most a (C + D / 2) + a^2 (Q - D) / 2, since KL is convex. a = E / (E + Q - Q~) with E = -2 C - D makes that at most -a^2 times the
-// decrease that was foreseen, and is 1 where the correlation is exact. ``shorten`` finds the laws whose means have moved by a d.
+// decrease that was foreseen, and is 1 where the correlation is exact. The whole step's exact change is known by then, and it stands if it decreases the objective
+// by as much: a shorter one costs X d again. ``shorten`` finds the laws whose means have moved by a d.
 // Only where E <= 0, which takes laws wider than the data alone would leave them, is no length sure to help: then the step is taken back and half
 // as many records step together. One record's step needs no correlation and is exact, so a disease never gets stuck.
 //
@@ -284,11 +285,12 @@ extern "C" __global__ void judge(
     const double curvature = curvatures[disease] / noise[disease], change = found[CHANGE] + 0.5 * curvature, excess = curvature - found[FORESEEN];
     // The products are exact to about a millionth.
     const double rounding = found[ROUNDING] + 2e-6 * curvature, room = -2.0 * found[CHANGE] - found[SQUARE];
+    const double foreseen = -found[CHANGE] - 0.5 * found[FORESEEN], shorter = room > 0.0 ? room / (room + excess) : 0.0;
     double length = 1.0;
     int outcome = 0;
     if (last[disease] - first[disease] > 1 && 0.5 * excess > rounding) {
-        if (room > 0.0) { length = room / (room + excess); outcome = 1; shortened[disease] += 1; }
-        else if (change > rounding) { length = 0.0; outcome = 2; rises[disease] += 1; }
+        if (room > 0.0 && shorter * shorter * foreseen > -change) { length = shorter; outcome = 1; shortened[disease] += 1; }
+        else if (room <= 0.0 && change > rounding) { length = 0.0; outcome = 2; rises[disease] += 1; }
     }
     if (!outcome) objective[disease] += change;
     // The part that goes back is what single precision makes of it: ``length`` is the rest of the step.
