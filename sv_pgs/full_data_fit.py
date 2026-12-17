@@ -50,6 +50,7 @@ from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.pieces import PIECE, Pieces
 from sv_pgs.wide_sweeps import SINGLE, WideSweeps, card_codes, entering
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
@@ -514,13 +515,13 @@ class _Swept:
 
 def _sweep_each(source: Any, asked: list[tuple["_FullDataMeanField", dict[int, MixtureHyperparameters]]]) -> BlockWork:
     """One sweep of the models each oracle asks for: their residuals' squares, the ELBO pieces' totals, and how far rounding beyond float64's can
-    have moved their objective. Oracles that visit the members in one order share their sweeps' launches, those with codes on a card there
-    (``wide_sweeps``), without a read. Those with few models (``PanelSweeps``' ``direct``) and those with more go apart. A solve ends on the
-    route it began on."""
+    have moved their objective. Oracles that visit the members in one order share their sweeps' launches, those with few models
+    (``PanelSweeps``' ``direct``) and those with more apart. With codes on a card all orders of the same pieces go together there
+    (``wide_sweeps``), without a read. A solve ends on the route it began on."""
     orders: dict[tuple[bytes, bool, bool], list[int]] = {}
     for position, (oracle, requests) in enumerate(asked):
         wide = oracle.card_codes(source) is not None if oracle._swept is None else isinstance(oracle._swept.sweeps, WideSweeps)
-        orders.setdefault((oracle.visits, wide, not wide and len(requests) * source.fits <= DIRECT_MODELS), []).append(position)
+        orders.setdefault((oracle.pieces.key if wide else oracle.visits, wide, not wide and len(requests) * source.fits <= DIRECT_MODELS), []).append(position)
     begun = {
         order: _begun_together(source, [asked[position] for position in positions], order[2]) for order, positions in orders.items() if not order[1]
     }
@@ -669,10 +670,12 @@ class _FullDataMeanField:
         self._ld = statistics.ld
         self.member_blocks = _members_by_block(self.ties, [self._ld.block(index).reduced_columns for index in range(self._ld.block_count)])
         if order_seed is not None:
-            # A mixture component's sweep order (``_mode_mixture``): each block's members in a random order, so coordinate
-            # ascent can end in another mode between near-duplicate columns.
+            # A mixture component's sweep order (``_mode_mixture``): the members of each piece of neighbours in a random order, so coordinate
+            # ascent can end in another mode between near-duplicate columns. All orders have the same pieces and so share their sweeps' products.
             order = np.random.default_rng([seed, order_seed])
-            self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
+            self.member_blocks = tuple(
+                np.concatenate([order.permutation(piece) for piece in np.split(members, range(PIECE, members.shape[0], PIECE))]) for members in self.member_blocks
+            )
         # The order's name: only oracles that visit the members alike can sweep together (``_sweep_each``).
         self.visits = hashlib.blake2b(b"".join(members.tobytes() for members in self.member_blocks)).digest()
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
@@ -1096,17 +1099,22 @@ class _FullDataMeanField:
         xp = self.gaussian.array_module
         return CpuPanelKernels() if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
 
+    @cached_property
+    def pieces(self) -> Pieces:
+        """The visiting order as pieces."""
+        return Pieces(self.member_blocks)
+
     def card_codes(self, source: Any) -> Any:
-        """The members' genotypes in this oracle's order for the one card that ``source`` is on (``wide_sweeps.card_codes``), or None."""
+        """The members' genotypes in pieces for the one card that ``source`` is on (``wide_sweeps.card_codes``), or None."""
         if self._codes is None:
-            self._codes = card_codes(source, self.visits, self.member_blocks, self.ties.group, self.sign, self.gaussian.covariates)
+            self._codes = card_codes(source, self.pieces, self.ties.group, self.sign, self.gaussian.covariates)
         return self._codes
 
     def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
         """The models of ``requests`` as they stand on the host, for their first sweep there."""
         models = sorted(requests)
         return entering(
-            codes, weights=self.weights[:, models].T, residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models],
+            codes, self.pieces.turns, weights=self.weights[:, models].T, residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models],
             log_scale=np.column_stack([log_scale(self.prior, requests[model].coefficients) for model in models]), mean=self.mean[:, models], noise=self.noise[models],
             log_density=np.stack([class_log_density(self.prior, requests[model].coefficients) for model in models]),
             grid=np.tile(self.prior.log_variance_grid, (len(models), 1)),

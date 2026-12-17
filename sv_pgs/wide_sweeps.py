@@ -22,11 +22,8 @@ from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
+from sv_pgs.pieces import PIECE, Pieces
 from sv_pgs.thin_factors import CohortDirections
-
-WIDTH = 1024
-"""The records of a block that share one correlation. With 20,000 people, 20,000 records and eight yes/no traits, one round over such blocks took
-as many passes as panels of 32 with every trait's own Grams, and ended in the same solutions."""
 
 _BESIDE = 4
 _PEOPLE_A_BLOCK = 5_000
@@ -37,19 +34,19 @@ SINGLE = float(np.finfo(np.float32).eps)
 
 
 class CardCodes:
-    """The members' genotypes in one visiting order, and their blocks' correlations, for the current card. Blocks that the ledger finds no room for
-    wait in the host's memory and pass over the card in every sweep."""
+    """The members' genotypes in blocks, their ``pieces``, and the blocks' correlations, for the current card: the same for every order of the visits inside
+    the pieces. Blocks that the ledger finds no room for wait in the host's memory and pass over the card in every sweep."""
 
-    def __init__(self, cupy: Any, member_blocks: Sequence[np.ndarray], group: np.ndarray, sign: np.ndarray, covariates: Any) -> None:
-        """``member_blocks``, ``group`` and ``sign`` as ``device_sweep.SweepLayout`` takes them; ``covariates`` [person][covariate]."""
-        self.cupy, self.member_blocks, self._group, self._sign = cupy, member_blocks, group, sign
+    def __init__(self, cupy: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, covariates: Any) -> None:
+        """``group`` and ``sign`` as ``device_sweep.SweepLayout`` takes them; ``covariates`` [person][covariate]."""
+        self.cupy, self._pieces, self._group, self._sign = cupy, pieces, group, sign
         self._covariates = np.asarray(to_host(covariates), dtype=np.float64)
         self.people = self._covariates.shape[0]
         # Blocks that step together lie side by side: the positions follow the groups, not the genome.
-        blocks = [members[first : first + WIDTH] for members in member_blocks for first in range(0, members.shape[0], WIDTH)]
-        self._groups = far_apart(len(blocks), min(_BESIDE, max(1, self.people // _PEOPLE_A_BLOCK)))
+        self._groups = far_apart(sum(pieces.of_block), min(_BESIDE, max(1, self.people // _PEOPLE_A_BLOCK)))
         self._order = [number for group_blocks in self._groups for number in group_blocks]
-        self.members = np.concatenate([blocks[number] for number in self._order])
+        self.places = np.concatenate([np.arange(*pieces.bounds[number : number + 2]) for number in self._order])
+        self.members = pieces.members[self.places]
         self._sweeps: CardSweeps | None = None
         self._solves: tuple[CohortDirections, CardSolves] | None = None
 
@@ -75,18 +72,17 @@ class CardCodes:
     def _loaded(self, source: Any) -> CardSweeps:
         cupy, people = self.cupy, self.people
         basis = column_space(self._covariates)[0].T * np.sqrt(people)
-        genotypes = CardGenotypes(cupy, people, WIDTH * max(map(len, self._groups)), 1 + basis.shape[0])
+        genotypes = CardGenotypes(cupy, people, PIECE * max(map(len, self._groups)), 1 + basis.shape[0])
         covariates = cupy.zeros((basis.shape[0], genotypes.people), dtype=np.float32)
         exact = cupy.asarray(basis)
         covariates[:, :people] = exact
-        lengths = [min(WIDTH, members.shape[0] - first) for members in self.member_blocks for first in range(0, members.shape[0], WIDTH)]
-        firsts = np.empty(len(lengths), dtype=np.int64)
-        firsts[self._order] = np.cumsum([0, *(lengths[number] for number in self._order)])[:-1]
+        pieces, firsts = self._pieces, np.empty(len(self._order), dtype=np.int64)
+        firsts[self._order] = np.cumsum([0, *np.diff(pieces.bounds)[self._order]])[:-1]
         expected: list[Any] = []
         with contextlib.closing(source.blocks()) as tiles:
-            for members, (start, _stop, tile) in zip(self.member_blocks, tiles, strict=True):
-                for first in range(0, members.shape[0], WIDTH):
-                    own = members[first : first + WIDTH]
+            for count, (start, _stop, tile) in zip(pieces.of_block, tiles, strict=True):
+                for _piece in range(count):
+                    own = pieces.members[slice(*pieces.bounds[len(expected) : len(expected) + 2])]
                     rows, sign = cupy.asarray(self._group[own] - start), self._sign[own]
                     codes = tile.codes_of(rows) * cupy.asarray(sign, dtype=np.int8)[:, None]
                     means, scales = sign * to_host(tile.means[rows]), to_host(tile.scales[rows])
@@ -94,24 +90,24 @@ class CardCodes:
                     few = (codes[:PANEL].astype(np.float64) - cupy.asarray(means[:PANEL])[:, None]) / cupy.asarray(scales[:PANEL])[:, None]
                     expected.append(exact @ few.T)
         genotypes.arrange([len(blocks) for blocks in self._groups], self._group[self.members], self._sign[self.members])
-        return CardSweeps(cupy, genotypes, covariates, WIDTH, 1, [expected[number] for number in self._order])
+        return CardSweeps(cupy, genotypes, covariates, PIECE, 1, [expected[number] for number in self._order])
 
 
-_ORDERS: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
-"""Each source's codes by visiting order, for as long as an oracle that visits in it holds them."""
+_CODES: weakref.WeakKeyDictionary[Any, weakref.WeakValueDictionary[bytes, CardCodes]] = weakref.WeakKeyDictionary()
+"""Each source's codes by their pieces, for as long as an oracle that visits in them holds them."""
 
 
 def card_codes(
-    source: Any, visits: bytes, member_blocks: Sequence[np.ndarray], group: np.ndarray, sign: np.ndarray, covariates: Any,
+    source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, covariates: Any,
 ) -> CardCodes | None:
-    """The codes in the order ``visits`` for the card that ``source`` is on, or None on the host and for a source on several cards."""
+    """The codes in ``pieces`` for the card that ``source`` is on, or None on the host and for a source on several cards."""
     cupy = source.array_module
     if cupy is np or len(set(block_devices(source, cupy))) != 1:
         return None
-    orders = _ORDERS.setdefault(source, weakref.WeakValueDictionary())
-    codes = orders.get(visits)
+    held = _CODES.setdefault(source, weakref.WeakValueDictionary())
+    codes = held.get(pieces.key)
     if codes is None:
-        codes = orders[visits] = CardCodes(cupy, member_blocks, group, sign, covariates)
+        codes = held[pieces.key] = CardCodes(cupy, pieces, group, sign, covariates)
     return codes
 
 
@@ -128,6 +124,7 @@ class Part:
 
     weights: Any
     residuals: Any
+    turns: Any
     squares: Any
     log_scale: Any
     mean: Any
@@ -140,7 +137,7 @@ class Part:
     grid: np.ndarray
 
 
-_RECORDS = ("squares", "log_scale", "mean", "variance", "shift", "divergence")
+_RECORDS = ("turns", "squares", "log_scale", "mean", "variance", "shift", "divergence")
 
 
 @functools.cache
@@ -155,10 +152,10 @@ def _sums(cupy: Any) -> tuple[Any, Any, Any]:
 
 
 def entering(
-    codes: CardCodes, *, weights: np.ndarray, residuals: np.ndarray, squares: np.ndarray, log_scale: np.ndarray, mean: np.ndarray, noise: np.ndarray,
+    codes: CardCodes, turns: np.ndarray, *, weights: np.ndarray, residuals: np.ndarray, squares: np.ndarray, log_scale: np.ndarray, mean: np.ndarray, noise: np.ndarray,
     log_density: np.ndarray, grid: np.ndarray,
 ) -> Part:
-    """Models as they enter their first sweep: ``weights`` W and ``residuals`` W^1/2 (z - X m - C g) [model][person], the others [member][model].
+    """Models as they enter their first sweep, with one order's ``turns`` (``Pieces``): ``weights`` W and ``residuals`` W^1/2 (z - X m - C g) [model][person], the others [member][model].
     Their laws have no divergence yet, so after one sweep the objective is that of all of them."""
     cupy, people = codes.cupy, codes.people
     padded = -(-people // GROUP) * GROUP
@@ -170,7 +167,8 @@ def entering(
 
     shape = codes.members.shape[0], weights.shape[0]
     return Part(
-        weights=of_people(weights), residuals=of_people(residuals * np.sqrt(weights)), variance=cupy.zeros(shape), shift=cupy.zeros(shape),
+        weights=of_people(weights), residuals=of_people(residuals * np.sqrt(weights)),
+        turns=cupy.repeat(cupy.asarray(turns[codes.places], dtype=np.uint16)[:, None], shape[1], axis=1), variance=cupy.zeros(shape), shift=cupy.zeros(shape),
         divergence=cupy.full(shape, np.nan, dtype=np.float32), objective=cupy.asarray(0.5 * np.einsum("ij,ij->i", residuals, residuals) / noise), noise=np.array(noise),
         log_density=log_density, grid=grid, **{name: cupy.asarray(np.ascontiguousarray(values[codes.members])) for name, values in (("squares", squares), ("log_scale", log_scale), ("mean", mean))},
     )
@@ -257,10 +255,10 @@ class WideSweeps:
         found = {name: cupy.empty((count, wide)) for name in ("variance", "third", "fourth")}
         log_density, noise, classes = cupy.asarray(self._log_density[models]), cupy.asarray(self._noise[models]), self._classes.astype(np.int64)
         grid = cupy.asarray(np.ascontiguousarray(np.broadcast_to(self._grid[models][:, None], log_density.shape)))
-        base, conditional = (cupy.empty((WIDTH, wide, grid.shape[-1])) for _array in range(2))
-        pieces, totals, apart = cupy.empty((WIDTH, wide, PIECE_COLUMNS)), cupy.zeros((wide, PIECE_COLUMNS)), cupy.zeros(wide)
-        for first in range(0, count, WIDTH):
-            here = slice(first, min(first + WIDTH, count))
+        base, conditional = (cupy.empty((PIECE, wide, grid.shape[-1])) for _array in range(2))
+        pieces, totals, apart = cupy.empty((PIECE, wide, PIECE_COLUMNS)), cupy.zeros((wide, PIECE_COLUMNS)), cupy.zeros(wide)
+        for first in range(0, count, PIECE):
+            here = slice(first, min(first + PIECE, count))
             shared = {"first": 0, "width": here.stop - first, "conditional": conditional, "base": base, "squares": own["squares"][here], "noise": noise}
             kernels.node_terms(log_scale=own["log_scale"][here], classes=classes[here], log_density=log_density, grid=grid, **shared)
             kernels.node_moments(mean=own["mean"][here], shift=own["shift"][here], pieces=pieces, **{name: values[here] for name, values in found.items()}, **shared)

@@ -120,11 +120,11 @@ def _store_oracles(tmp_path: Path, budget):
         "cuda": stage2_source(codes, statistics, budget, WORKSPACE_BYTES),
     }
 
-    def oracle(kind: str) -> _FullDataMeanField:
+    def oracle(kind: str, order_seed: int | None = None) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise, order_seed)
 
     return oracle, starts
 

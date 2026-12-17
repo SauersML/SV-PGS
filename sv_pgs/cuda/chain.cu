@@ -17,7 +17,8 @@
 // step of m moves each other t by -correlation x step. All of it fits single precision. r moves by whole numbers of 2^-21 of a group's largest
 // d / scale (``cut_records``), so ``propose`` rounds the steps to those, and the means move by the same: r stays the means' own, however large one step is.
 //
-// The block's records are cut in STRETCHES equal stretches, one a warp has: the records at one place of all of them step together. A walk over
+// Every disease visits a block's records in turns of its own; the correlation is the same for all of them. The turns are cut in STRETCHES equal
+// stretches, one a warp has: the records at one place of all of them step together. A walk over
 // the nodes, for all records side by side, gives each law near its z (``law_at``); a step then costs ten operations, and a walk only where z
 // moved far.
 //
@@ -26,9 +27,11 @@
 //
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a block), STRETCHES (at most 256), NODES.
 // Shapes: products, steps [disease][record of the group]; correlation [block of the group][WIDTH][WIDTH]; starts [block of the group + 1]: their first
-// records; walked [5][record][disease]: t, m, z, variance and log Z after the walk; record arrays [record][disease] from the group's first record on; classes [record]; density [disease][class][NODES]; node_exp [disease][NODES]; noise, largest [disease]; first, last [disease]: the
-// records that step; settled [disease]: the noise at which the laws were made; sums [disease][SUMS]; lengths, outcomes [disease]; proposed
-// [2][record][disease]: variance and shift, and divergences [record][disease]; scales [record]: a code's per unit of the record.
+// records; turns [record][disease]: which record of its block a disease visits at each place; walked [5][record][disease]: t, m, z, variance and log Z after
+// the walk; record arrays [record][disease] from the group's first record on; classes [record]; density [disease][class][NODES]; node_exp [disease][NODES];
+// noise, largest [disease]; first, last [disease]: the records that step; settled [disease]: the noise at which the laws were made; sums [disease][SUMS];
+// lengths, outcomes [disease]; proposed [2][record][disease]: variance and shift, and divergences [record][disease]; scales [record]: a code's per unit of
+// the record.
 
 #include "nodes.h"
 
@@ -89,14 +92,16 @@ __device__ __forceinline__ void sum_up(double* const values, double (*const part
 }
 
 extern "C" __global__ void chain(
-    const double* __restrict__ products, const float* __restrict__ correlation, const int* __restrict__ starts, const double* __restrict__ squares,
-    const double* __restrict__ log_scale, const int* __restrict__ classes, const float* __restrict__ density, const float* __restrict__ node_exp,
-    const double* __restrict__ noise, const double* __restrict__ mean, const int* __restrict__ first, const int* __restrict__ last, float* __restrict__ walked,
+    const double* __restrict__ products, const float* __restrict__ correlation, const int* __restrict__ starts,
+    const unsigned short* __restrict__ turns, const double* __restrict__ squares, const double* __restrict__ log_scale, const int* __restrict__ classes,
+    const float* __restrict__ density, const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ mean,
+    const int* __restrict__ first, const int* __restrict__ last, float* __restrict__ walked,
     const int group, const int diseases, const int class_count, const int rounds, const float least)
 {
     __shared__ Law laws[WIDTH];
     __shared__ float t[WIDTH], m[WIDTH], z[WIDTH], odds[WIDTH];
     __shared__ float step_of[STRETCHES], most_of[STRETCHES];
+    __shared__ unsigned short turn[WIDTH];
     const int disease = blockIdx.x, thread = threadIdx.x, start = starts[blockIdx.y], records = starts[blockIdx.y + 1] - start;
     const int from = first[disease] - start, to = last[disease] - start;
     const long long all = (long long)group * diseases;
@@ -113,6 +118,7 @@ extern "C" __global__ void chain(
         t[record] = varies ? (float)(given[record] / (noise[disease] * root)) : 0.0f;
         m[record] = varies ? (float)(mean[at] * root) : 0.0f;
         z[record] = t[record] + m[record];
+        turn[record] = record < records ? turns[at] : record;
         laws[record].at = -1e30f;
     }
     __syncthreads();
@@ -125,7 +131,7 @@ extern "C" __global__ void chain(
         __syncthreads();
         for (int place = 0; place < PLACES; ++place) {
             if (thread < STRETCHES) {
-                const int record = thread * PLACES + place;
+                const int record = turn[thread * PLACES + place];
                 float step = 0.0f;
                 if (odds[record] > 0.0f) {
                     const float now = t[record] + m[record], a = now * now;
@@ -147,7 +153,7 @@ extern "C" __global__ void chain(
             for (int stretch = 0; stretch < STRETCHES; ++stretch) {
                 const float step = step_of[stretch];
                 if (fabsf(step) > least) {
-                    const float* const row = own_correlation + (long long)(stretch * PLACES + place) * WIDTH + thread;
+                    const float* const row = own_correlation + (long long)turn[stretch * PLACES + place] * WIDTH + thread;
                     #pragma unroll
                     for (int own = 0; own < OWN; ++own) moved[own] = fmaf(row[own * 256], step, moved[own]);
                 }

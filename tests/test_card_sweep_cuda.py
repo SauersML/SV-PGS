@@ -77,8 +77,8 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
     return means, objective
 
 
-def _swept(problem, stretches, passes, beside=(1, 1, 1)):
-    """The card's laws after so many passes, with the residuals before and after them and every pass's objective."""
+def _swept(problem, stretches, passes, beside=(1, 1, 1), turns=None):
+    """The card's laws after so many passes, with each disease's ``turns`` [record][disease] or the records in their own order, with the residuals before and after them and every pass's objective."""
     codes, means, scales, design, covariates, weights, residuals = problem
     squares = np.empty((RECORDS, DISEASES))
     for disease, weight in enumerate(weights.astype(float)):
@@ -96,8 +96,9 @@ def _swept(problem, stretches, passes, beside=(1, 1, 1)):
     sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches)
     sweeps.seat(DISEASES)
     shape = (RECORDS, DISEASES)
+    turns = np.tile((np.arange(RECORDS) % WIDTH)[:, None], DISEASES) if turns is None else turns
     laws = Laws(
-        cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.tile(density, (DISEASES, 1, 1)).astype(np.float32)),
+        cupy.asarray(turns, dtype=np.uint16), cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.tile(density, (DISEASES, 1, 1)).astype(np.float32)),
         cupy.asarray(np.tile(np.exp(grid), (DISEASES, 1)).astype(np.float32)), cupy.ones(DISEASES), cupy.ones(DISEASES), cupy.zeros(shape), cupy.zeros(shape), cupy.zeros(shape),
         cupy.full(shape, np.nan, dtype=np.float32),
     )
@@ -149,6 +150,21 @@ def test_r_stays_the_means_own_beside_a_step_far_larger_than_all_others(passes: 
     drift = _drift(problem, start, end, means)
     print("r is off the means' own by", drift, "after", passes, "passes")
     assert drift.max() <= 2e-6
+
+
+@pytest.mark.parametrize("beside", ((1, 1, 1), (3,)))
+def test_a_disease_s_turns_are_the_order_its_records_are_visited_in(beside: tuple[int, ...]) -> None:
+    """Each disease with turns of its own beside the others sweeps as it does over records that are laid out in that order."""
+    problem, rng = _problem(False), np.random.default_rng(3)
+    codes, means, scales, design, covariates, weights, residuals = problem
+    turns = np.stack([np.concatenate([rng.permutation(min(WIDTH, RECORDS - first)) for first in range(0, RECORDS, WIDTH)]) for _disease in range(DISEASES)], axis=1)
+    found, plain = (_swept(problem, 1, 3, beside, given)[1].mean.get() for given in (turns, None))
+    for disease in range(DISEASES):
+        order = turns[:, disease] + np.arange(RECORDS) // WIDTH * WIDTH
+        laid = codes[order], means[order], scales[order], design[order], covariates, weights, residuals
+        wanted, size = _swept(laid, 1, 3, beside)[1].mean.get()[:, disease], np.abs(found[:, disease]).max()
+        np.testing.assert_allclose(found[order, disease], wanted, atol=1e-5 * size)
+        assert np.abs(plain[:, disease] - found[:, disease]).max() > 1e-3 * size
 
 
 def test_a_disease_whose_people_have_other_correlations_never_gets_worse_and_still_settles() -> None:

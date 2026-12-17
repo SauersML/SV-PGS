@@ -16,11 +16,12 @@ _THREADS = 256
 class Laws:
     """Every record's law in every disease, [record][disease] in float64, and what it depends on.
 
-    ``squares`` is x'Wx without the covariates' part; ``classes`` [record]; ``density`` [disease][class][node] and ``node_exp`` [disease][node], a
+    ``turns`` (uint16) says at each place of a block which of its records the disease visits then; ``squares`` is x'Wx without the covariates' part; ``classes`` [record]; ``density`` [disease][class][node] and ``node_exp`` [disease][node], a
     node's prior weight and its variance over the record's ``exp(log_scale)``, in float32; ``divergence`` (float32) is the law's part of the
     objective, KL + x'Wx variance / (2 noise), and NaN before the record's first step;
     ``settled`` [disease] is the noise of the last sweep."""
 
+    turns: Any
     squares: Any
     log_scale: Any
     classes: Any
@@ -113,7 +114,7 @@ class CardSweeps:
         held = laws.mean[here], laws.variance[here], laws.shift[here], laws.divergence[here]
         genotypes.back(group, state, self.products)
         kernel("chain", "chain", **constants)((count, len(group.blocks)), (_THREADS,), (
-            self.products, self.correlations[number], group.places, *prior, laws.mean[here], starts, stops, self.walked,
+            self.products, self.correlations[number], group.places, laws.turns[here], *prior, laws.mean[here], starts, stops, self.walked,
             records, diseases, classes, np.int32(rounds), np.float32(least),
         ))
         kernel("chain", "propose", **constants)((count,), (_THREADS,), (

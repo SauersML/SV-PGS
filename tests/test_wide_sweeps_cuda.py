@@ -65,6 +65,26 @@ def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -
             np.testing.assert_allclose(getattr(one, name)[:, 0], getattr(alone, name)[:, 0], rtol=1e-4, atol=1e-5 * np.abs(getattr(alone, name)[:, 0]).max(), err_msg=name)
 
 
+def test_models_in_different_orders_share_the_genotypes_and_a_sweep(tmp_path: Path) -> None:
+    budget = _cuda_budget(1)
+    with memory_scope(budget):
+        oracle_of, starts = _store_oracles(tmp_path, budget)
+        orders = [oracle_of("cuda", order) for order in (None, 1, 2)]
+        source, requests = orders[0].gaussian.source, {0: starts[0]}
+        assert len({oracle.visits for oracle in orders}) == 3 and len({id(oracle.card_codes(source)) for oracle in orders}) == 1
+        alone = []
+        for order in (None, 1, 2):
+            oracle = oracle_of("cuda", order)
+            alone.append([source.together(full_data_fit._sweep_each, (oracle, requests)) for _sweep in range(2)][-1])
+        for _sweep in range(2):
+            beside = one_read(source, [(full_data_fit._sweep_each, [(oracle, requests) for oracle in orders])])[0]
+        assert len({id(oracle._swept.sweeps) for oracle in orders}) == 1
+        for wanted, got in zip(alone, beside, strict=True):
+            for values, others in zip(wanted, got, strict=True):
+                np.testing.assert_allclose(others, values, rtol=1e-5)
+        assert alone[0][0] != alone[1][0] != alone[2][0]
+
+
 def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sent_to_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     budget = _cuda_budget(1)
     with memory_scope(budget) as broker:

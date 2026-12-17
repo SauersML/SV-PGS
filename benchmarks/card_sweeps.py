@@ -19,6 +19,7 @@ import numpy as np
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import GRAM_COLUMNS, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.pieces import Pieces
 from sv_pgs.wide_sweeps import CardCodes, WideSweeps, entering
 
 BLOCK, COVARIATES, CLASSES, NODES, RUN = 8_192, 8, 7, 136, 50
@@ -107,8 +108,9 @@ def main() -> None:
     log_density = np.log(density / density.sum())
     classes, members, zeros = host.integers(0, CLASSES, records), [np.arange(*bound) for bound in bounds], np.zeros((records, most))
     group, sign = np.arange(records), np.ones(records)
+    pieces = Pieces(members)
     layout = SweepLayout(cupy, [0] * len(bounds), members, bounds, group, sign, classes, lambda count: iter([(0, count)]), on_card)
-    kernels, packed = CudaPanelKernels(cupy, NODES), CardCodes(cupy, members, group, sign, covariates)
+    kernels, packed = CudaPanelKernels(cupy, NODES), CardCodes(cupy, pieces, group, sign, covariates)
     name = cupy.cuda.runtime.getDeviceProperties(0)["name"].decode()
     print(f"# {name}, {people} people, {records} records, {NODES} nodes; prepared in {time.perf_counter() - began:.0f} s", file=sys.stderr, flush=True)
     print("card\tpeople\trecords\ttraits\tmethod\trepeat\tsweep\tseconds\tobjective", flush=True)
@@ -141,7 +143,7 @@ def main() -> None:
     def blocks(traits: int):
         own = slice(traits)
         part = entering(
-            packed, weights=weights[own], residuals=residuals[own], squares=squares[:, own], log_scale=zeros[:, own], mean=zeros[:, own], noise=np.ones(traits),
+            packed, pieces.turns, weights=weights[own], residuals=residuals[own], squares=squares[:, own], log_scale=zeros[:, own], mean=zeros[:, own], noise=np.ones(traits),
             log_density=np.broadcast_to(log_density, (traits, CLASSES, NODES)), grid=np.broadcast_to(grid, (traits, NODES)),
         )
         kept = WideSweeps(packed, classes, [part])
