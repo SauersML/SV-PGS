@@ -51,3 +51,16 @@ def test_a_model_that_shares_with_nobody_has_its_covariates_as_they_are() -> Non
     alone = Adjusted.alone(covariates)
     np.testing.assert_array_equal(alone.own, covariates)
     np.testing.assert_array_equal(alone.columns, np.arange(4))
+
+
+def test_the_directions_are_those_of_everybody_whoever_counts_for_the_model() -> None:
+    generator = np.random.default_rng(3)
+    covariates, training = np.column_stack([np.ones(60), 50.0 + generator.standard_normal((60, 3))]), generator.random((60, 2)) < 0.5
+    chosen = np.array([[True, True, True, False], [True, True, True, False]])
+    (first, _coefficients), (second, _its_coefficients) = shared_covariates(covariates, chosen, training)
+    assert first.everybody is second.everybody and not np.array_equal(first.columns, second.columns)
+    assert first.directions.shape == (60, 2)
+    np.testing.assert_allclose(first.directions.T @ first.directions, np.eye(2), atol=1e-12)
+    np.testing.assert_allclose(first.directions.sum(axis=0), 0.0, atol=1e-12)
+    centred = covariates[:, 1:3] - covariates[:, 1:3].mean(axis=0)
+    np.testing.assert_allclose(first.directions @ (first.directions.T @ centred), centred, atol=1e-12)

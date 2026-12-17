@@ -123,8 +123,9 @@ def sampled(gram, products, scores, omega, noise, chance, middle, width, small, 
                 own[k] = np.exp(-0.5 * FAR[k] * FAR[k] / spread) * APART[k] / np.sqrt(2.0 * np.pi * spread)
                 total += own[k]
                 square += own[k] * FAR[k] * FAR[k] / spread
-            # A part narrower than the points are apart is all at zero.
+            # A part narrower than the points are apart is all at zero, for the sweeps as for the exchanges.
             scale, level = (weight / total, square / total) if total > 1.0 else (weight, 1.0)
+            log_weight[j, m] -= np.log(max(total, 1.0))
             for k in range(grid):
                 here = scale * own[k]
                 slope = 0.5 * here * (FAR[k] * FAR[k] / spread - level)

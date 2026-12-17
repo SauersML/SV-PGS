@@ -9,6 +9,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.linked_effects import LinkedEffects
 from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.shared_codes import SharedCodes
 
 EXACT = 1e-6
@@ -43,28 +44,27 @@ class Source(DualTileSource):
 
 def _term(
     codes: np.ndarray, blocks: list[int], shares: np.ndarray, weights: np.ndarray | None = None, record: np.ndarray | None = None, covariates: np.ndarray | None = None,
-    own: slice = slice(None),
+    people: int | None = None,
 ) -> LinkedEffects:
-    """The term of members on the ``record`` each, for a trait of the people ``own`` that adjusts for the intercept and its ``covariates``."""
+    """The term of members on the ``record`` each, for a trait of so many of the ``people`` that adjusts for the intercept and its ``covariates``."""
     source, record = Source(codes, blocks), np.arange(codes.shape[1]) if record is None else record
     pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
     tables = piece_sweeps.held_tables(source, pieces, record).__getitem__
-    basis = _basis(codes[own].shape[0], covariates)
-    columns = (codes[own] - codes.mean(axis=0)) / codes.std(axis=0)
-    regressions = (columns.T @ basis)[record]
-    spanned = linked_effects.spanned_parts(tables, pieces, regressions, np.sum(columns**2, axis=0)[record] - np.sum(regressions**2, axis=1))
-    return linked_effects.linked_effects(tables, pieces, shares, spanned, basis.shape[0] - basis.shape[1], weights, EXACT)
+    adjusted = Adjusted.alone(np.ones((codes.shape[0], 1)) if covariates is None else np.column_stack([np.ones(codes.shape[0]), covariates]))
+    spanned = linked_effects.spanned_parts(source, adjusted.directions)[record]
+    return linked_effects.linked_effects(tables, pieces, shares, spanned, (codes.shape[0] if people is None else people) - adjusted.own.shape[1], weights, EXACT)
 
 
-def _basis(people: int, covariates: np.ndarray | None) -> np.ndarray:
-    return np.linalg.qr(np.column_stack([np.ones(people), np.empty((people, 0)) if covariates is None else covariates]))[0]
+def _basis(covariates: np.ndarray) -> np.ndarray:
+    left, sizes, _right = np.linalg.svd(np.column_stack([np.ones(covariates.shape[0]), covariates]), full_matrices=False)
+    return left[:, sizes > 1e-9 * sizes[0]]
 
 
 def _joint(codes: np.ndarray, record: np.ndarray, shares: np.ndarray, weights: np.ndarray | None = None, covariates: np.ndarray | None = None) -> np.ndarray:
     weights = np.ones(codes.shape[0]) if weights is None else weights
     columns = np.sqrt(weights)[:, None] * (codes - np.average(codes, axis=0, weights=weights))
     if covariates is not None:
-        basis = _basis(codes.shape[0], covariates)
+        basis = _basis(covariates)
         columns = columns - basis @ (basis.T @ columns)
     columns = columns[:, record] / np.linalg.norm(columns, axis=0)[record]
     joint = np.sqrt(shares)[:, None] * (columns.T @ columns) * np.sqrt(shares)
@@ -130,16 +130,18 @@ def test_a_trait_that_adjusts_for_ancestry_has_no_links_by_it() -> None:
     np.testing.assert_allclose(found.inverse[:-1], np.diag(np.linalg.inv(_joint(codes[:, :-1], np.arange(119), shares[:-1], covariates=place))), rtol=2e-3)
 
 
-@pytest.mark.parametrize("widely", [0.2, 5.0])
-def test_a_trait_whose_people_have_other_ancestries_than_all_has_a_term(widely: float) -> None:
-    """Where they spread more widely than everybody, their covariates hold more of the records than the tables do; as strong as the data alone make them, the effects
-    are no saddle for that."""
-    codes, place = _ancestries(2_000, 120, 1)
-    others = _codes(0.7 * _records(2_000, 120, 5) + (place * widely) @ np.random.default_rng(6).normal(0.0, 0.1, (2, 120)))
-    together, own = np.vstack([codes, others, others]), slice(0, 2_000)
-    shares = np.full(120, linked_effects.DETERMINED)
-    found = _term(together, [120], shares, covariates=place, own=own)
-    assert found.negative == 0 and np.isfinite(found.term) and found.term > 0.0
+@pytest.mark.parametrize("who", ["one population", "half of everybody"])
+def test_a_trait_of_some_people_has_no_links_by_the_ancestry_of_all(who: str) -> None:
+    """The tables are of two populations that differ more than the people of either do. The term is that of the trait's own people, wherever they are from."""
+    people, count, generator = 40_000, 120, np.random.default_rng(8)
+    population, within = np.arange(people) % 2, 0.3 * generator.standard_normal(people)
+    place = np.column_stack([population, within])
+    codes = _codes(0.7 * _records(people, count, 9) + place @ generator.normal(0.0, 0.8, (2, count)))
+    own, shares = population == 1 if who == "one population" else generator.random(people) < 0.5, generator.uniform(0.0, 0.95, count)
+    exact = _dense(codes[own], np.arange(count), shares, covariates=place[own])
+    plain, found = _term(codes, [count], shares, people=int(own.sum())), _term(codes, [count], shares, covariates=place, people=int(own.sum()))
+    assert plain.term > exact + 1.0
+    assert abs(found.term - exact) < 0.1 * (plain.term - exact)
 
 
 def _apart(people: int, groups: int, width: int, seed: int) -> np.ndarray:

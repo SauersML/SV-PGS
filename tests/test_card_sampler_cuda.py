@@ -23,7 +23,7 @@ NOISE, SIZE = np.array([1.0, 1.3]), 0.7
 def _problem(members: int, seed: int):
     """Records in runs of eight that share nineteen twentieths of their alleles with the one before; every third counts the
     other allele, every fifth has codes between whole genotypes. In every other run the alleles are commoner among people of one ancestry, which a covariate follows, so
-    these records are correlated everywhere until the covariates are out. The first trait is measured, the second has people of unequal weight that follow the same
+    these records are correlated everywhere until the covariates are out. The last record has twelve carriers, none of whom counts for the second trait. The first trait is measured, the second has people of unequal weight that follow the same
     covariate. The last two members are a copy of the second record and a negated one of another, in pieces of 256 one that a border parts from its record. Codes, the
     members' ``group`` and ``sign``, means, scales, covariates [.][person], weights, residuals, and for each trait its own rows [member][person] in the metric of its
     weights, free of the covariates."""
@@ -34,12 +34,15 @@ def _problem(members: int, seed: int):
     for record in range(records):
         fresh = rng.random(2 * PEOPLE) < rng.uniform(0.1, 0.5) + (0.35 * of_allele if record // 8 % 2 == 0 else 0.0)
         alleles[record] = fresh if record % 8 == 0 else np.where(rng.random(2 * PEOPLE) < 0.95, alleles[record - 1], fresh)
+    carriers = rng.choice(PEOPLE, 12, replace=False)
+    alleles[-1], alleles[-1, 2 * carriers] = 0, 1
     codes = 127 * (alleles[:, ::2] + alleles[:, 1::2] - 1)
     codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
     codes[1::3] *= -1
     codes = codes.astype(np.int8)
     covariates = np.stack([np.ones(PEOPLE), ancestry + 0.2 * rng.standard_normal(PEOPLE), rng.standard_normal(PEOPLE)])
     weights = np.stack([np.ones(PEOPLE), 0.25 / np.cosh(0.6 * covariates[1]) ** 2])
+    weights[1, carriers] = 0.0
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     design, rows, residuals = (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]), [], []
     for weight in weights:
@@ -48,7 +51,7 @@ def _problem(members: int, seed: int):
         own = design * root
         rows.append(own - (own @ basis) @ basis.T)
         effects = np.where(rng.random(members) < min(1.0, 8.0 / members), rng.normal(0.0, 5.0 / np.sqrt(PEOPLE), members), 0.0)
-        residual = effects @ rows[-1] + rng.standard_normal(PEOPLE)
+        residual = effects @ rows[-1] + rng.standard_normal(PEOPLE) * (weight > 0.0)
         residuals.append(residual - basis @ (basis.T @ residual))
     return codes, group, sign, means, scales, covariates, weights, np.stack(residuals), rows
 
@@ -70,7 +73,7 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
         cupy.asarray(np.tile(density, (TRAITS, 1, 1)), dtype=np.float32), cupy.asarray(np.tile(np.exp(grid - SIZE), (TRAITS, 1)), dtype=np.float32),
         **{name: cupy.asarray(np.stack([values] * TRAITS, axis=1 if name == "acting" else 0), dtype=np.float32) for name, values in more.items()},
     )
-    np.testing.assert_allclose(prior.squares.get(), np.stack([np.sum(own**2, axis=1) for own in rows], axis=1), rtol=1e-5)
+    np.testing.assert_allclose(prior.squares.get(), np.stack([np.sum(own**2, axis=1) for own in rows], axis=1), rtol=1e-5, atol=1e-3)
     sampler = CardSampler(
         cupy, layouts, state, prior, cupy.zeros((records, owner.size), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(chains), TRAITS)]),
         sets=np.arange(owner.size) // shared, passes=PASSES, seed=5, before=before, numbers=len(more.get("rates", ())),
@@ -84,7 +87,7 @@ def _drift(problem, sampler: CardSampler) -> float:
     weights, residuals, rows = problem[-3:]
     effect, found = sampler.effect.get(), []
     for column, trait in enumerate(sampler.state.owner.get()):
-        left = sampler.state.residuals[column, :PEOPLE].get() / np.sqrt(weights[trait])
+        left = sampler.state.residuals[column, :PEOPLE].get() / np.sqrt(np.where(weights[trait] > 0.0, weights[trait], np.inf))
         found.append(np.linalg.norm(left - (residuals[trait] - effect[:, column] @ rows[trait])) / np.linalg.norm(residuals[trait]))
     return max(found)
 
@@ -108,8 +111,8 @@ def _sampled(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarr
 
 
 def _off(each: np.ndarray, exact: np.ndarray) -> np.ndarray:
-    """How far the chains' [record][chain] mean is from the ``exact`` one, in the standard errors that the chains' own differences give."""
-    return (each.mean(axis=1) - exact) / (each.std(axis=1, ddof=1) / np.sqrt(each.shape[1]))
+    """How far the chains' [record][chain] mean is from the ``exact`` one, in the standard errors that the chains' own differences give, and single precision's."""
+    return (each.mean(axis=1) - exact) / np.hypot(each.std(axis=1, ddof=1) / np.sqrt(each.shape[1]), 1e-4 * np.abs(exact).max())
 
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,7 +158,7 @@ def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: 
 
 @pytest.mark.parametrize("acts", (False, True))
 def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments(acts: bool) -> None:
-    """Four records of one run and copies of two of them, one negated, in two classes and six nodes: all 46,656 combinations, each with its own Gaussian. With chances to act that differ, also the slopes of the log
+    """Three records of one run, copies of two of them, one negated, and one that tells the second trait nothing, in two classes and six nodes: all 46,656 combinations, each with its own Gaussian. With chances to act that differ, also the slopes of the log
     evidence in three numbers of the law, and a pass in each read that doesn't count."""
     chains, grid = 256, np.linspace(-14.0, -4.0, 6)
     density, log_scale = np.array([[0.5, 0.2, 0.1, 0.1, 0.06, 0.04], [0.8, 0.1, 0.05, 0.02, 0.02, 0.01]]), np.array([0.4, -0.3, 0.0, 0.6, -0.5, 0.2])

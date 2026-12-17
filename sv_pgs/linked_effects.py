@@ -14,8 +14,8 @@ maximum of the bound J is positive definite all the same, and T is at least zero
 rises along it: the solution is a saddle, T has no value, and ``LinkedEffects.negative`` counts such directions.
 
 **Members of one piece** of the sweeps are held exactly, by the table of correlations that the sweeps go by (``piece_sweeps``). Two on one record have
-correlation one there. The table is of the genotypes over all people, however a trait weighs them. What a trait adjusts for is taken out of it: with c_j the part of
-record j that the covariates span, for records of length one,
+correlation one there. The table is of the genotypes over all people, whoever has the trait and however it weighs them. What the trait adjusts for is taken out of
+it, over all people too: with c_j the part of record j that the covariates span, for records of length one,
 
     R_ij = (r_ij - c_i'c_j) / [(1 - |c_i|^2) (1 - |c_j|^2)]^1/2.
 
@@ -43,7 +43,7 @@ bends by no more than t_P: a move of the s_P that leaves half of sum_P t_P (thei
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import numba
 import numpy as np
@@ -51,6 +51,8 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.compiled import compiled
+from sv_pgs.dual_solve import BlockWork, DualTileSource
+from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces
 
 _SIDE = 64
@@ -71,29 +73,26 @@ class LinkedEffects(NamedTuple):
     negative: int
 
 
-def spanned_parts(table_of: Callable[[int], np.ndarray], pieces: Pieces, regressions: F64Array, squares: F64Array) -> F32Array:
-    """Each member's c_j [members, covariates], from its ``regressions`` on an orthonormal basis of the trait's covariates and its square without them, ``squares``.
+def _along(source: Any, wanted: list[F64Array]) -> BlockWork:
+    """``spanned_parts`` for each of the ``wanted`` directions, in one read of the genotypes."""
+    xp, people = source.array_module, source.sample_count
+    level, found = xp.full((people, 1), 1.0 / np.sqrt(people)), [np.zeros((source.variant_count, own.shape[1]), dtype=np.float32) for own in wanted]
+    starts, rounding = np.cumsum([1, *(own.shape[1] for own in wanted)]), people * np.finfo(np.float64).eps
 
-    The tables are of all people and the regressions of the trait's own, so C C' can hold more than R_P does, and J must not become negative by that. With
-    e_j = (1 - DETERMINED) (1 - |c_j|^2), R_P + diag(e) - C M C' has no negative direction where M is at most (C' (R_P + diag(e))^-1 C)^-1; in the directions
-    where that is below one, C counts by so much less. With the same people it never is. What is left of R_P is then above -(1 - DETERMINED), and D is larger than
-    a_j^2 times that for every a_j^2 up to ``DETERMINED``."""
-    whole = squares + np.sum(np.square(regressions), axis=1)
-    there = whole > 0.0
-    parts = np.divide(regressions, np.sqrt(whole)[:, None], out=np.zeros_like(regressions), where=there[:, None])
-    left = np.divide(squares, whole, out=np.ones_like(squares), where=there)
-    linked, found = left > 1.0 - DETERMINED, parts.astype(np.float32)
+    def block(start: int, stop: int, tile: Any, shared: dict, _rows: dict) -> None:
+        products, whole = tile.rmatmat(shared["directions"]), people * tile.weighted_column_squares(shared["level"] ** 2)[:, 0]
+        varying = whole - products[:, 0] ** 2
+        parts = to_host(products / xp.sqrt(xp.where(varying > rounding * whole, varying, np.inf))[:, None])
+        for own, first in zip(found, starts):
+            own[start:stop] = parts[:, first : first + own.shape[1]]
 
-    def one(number: int) -> None:
-        own = pieces.members[slice(*pieces.bounds[number : number + 2])]
-        table, among = _UNIT * table_of(number), np.where(linked[own, None], parts[own], 0.0)
-        table[np.diag_indices_from(table)] += (1.0 - DETERMINED) * np.where(linked[own], left[own], 1.0)
-        held, axes = np.linalg.eigh(among.T @ np.linalg.solve(table, among))
-        found[own[linked[own]]] = (among @ axes / np.sqrt(np.maximum(held, 1.0)))[linked[own]]
+    return BlockWork(block=block, shared={"level": level, "directions": xp.concatenate([level, *map(xp.asarray, wanted)], axis=1)}, answers=lambda: found)
 
-    with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
-        list(pool.map(one, range(pieces.bounds.size - 1)))
-    return found
+
+def spanned_parts(source: DualTileSource, directions: F64Array) -> F32Array:
+    """Each record's c_j [records, directions] over everybody, like the tables, so that R_P has no negative direction but by rounding. ``directions`` are orthonormal, each
+    with mean 0 (``shared_covariates.Adjusted``). A record that doesn't vary has none."""
+    return source.together(_along, directions)
 
 
 def linked_effects(
