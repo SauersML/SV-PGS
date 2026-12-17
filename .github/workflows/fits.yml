@@ -1,0 +1,99 @@
+name: fits
+run-name: "Does ${{ github.sha }} fit at all?"
+
+# Does main fit at all, now? Every module imported, the two smallest fits (a measured and a yes/no trait) and tests that
+# take seconds, in a few minutes; cpu-tests takes half an hour. One run goes at a time and only the newest push waits. A red one ends with the commits
+# since the last green one. By hand:
+#   gh workflow run fits.yml
+on:
+  push:
+    branches: [main]
+    paths: ["**.py", pyproject.toml, uv.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fits-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+
+env:
+  UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
+
+jobs:
+  fits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      # Catches an import that only the development environment supplies.
+      - name: Import every module of every package a run imports, with the runtime dependencies only
+        run: |
+          uv sync --locked --no-dev
+          uv run --no-dev python - <<'IMPORT_EVERY_MODULE'
+          import importlib
+          import pkgutil
+
+          from tests.sources import PACKAGES
+
+          for package in PACKAGES:
+              for module in pkgutil.walk_packages(importlib.import_module(package).__path__, f"{package}."):
+                  importlib.import_module(module.name)
+                  print(module.name, flush=True)
+          IMPORT_EVERY_MODULE
+
+      - name: Name the day, after which compiled kernels are left behind
+        if: ${{ !cancelled() }}
+        run: echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
+
+      - uses: actions/cache/restore@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: kernels
+          key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
+          restore-keys: kernels-${{ env.DAY }}-
+
+      - name: Fit a measured and a yes/no trait
+        if: ${{ !cancelled() }}
+        env:
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          export NUMBA_CACHE_DIR="$PWD/kernels"
+          uv sync --locked
+          uv run --with msprime==1.3.4 --with numpy==1.26.4 python - <<'TWO_FITS'
+          from pathlib import Path
+
+          from benchmarks import compare
+
+          compare.warm({"main": str(Path.cwd())}, 150)
+          print("Both have a score.")
+          TWO_FITS
+
+      # After a red run too: compiling them is most of the time a check takes.
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: kernels
+          key: kernels-${{ env.DAY }}-${{ hashFiles('sv_pgs/**/*.py') }}
+
+      - name: Run the tests that take seconds, on the source and on what this check itself uses
+        if: ${{ !cancelled() }}
+        run: uv run pytest -q -rf tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
+
+      - name: Name the commits since the last green run
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/fits.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [[ -z "$green" ]]; then echo "No run has been green yet."; exit 0; fi
+          { echo "Green at ${green:0:8}. Since then:"; echo '```'
+            gh api "repos/$GITHUB_REPOSITORY/compare/$green...$GITHUB_SHA" --jq '.commits[] | select(.parents | length == 1) | .sha[0:8] + " " + (.commit.message | split("\n")[0])'
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"

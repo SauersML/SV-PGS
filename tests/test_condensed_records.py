@@ -1,12 +1,15 @@
 """The condensed records' sums against direct sums over every record, in long double or by the passes that visit each record."""
 from __future__ import annotations
 
+import functools
+
 import numba
 import numpy as np
 import pytest
 
 from sv_pgs import line_integrals, memory_broker, prior_curvature, prior_search, scale_mixture, tilted_laws
 from sv_pgs.condensed_records import condense
+from tests.engine_support import whole_derivatives
 from tests.oracles import INDEPENDENT_EFFECTS
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
 
@@ -158,18 +161,19 @@ def test_the_means_moves_over_condensed_records_are_the_sums_over_every_record()
     x, mapping, generator = hyperparameters.coefficients, prior.coefficient_map, np.random.default_rng(65)
     center = mapping @ x
     start = prior_curvature._start_at(prior, center, cavity, _WORKING_BYTES)
-    derivatives = prior_curvature._variant_derivatives(prior, x, cavity, _WORKING_BYTES)
-    first_order, every = np.empty((prior.variant_count, center.shape[0])), np.eye(center.shape[0])
-    prior_curvature._DensityMoves(lambda: derivatives, prior, every).columns(every, np.ones(prior.variant_count), first_order)
-    metric = (first_order / derivatives.variance[:, None]).T @ first_order
+    fields = whole_derivatives(prior, x, cavity, _WORKING_BYTES)[0]
+    mean, variance, every = fields["mean"], fields["variance"], np.eye(center.shape[0])
+    pieces = functools.partial(prior_curvature._derivative_pieces, prior, x, cavity, _WORKING_BYTES)
+    first_order = prior_curvature._DensityMoves(pieces, prior, every).columns(every, np.ones(prior.variant_count), 0)
+    metric = (first_order / variance[:, None]).T @ first_order
     np.testing.assert_allclose(start.metric, metric, rtol=1e-6, atol=1e-6 * np.max(np.abs(metric)))
     for length in (0.01, 1.0, 100.0):
         place = x + length * generator.standard_normal(x.shape[0])
         moments = tilted_laws.tilted_moments(prior, scale_mixture.MixtureHyperparameters(place, hyperparameters.log_smoothing), cavity, _WORKING_BYTES)
-        moves, away = moments.mean - derivatives.mean, mapping @ place - center
+        moves, away = moments.mean - mean, mapping @ place - center
         sums = prior_curvature._move_sums(prior, place, away, cavity, _WORKING_BYTES, start)[0]
         first = first_order @ away
-        wanted = [np.sum(moves**2 / derivatives.variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / derivatives.variance), np.sum(cavity.precision * moves**2)]
+        wanted = [np.sum(moves**2 / variance), np.sum(moves**2 / moments.variance), np.sum(moves * first / variance), np.sum(cavity.precision * moves**2)]
         np.testing.assert_allclose(sums, wanted, rtol=1e-6)
 
 

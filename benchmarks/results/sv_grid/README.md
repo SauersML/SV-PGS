@@ -1,7 +1,7 @@
 # When do structural variants help a score, by their share, size, frequency and neighbours?
 
-**Answer.** If a structural variant (SV) explains as much as a small variant, the most realistic setting here, and SVs hold 5 or 10% of the genetic variance, adding them raises SV-PGS' r2 by .008 (.002) and .021 (.004) (standard errors in brackets), nearly all of it where no small variant nearby carries the SV already.
-That is about half of what the exact posterior gains; with stronger SVs and larger shares both gain much more, up to .366 (.009).
+**Answer.** If a structural variant (SV) explains as much as a small variant, the most realistic setting here, and SVs hold 5 or 10% of the genetic variance, adding them raises SV-PGS' r2 by .008 (.002) and .022 (.004) (standard errors in brackets), nearly all of it where no small variant nearby carries the SV already.
+That is about half of what the exact posterior gains; with stronger SVs and larger shares both gain much more, up to .363 (.009).
 SVs that do nothing cost nothing measurable (.002 (.001)).
 
 *The results and the last section were written after the fits, everything from "What is simulated" to "What this can't show" before the first one.*
@@ -18,17 +18,17 @@ having the SVs themselves? [`docs/when_svs_help.md`](../../../docs/when_svs_help
 
 ## What came out
 
-r2 is with the true genetic value of 10,000 people who weren't in training. Every table compares SV-PGS with the exact posterior on the same studies, those in which SV-PGS ended both with and without the SVs: 48 of 63. The other 9 of the 72 studies and the files with every fit follow.
+r2 is with the true genetic value of 10,000 people who weren't in training. Every table compares SV-PGS with the exact posterior on the same studies, those in which SV-PGS ended both with and without the SVs: 49 of 72.
 "Possible" is what the exact posterior gains, which is given the prior that the effects came from. Errors are standard errors over studies.
 
 ### The realistic setting: an SV is as strong as a small variant
 
 | SVs' share | Largest r2 with a neighbour | r2 without SVs | r2 with SVs | Gain | Possible | Studies |
 |---|---|---|---|---|---|---|
-| 5% | under .3 | .351 (.020) | .368 (.019) | **.017 (.005)** | .035 (.003) | 12 |
+| 5% | under .3 | .360 (.021) | .378 (.020) | **.018 (.004)** | .035 (.003) | 13 |
 | 5% | .3 to .8 | .408 (.015) | .415 (.015) | **.007 (.002)** | .014 (.003) | 19 |
 | 5% | over .8 | .446 (.017) | .448 (.018) | **.002 (.001)** | .004 (.001) | 17 |
-| 10% | under .3 | .334 (.018) | .396 (.017) | **.061 (.007)** | .074 (.003) | 12 |
+| 10% | under .3 | .345 (.020) | .405 (.018) | **.060 (.007)** | .074 (.003) | 13 |
 | 10% | .3 to .8 | .401 (.014) | .415 (.015) | **.014 (.004)** | .036 (.004) | 19 |
 | 10% | over .8 | .453 (.018) | .455 (.018) | **.001 (.001)** | .012 (.002) | 17 |
 
@@ -38,7 +38,7 @@ r2 is with the true genetic value of 10,000 people who weren't in training. Ever
 
 | Largest r2 with a neighbour | Gain | Possible | Gain at a share of 10% | Studies |
 |---|---|---|---|---|
-| under .3 | .168 (.004) | .173 (.005) | .082 (.005) | 12 |
+| under .3 | .166 (.004) | .169 (.005) | .082 (.005) | 13 |
 | .3 to .8 | .077 (.006) | .086 (.006) | .034 (.004) | 19 |
 | over .8 | .009 (.002) | .019 (.002) | .004 (.002) | 17 |
 
@@ -47,9 +47,9 @@ r2 is with the true genetic value of 10,000 people who weren't in training. Ever
 | An SV explains, against a small variant | Gain | Possible |
 |---|---|---|
 | the same | .022 (.004) | .041 (.004) |
-| 3 times | .061 (.008) | .072 (.008) |
-| 10 times | .102 (.012) | .104 (.012) |
-| 30 times | .134 (.016) | .132 (.015) |
+| 3 times | .062 (.008) | .072 (.008) |
+| 10 times | .104 (.012) | .105 (.012) |
+| 30 times | .135 (.016) | .133 (.015) |
 
 **The gain grows with the SVs' share of the genetic variance.**
 
@@ -57,11 +57,11 @@ r2 is with the true genetic value of 10,000 people who weren't in training. Ever
 |---|---|---|
 | 0% | .002 (.001) | .000 (.000) |
 | 5% | .011 (.002) | .017 (.002) |
-| 10% | .035 (.005) | .041 (.005) |
-| 20% | .079 (.010) | .090 (.009) |
-| 40% | .167 (.020) | .175 (.019) |
+| 10% | .036 (.005) | .042 (.004) |
+| 20% | .080 (.009) | .091 (.009) |
+| 40% | .171 (.020) | .177 (.019) |
 
-**SV-PGS loses more elsewhere than SVs bring at small shares.** Its r2 is .095 (.004) behind the exact posterior with the SVs and .087 (.004) without them. The exact posterior is told the true prior, so not all of that can be won back.
+**SV-PGS loses more elsewhere than SVs bring at small shares.** Its r2 is .093 (.004) behind the exact posterior with the SVs and .086 (.004) without them. The exact posterior is told the true prior, so not all of that can be won back.
 
 ### How realistic the settings are
 
@@ -82,21 +82,30 @@ Pieces are counted as in [`independent_pieces`](../independent_pieces), over the
 
   | Largest r2 with a neighbour | Exact: 0.5 to 1% | 1 to 5% | over 5% | SV-PGS: 0.5 to 1% | 1 to 5% | over 5% |
   |---|---|---|---|---|---|---|
-  | under .3 | .81 (.01) | .88 (.03) | .87 (.05) | .72 (.03) | .83 (.04) | .82 (.07) |
+  | under .3 | .81 (.01) | .88 (.03) | .82 (.06) | .72 (.03) | .83 (.04) | .81 (.05) |
   | .3 to .8 | .55 (.03) | .48 (.08) | .27 (.02) | .47 (.03) | .41 (.06) | .24 (.03) |
   | over .8 | .13 (.01) | .08 (.01) | .04 (.01) | .06 (.02) | .03 (.01) | .01 (.02) |
 
 - **Wrong: with SV-PGS rare SVs gain less than common ones.** Where neighbours tell something they gain more. Under .3 the errors are too large to tell.
 - **Half wrong: SV-PGS gains at least 80% of what is possible from 10 times on, and about half at 3 times.** The first part is right. At 3 times it is far more than half; half is what it gains when an SV is as strong as a small variant.
-- **Right: with the true prior the gain per share rises with the share at 3 times,** from 5 to 20%: .35 (.05), .40 (.05), .45 (.05).
+- **Right: with the true prior the gain per share rises with the share at 3 times,** from 5 to 20%: .36 (.05), .40 (.05), .45 (.05).
 - **Right: SVs without a share cost nothing** beyond .002.
-- **No rule for readers.** With SV-PGS the simple rule is right in 49 of 70 decided cells and the neighbour's rule in 48 of 70. The bar was 80%. For the exact posterior they are right in 36 of 93 and 44 of 93,
-  the calculation in 44 of 93. Both rules expect too little from weak SVs, and the calculation too much where neighbours tell nearly everything. So use the tables, not a formula.
+- **No rule for readers.** With SV-PGS the simple rule is right in 49 of 70 decided cells and the neighbour's rule in 46 of 70. The bar was 80%. For the exact posterior they are right in 37 of 96 and 42 of 96,
+  the calculation in 49 of 96. Both rules expect too little from weak SVs, and the calculation too much where neighbours tell nearly everything. So use the tables, not a formula.
+- **The neighbour's rule wins against the simple one,** as its author expected. Its mean squared error per share is smaller by .011 (.002) for the exact posterior (.038 against .048) and by .006 (.002) for SV-PGS (.043 against .049),
+  nearly all of it where the largest r2 is below .8. It is still far off for weak SVs. The calculation comes closest to the exact posterior (.018), but over .8 it expects about twice what is gained.
+  Gain per share of the exact posterior in all 72 studies, measured / neighbour's rule / calculation (means over the rows of `summary.tsv`):
+
+  | Largest r2 with a neighbour | As strong as a small variant | 3 times | 10 times | 30 times |
+  |---|---|---|---|---|
+  | under .3 | .67 (.02) / .32 / .61 | .79 (.02) / .58 / .76 | .93 (.02) / .83 / .88 | .92 (.02) / .89 / .86 |
+  | .3 to .8 | .36 (.04) / .23 / .40 | .45 (.04) / .36 / .48 | .47 (.03) / .45 / .50 | .45 (.03) / .46 / .49 |
+  | over .8 | .12 (.02) / .03 / .17 | .08 (.01) / .04 / .15 | .07 (.01) / .04 / .15 | .07 (.01) / .04 / .14 |
 
 ### The fits
 
 - SV-PGS at `c22111b7`, before a repair of the evidence by which it chooses its prior. That evidence could be far too high there, and the learned prior is known to be too wide where many variants act. The fits have to be repeated once both are repaired.
-- **15 studies lack an arm of SV-PGS,** which was stopped after 57 minutes on 8 processors: 9 with neighbours under .3, 4 from .3 to .8, 2 over .8. The first row of the second table rests on the fewest studies for that reason.
+- **23 studies lack an arm of SV-PGS,** which was stopped after 57 minutes on 8 processors: 11 with neighbours under .3, 5 from .3 to .8, 7 over .8. The first row of the second table rests on the fewest studies for that reason.
 - Hardly any fit counts as converged by the strict rule of that version, so convergence isn't used to choose fits here.
 
 ## What is simulated

@@ -45,8 +45,6 @@ PER_CELL = 4
 UNRELATED = 14
 TOGETHER = (0.3, 0.8)
 """The part of the rest of the liability that a pair has in common: it occurs together with or without shared genes."""
-ORDERS = 4
-"""The random orders in each fit's search for other solutions. The package's own number is 64."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +110,7 @@ def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool
         store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=tuple(map(str, people["covariate_names"])),
         covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=np.where(training[:, None], targets, np.nan), training=np.repeat(training[:, None], count, axis=1),
         model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.BINARY if binary else TraitType.QUANTITATIVE,) * count,
-        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder, seed=1, mode_orders=ORDERS,
+        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder, seed=1,
     ))
     seconds, fitted = time.perf_counter() - started, [name not in model.failed for name in model.model_names]
     scores = np.zeros((training.size, count))
@@ -196,11 +194,11 @@ def seen(labels: np.ndarray, scores: np.ndarray, design: np.ndarray, corrected: 
     residuals of the two also go together because the same people have both, and e was fitted on them: the package takes that off, and with ``corrected`` False it stays."""
     chance, slope = without_covariates(labels, scores, design), odds_per_liability(labels.mean(axis=0))
     residual, curvature = labels - chance, np.mean(chance * (1.0 - chance), axis=0)
-    beyond = scores - design @ np.linalg.lstsq(design, scores, rcond=None)[0]
-    known = related_traits.seen(beyond, residual, curvature, slope)
+    covariance, residual = related_traits.beyond_covariates(scores, residual, design, np.ones((labels.shape[1], design.shape[1]), dtype=bool), np.ones(labels.shape, dtype=bool))
+    known = related_traits.seen(scores, residual, covariance, curvature, slope)
     if corrected:
         return known
-    return Pairs(known.covariance, (beyond / slope).T @ residual / slope / curvature + known.covariance, known.information)
+    return Pairs(known.covariance, (scores / slope).T @ residual / slope / curvature + known.covariance, known.information)
 
 
 def join(works: Sequence[Path], commit: str) -> list[dict[str, object]]:

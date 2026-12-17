@@ -1,53 +1,66 @@
 """What the search over orders and the sampler inside the package cost in one fit of a large trait, and what each gives.
 
-    python -m benchmarks.averages.cost COHORT PEOPLE LABEL TRAIT...
+    python -m benchmarks.averages.cost COHORT STORE PEOPLE TRAIT...
 
-``COHORT`` is a folder of ``prior_study.cohort`` with its traits. With another version of the package below these files ``LABEL`` names it and only its own
-search runs; ``-`` stands for this version, with the sampler too."""
+``COHORT`` is a folder of ``law_test``'s, ``STORE`` its genotypes as a store. ``PEOPLE`` of its training people are fitted, everybody outside training judges."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
-import sys
+import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
 
 from benchmarks.averages import problems
+from benchmarks.law_test import Trait, commit, pieces
+from benchmarks.simulate import CODES_PER_ALLELE
 
 
 def main() -> None:
-    from benchmarks.prior_study import arms
+    from sv_pgs import stage2_wiring
+    from sv_pgs.compute_budget import detect_compute_budget
+    from sv_pgs.config import TraitType
+    from sv_pgs.dosage_store import DosageStore
+    from sv_pgs.fit_model import DRAW_COUNT
 
-    root, people, label = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-    cohort = arms.Cohort.open(root, "truth", people)
-    for name in sys.argv[4:]:
-        held: dict = {}
-        search, scoring = problems._watched(held, label == "-")
-        with search, scoring:
-            (result,) = arms.fit_arm(cohort, [root / "study" / name], "full")
-        truth, (law,) = np.load(root / "study" / name / "truth.npz"), held["scoring"]
-        rows, svs = np.asarray(law.store_rows), cohort.table["is_sv"][np.asarray(law.store_rows)]
-        ways = {"package" if label == "-" else label: np.asarray(held["mixture"].mean[:, 0]), "first solution": held["first"]["mean"]}
-        if label == "-":
-            ways |= {"sampler in the package": held["inside"]["mean"], "the same without the correction": held["inside"]["uncorrected"]}
-        means = np.column_stack(list(ways.values()))
-        scores, parts = (np.zeros((cohort.test.size, means.shape[1])) for _kind in range(2))
-        for first in range(0, rows.size, 1000):
-            piece = slice(first, first + 1000)
-            columns = (np.asarray(cohort.codes[rows[piece]])[:, cohort.test] - law.signed_means[piece, None]) / law.signed_scales[piece, None]
-            scores += columns.T @ means[piece]
-            parts += columns[svs[piece]].T @ means[piece][svs[piece]]
-        genetic, genetic_svs = np.asarray(truth["genetic_value"])[cohort.test], problems.genetic_svs(cohort, truth)
-
-        def r2(values: np.ndarray, target: np.ndarray) -> float | None:
-            return float(np.corrcoef(values, target)[0, 1] ** 2) if np.std(values) > 0.0 and np.std(target) > 0.0 else None
-
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("cohort", type=Path)
+    parser.add_argument("store", type=Path)
+    parser.add_argument("people", type=int)
+    parser.add_argument("traits", nargs="+")
+    asked = parser.parse_args()
+    codes, covariates = np.load(asked.cohort / "codes.npy", mmap_mode="r"), np.load(asked.cohort / "people.npz")["covariates"]
+    for name in asked.traits:
+        trait, kept = Trait(asked.cohort, name), {}
+        training, held = np.flatnonzero(trait.training)[: asked.people], np.flatnonzero(~trait.training)
+        search, scoring = problems._watched(kept, True)
+        began = time.perf_counter()
+        with DosageStore.open(asked.store) as store, tempfile.TemporaryDirectory(prefix="cost_", ignore_cleanup_errors=True) as place, search, scoring:
+            fit = stage2_wiring.fit_models(
+                store=store, store_columns=training, covariates=np.column_stack([np.ones(training.size), covariates[training]]),
+                covariate_columns=np.ones((1, 1 + covariates.shape[1]), dtype=bool), targets=trait.values[training][:, None], training=np.ones((training.size, 1), dtype=bool),
+                trait_types=[TraitType.QUANTITATIVE if trait.cases is None else TraitType.BINARY], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=0,
+                draw_count=DRAW_COUNT, mode_orders=None,
+            )
+        seconds, inside, (law,) = time.perf_counter() - began, kept["inside"], kept["scoring"]
+        ways = {
+            "package": np.asarray(kept["mixture"].mean[:, 0]), "first solution": kept["first"]["mean"], "sampler in the package": inside["mean"],
+            "the same without the correction": inside["uncorrected"],
+        }
+        rows, means = np.asarray(law.store_rows), np.stack(list(ways.values()))
+        if rows.size != means.shape[1]:
+            raise ValueError("the scored records are not the fit's members")
+        scores = np.zeros((len(ways), held.size))
+        for piece in pieces(rows.size):
+            scores += (means[:, piece] / law.signed_scales[piece]) @ (np.take(codes[rows[piece]], held, axis=1).astype(np.float64) - CODES_PER_ALLELE)
         print("COST " + json.dumps({
-            "trait": name, "version": label, "people": people, "records": int(rows.size), "processors": len(os.sched_getaffinity(0)), "fit": round(result["meta"]["fit_seconds"], 1),
-            "search": round(held["search"], 1), "solutions": int(held["mixture"].counts[0]), "converged": bool(result["meta"]["converged"]),
-            "sampler": {part: round(held["inside"][part], 1) for part in ("seconds", "sampling", "correction")} if label == "-" else None,
-            "r2": {way: r2(scores[:, at], genetic) for at, way in enumerate(ways)}, "sv_r2": {way: r2(parts[:, at], genetic_svs) for at, way in enumerate(ways)},
+            "trait": name, "commit": commit(), "people": int(training.size), "records": int(rows.size), "processors": len(os.sched_getaffinity(0)),
+            "seconds with both": round(seconds, 1), "search": round(kept["search"], 1), "solutions": int(kept["mixture"].counts[0]), "converged": bool(fit.certificate.outer_criterion_met[0]),
+            "sampler": {part: round(inside[part], 1) for part in ("seconds", "sampling", "correction")} | {"reads": inside["reads"] + 1},
+            "r2": {way: round(trait.judged(score)[0], 5) for way, score in zip(ways, scores)},
         }), flush=True)
 
 

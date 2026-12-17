@@ -158,6 +158,25 @@ distant variants count as well.
   .5, -25% from .5 to .8 and -40% above, and small variants too high by about as much variance. So the rule should fail for strong links, and may just hold for weak ones. This was
   written before any of the 1,024 studies or the 128 with real haplotypes had been fitted for this page.
 
+## Traits that evolved
+
+*Written on 17 December, before the first of these fits.* In [`evolved_traits`](../evolved_traits) nobody sets the effects, and there the learned prior's own expectation is 82 times the true
+variance in the median fit. The report never uses that expectation. After the data, the variants' own variances add up to 70% of the truth for single letters, 66% for indels and 57%
+for deletions, over 285 traits. Would the intervals say so?
+
+The kept fits can't tell, because they hold each effect's mean and mean square and no draws. So the 72 traits of the 24 `middle` regions are fitted again, with the learned prior
+and with the true one given, and `evolved_traits` works out the 5%, 50% and 95% points and the truth for three numbers of each type: its share of the genetic variance, that share times the
+genetic variance, and the sum of its variants' own variances. The traits of one region count together in the standard errors. In 77 of the 285 kept fits the learned prior had ended at one width for
+all effects, or at nothing; such fits are also counted apart, because their intervals may miss for that reason. A trait in which nothing of a type acts doesn't count for that type.
+
+A posterior that is right has no shortfall on average: where it is unsure, its draws reach above the truth as often as below. A shortfall of the mean therefore can't show as
+uncertainty. It shows as intervals that lie below the truth more often than above it.
+
+- **I expect** the intervals of the genetic variance to hold the truth in 40% of the traits with the learned prior and in 65% with the true one, those of the deletions' share in 60 and 70%, and
+  with the learned prior the truth to lie above the interval at least four times as often as below it.
+- **What follows:** at 87% or more in every type, intervals can be shown for traits like these. Below that they stay out of the report. If the truth lies above more than 10% of the intervals, where
+  5% would be right, the draws don't show the shortfall, and the report has to say it in words.
+
 ## What it can't show
 
 - Near copies can't be told apart. A count of variants is a count of signals as far as the people resolve them.
@@ -179,6 +198,13 @@ uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl re
 
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and
 writes `summary.tsv`, `traits.tsv`, `knobs.tsv`, `links.tsv` and `counts.tsv`. The other three do the same with the 128 studies on real haplotypes beside them.
+
+The traits that evolved, once `python -m benchmarks.evolve` has made the regions in GENOMES:
+
+```
+uv run --with msprime python -m benchmarks.evolved_traits fit --genomes GENOMES --strengths middle --seeds 0 24 --plan main --methods svpgs given --workers 8 --out evolved.jsonl
+uv run python -m benchmarks.evolved_traits intervals evolved.jsonl --out benchmarks/results/variant_effects/evolved.tsv
+```
 
 `people.tsv` comes from commit 6e511b4a, which holds its script. It takes 4 minutes on 4 cores, after `panel_people`:
 

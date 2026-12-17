@@ -175,7 +175,7 @@ __device__ __forceinline__ void meet(long long* const place, const float value)
 extern "C" __global__ void there(
     const unsigned* const words, const unsigned* const ahead, const long long* const first, const signed char* const others, const int* const records,
     const int* const rows, const int* const ways, const float* const pulls, const float* const peaks, const double* const centres, long long* const image,
-    const float* const weights, const int* const owner, const float* const covariates, float* const residuals, double* const kept, const int count, const int groups,
+    const float* const weights, const int* const owner, const float* const* const covariates, float* const residuals, double* const kept, const int count, const int groups,
     const int columns, const int lead, const int begins, const int ends, const int again)
 {
     __shared__ long long line_of[COLUMNS][GROUP];
@@ -242,7 +242,7 @@ extern "C" __global__ void there(
         double part[PARTS];
         take_off(
             [=](const int person) { return (float)(unit * (double)own[PLACE(person % GROUP / 16, person % 16)] - centre); }, group * GROUP + threadIdx.x, (group + 1) * GROUP, 32 * WARPS,
-            weights + (long long)owner[column] * people, covariates, people, residuals + (long long)column * people, part);
+            weights + (long long)owner[column] * people, covariates[owner[column]], people, residuals + (long long)column * people, part);
         keep(part, part_of, kept + ((long long)column * groups + group) * PARTS);
     }
 }

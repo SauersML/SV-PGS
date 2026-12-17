@@ -74,7 +74,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
 from sv_pgs.warm_seeds import component_shares
 
@@ -344,12 +344,15 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             yield
         return
 
-    def simple_prior(*, class_index, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
+    def simple_prior(records: PriorRecords, *, log_variance_offset, nodes, floor, top, **_design) -> ScaleMixturePrior:
+        class_index = records.class_index
         if arm == "one_gaussian":
             nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
         else:
             # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
             # up (``imputation_reliability.standardized_terms``); the true densities have their own.
+            if class_index.size != members["rows"].size:
+                raise ValueError("the true prior needs every trait of a fit to have the same records, and so the same people")
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
             nodes, floor, top = truth["nodes"], truth["nodes"][0], truth["nodes"][-1]
             present, class_index = np.unique(truth["class_index"][members["rows"]], return_inverse=True)
@@ -365,7 +368,10 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             start = density_hyperparameters(prior, members["weights"])
         else:
             start = MixtureHyperparameters(coefficients=np.zeros(prior.coefficient_size), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-        return production_fit(**{"starts": [start] * arguments["gaussian"].model_count, **arguments})
+        # The moments, from which the noise and the ridge start come, are taken at this prior's offsets too.
+        statistics, places = arguments["own"]
+        own_places = places._replace(offsets=prior.log_variance_offset[places.places])
+        return production_fit(**{"starts": [start] * arguments["gaussian"].model_count, **arguments, "own": (statistics, own_places)})
 
     def keep_moments(*arguments):
         found = production_moments(*arguments)
@@ -377,7 +383,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, prior_over=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, moment_starts=keep_moments, _timed_hyperparameters=learn),
         # The arm's prior alone: a yes/no trait isn't averaged with another one.

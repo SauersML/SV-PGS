@@ -1,10 +1,12 @@
 """``sv_pgs.related_traits``: yes/no traits of the same people learn from each other after their fits, and those that share nothing lose nothing."""
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from sv_pgs import related_traits
 from sv_pgs.binary_likelihood import logistic_expectations
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
@@ -43,7 +45,7 @@ def _fitted(traits: int, people: int, records: int, relatives: float, rng: np.ra
             store_rows=np.arange(records), signed_means=np.zeros(records), signed_scales=np.ones(records), coefficients=effect, posterior_draws=normal_law(effect, np.full(records, np.sqrt(spread)), DRAWS),
             alpha=alpha, trait_type=TraitType.BINARY, predictive_intercept_shift=0.0, covariate_draws=np.repeat(alpha[:, None], DRAWS, axis=1), covariate_spread=np.full((1, 1), error),
         ))
-        fits.append(FittedPeople(training @ effect + alpha, np.where(counts, variance + error**2, 0.0), np.where(counts, weight, 0.0)))
+        fits.append(FittedPeople(training @ effect, training @ effect + alpha, np.where(counts, variance + error**2, 0.0), np.where(counts, weight, 0.0)))
     return SimpleNamespace(scoring=scoring, people=tuple(fits), groups=((np.arange(traits), np.arange(people)),), targets=targets, new=genotypes[people:], truth=genetic[people:], training=training)
 
 
@@ -96,6 +98,61 @@ def test_one_trait_alone_stays_as_it_is(tmp_path: Path) -> None:
     assert all(model is before for model, before in zip(models, fitted.scoring))
 
 
+@pytest.mark.parametrize("fails", (False, True))
+def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_values.read`` gives it, and the same afterwards."""
+    fitted = _fitted(4, 500, 100, 0.9, np.random.default_rng(4))
+    arrays = [array for model in fitted.scoring for array in (model.coefficients, model.alpha, model.covariate_draws, model.covariate_spread)]
+    arrays += [array for people in fitted.people for array in (people.predictor, people.variance, people.weights)]
+    before, models = [array.copy() for array in arrays], list(fitted.scoring)
+    for array in arrays:
+        array.flags.writeable = False
+    if fails:
+        def stopped(*_arguments: object) -> None:
+            raise FloatingPointError("stopped")
+
+        monkeypatch.setattr(related_traits._Group, "_moved", stopped)
+        with pytest.raises(FloatingPointError, match="stopped"):
+            _better(fitted, tmp_path)
+    else:
+        better, _change = _better(fitted, tmp_path)
+        assert all(model is not old for model, old in zip(better, models))
+    assert all(model is old for model, old in zip(fitted.scoring, models))
+    for array, old in zip(arrays, before):
+        np.testing.assert_array_equal(array, old)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_each_trait_is_freed_from_its_own_covariates_among_its_own_people() -> None:
+    """Against the direct calculation, where every trait has copies of the covariates that are 0 for the people who don't count for it."""
+    rng, people, traits = np.random.default_rng(5), 300, 4
+    shared, counts = rng.standard_normal((people, 3)), rng.random((people, traits)) < 0.7
+    covariates = np.column_stack([np.ones(people), *(shared * counts[:, [trait]] for trait in range(traits))])
+    adjusted = np.column_stack([np.ones(traits, dtype=bool), np.repeat(np.eye(traits, dtype=bool), 3, axis=1)])
+    genetic, residual = (shared @ rng.standard_normal((3, traits)) + rng.standard_normal((people, traits)) for _values in range(2))
+    residual[~counts] = 0.0
+    covariance, left = related_traits.beyond_covariates(genetic, residual, covariates, adjusted, counts)
+    expected = np.zeros((traits, traits))
+    for trait in range(traits):
+        rows = np.flatnonzero(counts[:, trait])
+        design = np.column_stack([np.ones(rows.size), shared[rows]])
+        away = np.eye(rows.size) - design @ np.linalg.pinv(design)
+        expected += genetic[rows].T @ away @ genetic[rows]
+        np.testing.assert_allclose(left[rows, trait], away @ residual[rows, trait], atol=1e-10)
+        assert not left[~counts[:, trait], trait].any()
+    np.testing.assert_allclose(covariance, expected * people / counts.sum(), atol=1e-8)
+
+
+def test_the_same_covariates_and_people_for_all_are_one_least_squares() -> None:
+    rng, people, traits = np.random.default_rng(6), 300, 4
+    design = np.column_stack([np.ones(people), rng.standard_normal((people, 3))])
+    genetic, residual = (design @ rng.standard_normal((4, traits)) + rng.standard_normal((people, traits)) for _values in range(2))
+    covariance, left = related_traits.beyond_covariates(genetic, residual, design, np.ones((traits, 4), dtype=bool), np.ones((people, traits), dtype=bool))
+    beyond, expected = (values - design @ np.linalg.lstsq(design, values, rcond=None)[0] for values in (genetic, residual))
+    np.testing.assert_allclose(covariance, beyond.T @ beyond, atol=1e-8)
+    np.testing.assert_allclose(left, expected, atol=1e-10)
+
+
 def test_the_same_trait_twice_has_bounded_weights() -> None:
     """Two traits with the very same score, each a perfect relative of the other, beside eight that share nothing."""
     own = np.full(10, 100.0)
@@ -110,3 +167,28 @@ def test_the_same_trait_twice_has_bounded_weights() -> None:
 def test_the_law_s_own_mean() -> None:
     mean = np.array([0.3, -0.1, 0.0])
     assert normal_law(mean, np.array([0.2, 0.4, 0.1]), 8).means(0, 3) == pytest.approx(mean, abs=1e-12)
+
+
+def test_each_trait_keeps_its_own_records_and_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trait 1's people say nothing about some of the records, and each of two traits adjusts for a column of its own."""
+    rng = np.random.default_rng(4)
+    fitted, says = _fitted(6, 1_000, 300, 0.9, rng), np.ones(300, dtype=bool)
+    says[[0, *range(60, 70), 299]] = False
+    model = fitted.scoring[1]
+    arrays = {name: getattr(model, name)[says] for name in ("store_rows", "signed_means", "signed_scales", "coefficients")}
+    fitted.scoring[1] = replace(model, posterior_draws=model.posterior_draws.subset(says), **arrays)
+    genetic = fitted.training[:, says] @ arrays["coefficients"]
+    fitted.people = (fitted.people[0], replace(fitted.people[1], genetic=genetic, predictor=genetic + model.alpha[0]), *fitted.people[2:])
+    fitted.scoring = [replace(own, alpha=np.append(own.alpha, np.zeros(2)), covariate_draws=np.vstack([own.covariate_draws, np.zeros((2, DRAWS))]),
+                              covariate_spread=np.vstack([own.covariate_spread, np.zeros((2, 1))])) for own in fitted.scoring]
+    covariates, columns = np.column_stack([np.ones(1_000), rng.standard_normal((1_000, 2))]), np.zeros((6, 2), dtype=bool)
+    columns[0, 0] = columns[1, 1] = True
+    group = related_traits._Group.of(fitted.scoring, fitted.people, covariates, columns.any(axis=0), fitted.targets)
+    dense = np.zeros((6, 300))
+    for row, own in zip(dense, fitted.scoring):
+        row[own.store_rows] = own.coefficients
+    expected = group.weights() @ dense
+    monkeypatch.setattr(related_traits, "_ROWS", 64)
+    for trait, (found, own) in enumerate(zip(with_relatives(fitted, covariates, columns, fitted.targets, tmp_path), fitted.scoring)):
+        np.testing.assert_array_equal(found.store_rows, own.store_rows)
+        np.testing.assert_allclose(found.coefficients, expected[trait, own.store_rows], atol=1e-12, err_msg=str(trait))

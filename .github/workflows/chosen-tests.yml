@@ -15,6 +15,7 @@ permissions:
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
   chosen-tests:

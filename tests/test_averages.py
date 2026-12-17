@@ -81,14 +81,53 @@ def test_slopes_integrate_to_the_evidence_of_normal_laws():
         return 0.5 * variance * products @ np.linalg.solve(matrix, products) - 0.5 * np.linalg.slogdet(matrix)[1]
 
     laws = [law_slopes.pooled((np.full((40, 1), variance), np.ones((40, 1))), np.arange(40), omega) for variance in (2e-4, 2e-3)]
-    middle = (np.arange(16) + 0.5) / 16
-    steps, weights = 3.0 * middle**2 - 2.0 * middle**3, 6.0 * middle * (1.0 - middle) / 16
     pairs = np.argwhere(np.triu(np.abs(gram) > 0.3 * 3000, 1))
     slopes = [
         law_slopes.sampled(np.ascontiguousarray(gram, np.float32), products, omega, *law_slopes.between(*laws, at), pairs, np.zeros(40), 12_000, 2_000, seed)[2].mean()
-        for seed, at in enumerate(steps)
+        for seed, at in enumerate(law_slopes.path(products, omega))
     ]
-    assert abs(weights @ slopes - (evidence(2e-3) - evidence(2e-4))) < 0.15
+    assert abs(law_slopes.STEP * sum(slopes) - (evidence(2e-3) - evidence(2e-4))) < 0.15
+
+
+@pytest.mark.parametrize("chi_square", [1.0, 30.0, 120.0])
+def test_the_path_between_two_laws_holds_all_that_one_record_can_gain(chi_square):
+    omega, gram, pairs = np.array([1e5]), np.full((1, 1), 1e5, np.float32), np.empty((0, 2), dtype=np.int64)
+    products = np.sqrt(chi_square * omega)
+    laws = [(np.array([[1e-30, variance]]), np.array([[1.0 - chance, chance]])) for variance, chance in ((1e-7, 0.5), (1e-3, 0.01))]
+
+    def evidence(law: law_slopes.Law) -> float:
+        spread = 1.0 + law[0][0] * omega[0]
+        return float(np.log(law[1][0] / np.sqrt(spread) @ np.exp(-0.5 * chi_square / spread)))
+
+    for first, second in (laws, laws[::-1]):
+        slopes = [law_slopes.sampled(gram, products, omega, *law_slopes.between(first, second, at), pairs, np.zeros(1), 20, 0, 1)[2].mean() for at in law_slopes.path(products, omega)]
+        assert abs(law_slopes.STEP * sum(slopes) - (evidence(second) - evidence(first))) < 0.01
+
+
+def test_a_given_log_normal_lies_where_the_packages_prior_has_it():
+    deviation = np.sqrt(np.array([0.5, 0.02, 0.0]))
+    variance, weight = law_slopes.normal_law(-17.1, 3.0, law_slopes.placed(deviation))
+    expected = (variance * weight).sum(axis=1)
+    np.testing.assert_allclose(expected[1] / expected[0], 0.02 / 0.5, rtol=1e-12)
+    np.testing.assert_allclose(np.log(expected[0]), -17.1 + 4.5, atol=0.01)
+
+
+def test_the_evidence_along_widths_is_the_sum_over_unlinked_records():
+    rng, count, people, total = np.random.default_rng(5), 3000, 100_000, np.log(2e-5)
+    offset = law_slopes.placed(np.sqrt(rng.uniform(0.02, 0.5, count)))
+    variance = lambda width: np.exp(offset[:, None] + total - 0.5 * width**2 + width * learn_law.SPREAD)
+    effect = rng.standard_normal(count) * np.sqrt(variance(2.5)[np.arange(count), rng.choice(learn_law.SPREAD.size, count, p=learn_law.SHARES)])
+    scores = people * effect + np.sqrt(people) * rng.standard_normal(count)
+    products = learn_law.Products.of(people * np.eye(count, dtype=np.float32), scores, people * (1.0 + float(effect @ effect)), people, 1)
+    with ThreadPoolExecutor(4) as pool:
+        found = learn_law.along_widths(products, total, offset, [3.0, 2.8, 2.6, 2.4, 2.2, 2.0], 10, 40, pool, 3)
+    sampled, noise = learn_law.between_widths(found)[-1], found[0]["noise"]
+
+    def exact(width: float) -> float:
+        spread = variance(width) + noise / people
+        return float(np.log(np.exp(-0.5 * np.square(scores / people)[:, None] / spread) / np.sqrt(spread) @ learn_law.SHARES).sum())
+
+    assert abs(sampled.mean(axis=0).sum() - (exact(2.0) - exact(3.0))) < 1.0 + 4.0 * learn_law.scatter(sampled, 0)
 
 
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
@@ -105,7 +144,7 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     products = learn_law.Products.of(gram, scores, square, people, 1)
     columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
     with ThreadPoolExecutor(4) as pool:
-        for name in ("few", "main"):
+        for name in ("few", "wide"):
             found = learn_law.learn(products, columns, name, 40, 40, pool, 3)
             told = learn_law.told(found, ["useful", "noise"])
             assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told

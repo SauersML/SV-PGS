@@ -4,7 +4,7 @@ run-name: "${{ github.event_name == 'pull_request' && github.event.pull_request.
 # Changes go to main untested, so every push to main asks for a test. One run goes at a time and only the newest push waits,
 # so main is tested without a break, each time as it is then. By hand:
 #   gh workflow run cpu-tests.yml
-# A run's name has the commit it tested. What broke a red one came between it and the last green one.
+# Whether main fits at all is known within minutes, from fits.yml. A run's name has the commit it tested. What broke a red one came between it and the last green one.
 on:
   push:
     branches: [main]
@@ -24,6 +24,7 @@ concurrency:
 
 env:
   UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
 
 jobs:
   tested-before:
@@ -44,35 +45,6 @@ jobs:
           echo "$GITHUB_SHA: ${ended:-not tested yet}"
           echo "ended=$ended" >> "$GITHUB_OUTPUT"
           [[ "$ended" != failure ]]
-
-  runtime-install:
-    needs: tested-before
-    if: ${{ !failure() && !cancelled() && !needs.tested-before.outputs.ended }}
-    # Catch runtime imports accidentally supplied only by the development environment.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
-
-      - name: uv sync (runtime dependencies only; no dev group, no GPU extra)
-        run: uv sync --no-dev
-
-      - name: Import every module of every package a run imports
-        run: |
-          uv run --no-dev python - <<'IMPORT_EVERY_MODULE'
-          import importlib
-          import pkgutil
-
-          from tests.sources import PACKAGES
-
-          for package in PACKAGES:
-              for module in pkgutil.walk_packages(importlib.import_module(package).__path__, f"{package}."):
-                  importlib.import_module(module.name)
-                  print(module.name, flush=True)
-          IMPORT_EVERY_MODULE
 
   cpu-fast-tests:
     needs: tested-before

@@ -64,7 +64,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool =
 
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    moments = moment_starts(statistics, prior)
+    moments = moment_starts(statistics, prior.log_variance_offset)
     start = initial_hyperparameters(prior, moments[0].mean_variance)
     oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     (point,) = oracle([start])
@@ -94,7 +94,7 @@ def test_a_solve_from_sites_that_are_wrong_about_everybody_ends_where_one_from_t
     under a wide prior promises far more than any likelihood can have. The solve is put back to the start's sites after a sweep or two."""
     _store_, _covariate, labels, sites, statistics, prior, gaussian, *_rest = _problem(tmp_path, 5)
     lattice = prior.log_variance_grid
-    wide = log_normal_hyperparameters(prior, float(np.log(moment_starts(statistics, prior)[0].mean_variance) + 4.0), float(lattice[1] - lattice[0]))
+    wide = log_normal_hyperparameters(prior, float(np.log(moment_starts(statistics, prior.log_variance_offset)[0].mean_variance) + 4.0), float(lattice[1] - lattice[0]))
     wrong = BernoulliSites.at(labels, sites.training, -40.0 * (2.0 * labels - 1.0), np.zeros(SAMPLES))
     ends = []
     for given in (sites, wrong):
@@ -123,7 +123,7 @@ def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Pa
 
         if off:
             monkeypatch.setattr(_FullDataMeanField, "_sweeps", carried)
-        (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])
+        (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)])
         assert point is not None and oracle.reweights > 1 and oracle.mean_move[0] <= 1.0 / DRAWS
         ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0])))
     (plain, passes), (low, low_passes), (high, high_passes) = ends
@@ -137,7 +137,7 @@ def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_
     from tests.test_full_data_fit import _expected
 
     _store_, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
     oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites]), np.random.default_rng(12)
     oracle.draw_count = 1 << 30  # solved to the last digits, so that the differences are of the evidence
     (point,) = oracle([start])
@@ -162,7 +162,7 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
     algebra's, and no pass over the genotypes is made for it."""
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    size = moment_starts(statistics, prior)[0].mean_variance
+    size = moment_starts(statistics, prior.log_variance_offset)[0].mean_variance
 
     def solved(mean_variance: float) -> _FullDataMeanField:
         oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
@@ -229,6 +229,32 @@ def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly
     size = np.square(x) @ variances + leverage * (1.0 + variances @ lengths)
     assert np.all(error <= sum(x.shape) * np.finfo(np.float64).eps * size)
     assert 0.5 * weights @ error <= 1e-3 * (0.5 / DRAWS) ** 2
+
+
+def test_a_further_oracle_has_the_metric_of_the_fit_s_own_until_its_sites_move(tmp_path: Path) -> None:
+    """It reads nothing to begin with, nor where it goes back to where it began, and what it makes of other sites is its own."""
+    _store_, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 9)
+    generator = np.random.default_rng(10)
+    names = "weights", "root", "targets", "group_squares", "member_squares", "projected_targets", "_cold_residual"
+    settings = gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1)
+    main, alone = (_FullDataMeanField(*settings, sites=[sites]) for _oracle in range(2))
+    held = {name: np.array(getattr(main, name)) for name in names}
+    before = len(gaussian.count.records)
+    order = _FullDataMeanField(*settings, order_seed=1, sites=[sites], metric_of=main)
+    assert len(gaussian.count.records) == before
+    assert order.member_squares is main.member_squares and order.visits != main.visits and order.visits == _FullDataMeanField(*settings, order_seed=1, sites=[sites]).visits
+    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=SAMPLES), generator.random(SAMPLES))
+    for oracle in (order, alone):
+        oracle._move_sites(0, moved)
+    for name in names:
+        np.testing.assert_array_equal(getattr(order, name), getattr(alone, name))
+        np.testing.assert_array_equal(getattr(main, name), held[name])
+    before = len(gaussian.count.records)
+    order._move_sites(0, sites)
+    assert len(gaussian.count.records) == before
+    np.testing.assert_array_equal(order.member_squares, main.member_squares)
+    with pytest.raises(ValueError, match="other sites"):
+        _FullDataMeanField(*settings, order_seed=1, sites=[moved], metric_of=main)
 
 
 def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: Path) -> None:
@@ -374,8 +400,32 @@ def test_a_binary_trait_s_orders_beside_each_other_give_the_mixture_they_give_on
     from tests.test_full_data_fit import assert_the_same_mixture
 
     *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
-    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
     main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
     assert main([start])[0] is not None
     apart, beside = (_mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=number) for number in (1, DRAWS))
     assert_the_same_mixture(beside, apart)
+
+
+def test_a_binary_trait_s_solutions_move_its_fitted_values_as_their_laws_means_do(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each solution has sites of its own. How far its fitted values lie from the first solution's, which its residual says, is the sum over all places
+    of what its law's means move there, in the first one's metric."""
+    from sv_pgs import place_weights
+    from sv_pgs.full_data_fit import _mode_mixture
+
+    *_rest, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path, 5)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior.log_variance_offset)[0].mean_variance)
+    main = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    assert main([start])[0] is not None
+    asked, moves, add = [], [], place_weights._Reading._add
+
+    def adding(self, new) -> None:
+        asked.append(self.asked)
+        moves.append(new.moves.copy())
+        add(self, new)
+
+    monkeypatch.setattr(place_weights._Reading, "_add", adding)
+    mixture = _mode_mixture(main, gaussian, statistics, prior, DRAWS, 1 << 22, 13, (start,), beside=DRAWS)
+    assert mixture.counts[0] > 1 and all(one is asked[0] for one in asked)
+    apart = np.sum(np.square(sum(moves) - asked[0].moves), axis=0) / asked[0].noise
+    assert np.all(apart <= 1e-6 * asked[0].resolution) and np.all(np.sum(np.square(asked[0].moves[:, 1:]), axis=0) > asked[0].resolution)

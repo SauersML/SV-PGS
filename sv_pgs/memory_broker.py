@@ -5,6 +5,10 @@ before it is made, so consumers that each plan against the whole ``ComputeBudget
 a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two and ``Lease.resize`` raise it,
 under the ledger's lock and never past the capacity. Per-block temporaries too small to charge are outside.
 
+Not every array has a lease, and what a fit frees stays in the heap for its next allocations. So once a fit's leases have a part for the process itself
+(``count_process``), the host's pool holds what the process has really taken since the scope began, where that is more than its leases. The freed blocks go back
+to the kernel when a lease has no room beside them.
+
 A device pool holds what CuPy's pool has reserved, free blocks included, plus what the device gave outside it (``_DeviceMeter``): live
 bytes alone would admit what the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation, so a device cache's
 lease only records what to drop, and ``reserve`` on a device makes room and holds nothing.
@@ -27,7 +31,8 @@ from typing import Any, Callable, Iterator
 import numpy as np
 
 from sv_pgs import gpu_guard
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy, usable_host_bytes
+from sv_pgs.progress import process_bytes
 
 HOST = "host"
 _CUPY_ALLOCATION_ALIGNMENT = 512
@@ -118,6 +123,9 @@ class MemoryBroker:
     settles: dict[str, Callable[[], None]] = field(default_factory=dict)
     leases: list[Lease] = field(default_factory=list)
     peaks: dict[str, int] = field(default_factory=dict)
+    # What the process held when the scope began; None where that can't be read.
+    began: int | None = None
+    counts_process: bool = False
 
     def __post_init__(self) -> None:
         for pool, capacity in self.capacities.items():
@@ -142,7 +150,26 @@ class MemoryBroker:
             meter = self.meters.get(pool)
             if meter is not None:
                 return int(meter())
-            return sum(lease.nbytes for lease in self.leases if lease.pool == pool)
+            return max(self._leased(pool), self._taken()) if pool == HOST else self._leased(pool)
+
+    def _leased(self, pool: str) -> int:
+        return sum(lease.nbytes for lease in self.leases if lease.pool == pool)
+
+    def _taken(self) -> int:
+        """What the process has taken since the scope began, freed blocks that it keeps included; 0 while the host's pool goes by its leases alone."""
+        return process_bytes() - self.began if self.counts_process and self.began is not None else 0
+
+    def count_process(self) -> None:
+        """From here on the host's pool holds no less than the process has taken."""
+        self.counts_process = True
+
+    def countable(self) -> int:
+        """The most of the host that fits may plan with: its capacity, or what the process has taken and can still take where that is less, without what
+        it holds that no lease names."""
+        with self._lock:
+            self._settle(HOST)
+            taken = self._taken()
+            return min(self.capacities[HOST], taken + usable_host_bytes()) - max(0, taken - self._leased(HOST))
 
     def remaining(self, pool: str) -> int:
         """What a new lease of ``pool`` could take without evicting anything (a metered pool's unused blocks returned
@@ -207,7 +234,8 @@ class MemoryBroker:
 
     def _settle(self, pool: str) -> None:
         settle = self.settles.get(pool)
-        if settle is not None:
+        # The host's freed blocks count only where the process holds more than the leases.
+        if settle is not None and (pool != HOST or self._taken() > self._leased(HOST)):
             settle()
 
     def _evict(self, lease: Lease) -> None:
@@ -409,18 +437,19 @@ def _glibc() -> Any | None:
 
 
 @contextmanager
-def _retain_freed_host_memory() -> Iterator[bool]:
-    """Keep the blocks a fit frees in the heap for its next allocations; yields whether it could (Linux with glibc). By default glibc
-    returns every block above 32 MB to the kernel, and a fit that frees larger temporaries spends its time in page faults."""
+def _retain_freed_host_memory() -> Iterator[Callable[[], None] | None]:
+    """Keep the blocks a fit frees in the heap for its next allocations; yields what gives them back to the kernel, or None where it can't keep them (Linux
+    with glibc can). By default glibc returns every block above 32 MB, and a fit that frees larger temporaries spends its time in page faults. Each thread
+    has a heap of its own, and every heap keeps the most it has ever held: together that can be several times what the fit holds at once."""
     libc = _glibc()
     if libc is None:
-        yield False
+        yield None
         return
     # mallopt takes an int: -1 is (size_t)-1, the largest trim threshold, which never trims.
     if libc.mallopt(_M_MMAP_MAX, 0) != 1 or libc.mallopt(_M_TRIM_THRESHOLD, -1) != 1:
         raise OSError("glibc refused mallopt(M_MMAP_MAX, 0) or mallopt(M_TRIM_THRESHOLD, -1)")
     try:
-        yield True
+        yield lambda: libc.malloc_trim(0)
     finally:
         libc.malloc_trim(0)
 
@@ -434,6 +463,7 @@ def memory_scope(budget: ComputeBudget) -> Iterator[MemoryBroker]:
         yield current
         return
     broker = MemoryBroker.from_budget(budget)
+    broker.began = process_bytes() if sys.platform.startswith("linux") else None
     cupy = _try_import_cupy() if budget.device_kind == "cuda" else None
     previous = None
     if cupy is not None:
@@ -443,7 +473,9 @@ def memory_scope(budget: ComputeBudget) -> Iterator[MemoryBroker]:
         cupy.cuda.set_allocator(_LedgerAllocator(broker, cupy))
     token = _CURRENT.set(broker)
     try:
-        with _retain_freed_host_memory():
+        with _retain_freed_host_memory() as give_back:
+            if give_back is not None:
+                broker.settles[HOST] = give_back
             yield broker
     finally:
         _CURRENT.reset(token)

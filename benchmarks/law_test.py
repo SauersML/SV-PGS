@@ -38,7 +38,9 @@ A prior made of published numbers fits these by construction, so each has three 
 own enrichments, from 1 to 20 in exons and 1 to 30 in conserved places, even on the log scale (38 would be all of the heritability); ``none_``, where
 nothing but frequency matters, structural variants neither; and ``against_``, where the published factor of one annotation is turned over, conserved
 places in the even draws and exons in the odd ones.
-``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort``
+``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Its genetic value comes from the true alleles, not from the
+dosages that every law here is about, so its row ``true`` is the law of the effects on the alleles, rescaled by one slope, and no ceiling: another law
+can be better. It shows what imputation errors do and doesn't count when a version is judged. Draws from ``FINAL`` on are for the last comparison: ``cohort``
 doesn't make them unless asked.
 """
 from __future__ import annotations

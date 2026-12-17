@@ -10,6 +10,7 @@ skipped. ``results/silent/README.md`` says how the traits were chosen, how the c
 import argparse
 import csv
 import io
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -48,6 +49,18 @@ def place(row: dict[str, str]) -> tuple[str, str, str]:
     return row["scenario"], row["heritability"], row["seed"]
 
 
+def short(stored: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Of the silent traits those on which ridge regression has a score, and of the ones beside them as many of each kind, the lowest seeds first."""
+    ridge = [row for row in stored if row["method"] == "ridge"]
+    counted = [row for row in ridge if row["group"] == SILENT and not nothing(row)]
+    needed, kept = Counter(row["scenario"] for row in counted), set(map(place, counted))
+    for row in sorted((row for row in ridge if row["group"] == BESIDE), key=lambda row: int(row["seed"])):
+        if needed[row["scenario"]] > 0:
+            needed[row["scenario"]] -= 1
+            kept.add(place(row))
+    return [row for row in stored if place(row) in kept]
+
+
 def table(stored: Iterable[dict[str, str]], fits: Iterable[dict[str, str]]) -> tuple[str, bool]:
     """Every trait and the four conditions; and whether all of them are met."""
     before, ridge = ({place(row): row for row in stored if row["method"] == name} for name in ("svpgs", "ridge"))
@@ -62,10 +75,13 @@ def table(stored: Iterable[dict[str, str]], fits: Iterable[dict[str, str]]) -> t
     for group in (SILENT, BESIDE):
         keys = [key for key, row in before.items() if row["group"] == group]
         mean = {name: np.array([sizes.value(found[key], "r2", 0.0) for key in keys]) for name, found in (("ridge", ridge), ("before", before), ("now", now))}
-        left, harm, allowed = (sum(map(test, (found[key] for key in keys))) for test, found in ((nothing, now), (worse_than_none, now), (worse_than_none, ridge)))
+        harm, allowed = (sum(worse_than_none(found[key]) for key in keys) for found in (now, ridge))
+        both = [key for key in keys if not nothing(ridge[key])]
+        left, neither = sum(nothing(now[key]) for key in both), [key for key in keys if nothing(ridge[key])]
         accurate = mean["now"].mean() >= SHARE_OF_RIDGE * mean["ridge"].mean() if group == SILENT else mean["now"].mean() >= mean["before"].mean() - ALLOWED_LOSS
         met += [left == 0, bool(accurate), harm <= allowed]
-        lines += [f"{group}: {left} of {len(keys)} without a score, before {sum(nothing(before[key]) for key in keys)}",
+        lines += [f"{group}: {left} of {len(both)} without a score where ridge has one, before {sum(nothing(before[key]) for key in both)}",
+                  f"{group}: {sum(nothing(now[key]) for key in neither)} of {len(neither)} without a score where ridge has none either, before {sum(nothing(before[key]) for key in neither)}",
                   f"{group}: mean r2 {mean['now'].mean():.4f}, before {mean['before'].mean():.4f}, ridge {mean['ridge'].mean():.4f}{'' if accurate else ', too low'}",
                   f"{group}: {harm} scores worse than none, before {sum(worse_than_none(before[key]) for key in keys)}, ridge {allowed}"]
     return "\n".join([*lines, "passed" if all(met) else "not passed"]), all(met)
@@ -82,8 +98,10 @@ def main() -> None:
     parser.add_argument("--commit", default="HEAD")
     parser.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     parser.add_argument("--limit", type=float, default=1200.0, help="seconds after which a fit is stopped and counts as no fit")
+    parser.add_argument("--short", action="store_true", help="only the 8 silent traits that count, and 8 beside them")
     args = parser.parse_args()
     stored = read((FOLDER / "stored.tsv").read_text())
+    stored = short(stored) if args.short else stored
     names = [f"{scenario}_h{heritability}_s{seed}" for scenario, heritability, seed in dict.fromkeys(map(place, stored))]
     contest.fit([args.cohort], ["svpgs"], names, args.workers, args.limit, args.commit, args.out)
     text, passed = table(stored, read(contest.rows([args.cohort], args.out, ["svpgs"], names)))
