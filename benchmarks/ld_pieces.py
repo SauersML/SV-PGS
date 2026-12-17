@@ -81,14 +81,14 @@ def least_cost(costs: np.ndarray, price: float, widest: int) -> np.ndarray:
     return np.array(cuts[::-1])
 
 
-def priced(costs: np.ndarray, pairs: float) -> tuple[np.ndarray, float]:
+def priced(costs: np.ndarray, pairs: float, widest: int = REACH) -> tuple[np.ndarray, float]:
     """The cuts at the lowest price that keeps the pieces within ``pairs`` stored pairs."""
     low, high = -14.0, 4.0
     for _step in range(24):
         middle = 0.5 * (low + high)
-        cuts = least_cost(costs, 10.0**middle, REACH)
+        cuts = least_cost(costs, 10.0**middle, widest)
         low, high = (middle, high) if np.sum(np.diff(cuts).astype(float) ** 2) > pairs else (low, middle)
-    return least_cost(costs, 10.0**high, REACH), 10.0**high
+    return least_cost(costs, 10.0**high, widest), 10.0**high
 
 
 def cut_costs(excess: np.ndarray) -> np.ndarray:
