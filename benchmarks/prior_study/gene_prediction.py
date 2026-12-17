@@ -98,8 +98,9 @@ def posterior_means(column: np.ndarray, columns: int, carried: np.ndarray, estim
     """The three scores' effects. ``carried`` is an estimate's precision. ``as_fitted``: with genes only under the prior ``genes.priors`` gives
     a fit, in which 1 - CAUSAL of the genes have no effect at all, rather than what is left of their variants' own."""
     whole = np.bincount(column, carried, columns)
-    slope = np.bincount(column, carried * estimate, columns) / np.maximum(whole, 1e-300)
-    own = (1.0 - rho) * variance * np.bincount(column, carried**2, columns) / np.maximum(whole, 1e-300) ** 2
+    divisor = np.where(whole > 0.0, whole, 1.0)
+    slope = np.bincount(column, carried * estimate, columns) / divisor
+    own = (1.0 - rho) * variance * np.bincount(column, carried**2, columns) / divisor**2
     parts = [(1.0 - CAUSAL, 0.0), (CAUSAL, rho * variance + own)] if as_fitted else [(1.0 - CAUSAL, CAUSAL * own), (CAUSAL, rho * variance + CAUSAL * own)]
     one = CAUSAL * (1.0 - CAUSAL)
     scores = {
