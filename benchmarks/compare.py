@@ -3,7 +3,7 @@
     uv run --with msprime==1.3.4 --with numpy==1.26.4 python -m benchmarks.compare STORE BASE NEW --level seconds --workers 16
 
 BASE and NEW are commits. ``LEVELS``: ``seconds`` are small studies, among them the 48 of ``one_strong_record`` whose whole signal a fit can lose, and yes/no traits
-with 1 % cases; ``minutes`` are the 144 of the yardstick. Every trait is fitted by itself, in the checkout of its commit, NEW and BASE one after the
+with 1 % cases; ``minutes`` are the 204 of the yardstick. Every trait is fitted by itself, in the checkout of its commit, NEW and BASE one after the
 other on the same processors. Each study's line goes to a file of this run in STORE, and what STORE has of a commit already isn't fitted again, so a
 commit of main is fitted once for everybody. ``--time`` fits both anyway: seconds are compared only between fits of one run.
 
@@ -82,7 +82,7 @@ def parts(seeds: Mapping[str, Sequence[int]], looks: int = LOOKS) -> list[tuple[
 
 LEVELS = {
     "seconds": Level(tuple(strong + small for strong, small in zip((*parts({STRONG: range(48)}, 2), (), ()), parts(SEEDS))), 0.02, 1, 300),
-    "minutes": Level(tuple(parts(dict.fromkeys(yardstick.SETTINGS, yardstick.SEEDS))), 0.005, 2, 900),
+    "minutes": Level(tuple(parts(dict.fromkeys(yardstick.EVERY, yardstick.SEEDS))), 0.005, 2, 900),
 }
 
 

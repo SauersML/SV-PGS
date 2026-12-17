@@ -1,21 +1,51 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
-**Answer.** None of these twelve settings is like a real trait studied in 100,000 people: they were chosen because they are hard for SV-PGS, and all of them have more acting records or more signal for each
-independent piece of the genome than published traits. In them it is, before the repair of V, behind the elastic net by .033 of r2 on average (standard error .006) and behind LDpred2 by .021 (.006). It is level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007). The .021 looks better than most settings do:
-in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .035. With a learned slope of effect
+**Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average; in the hard ones it was behind two of them before the repair of V, and hasn't been fitted there since.
+With the numbers of real traits it leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
+With 2 % cases its predicted risks are mostly worse than those from the covariates alone.
+All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
+
+Before the repair of V, in the hard settings, which were chosen because the package looked weak in them, it was behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
+The .021 looks better than most settings do: in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .035. With a learned slope of effect
 size over allele frequency none of the four is ahead on average. Behind the best of the four, picked for each setting after seeing the scores, main is by .050 (.006) and the version with the slope by .017 (.003).
 
-So these losses show where SV-PGS has a limit. They don't show what it loses on real traits, nor that it loses nothing there: with little signal, many weak effects and few strong ones look alike.
-Five settings with published numbers are being fitted.
+*V is the evidence by which the package chooses its prior. In `3103129bd3` and `b94947e44d` it can be far too high; `b43345b930`, from later that day, has the repair.
+The hard settings will be fitted again with it, and the old rows stay.*
 
-*V is the evidence by which the package chooses its prior. In every version so far it can be far too high, so both versions below may change
-once it is repaired. They will be fitted again then, and these rows stay.*
+## In settings like real traits
+
+Five settings with as many acting records for each independent piece, and as much signal for each, as published for real traits with 100,000 people (the disease with few cases: 500,000).
+They were chosen by these two numbers alone, before any fit, and stay as they are. Four traits a study, twelve studies a setting. The loss is the other method's r2 less the
+package's, with its standard error; below 0 the package leads. The package is `b43345b930`, main with the repair of V; `Change` is what its r2 gained over `3103129bd3`, main before it, on the same traits. A region has 8,000 people and 5,000 records.
+
+| Setting | Like | Acting records per piece | Signal per acting record | r2 of main | Change | Loss to the elastic net | to LDpred2 | to ridge, per allele | to ridge, per SD | Studies | Traits without an end |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `real_disease` | Disease, 10 % cases | .05 | 1.2 | .122 | .006 (.011) | -.029 (.016) | -.031 (.009) | -.059 (.017) | -.078 (.018) | 12 | 0 of 48 |
+| `real_measured` | Measured trait | .12 | 1.5 | .210 | .003 (.003) | -.012 (.011) | -.009 (.006) | -.064 (.014) | -.097 (.016) | 12 | 1 of 48 |
+| `real_most_polygenic` | The most polygenic | .5 | .98 | .288 | .007 (.002) | -.014 (.009) | .014 (.007) | -.020 (.010) | -.066 (.012) | 12 | 4 of 48 |
+| `real_few_cases` | Disease with few cases | .013 | 2.6 | .071 | -.001 (.003) | -.018 (.011) | -.029 (.017) | -.048 (.020) | -.052 (.022) | 12 | 0 of 48 |
+| `real_strong_ld` | Measured trait, in dense LD | .12 | 1.5 | .132 | .006 (.004) | -.018 (.007) | -.021 (.008) | -.024 (.010) | -.043 (.010) | 12 | 1 of 48 |
+| all like real traits | | | | .165 | .004 (.002) | -.018 (.005) | -.015 (.005) | -.043 (.009) | -.067 (.011) | 60 | 6 of 240 |
+
+- **Who leads:** the package in every setting against both ridge regressions and the elastic net. LDpred2 leads for the most polygenic traits, in 9 of 12 studies; in the other four the package does.
+- **Where the lead comes from:** a fit begins with one density of effects for all records, and with the weights for annotations, for allele frequency and for the classes of variants switched off. In 119 of the 234 fits that ended none of the 17 was ever tried.
+  There the package is behind LDpred2 by .005 (.003) and level with the elastic net (.001 behind, .004); in the other 115 it leads both by about .035 (.010). Traits with more signal try more, so this doesn't show yet that trying them all would bring the other half forward.
+- **Not fair in one point:** the simulated effects are larger near the start of a gene (1.6 times the variance for each standard deviation of the distance's logarithm), and the package is told where genes start. The other four methods can't use that. How much of the lead is due to it isn't measured yet.
+- **The repair of V** raised r2 by .004 (.002) on average. Fits with an r2 below .02 where another method had one above .05 fell from 9 to 3.
+- **Certificates:** none of the 234 is certified. Since a change that morning a fit that never tried one of its weights doesn't count as converged; by the older rule 158 of 232 were certified before the repair.
+- **Worse than no genetics with few cases:** in 36 of the 48 traits with 2 % cases the predicted risks are further from the true ones than those from age, sex and ancestry alone (`log_loss_saved` below 0; before the repair in 29 of 44).
+  In 32 of the 36 the package finds almost nothing (r2 below .02) and still doesn't shrink its scores to 0. With 10 % cases it is 10 of 48 (before: 17).
+- **The size of the scores:** the slope of the truth on the score is .23 in the median with 2 % cases, where 1 is right, so they are spread too far; with 10 % cases it is .97. For measured traits it is 1.4 to 1.8, so those scores are too narrow.
+- One region can't show what a whole genome gives. [`contest_realistic`](../contest_realistic) does this with larger studies.
+
+The disease with few cases
+is the mean of the logarithms of 13 published diseases, five of which were counted by a method that sees mainly large effects.
 
 ## Against the best other method of each setting
 
 `loss` is the rival's r2 less the package's, with its standard error over studies; below 0 the package leads. Studies with one seed share their people
 in every setting, so the row for all settings has the error of independent seeds. r2 is against the true genetic value of
-3,000 people who weren't in training. `3103129bd3` is main on the morning of 17 December. `b94947e44d` is a version with the slope, which isn't in main.
+3,000 people who weren't in training. `3103129bd3` is main on the morning of 17 December. `b94947e44d` is a version with the slope; a later form of it is in main since that day.
 
 | Setting | What is special | Acting records per piece | Signal per acting record | Signal per piece | Best other method | Its r2 | Main | Loss | Studies lost | Loss with the slope |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -107,7 +137,7 @@ That looks like at least three causes, not one:
 
     uv run --with msprime==1.3.4 --with numpy==1.26.4 python -m benchmarks.yardstick fit FOLDER NAME=COMMIT --workers 8
 
-makes the 144 studies (seeds 1000200 to 1000211), fits each trait by itself with that commit, and adds its rows and its lines in the tables. It takes
-three to four hours on 16 processors; `--seeds 1000200 1000206` and `--seeds 1000206 1000212` split it. The other methods aren't fitted again, and a study that
+makes the 204 studies (seeds 1000200 to 1000211), fits each trait by itself with that commit, and adds its rows and its lines in the tables. It takes
+about four hours on 16 processors, a third of them for the settings like real traits; `--settings` takes only some and `--seeds 1000200 1000206` and `--seeds 1000206 1000212` split it. The other methods aren't fitted again, and a study that
 differs from the stored one is refused. Several versions can be given at once, and a run that was cut off goes on where it stopped. The settings are in [`yardstick.py`](../../yardstick.py), and
 [`hunt.py`](../../hunt.py) says what their names mean.
