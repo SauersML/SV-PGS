@@ -520,6 +520,11 @@ _ORACLE_VALUES = (
 # The oracle's own live arrays per model beyond a model state's: over the members, the metric's column squares (per
 # member and per group); over the samples, the metric's weights, root weights and targets, the
 # training targets, the projected target and the cold start's residual.
+_METRIC_ARRAYS = (
+    "weights", "root", "targets", "models", "covariate_rank", "group_squares", "member_squares", "regressions", "projected_targets", "_bernoulli_offset", "_bernoulli_size",
+    "_bernoulli_ceiling",
+)
+"""What ``_install_metric`` makes of an oracle's sites, each new every time."""
 _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _LAW_MOMENTS = ("log normalizer", "mean", "variance", "third", "fourth")  # what ``tilted_laws`` says of a law
@@ -735,11 +740,11 @@ def order_bytes(members: int, samples: int, covariates: int, on_card: bool = Fal
     return state_bytes(samples, members, covariates) + sweeps + _FLOAT_BYTES * ((2 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
 
 
-def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
-    """What one model's state takes on the host for as long as its fit runs, with the records regressed on ``covariate_count`` covariates (0 on the processors)."""
-    return _FLOAT_BYTES * (
-        (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS) + covariate_count) * member_count + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * sample_count
-    )
+def state_bytes(sample_count: int, member_count: int, covariate_count: int, own_metric: bool = True) -> int:
+    """What one model's state takes on the host for as long as its fit runs, with the records regressed on ``covariate_count`` covariates (0 on the processors), or
+    without all that is its metric's."""
+    of_members, of_samples = (len(_ORACLE_MEMBER_ARRAYS) + covariate_count, len(_ORACLE_SAMPLE_ARRAYS)) if own_metric else (0, 0)
+    return _FLOAT_BYTES * ((len(_MODEL_STATE_ARRAYS) - 1 + of_members) * member_count + (1 + of_samples) * sample_count)
 
 
 class _FullDataMeanField:
@@ -770,7 +775,8 @@ class _FullDataMeanField:
     (``memory_broker``) when the oracle is built: the state, three p x M arrays (mean, variance and
     shift) and the n x M residuals; the metric's member arrays (``_ORACLE_MEMBER_ARRAYS``); and
     the metric's sample arrays (``_ORACLE_SAMPLE_ARRAYS``: a binary model's weights and working response go through
-    the ledger with them). The cold start is a recipe, not a copy: zero moments or the caller's start means (held by
+    the ledger with them). A further oracle of a mode search has the metric of the fit's own (``metric_of``), a binary
+    model's until its sites move. The cold start is a recipe, not a copy: zero moments or the caller's start means (held by
     reference), the start's sites, and the residual they leave. A snapshot is one model's state (``_ModelState``: three
     p-vectors, its residual and its sites), never every model's arrays: the entry state of a call (M of them, dropped
     when the call returns), each start's solved state per model (at most two per model, dropped with the call), the
@@ -783,8 +789,9 @@ class _FullDataMeanField:
     def __init__(
         self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
         noise: F64Array, order_seed: int | None = None, start_mean: F64Array | None = None,
-        sites: Sequence[BernoulliSites | None] | None = None,
+        sites: Sequence[BernoulliSites | None] | None = None, metric_of: "_FullDataMeanField | None" = None,
     ) -> None:
+        """``metric_of``: the fit's oracle whose sites these are. What it made of them, which nobody changes, is this one's too until its sites move."""
         self.gaussian = gaussian
         self.prior = prior
         self.draw_count = int(draw_count)
@@ -793,7 +800,9 @@ class _FullDataMeanField:
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self.statistics = statistics
-        self.member_blocks = _members_by_block(self.ties, [np.arange(block.start, block.stop) for block in statistics.blocks()])
+        self.member_blocks = (
+            _members_by_block(self.ties, [np.arange(block.start, block.stop) for block in statistics.blocks()]) if metric_of is None else metric_of.member_blocks
+        )
         if order_seed is not None:
             # A mixture component's sweep order (``_mode_mixture``): the members of each piece of neighbours in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns. All orders have the same pieces and so share their sweeps' products.
@@ -809,11 +818,6 @@ class _FullDataMeanField:
         self.training = np.asarray(to_host(gaussian.training), dtype=np.float64)
         self.sample_count = int(self.training.shape[0])
         self.training_counts = np.asarray(gaussian.training_counts, dtype=np.int64)
-        self._broker = current_broker()
-        if self._broker is not None:
-            regressed = 0 if gaussian.array_module is np else int(gaussian.covariates.shape[1])
-            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, prior.variant_count, regressed), "the mean-field oracle's state")
-            lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
         # update. Every metric-bound array (the projector, the column squares and regressions, the projected targets) is
@@ -821,9 +825,17 @@ class _FullDataMeanField:
         self.sites: list[BernoulliSites | None] = list(sites) if sites is not None else [None] * model_count
         if len(self.sites) != model_count:
             raise ValueError("sites needs one entry (None for a quantitative model) per model")
-        self._training_targets = np.asarray(to_host(gaussian.targets), dtype=np.float64).copy()
+        if metric_of is not None and any(mine is not theirs for mine, theirs in zip(self.sites, metric_of.sites, strict=True)):
+            raise ValueError("metric_of is at other sites")
+        self._broker = current_broker()
+        if self._broker is not None:
+            regressed = 0 if gaussian.array_module is np else int(gaussian.covariates.shape[1])
+            own = metric_of is None or self.metric_key is not None  # where sites move, a metric of its own follows
+            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, prior.variant_count, regressed, own), "the mean-field oracle's state")
+            lease.release_with(self)
+        self._training_targets = np.asarray(to_host(gaussian.targets), dtype=np.float64).copy() if metric_of is None else metric_of._training_targets
         # A binary model's column squares and regressions per sites key: (its sites, weakly, those, their cache lease or None
-        # outside a ledger's scope); ``_group_columns``. Their leases go with the oracle.
+        # outside a ledger's scope); ``_group_columns``. Their leases go with the oracle. Those of ``metric_of`` are charged there.
         self._square_cache: dict[bytes, tuple] = {}
         if gaussian.metric_key is not None:
             # ``gaussian`` is in another oracle's binary metric: a quantitative model's squares are the mask's, which a
@@ -833,7 +845,13 @@ class _FullDataMeanField:
                 raise ValueError("the likelihood's binary models must be this oracle's")
         self._codes: Any = None  # the visiting order's genotypes on a card (``card_codes``) and the covariates beside them
         self._card_covariates: Any = None
-        self._install_metric()
+        if metric_of is None:
+            self._install_metric()
+        else:
+            for name in _METRIC_ARRAYS:
+                setattr(self, name, getattr(metric_of, name))
+            own_keys = self.metric_key or ()
+            self._square_cache.update({key: (held, columns, None) for key, (held, columns, _lease) in list(metric_of._square_cache.items()) if key in own_keys})
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
             raise ValueError("a model's training rows do not outnumber its covariates' rank")
@@ -886,7 +904,7 @@ class _FullDataMeanField:
             self.mean[...] = self._cold_mean
             for model in range(model_count):
                 self.residual[model], = self._sample_residuals([model])
-        self._cold_residual = [values.copy() for values in self.residual]
+        self._cold_residual = self.projected_targets if start_mean is None else [values.copy() for values in self.residual]
         # Each model's passes a solve from the cold start needs, as last measured (``_solved``): the first call's solve,
         # which starts there, then each cold solve's own (its passes where it converged, one more than it used where it
         # was abandoned); and the calls at which its budgeted cold solve was due, run or not.
@@ -2674,7 +2692,7 @@ def _mode_mixture(
         # Each component from its own means and noise, the pair at which it was a fixed point.
         found, missed = solved(f"start{index}", lambda: type(main)(
             gaussian, *settings, working_bytes, seed, np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise),
-            start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
+            start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites), metric_of=main,
         ), solving)
         admit(found, missed)
         for model, component in found.items():
@@ -2690,7 +2708,7 @@ def _mode_mixture(
         noise = np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments])
         admit(*solved("ridge", lambda: type(main)(
             gaussian, *settings, working_bytes, seed, main.noise.copy(), start_mean=_ridge_mean(gaussian, statistics, prior, moments, draw_count, noise),
-            sites=list(main.sites),
+            sites=list(main.sites), metric_of=main,
         ), searching))
     tried = range(1, orders + 1) if searching else range(0)
     ended: dict[int, tuple[dict[int, _Component], I64Array]] = {}
@@ -2700,7 +2718,7 @@ def _mode_mixture(
     def in_order(order: int, source: Any) -> None:
         nonlocal following
         outcome = solved(f"order{order}", lambda: type(main)(
-            gaussian.on(source), *settings, working_bytes // beside, seed, main.noise.copy(), order_seed=order, sites=list(main.sites),
+            gaussian.on(source), *settings, working_bytes // beside, seed, main.noise.copy(), order_seed=order, sites=list(main.sites), metric_of=main,
         ), searching)
         with admitting:
             ended[order] = outcome
