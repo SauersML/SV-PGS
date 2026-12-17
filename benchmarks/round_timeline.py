@@ -47,7 +47,7 @@ import io
 import json
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 try:
@@ -71,7 +71,7 @@ LOOP_PHASES = ("mean_field_solve", "eb")
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the band route's form, the
 response's posterior solves, the factor's among them, and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
@@ -109,13 +109,9 @@ class Step:
     @property
     def unattributed(self) -> float:
         """The step's seconds no phase inside it covers (the union of their spans, clipped to the step's)."""
-        spans = sorted((max(phase.start, self.phase.start), min(phase.end, self.phase.end)) for phase in self.inside)
-        covered, reach = 0.0, self.phase.start
-        for start, end in spans:
-            if end > reach:
-                covered += end - max(start, reach)
-                reach = end
-        return max(self.phase.seconds - covered, 0.0)
+        clipped = [replace(phase, end=min(phase.end, self.phase.end), seconds=min(phase.end, self.phase.end) - max(phase.start, self.phase.start))
+                   for phase in self.inside]
+        return max(self.phase.seconds - profile_log.covered(clipped), 0.0)
 
 
 @dataclass

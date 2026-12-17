@@ -15,9 +15,9 @@ from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step
-from tests.test_dosage_store import _write_store
-from tests.test_full_data_fit import _budget
+from tests.stores import write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
 _DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
@@ -67,10 +67,10 @@ def _problem(root, linked: bool):
     if linked:
         dosage = 2 * np.where(rng.random((320, 4)) < 0.1, 1 - signs[:, :1], signs[:, :1])
     phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
-    _write_store(root / "store", [{"chr22": 1000 * dosage.T}])
+    write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], _budget(), 64, root / "ld",
+        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], cpu_budget(), 64, root / "ld",
     )
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(
@@ -89,7 +89,7 @@ def _solved(problem):
     """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
     statistics = problem.statistics
     gaussian = DualGaussian(
-        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, _budget(), 1 << 26)),
+        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, cpu_budget(), 1 << 26)),
         training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
     )
     oracle = _FullDataMeanField(gaussian, statistics, [problem.prior], _DRAWS, _BYTES, 13, np.ones(1))
