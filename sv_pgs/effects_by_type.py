@@ -317,10 +317,10 @@ def record_lengths(table: VariantTable) -> F64Array:
     return np.where(np.isfinite(stated), stated, lengths)
 
 
-REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "low", "high", "note")
-STATUS = "experimental, interval not calibrated"
-"""What every row says of itself until the intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives no
-``verdict`` either."""
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "note")
+STATUS = "experimental, no interval"
+"""What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
+an interval nor a ``verdict``."""
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -330,7 +330,7 @@ def effect_report(
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    the whole variance is given nor are effects above a size counted. A model whose search for the prior did not settle has no intervals, as its scores have no variances, and one that found
+    the whole variance is given nor are effects above a size counted. A model whose search for the prior did not settle says so in each line, and one that found
     ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -341,7 +341,7 @@ def effect_report(
     for place, (name, model) in enumerate(zip(model_names, scoring)):
         rows, law = model.store_rows, model.posterior_draws
         if nothing[place]:
-            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, np.nan, np.nan, "the fit found no genetic variance it can measure"))
+            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, "the fit found no genetic variance it can measure"))
             continue
         if laid is None or not np.array_equal(laid[0], rows):
             laid = rows, Layout.of(
@@ -365,7 +365,6 @@ def effect_report(
         for (group, quantity), draws in quantities(tally, values, size).items():
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
-            found = finding(quantity, draws)
-            shown = (found.low, found.high, TOGETHER if group in SMALL and ALL_SMALL in counts else "") if settled[place] else (np.nan, np.nan, "the search for the prior did not settle")
-            lines.append((name, STATUS, group, counts[group], quantity, found.estimate, *shown))
+            notes = [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the search for the prior did not settle"] * (not settled[place])
+            lines.append((name, STATUS, group, counts[group], quantity, finding(quantity, draws).estimate, "; ".join(notes)))
     return lines
