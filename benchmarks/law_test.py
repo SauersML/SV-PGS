@@ -34,6 +34,10 @@ records act (O'Connor et al. 2019). ``faint`` also has the heritability of such 
 ``sparse``, ``sparse5``, ``dense``, ``dense5`` and ``few`` are the realistic ones: that heritability, as many acting records as a measured trait, a
 disease, the measured trait and the disease with the most (51,000 and 30,400 in a genome, 620 and 370 here), and a disease studied with few cases
 (1,300, so 16), and factors that give the published enrichments against all records, 13 times the heritability in conserved places and 7.5 times in exons.
+A prior made of published numbers fits these by construction, so each has three more kinds with other annotations: ``wide_``, where every trait has its
+own enrichments, from 1 to 20 in exons and 1 to 30 in conserved places, even on the log scale (38 would be all of the heritability); ``none_``, where
+nothing but frequency matters, structural variants neither; and ``against_``, where the published factor of one annotation is turned over, conserved
+places in the even draws and exons in the odd ones.
 ``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort``
 doesn't make them unless asked.
 """
@@ -71,15 +75,17 @@ CONSERVED, COMMON, RARE = 0.026, 0.2, 0.01
 REACH = 50_000
 """The distance in base pairs over which a smooth annotation's correlation falls to 1/e."""
 ENRICHED = {"in_exon": 9.0, "conserved": 20.0, "activity": 2.0}
+WIDEST = {"in_exon": 20.0, "conserved": 30.0}
+"""The largest enrichment against all records in the ``wide_`` traits."""
 DENSE, PUBLISHED, DISEASE = (1 / 100, 0.5, -0.38, USEFUL), (140 / 100_000, 1.0, -0.5, USEFUL), (65 / 100_000, 1.0, -0.5, USEFUL)
 """The mean chance to act, the share of a factor's logarithm that raises the chance (the rest is in the effect's variance), the frequency power, and
 the annotations' factors."""
 TRAITS = {
     "measured": (0.05, None, 4, DENSE), "weak": (0.01, None, 2, DENSE), "cases5": (0.05, 0.05, 2, DENSE), "cases1": (0.05, 0.01, 2, DENSE), "nothing": (0.0, None, 1, DENSE),
     "nothing5": (0.0, 0.05, 1, DENSE), "published": (0.05, None, 2, PUBLISHED), "faint": (0.006, None, 2, PUBLISHED), "disease": (0.05, 0.05, 2, DISEASE),
-    "sparse": (0.006, None, 2, (140 / 100_000, 1.0, -0.5, ENRICHED)), "sparse5": (0.006, 0.05, 2, (65 / 100_000, 1.0, -0.5, ENRICHED)),
-    "dense": (0.006, None, 2, (620 / 100_000, 1.0, -0.5, ENRICHED)), "dense5": (0.006, 0.05, 2, (370 / 100_000, 1.0, -0.5, ENRICHED)),
-    "few": (0.006, 0.01, 2, (16 / 100_000, 1.0, -0.5, ENRICHED)),
+} | {
+    annotations + kind: (0.006, cases, 2, (acting / 100_000, 1.0, -0.5, annotations or ENRICHED))
+    for annotations in ("", "wide_", "none_", "against_") for kind, cases, acting in (("sparse", None, 140), ("sparse5", 0.05, 65), ("dense", None, 620), ("dense5", 0.05, 370), ("few", 0.01, 16))
 }
 """Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, how many draws, and the law's form. New ones
 go to the end: a trait's draws depend on its place."""
@@ -133,13 +139,28 @@ def spreads(codes: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, np.n
     return np.concatenate(plain), np.concatenate(left)
 
 
+def own_factors(annotations: str, records: dict[str, np.ndarray], index: int, seed: int) -> dict[str, float]:
+    """The factors of one trait of a kind whose traits have their own."""
+    if annotations == "none_":
+        return {"SV": 1.0}
+    if annotations == "against_":
+        turned = "in_exon" if seed % 2 else "conserved"
+        return ENRICHED | {turned: 1.0 / ENRICHED[turned]}
+    rng, factors = np.random.default_rng([SEED, 2, index, seed]), dict(ENRICHED)
+    for name, widest in WIDEST.items():
+        share = float(np.mean(records[name] > 0))
+        enrichment = min(widest ** rng.random(), 0.9 / share)
+        factors[name] = enrichment * (1.0 - share) / (1.0 - enrichment * share)
+    return factors
+
+
 def true_parts(records: dict[str, np.ndarray], spread: np.ndarray, form: tuple[float, float, float, dict[str, float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Every record's chance to act, and its effect's variance if it does as a size times a function of frequency, before the trait's scale. Where the
     chance would pass 1, the size takes the rest of the factor."""
     acting, share, power, strengths = form
-    factor = np.where(records["kind"] >= STRUCTURAL, SV_FACTOR, 1.0)
-    for name, strength in strengths.items():
-        factor = factor * strength ** records[name].astype(np.float64)
+    factor = np.where(records["kind"] >= STRUCTURAL, strengths.get("SV", SV_FACTOR), 1.0)
+    for name in (name for name in strengths if name != "SV"):
+        factor = factor * strengths[name] ** records[name].astype(np.float64)
     chance = np.minimum(factor**share * (acting / np.mean(factor**share)), 1.0)
     return chance, factor / chance, np.maximum(spread, 1e-12) ** power
 
@@ -197,12 +218,13 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
         return value - value.mean()
 
     for index, (kind, (heritability, cases, draws, form)) in enumerate(TRAITS.items()):
-        parts = true_parts(records, spread, form)
-        laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
         for seed in range(FINAL, FINAL + draws) if final else range(draws):
             rng, name = np.random.default_rng([SEED, 1, index, seed]), f"{kind}_{seed}"
             if name in traits:
                 continue
+            strengths = own_factors(form[3], records, index, seed) if isinstance(form[3], str) else form[3]
+            parts = true_parts(records, spread, (*form[:3], strengths))
+            laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
             for label, (chance, size, by_frequency) in laws.items():
                 variance = size * by_frequency
                 variance = variance * (heritability / float(chance @ (variance * left)))

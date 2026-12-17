@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from sv_pgs.column_space import column_space
+from sv_pgs.column_space import column_space, covariance_root, covariate_basis
 
 
 @pytest.mark.parametrize("lost", [0, 1, 2])
@@ -20,6 +20,36 @@ def test_the_column_space_is_the_dense_one_when_columns_repeat(lost, scale) -> N
     _left, from_triangle, right_too = column_space(np.linalg.qr(columns, mode="r"), rows=50)
     np.testing.assert_allclose(from_triangle, singular, rtol=1e-12)
     np.testing.assert_allclose(right_too @ right_too.T, right @ right.T, atol=1e-12)
+
+
+def test_the_covariates_basis_does_not_depend_on_their_units_and_means() -> None:
+    rng = np.random.default_rng(4)
+    first, second = rng.standard_normal((2, 200))
+    plain = covariate_basis(np.column_stack([np.ones(200), first, second]))
+    # A mean of 7 and a spread of 1e-9, a unit of 1e12, one that is constant but for the rounding of its values, and one that the others make up.
+    odd = np.column_stack([np.ones(200), 7.0 + 1e-9 * first, 1e12 * second, np.full(200, 0.1) * 3.0, first - 2.0 * second])
+    basis = covariate_basis(odd)
+    for columns, coefficients, covariates in ((*plain, np.column_stack([np.ones(200), first, second])), (*basis, odd)):
+        assert columns.shape == (200, 3) and np.all(columns[:, 0] == 1.0)
+        np.testing.assert_allclose(columns.T @ columns, 200.0 * np.eye(3), rtol=0, atol=1e-11)
+        # Here the covariates' own digits count: 7 and its rounding, times a coefficient of 1e9.
+        np.testing.assert_allclose(covariates @ coefficients, columns, rtol=0, atol=1e-5)
+    # 7 + 1e-9 x holds x to about seven digits.
+    np.testing.assert_allclose(basis.columns @ basis.columns.T, plain.columns @ plain.columns.T, rtol=0, atol=1e-5)
+    assert np.all(basis.coefficients[3] == 0.0)
+
+
+def test_an_intercept_alone_and_constant_covariates_have_the_intercept_for_a_basis() -> None:
+    for others in (np.zeros((9, 0)), np.zeros((9, 2)), np.full((9, 1), 7.1)):
+        columns, coefficients = covariate_basis(np.column_stack([np.ones(9), others]))
+        np.testing.assert_array_equal(columns, np.ones((9, 1)))
+        np.testing.assert_array_equal(coefficients, np.eye(1 + others.shape[1], 1))
+
+
+def test_a_covariance_is_its_root_times_the_root() -> None:
+    half = np.random.default_rng(5).standard_normal((4, 2))
+    root = covariance_root(half @ half.T)
+    np.testing.assert_allclose(root @ root.T, half @ half.T, atol=1e-13)
 
 
 def test_no_columns_and_zero_columns_span_nothing() -> None:
