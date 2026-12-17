@@ -4572,7 +4572,7 @@ class FixedPoint:
     # E_q log l_j), whose x-gradient at fixed q is zero: E = F + G has the fixed-cavity gradient and is one function
     # across fixed points, so two states' E differ exactly by their values plus offsets (``_path_gain``), with no
     # path integral, and a release polished at its own fixed point is judged on a comparable value
-    # (``settle_release``; V alone moved by 48 nats between two fixed points 2.4 nats of ELBO apart on
+    # (``settle``; V alone moved by 48 nats between two fixed points 2.4 nats of ELBO apart on
     # ENSG00000274602.5 [real]). NaN where the oracle gives none: the path integral then.
     evidence_offset: float = np.nan
 
@@ -5191,7 +5191,9 @@ def fit_hyperparameters(
       measured (``_path_gain``). It is accepted when that gain less its resolution, with the trial's own decrement
       credited (``_rises``: x short of its maximum leaves V above W, never below), exceeds ``tolerance``: V(rho) then
       rises by more than the fit's resolution at every accepted joint step, so there are at most
-      (V* - V(rho_0)) / tolerance of them. A refused joint trial is halved along its segment at rho-hat (where that
+      (V* - V(rho_0)) / tolerance of them. Where V gains more than ``tolerance`` from a polished state and only the errors leave it
+      open, x is polished at the trial's weights and V judges the step there (``settle``). Any other refused joint trial is halved along its
+      segment at rho-hat (where that
       keeps the edges) while each halving raises the realized gain; once a halving at rho-hat has no certified value,
       the later halvings move the finite weights by the same fraction, so they tend to the certified state, not to
       (x_k, rho-hat), and halve while a trial has no certified value or its gain is positive and rising. From a state
@@ -5261,9 +5263,9 @@ def fit_hyperparameters(
     # A release (the step frees an edge weight) is taken as its weights' move first, at x_k and its fixed point
     # (the fixed point does not depend on the weights), and x then follows by inner steps at the freed weights; the
     # joint step stands where x's certified V at the freed weights, once polished, is above the state's it left by
-    # more than the tolerance and both errors (``_rises``). ``anchors`` holds that state (and the step's predicted gain) until
-    # then, and ``refusals`` the releases a model was returned from, by their blocks (``held_closed``): the interior there was
-    # measured at its own fixed point and lost.
+    # more than the tolerance and both errors (``_rises``). A joint step whose rise only the errors leave open is judged in the same way.
+    # ``anchors`` holds the state it left (and the step's predicted gain) until then, and ``refusals`` the releases a model was returned
+    # from, by their blocks (``held_closed``): the interior there was measured at its own fixed point and lost.
     anchors: list[tuple[MixtureHyperparameters, FixedPoint, CurvatureCorrection, _State, float] | None] = [None] * count
     # What each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
     planned_at: list[tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None] = [None] * count
@@ -5403,31 +5405,48 @@ def fit_hyperparameters(
             refusals[model][frozenset((position,))] = _Refusal(level=_level(state), gained=gained, promised=0.0, ended="")
         return bool(past or turned)
 
-    def refuse_release(model: int, freed: MixtureHyperparameters, gained: float | None, predicted: float) -> None:
-        """The model returns to the state its release left. ``gained`` is what the release came to at its own fixed point, None without a value there:
-        then nothing judged the gain it promised, ``predicted``."""
+    def take_back(model: int, freed: MixtureHyperparameters, gained: float | None, predicted: float) -> None:
+        """The model returns to the state its step left. ``gained`` is what the step came to at its own fixed point, None without a value there: then
+        nothing judged the gain it promised, ``predicted``. A step that freed no weight is over with that, but for a weight it moved to its edge:
+        the next plan holds that one."""
         anchor = anchors[model]
         assert anchor is not None
         blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing)))
         ended = ""
         if hyperparameters[model] is freed and states[model] is None:
             above = penalized_evidence(model, freed, points[model]) - penalized_evidence(model, anchor[0], anchor[1])
-            ended = f"freeing {', '.join(names[position] for position in sorted(blocks))} led to a place where V has no certified value" + (
+            ended = (f"freeing {', '.join(names[position] for position in sorted(blocks))}" if blocks else "a step") + " led to a place where V has no certified value" + (
                 f", {above:.3g} nats of penalized evidence above the returned one" if np.isfinite(above) else ""
             )
-            log(f"eb outer: model {model} release taken back: {ended}")
-        refusals[model][blocks] = _Refusal(level=_level(anchor[3]), gained=gained, promised=max(predicted, 0.0) if gained is None else 0.0, ended=ended)
-        courses[model].refused.update(names[position] for position in blocks)
+            log(f"eb outer: model {model} step taken back: {ended}")
+        promised = max(predicted, 0.0) if gained is None else 0.0
+        if blocks:
+            refusals[model][blocks] = _Refusal(level=_level(anchor[3]), gained=gained, promised=promised, ended=ended)
+            courses[model].refused.update(names[position] for position in blocks)
+        else:
+            refused_edges[model].update(int(position) for position in np.flatnonzero(~np.isfinite(freed.log_smoothing) & np.isfinite(anchor[0].log_smoothing)))
+            unjudged_edges[model] += promised
         # The budget is for a walk without end. A block is refused again only after V has risen (``asks_again``).
         stalled[model] = 0
         hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
         anchors[model], radii[model], displaced[model] = None, None, True
         inner_gains[model] = anchor_gains[model]
 
-    def settle_release(model: int) -> None:
-        """x polished at the freed weights: the release stands where its certified V is above the state's it left by
-        more than the tolerance and both errors (``_rises``; its realized gain measured against the step's prediction);
-        otherwise the model returns to that state, and the release is planned again only once V has risen (``asks_again``)."""
+    def asks_finer(model: int, state: _State, margin: float) -> bool:
+        """Whether x is to be polished further before V at ``state`` can show a rise that clears the tolerance by ``margin``: what x's move still
+        changes there falls with the root of its decrement, and may take a quarter of the margin."""
+        share = 0.5 * (0.5 * margin)
+        if state.at_resolution or not state.unsettled > share:
+            return False
+        polish_tolerances[model] = min(polish_tolerances[model], state.decrement * (share / state.unsettled) ** 2)
+        return state.decrement > polish_tolerances[model]
+
+    def settle(model: int, final: bool = True) -> bool:
+        """x polished at the weights of a step that was taken before V could judge it, a release or one whose rise only the errors left open:
+        the step stands where its certified V is above the state's it left by more than the tolerance and both errors (``_rises``; its realized
+        gain measured against the step's prediction); otherwise the model returns to that state, and a release is planned again only once V has
+        risen (``asks_again``). Where V rises by more than the tolerance but not past the errors, both ends are certified to a part of what it
+        clears by; False, with nothing settled, where x is to be polished further for that first, which ``final`` rules out."""
         anchor, departure = anchors[model], departures[model]
         assert anchor is not None
         if states[model] is None and departure is not None:
@@ -5446,12 +5465,26 @@ def fit_hyperparameters(
         else:
             realized = polished_state.value - anchor_state.value
             resolution = polished_state.error + anchor_state.error
+        margin = -np.inf if polished_state is None else realized + polished_state.decrement - tolerance
+        if polished_state is not None and 0.0 < margin <= resolution:
+            if not final and asks_finer(model, polished_state, margin):
+                return False
+            share = 0.5 * (0.5 * margin)
+            finer = [
+                _outer_state(prior, place, point, correction.tightened(share / prior.coefficient_size), working_bytes, share)
+                for place, point, correction in (anchor[:3], (hyperparameters[model], points[model], corrections[model]))
+            ]
+            if finer[0] is not None and finer[1] is not None:
+                polished_state = replace(finer[1], tail=polished_state.tail, at_resolution=polished_state.at_resolution)
+                realized += (finer[1].value - states[model].value) - (finer[0].value - anchor_state.value)
+                resolution = finer[0].error + finer[1].error
         remainders[model] = abs(realized - predicted) if np.isfinite(realized) else np.inf
         if polished_state is not None and _rises(realized, resolution, polished_state, tolerance):
             anchors[model], states[model] = None, replace(polished_state, polished=True)
             progressed(model)
-            return
-        refuse_release(model, hyperparameters[model], None if polished_state is None else float(realized), predicted)
+            return True
+        take_back(model, hyperparameters[model], None if polished_state is None else float(realized), predicted)
+        return True
 
     def answers(model: int, step: HyperStep) -> dict[int, tuple[int, float]]:
         """What stands behind each weight ``step`` leaves at infinity: at how many places it was tried and the most V gained there, by the step
@@ -5521,11 +5554,11 @@ def fit_hyperparameters(
             # resolution walks a flat ray to the family's boundary: on gene 1 [real] the width -> 0 ray, 2.8 units
             # a step with 1e-4 to 1e-7 nats each, until the density collapsed.
             states[model] = replace(states[model], tail=tail)
-            if anchors[model] is not None:
-                settle_release(model)
-            else:
+            if anchors[model] is None:
                 states[model] = replace(states[model], polished=True)
-            return None
+                return None
+            if settle(model, final=False):
+                return None
         radius = radii[model]
         if radius is None:
             radius = _cauchy_radius(newton)
@@ -5850,7 +5883,7 @@ def fit_hyperparameters(
                     stall(model)
                 else:
                     # The budget was this release's: it is judged where it stands, and the other weights are still to be tried.
-                    settle_release(model)
+                    settle(model)
                     stalled[model], pending[model] = 0, None
         for model in range(count):
             # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
@@ -5916,7 +5949,7 @@ def fit_hyperparameters(
                 assert entry.step is not None
                 trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_point is None:
-                    refuse_release(model, trial, None, entry.predicted)
+                    take_back(model, trial, None, entry.predicted)
                     pending[model] = None
                     continue
                 hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
@@ -6019,6 +6052,27 @@ def fit_hyperparameters(
                                 )
                                 pending[model] = None
                                 continue
+                        margin = gain + trial_state.decrement - tolerance
+                        if entry.fraction == 1.0 and state.polished and margin > 0.0:
+                            # V rises by more than the tolerance along the step, and only the errors of its two ends leave that open. The most of the
+                            # trial's is what x still has to go at the new weights. So x is polished there, and V judges the step then, as it does a
+                            # release. Halvings go back to the x of the old weights, and that error only grows: a rise of .149 with a resolution of .215
+                            # had one of 1.55 after seven. Where x's own part of the error here is too large for such a verdict, it is polished here first.
+                            if asks_finer(model, state, margin) and (reopened := inner(model, entry.step, entry.remaining, True)) is not None:
+                                states[model] = replace(states[model], polished=False)
+                                pending[model] = reopened
+                                continue
+                            if fits[model] is not None:
+                                continue
+                            log(f"eb outer: model {model} polishes x at the trial's weights before V judges the step")
+                            anchor_gains[model] = inner_gains[model].copy()
+                            anchors[model] = (hyperparameters[model], points[model], corrections[model], state, entry.predicted)
+                            hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
+                            displaced[model], radii[model] = False, None
+                            inner_gains[model] = []
+                            iterations[model] += 1
+                            pending[model] = inner(model, entry.step, entry.remaining, True)
+                            continue
                         # The remaining gain to any certifiable point along the step: the most any fraction up to this
                         # one reaches (``segment_reach``: the quadratic through the state's slope and this fraction's
                         # gain peaks before it where the gain fell, and a measured fall never certifies by itself), its
@@ -6171,8 +6225,8 @@ def fit_hyperparameters(
                     # uncertified with its last evaluated step; the boundary model is the open work.
                     if anchors[model] is not None:
                         # A release's polish that walked to the boundary: the release is judged against the certified
-                        # state it left (``settle_release``), never returned as the fit's answer in its place.
-                        settle_release(model)
+                        # state it left (``settle``), never returned as the fit's answer in its place.
+                        settle(model)
                         pending[model] = None
                         continue
                     hyperparameters[model], points[model], states[model] = trial, trial_point, None
@@ -6247,7 +6301,7 @@ def fit_hyperparameters(
                         # certified state ends at that state.
                         if anchors[model] is not None:
                             # As at the boundary: a release's polish is judged against the state it left.
-                            settle_release(model)
+                            settle(model)
                             pending[model] = None
                             continue
                         if departures[model] is not None:
@@ -6260,7 +6314,7 @@ def fit_hyperparameters(
                         continue
                 walks = previous_state is None and trial_state is None and anchors[model] is not None
                 if walks:
-                    # A release's polish outside every basin. V judges the release (``settle_release``) and has no value at either end, so
+                    # A release's polish outside every basin. V judges the release (``settle``) and has no value at either end, so
                     # the step stands on what has one: E - P, each end at its own fixed point, rises, by more than the tolerance unless the
                     # trust radius cut the step short. It is bounded above and the shorter rises have a budget, so such a walk ends. The
                     # gradients alone are not enough: on them a walk took six steps while its radius grew four-hundredfold, until a
@@ -6312,7 +6366,7 @@ def fit_hyperparameters(
                     end_walk(model, entry.step, newton.decrement, "the inner step is below resolution outside every basin")
                     continue
                 if entry.polishes and anchors[model] is not None:
-                    settle_release(model)
+                    settle(model)
                     pending[model] = None
                     continue
                 if entry.polishes and states[model] is not None:

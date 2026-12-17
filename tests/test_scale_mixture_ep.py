@@ -1442,6 +1442,30 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
+def test_a_rise_that_only_the_errors_leave_open_is_judged_where_x_is_at_its_maximum(monkeypatch):
+    """V's error has a part that falls with the root of x's decrement, three times it in a yes/no trait: a step to other weights ends where x is
+    not at its maximum yet, and that part hid its rise. The fit has to end where it ends without it, certified."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+
+    def fixed_points(hyperparameters):
+        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
+
+    (exact,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    state_at, lines = engine._outer_state, []
+
+    def unsure(*arguments):
+        state = state_at(*arguments)
+        part = 0.0 if state is None else 3.0 * np.sqrt(max(state.decrement, 0.0))
+        return None if state is None else replace(state, error=state.error + part, unsettled=state.unsettled + part)
+
+    monkeypatch.setattr(engine, "_outer_state", unsure)
+    monkeypatch.setattr(engine, "log", lines.append)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert exact.certified and fit.certified, (exact.refusal, fit.refusal)
+    assert any("before V judges the step" in line for line in lines)
+    assert fit.step.evidence == pytest.approx(exact.step.evidence, abs=2.0 * _EVIDENCE_TOLERANCE)
+
+
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
     # Two independently scored blocks share x: each is held to its own KL budget. Normal means, as in the
     # refusal test; where every trial counts as a move of block 0 past its budget, none can certify, whatever block 1 does.
