@@ -265,6 +265,10 @@ class Update:
         self.turn += 1
         return gain
 
+    def go_on(self) -> None:
+        """As many rounds follow as there were, and these are the second half."""
+        self.rounds, self.late = 2 * self.rounds, []
+
     def found(self) -> dict:
         """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over rounds of the second half: the trait's log evidence without any prior is
         -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. A quadratic holds only near the place where its slopes were taken, so a round counts only if the evidence at the

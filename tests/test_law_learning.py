@@ -65,10 +65,10 @@ class Made:
     def main(self, labels: np.ndarray | None = None) -> Any:
         return self._of(self.target if labels is None else np.where(self.training, labels, 0.0))
 
-    def learnt(self, yes_no: bool) -> Learned:
+    def learnt(self, yes_no: bool, again: int = 0) -> Learned:
         labels = np.where(self.training, self.target > 0.0, np.nan) if yes_no else None
         moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
-        return learn(self.main(labels), moment, self.columns, self.base, np.flatnonzero(~self.foreign), labels, seed=3, rounds=8, share=2)
+        return learn(self.main(labels), moment, self.columns, self.base, np.flatnonzero(~self.foreign), labels, seed=3, rounds=8, share=2, again=again)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -85,6 +85,25 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
         for name in ("numbers", "draws", "matters", "matrix", "linear", "linear_error", "chance"):
             assert np.isfinite(law[name]).all()
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
+
+
+@pytest.mark.parametrize(("yes_no", "settles_after"), [(False, 1), (False, 3), (True, 2), (True, 9)])
+def test_a_trait_that_has_not_settled_gets_as_many_rounds_again_and_only_these_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool, settles_after: int,
+) -> None:
+    judged, reads, given = law_learning.verdict, list[int](), 2
+
+    def told(names: Any, explained: Any, laws: Any) -> Any:
+        reads.append(explained.reads)
+        assert all(law["near"] <= explained.reads for law in laws)
+        return judged(names, explained, laws)._replace(settled=len(reads) >= settles_after)
+
+    monkeypatch.setattr(law_learning, "verdict", told)
+    found, stages = Made(tmp_path / "store", "").learnt(yes_no, again=given), min(settles_after, given + 1)
+    # The first eight rounds count from the fifth on. The trait's own verdict is asked for once more at the end.
+    assert reads == [4, 8, 16][:stages] + ([4, 8, 16][stages - 1 : stages] if settles_after <= given else [])
+    assert [law["rounds"] for law in found.laws] == [8 * 2 ** (stages - 1)] * len(STARTS)
+    assert [len(law["drops"]) for law in found.laws] == [8 * 2 ** (stages - 1) - 1] * len(STARTS) and np.isfinite(found.means).all()
 
 
 def test_a_law_begins_with_the_moment_s_variance_in_the_mean_over_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

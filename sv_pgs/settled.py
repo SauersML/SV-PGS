@@ -78,6 +78,10 @@ class Explained:
         """A read's ``residuals`` [chains of all starts, people], one start's after the other's."""
         self._count(self._target - np.asarray(residuals, dtype=np.float64).reshape(self._sum.shape))
 
+    def restart(self) -> None:
+        """The reads so far no longer count."""
+        self._sum[:], self._square[:], self.reads = 0.0, 0.0, 0
+
     def _count(self, explained: F64Array) -> None:
         self._sum += explained
         self._square += np.einsum("scp,scp->sc", explained, explained)
@@ -116,6 +120,10 @@ class OnLogOdds(Explained):
         self._count(explained)
         self._slope += slope
         self._along += np.einsum("scp,scp->sc", explained, slope)
+
+    def restart(self) -> None:
+        super().restart()
+        self._slope[:], self._along[:] = 0.0, 0.0
 
     def _slopes(self, fitted: F64Array, unknown: F64Array) -> tuple[F64Array, F64Array]:
         slopes = self._slope / self.reads
