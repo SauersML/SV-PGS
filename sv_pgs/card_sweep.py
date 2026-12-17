@@ -83,7 +83,7 @@ class CardSweeps:
         self.sums, self.lengths, self.objective = cupy.empty(4 * diseases), cupy.empty(diseases), cupy.zeros(diseases)
         self.outcomes, self.shortened, self.rises = (cupy.zeros(diseases, dtype=np.int32) for _ in range(3))
         self.largest = cupy.zeros((len(self.genotypes.blocks), diseases), dtype=np.float32)
-        self.proposed, self.divergences = cupy.empty(3 * width * diseases), cupy.empty(width * diseases, dtype=np.float32)
+        self.proposed, self.divergences = cupy.empty(2 * width * diseases), cupy.empty(width * diseases, dtype=np.float32)
         self.together = np.full(self.largest.shape, width, dtype=np.int32)
         """How many records of a block step together before r moves, [block][disease]: halved where no length of a disease's step was sure to help."""
 
@@ -109,7 +109,7 @@ class CardSweeps:
         held = laws.mean[here], laws.variance[here], laws.shift[here], laws.divergence[here]
         genotypes.back(block, state, self.products)
         kernel("chain", "chain", **constants)((count,), (_THREADS,), (
-            self.products, self.correlations[number], *prior, *held, laws.settled, starts, stops, self.proposed, self.divergences, self.steps, self.sums,
+            self.products, self.correlations[number], block.scales, *prior, *held, laws.settled, starts, stops, self.proposed, self.divergences, self.steps, self.sums,
             self.largest[number], records, diseases, classes, np.int32(rounds), np.float32(least),
         ))
         genotypes.there(block, self.steps, state)
@@ -122,11 +122,11 @@ class CardSweeps:
         if outcomes.any():
             # Before r moves back: the move writes over the curvature of the whole step.
             kernel("chain", "shorten", **constants)((count,), (_THREADS,), (
-                self.products, *prior, *held, laws.settled, starts, stops, state.curvatures, self.lengths, self.outcomes, self.proposed, self.divergences,
-                self.objective, records, diseases, classes,
+                self.products, *prior, *held, laws.settled, starts, stops, state.curvatures, self.lengths, self.outcomes, self.steps, self.proposed,
+                self.divergences, self.objective, records, diseases, classes,
             ))
             genotypes.move(state)
         kernel("chain", "settle", **constants)((int(records), groups), (32,), (
-            self.outcomes, starts, stops, laws.squares[here], self.proposed, self.divergences, *held, records, diseases,
+            self.outcomes, self.lengths, self.steps, starts, stops, laws.squares[here], self.proposed, self.divergences, *held, records, diseases,
         ))
         return outcomes == 2
