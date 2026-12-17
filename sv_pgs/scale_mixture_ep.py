@@ -5956,10 +5956,10 @@ def fit_hyperparameters(
         if state is None:
             histories[model].append(np.inf)
             start, trial = hyperparameters[model], step.hyperparameters
-            rise, response = _entering_gain(prior, start, trial, points[model].cavity, corrections[model], working_bytes)
+            rise, response = _entering_gain(priors[model], start, trial, points[model].cavity, corrections[model], working_bytes)
             log(
                 f"eb outer: model {model} trial from a place without V: |x| {np.linalg.norm(start.coefficients):.4g} to {np.linalg.norm(trial.coefficients):.4g}, "
-                f"largest log scale {np.max(log_scale(prior, trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
+                f"largest log scale {np.max(log_scale(priors[model], trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
             )
             return _OuterTrial(trial, step, np.inf, False, enters=True)
         current = hyperparameters[model]
