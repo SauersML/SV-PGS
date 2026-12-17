@@ -167,6 +167,8 @@ class Starts:
     def copied(self, chains: int, passes: int) -> PieceChains:
         """So many ``chains`` that go on from where these stand, under the same laws: as many copies of each, with random numbers of their own. Their sums are in two sets, one for each half of the
         chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read or learned here any more, and the laws and the noise stay."""
+        if "moving" not in vars(self):
+            raise RuntimeError("the chains that learned this law have gone on elsewhere already, which they do once")
         copies, rest = divmod(chains, self.count * self._each)
         if not copies or rest:
             raise ValueError(f"{chains} chains aren't as many copies of each of {self.count * self._each}")
