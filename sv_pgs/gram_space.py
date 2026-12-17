@@ -1,482 +1,66 @@
-"""Stage 2 in Gram space: the quantitative mean-field fit from Stage 0's banded Grams, at a cost that does not depend on n.
+"""The summary band: Stage 0's Grams cut to the reach of the LD, whose factor prepares a quantitative fit's solves (``band_solve``).
 
-For a quantitative trait the likelihood of the covariate-projected problem depends on the data only through
-G = Xp'Xp, s = Xp'y and y'Py (n' = n - rank C its residual dimension):
-
-    -2 log p(y | beta, sigma^2) = n' log(2 pi sigma^2) + (y'Py - 2 beta's + beta'G beta) / sigma^2.
-
-Stage 0 streams the genotypes once and stores exactly these in float32 (G) and float64 (s, y'Py): G within each LD
-block, R_b, and between genome-adjacent blocks, R_{b,b+1} (``genotype_statistics.LdGramStore``). The mean-field fixed
-point (``full_data_fit._FullDataMeanField``, ``mean_field``) reads the data only through the fields
-c = s - G mbar (mbar the groups' signed mean sums, ``tie_members``) and the residual's square
-||y_P - Xp mbar||^2 = y'Py - 2 mbar's + mbar'G mbar, and its responses only through products with G. So with G_band, the
-block-tridiagonal part of G that Stage 0 stores, every sweep, product and solve here costs O(sum_b |b| |band b|) and
-reads the band once, never the n samples:
-
-- the sweep (``GramBand.sweep``): at block b, c_b = s_b - R_{b-1,b}' mbar_{b-1} - R_b mbar_b - R_{b,b+1} mbar_{b+1} from
-  the current means, then each member's update in the sweep's order, c_b -= R_b[:, g] dm_g after each (exactly
-  x_g'r after x_g dm_g has left r), and mbar_b' R_b mbar_b + 2 mbar_{b-1}' R_{b-1,b} mbar_b are added to mbar'G mbar
-  once the block's means are final. Where G_band = G (the band holds all the LD) the sweep is the n-space sweep's
-  coordinate ascent, update for update, to rounding.
-
-The far field. Whatever LD lies beyond the band (G - G_band: blocks two apart, and other chromosomes) is left out of
-the band. True LD between blocks two apart is what Stage 0's partition cuts at the LD's minimum, and its reach is the
-data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
-field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
-(``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
-the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
-solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
-(``far_field_ratio``).
-
-Memory. The band is read block by block from Stage 0's files, never mapped whole (``LdGramStore.read_gram``); each
-block read is charged to the shared ledger (``memory_broker``) while it lives, and a block is kept for later sweeps
-and products only as a cache lease of what the ledger has left (on the device and on the host), so the band's size
-never enters the job's resident set beyond what the ledger grants.
-"""
+Stage 0 stores the Gram of the covariate-projected genotypes within each LD block and between neighbouring blocks
+(``genotype_statistics.LdGramStore``). ``summary_band`` cuts them into parts as wide as the LD they show, against the LD that
+unlinked pairs have by chance or by structure (``far_field_scale``). What lies beyond the band is left out of the factor only: the
+products of a solve are the genotypes' own."""
 
 from __future__ import annotations
 
 import json
-import os
-import threading
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.column_space import column_space
-from sv_pgs.host_kernels import promoted_product, row_kernel
-from sv_pgs.mean_field import law_moments, node_terms
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
+from sv_pgs.memory_broker import HOST, Lease, current_broker
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
 
-_EPSILON = float(np.finfo(np.float64).eps)
-_FLOAT_BYTES = np.dtype(np.float64).itemsize
-
-
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def _proximal_shift(h, kappa, target, base, conditional, weights):
-    """The shift of a member's coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its mean m_j = E_q b_j
-    (``GramBand.sweep``'s), ``base`` and ``conditional`` its nodes' terms (``mean_field.node_terms``): q_j is then its law at shift
-    h - kappa (m_j - target), so m_j solves m = M(h - kappa (m - target)), M the law's mean as a function of its shift.
-    g(m) = m - M(...) rises with slope at least one (M rises with the shift, by the law's variance), so its root lies within |g(m)|
-    of any m: Newton's steps inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
-    mean = target
-    moments = law_moments(h - kappa * (mean - target), base, conditional, weights)
-    gap = mean - moments[1]
-    lower, upper = (mean - gap, mean) if gap > 0.0 else (mean, mean - gap)
-    while gap != 0.0:
-        candidate = mean - gap / (1.0 + kappa * moments[2])
-        if not lower < candidate < upper:
-            candidate = 0.5 * (lower + upper)
-        if not lower < candidate < upper:  # also where the shift, and so the gap, is NaN
-            break
-        mean = candidate
-        moments = law_moments(h - kappa * (mean - target), base, conditional, weights)
-        gap = mean - moments[1]
-        if gap > 0.0:
-            upper = mean
-        else:
-            lower = mean
-    return h - kappa * (mean - target)
-
-
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def _gram_sweep(
-    gram, field, groups, signs, squares, base, conditional, noise, mean, variance, shift, third, fourth, moved, proximal, anchor,
-):
-    """One block's coordinate ascent in Gram space, in place, the members in the order given.
-
-    ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
-    block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
-    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (``node_terms``' two and the moments) in sweep order, and
-    ``moved`` (w) receives each group's signed mean change. Member j's update is the panel sweeps' (``device_sweep``), with its
-    projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
-    column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
-    groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
-    (sum_j KL(q_j || p_j), sum_j ||x_j||^2 v_j, the KL terms' pieces' sizes)."""
-    width = field.shape[0]
-    member_count = groups.shape[0]
-    divergence = 0.0
-    weighted_variance = 0.0
-    sizes = 0.0
-    weights = np.empty(base.shape[1])
-    for member in range(member_count):
-        group = groups[member]
-        sign = signs[member]
-        omega = squares[group] / noise
-        old_mean = mean[member]
-        h = (sign * field[group] + squares[group] * old_mean) / noise
-        if proximal > 0.0:
-            # The member's mean that puts its group's sum at the anchor, the others' held: the term's target.
-            h = _proximal_shift(h, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), base[member], conditional[member], weights)
-        log_normalizer, new_mean, new_variance, new_third, new_fourth = law_moments(h, base[member], conditional[member], weights)
-        step = new_mean - old_mean
-        if step != 0.0:
-            signed_step = sign * step
-            moved[group] += signed_step
-            for index in range(width):
-                field[index] -= gram[group, index] * signed_step
-        mean[member] = new_mean
-        variance[member] = new_variance
-        third[member] = new_third
-        fourth[member] = new_fourth
-        shift[member] = h
-        pull = h * new_mean
-        shrink = 0.5 * omega * (new_mean * new_mean + new_variance)
-        divergence += pull - shrink - log_normalizer
-        sizes += abs(pull) + shrink + abs(log_normalizer)
-        weighted_variance += squares[group] * new_variance
-    return divergence, weighted_variance, sizes
-
-
-@dataclass
-class SweepResult:
-    """A Gram-space sweep's ELBO pieces: as ``_FullDataMeanField._sweeps``', with ``residual_size`` the size of the residual
-    square's own terms, y'Py + 2 |mbar|'|s| + |mbar|'|G_band||mbar| (its rounding bound's scale)."""
-
-    divergence: float
-    weighted_variance: float
-    residual_square: float
-    sizes: float
-    residual_size: float
-
 
 class GramBand:
-    """Stage 0's banded Gram, read block by block on demand: R_b within each block and R_{b,b+1} between genome-adjacent
-    blocks (float32, as stored) and the groups' squares ||x_g||^2 (R's diagonal, float32-exact), which every target of
-    Stage 0 shares, and per target (a column each) the projected scores s (float64, groups x targets) and y'Py.
+    """A banded Gram read block by block on demand: R_b within each block and R_{b,b+1} between neighbours (float32), from ``store`` (a
+    ``BandStore``) or Stage 0's own blocks, and the groups' squares ||x_g||^2. A block read is charged to the shared ledger, and kept
+    until the ledger evicts it."""
 
-    ``working_bytes`` sizes the float64 row chunks a stored block is promoted in for a product. Each block read is
-    charged to the shared ledger once, for as long as its array lives, and kept on the host for later passes until the ledger evicts
-    it; where the fit runs on a device, also there, if the ledger admits it."""
-
-    def __init__(self, statistics: Any, working_bytes: int, store: Any = None) -> None:
-        # The Grams from ``store`` where given (a ``BandStore``: the summary band's parts, in the reduced columns' order),
-        # else Stage 0's own blocks; the scores and squares are Stage 0's either way.
-        ld = statistics.ld
-        grams = ld if store is None else store
-        self.ld = grams
-        self.block_count = int(grams.block_count)
-        widths = np.array([grams.block_width(block) for block in range(self.block_count)], dtype=np.int64)
-        self.starts = np.concatenate([[0], np.cumsum(widths)]).astype(np.int64)
-        self.group_count = int(self.starts[-1])
-        # linked[b]: a stored Gram between block b and block b + 1 (none across a chromosome's end).
-        self.linked = np.array([grams.has_adjacent(block + 1) for block in range(self.block_count - 1)], dtype=bool)
-        self.sample_count = int(statistics.sample_count)
-        self.residual_dimension = float(statistics.sample_count - statistics.covariate_rank)
-        self.working_bytes = int(working_bytes)
-        blocks = [ld.block(block) for block in range(int(ld.block_count))]
-        target_count = int(np.shape(statistics.target_gram)[0])
-        self.scores = np.concatenate([np.asarray(block.projected_score, dtype=np.float64) for block in blocks]) if blocks else np.zeros((0, target_count))
-        del blocks
+    def __init__(self, ld: Any, sample_count: int, store: Any = None) -> None:
+        self.ld = ld if store is None else store
+        self.block_count = int(self.ld.block_count)
+        self.starts = np.cumsum([0, *(self.ld.block_width(block) for block in range(self.block_count))], dtype=np.int64)
         # R_jj stored in float32, kept as R_jj / n in float64: n times it rounds back to the stored float32 exactly (its
         # relative error, two float64 roundings, is far below float32's half unit).
-        self.squares = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
-        covariate_target = np.asarray(statistics.covariate_target, dtype=np.float64)
-        pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
-        target_gram = np.asarray(statistics.target_gram, dtype=np.float64)
-        self.target_square = np.array([
-            float(target_gram[target, target] - covariate_target[:, target] @ pseudo_inverse @ covariate_target[:, target])
-            for target in range(target_count)
-        ])
-        self.band_width = max(
-            (int(widths[block]) + (int(widths[block - 1]) if block and self.linked[block - 1] else 0)
-             + (int(widths[block + 1]) if block + 1 < self.block_count and self.linked[block] else 0)
-             for block in range(self.block_count)), default=0,
-        )
-        self._broker = current_broker()
-        self._cache: dict[tuple, tuple[Any, Any]] = {}
+        self.squares = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * sample_count).astype(np.float32).astype(np.float64)
+        self._cache: dict[tuple[str, int], tuple[np.ndarray, Lease]] = {}
         self.read_bytes = 0
-        # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
-        self.far_scale = 1.0
-
-    # blocks
 
     def span(self, block: int) -> slice:
         return slice(int(self.starts[block]), int(self.starts[block + 1]))
 
-    def within(self, block: int, array_module: Any = np) -> Any:
-        """R_b (float32) on ``array_module``."""
-        return self._block(("within", block), array_module)
+    def within(self, block: int) -> np.ndarray:
+        """R_b."""
+        return self._block("within", block)
 
-    def cross(self, block: int, array_module: Any = np) -> Any:
-        """R_{b,b+1} (float32, |b| x |b+1|) on ``array_module``, or None where no Gram links the two blocks."""
-        if block < 0 or block + 1 >= self.block_count or not self.linked[block]:
-            return None
-        return self._block(("cross", block), array_module)
+    def cross(self, block: int) -> np.ndarray | None:
+        """R_{b,b+1} (|b| x |b+1|), or None where no Gram links the two blocks (across a chromosome's end)."""
+        return self._block("cross", block) if 0 <= block < self.block_count - 1 and self.ld.has_adjacent(block + 1) else None
 
-    def _read(self, key: tuple) -> np.ndarray:
-        values, lease = _charged_block(self.ld, *key)
+    def _block(self, kind: str, block: int) -> np.ndarray:
+        place = (kind, block)
+        if place in self._cache:
+            return self._cache[place][0]
+        values, lease = _charged_block(self.ld, kind, block)
         self.read_bytes += int(values.nbytes)
         if lease is not None:
-            # Kept on the host as well where the fit runs on a device: a block the device cannot hold is then uploaded
-            # from memory at the next pass, not read from the disk again.
-            place = (key, "host")
-            self._cache[place] = (values, None)
+            self._cache[place] = (values, lease)
             lease.keep(lambda: self._cache.pop(place, None))
         return values
 
-    def _block(self, key: tuple, array_module: Any) -> Any:
-        on_device = array_module is not np
-        place = (key, "device" if on_device else "host")
-        held = self._cache.get(place)
-        if held is not None:
-            return held[0]
-        host = self._cache.get((key, "host"))
-        values = host[0] if host is not None else self._read(key)
-        if not on_device:
-            return values
-        device = array_module.asarray(values)
-        pool = device_pool(int(array_module.cuda.runtime.getDevice()))
-        if self._broker is not None and pool in self._broker.meters:
-            self._keep(place, device, pool)
-        return device
-
-    def _keep(self, place: tuple, device: Any, pool: str) -> None:
-        lease = self._broker.admit(pool, int(device.nbytes), "a cached Stage 0 Gram block", lambda: self._cache.pop(place, None), allocated=True)
-        if lease is not None:
-            self._cache[place] = (device, lease)
-
     def release(self) -> None:
-        for _values, lease in self._cache.values():
-            if lease is not None:
-                lease.release()
         self._cache.clear()
-
-    # products
-
-    def _times(self, matrix: Any, values: Any, xp: Any, transposed: bool = False, absolute: bool = False) -> Any:
-        """matrix @ values (or matrix' @ values) in float64, the stored float32 promoted a row chunk at a time; with
-        ``absolute``, also |matrix| @ |values|."""
-        if xp is np:
-            return promoted_product(matrix, values, transposed, absolute)
-        rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
-        out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
-        magnitude = xp.zeros_like(out) if absolute else None
-        # As many rows as the fit's working set and the device hold in float64, with their magnitudes where those are read.
-        step = max(1, grantable(xp, self.working_bytes) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
-        for first in range(0, rows, step):
-            last = min(first + step, rows)
-            # The promoted rows (and their magnitudes) are transient: reserved on their own and returned when freed.
-            with transient_device_arrays(xp):
-                chunk = xp.asarray(matrix[first:last], dtype=xp.float64)
-                sizes = xp.abs(chunk) if absolute else None
-            if transposed:
-                out += chunk.T @ values[first:last]
-                if absolute:
-                    magnitude += sizes.T @ xp.abs(values[first:last])
-            else:
-                out[first:last] = chunk @ values
-                if absolute:
-                    magnitude[first:last] = sizes @ xp.abs(values)
-            del chunk, sizes
-        return (out, magnitude) if absolute else out
-
-    def product(self, values: Any, array_module: Any = np) -> Any:
-        """G_band @ values for values over the groups (groups x r, float64), one read of the band."""
-        xp = array_module
-        values = xp.asarray(values, dtype=xp.float64)
-        out = xp.zeros_like(values)
-        for block in range(self.block_count):
-            own = self.span(block)
-            out[own] += self._times(self.within(block, xp), values[own], xp)
-            cross = self.cross(block, xp)
-            if cross is not None:
-                following = self.span(block + 1)
-                out[own] += self._times(cross, values[following], xp)
-                out[following] += self._times(cross, values[own], xp, transposed=True)
-        return out
-
-    # the sweep
-
-    def sweep(
-        self, xp: Any, *, member_blocks: tuple, group: I64Array, sign: F64Array, class_index: I64Array, log_density: F64Array,
-        scales: F64Array, grid: F64Array, noise: float, mean: F64Array, variance: F64Array, shift: F64Array, third: F64Array,
-        fourth: F64Array, field_shift: F64Array | None = None, target: int = 0, proximal: float = 0.0, anchor: F64Array | None = None,
-    ) -> SweepResult:
-        """One coordinate-ascent sweep of Stage 0's target ``target`` over every block's members in ``member_blocks``'
-        order, in place on the members' moments (host arrays), on ``xp`` (numpy, or cupy with ``device_sweep``'s panel
-        kernel). ``field_shift`` (groups) is added to every field and to the residual square's linear term,
-        s -> s + field_shift: the far field held fixed through a round of the exact refinement
-        (``full_data_fit._GramMeanField``). ``proximal`` lambda > 0 ascends the ELBO less (lambda / 2 sigma^2)
-        ||mbar - anchor||^2 on the groups' signed mean sums instead (that round's minorizer), on the host kernel
-        (``_gram_sweep``; the returned residual square is the band's, without the term)."""
-        if len(member_blocks) != self.block_count or any(
-            members.size and not (self.starts[block] <= int(group[members].min()) and int(group[members].max()) < self.starts[block + 1])
-            for block, members in enumerate(member_blocks)
-        ):
-            # The kernels index a block's fields by its members' groups unchecked: a member outside its block would write
-            # past the arrays.
-            raise ValueError("every member of a sweep block must be one of the band's block's groups")
-        grouped = np.zeros(self.group_count)
-        np.add.at(grouped, group, sign * mean)
-        scores = self.scores[:, target]
-        self._linear = scores if field_shift is None else scores + np.asarray(field_shift, dtype=np.float64)
-        self._target_square = float(self.target_square[target])
-        if xp is np or proximal > 0.0:
-            # Each group's anchor less its sum at the sweep's start, which each block's kernel reads at its own start.
-            offsets = np.zeros(self.group_count) if anchor is None else np.asarray(anchor, dtype=np.float64) - grouped
-            return self._host_sweep(
-                member_blocks, group, sign, class_index, log_density, scales, grid, noise, mean, variance, shift, third, fourth, grouped,
-                proximal, offsets,
-            )
-        return self._device_sweep(xp, member_blocks, group, sign, class_index, log_density, scales, grid, noise, mean, variance, shift, third, fourth, grouped)
-
-    def _block_field(self, block: int, grouped: Any, xp: Any, within: Any) -> Any:
-        """c_b = s_b - R_{b-1,b}' mbar_{b-1} - R_b mbar_b - R_{b,b+1} mbar_{b+1} at the current means."""
-        own = self.span(block)
-        field = xp.asarray(self._linear[own]) - self._times(within, grouped[own][:, None], xp)[:, 0]
-        previous = self.cross(block - 1, xp)
-        if previous is not None:
-            field -= self._times(previous, grouped[self.span(block - 1)][:, None], xp, transposed=True)[:, 0]
-        following = self.cross(block, xp)
-        if following is not None:
-            field -= self._times(following, grouped[self.span(block + 1)][:, None], xp)[:, 0]
-        return field
-
-    def _block_quadratic(self, block: int, grouped: Any, xp: Any, within: Any) -> tuple[float, float]:
-        """mbar_b' R_b mbar_b + 2 mbar_{b-1}' R_{b-1,b} mbar_b once both blocks' means are final, and the same with
-        absolute values (the terms' size)."""
-        own = self.span(block)
-        values = grouped[own][:, None]
-        image, magnitude = self._times(within, values, xp, absolute=True)
-        total = float(to_host(values[:, 0] @ image[:, 0]))
-        size = float(to_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
-        previous = self.cross(block - 1, xp)
-        if previous is not None:
-            before = grouped[self.span(block - 1)][:, None]
-            image, magnitude = self._times(previous, values, xp, absolute=True)
-            total += 2.0 * float(to_host(before[:, 0] @ image[:, 0]))
-            size += 2.0 * float(to_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
-        return total, size
-
-    def _finish(self, divergence: float, weighted_variance: float, sizes: float, grouped: np.ndarray, quadratic: float, quadratic_size: float) -> SweepResult:
-        linear = float(grouped @ self._linear)
-        residual_square = self._target_square - 2.0 * linear + quadratic
-        residual_size = abs(self._target_square) + 2.0 * float(np.abs(grouped) @ np.abs(self._linear)) + quadratic_size
-        return SweepResult(divergence, weighted_variance, residual_square, sizes, residual_size)
-
-    def _host_sweep(
-        self, member_blocks, group, sign, class_index, log_density, scales, grid, noise, mean, variance, shift, third, fourth, grouped, proximal, offsets,
-    ) -> SweepResult:
-        divergence = weighted_variance = sizes = quadratic = quadratic_size = 0.0
-        for block, members in enumerate(member_blocks):
-            own = self.span(block)
-            within = self.within(block)
-            field = self._block_field(block, grouped, np, within)
-            base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
-            row_kernel(
-                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
-                np.ascontiguousarray(class_index[members]), log_density, base, conditional,
-            )
-            state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]
-            moved = np.zeros(own.stop - own.start)
-            # A block's groups are its own, so their sums at its start are the sweep's start's (``offsets``).
-            part = _gram_sweep(
-                within, field, np.ascontiguousarray(group[members] - own.start), np.ascontiguousarray(sign[members]),
-                np.ascontiguousarray(self.squares[own]), base, conditional, float(noise), *state, moved, float(proximal), np.ascontiguousarray(offsets[own]),
-            )
-            for values, piece in zip((mean, variance, shift, third, fourth), state):
-                values[members] = piece
-            grouped[own] += moved
-            divergence += part[0]
-            weighted_variance += part[1]
-            sizes += part[2]
-            terms, size = self._block_quadratic(block, grouped, np, within)
-            quadratic += terms
-            quadratic_size += size
-            del within, field
-        return self._finish(divergence, weighted_variance, sizes, grouped, quadratic, quadratic_size)
-
-    def _device_sweep(self, cupy, member_blocks, group, sign, class_index, log_density, scales, grid, noise, mean, variance, shift, third, fourth, grouped) -> SweepResult:
-        import cupyx
-
-        from sv_pgs.device_sweep import PANEL, PIECE_COLUMNS, CudaPanelKernels
-
-        node_count = int(grid.shape[0])
-        kernels = CudaPanelKernels(cupy, node_count)
-        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
-        noise_device = cupy.full(1, float(noise))
-        device_grouped = cupy.asarray(grouped)
-        squares = cupy.asarray(self.squares)
-        divergence = weighted_variance = sizes = quadratic = quadratic_size = 0.0
-        for block, members in enumerate(member_blocks):
-            own = self.span(block)
-            within = self.within(block, cupy)
-            field = self._block_field(block, device_grouped, cupy, within)
-            local = cupy.asarray(group[members] - own.start)
-            signs = cupy.asarray(sign[members])
-            count = members.shape[0]
-            state = [cupy.empty(count) for _name in ("mean", "variance", "shift", "third", "fourth")]
-            state[0][...] = cupy.asarray(mean[members])
-            member_squares = squares[own][local]
-            pieces = cupy.empty((count, PIECE_COLUMNS))
-            moved = cupy.zeros(own.stop - own.start)
-            conditional, base = cupy.empty((count, node_count)), cupy.empty((count, node_count))
-            kernels.node_terms(
-                log_scale=cupy.asarray(scales[members]), squares=member_squares, classes=cupy.asarray(class_index[members]), log_density=log_density_device,
-                grid=grid_device, noise=noise_device, first=0, width=count, conditional=conditional, base=base,
-            )
-            for first in range(0, members.shape[0], PANEL):
-                last = min(first + PANEL, members.shape[0])
-                rows, panel_signs = local[first:last], signs[first:last]
-                # The panel's own Gram in the members' signs, and their fields: the kernel's c_P and Xp_P'Xp_P.
-                gram_rows = cupy.asarray(within[rows], dtype=cupy.float64)
-                panel_gram = cupy.ascontiguousarray(gram_rows[:, rows] * panel_signs[:, None] * panel_signs[None, :])
-                projection = cupy.ascontiguousarray(field[rows] * panel_signs)
-                step = cupy.empty(last - first, dtype=cupy.float64)
-                kernels.given_panel(
-                    projection=projection, gram=panel_gram, noise=float(noise), conditional=conditional[first:last], base=base[first:last],
-                    squares=member_squares[first:last], mean=state[0][first:last], shift=state[2][first:last], steps=step,
-                )
-                signed_step = step * panel_signs
-                # c_b -= R_b[:, g_P] s_P dm_P: R_b's rows g_P (its columns, R_b symmetric), transposed.
-                field -= gram_rows.T @ signed_step
-                cupyx.scatter_add(moved, rows, signed_step)
-                del gram_rows
-            kernels.node_moments(
-                conditional=conditional, base=base, squares=member_squares, noise=noise_device, first=0, width=count, mean=state[0], variance=state[1],
-                shift=state[2], third=state[3], fourth=state[4], pieces=pieces,
-            )
-            for values, piece in zip((mean, variance, shift, third, fourth), state):
-                values[members] = cupy.asnumpy(piece)
-            device_grouped[own] += moved
-            totals = cupy.asnumpy(pieces.sum(axis=0))
-            divergence += float(totals[0])
-            weighted_variance += float(totals[1])
-            sizes += float(totals[2])
-            terms, size = self._block_quadratic(block, device_grouped, cupy, within)
-            quadratic += terms
-            quadratic_size += size
-            del within, field
-        return self._finish(divergence, weighted_variance, sizes, cupy.asnumpy(device_grouped), quadratic, quadratic_size)
-
-    # the far field
-
-    def far_variances(self, second_moments: F64Array) -> F64Array:
-        """phi_b = (kappa / n') sum_{k beyond b's band} ||x_k||^2 E beta_k^2 per block: the variance the LD beyond the
-        band adds to each field of block b per unit of its ||x_j||^2, at E beta_g^2 per group. A pair beyond the band
-        has mean r^2 kappa / n' (``far_field_scale``: kappa measured on the store, 1 for chance alone), so the fields'
-        far terms sum_k G_jk E beta_k have that variance."""
-        load = self.squares * np.asarray(second_moments, dtype=np.float64) * float(self.far_scale) / self.residual_dimension
-        per_block = np.array([float(np.sum(load[self.span(block)])) for block in range(self.block_count)])
-        total = float(per_block.sum())
-        near = per_block.copy()
-        near[1:] += np.where(self.linked, per_block[:-1], 0.0)
-        near[:-1] += np.where(self.linked, per_block[1:], 0.0)
-        return np.maximum(total - near, 0.0)
-
-    def far_field_ratio(self, second_moments: F64Array, noise: float) -> float:
-        """max_b phi_b / sigma^2 (``far_variances``): the far field's variance per unit of a field's own noise."""
-        return float(np.max(self.far_variances(second_moments), initial=0.0)) / float(noise)
 
 
 def read_block(ld: Any, kind: str, block: int) -> np.ndarray:
@@ -501,68 +85,6 @@ def _charged_block(ld: Any, kind: str, block: int) -> tuple[np.ndarray, Lease | 
     return values, lease
 
 
-def pass_costs(band: GramBand, source: Any, array_module: Any) -> tuple[float, float]:
-    """Seconds per pass over the design in sample space (the store's codes: ``dual_solve``'s tiles) and in Gram space
-    (the band), each measured on the first LD block and scaled to every block: its read by the bytes (n x |b| codes;
-    |b| (|b| + |b+1|) float32 Grams) and its products by the work (n |b|; |b| (|b| + 2 |b+1|)). Every sweep, product
-    and solve of the fit is a whole number of such passes in either space, so the cheaper pass is the cheaper fit. The
-    samples' read counts only where the devices cannot hold the codes (``holds_codes``): a held set is read from the
-    store once, and every later pass is its products alone."""
-    xp = array_module
-
-    def synchronized() -> float:
-        if xp is not np:
-            xp.cuda.Stream.null.synchronize()
-        return time.perf_counter()
-
-    own = band.span(0)
-    width = own.stop - own.start
-    following = band.cross(0, np) is not None
-    started = synchronized()
-    within = band.within(0, xp)
-    cross = band.cross(0, xp)
-    gram_read = synchronized() - started
-    values = xp.ones((band.group_count, 1))
-
-    def gram_products() -> None:
-        band._times(within, values[own], xp)
-        if cross is not None:
-            later = band.span(1)
-            band._times(cross, values[later], xp)
-            band._times(cross, values[own], xp, transposed=True)
-
-    gram_products()
-    started = synchronized()
-    gram_products()
-    gram_compute = synchronized() - started
-    widths = np.diff(band.starts)
-    next_widths = np.concatenate([widths[1:], [0]]) * np.concatenate([band.linked, [False]])
-    read_total = float(np.sum(widths * (widths + next_widths)))
-    work_total = float(np.sum(widths * (widths + 2 * next_widths)))
-    first_next = float(next_widths[0]) if following else 0.0
-    gram_seconds = gram_read * read_total / (width * (width + first_next)) + gram_compute * work_total / (width * (width + 2.0 * first_next))
-    del within, cross
-
-    blocks = iter(source.blocks())
-    started = synchronized()
-    start, stop, tile = next(blocks)
-    sample_read = synchronized() - started
-    left = xp.ones((int(source.sample_count), 1))
-    right = xp.ones((stop - start, 1))
-    tile.rmatmat(left)
-    tile.matmat(right)
-    started = synchronized()
-    tile.rmatmat(left)
-    tile.matmat(right)
-    sample_compute = synchronized() - started
-    held = bool(source.holds_codes())
-    close = getattr(blocks, "close", None)
-    if close is not None:
-        close()
-    sample_seconds = ((0.0 if held else sample_read) + sample_compute) * float(band.group_count) / float(stop - start)
-    return sample_seconds, gram_seconds
-
-
 _BAND_INDEX = "band.json"
 _BAND_FILES = {"within": "band_within.f32", "cross": "band_cross.f32"}
 
@@ -571,34 +93,18 @@ class BandStore:
     """The summary band on disk: Stage 0's Grams re-cut into parts no wider than their region's LD extent, each part's
     Gram and each part's Gram with the next (``summary_band``), float32. It reads as ``LdGramStore`` does for
     ``GramBand`` (``block_width``, ``has_adjacent``, ``read_gram``, ``read_adjacent``), the parts in the reduced columns'
-    order, so a ``GramBand`` over it indexes the same groups.
+    order, so a ``GramBand`` over it indexes the same groups."""
 
-    Its index lays out every part at once, and each Stage 0 block's parts are written when first needed: ``complete``
-    writes every one not yet written, and a read of a part not yet written writes its Stage 0 block's parts first, from
-    ``ld`` (Stage 0's ``LdGramStore``); without it, such a read is refused rather than served from the file's unwritten
-    zeros. The index on disk says which blocks are written, so a store opened from it again knows."""
-
-    def __init__(self, directory: Path, ld: Any = None) -> None:
+    def __init__(self, directory: Path) -> None:
         from sv_pgs.genotype_statistics import read_array
 
         self.directory = Path(directory)
         index = json.loads((self.directory / _BAND_INDEX).read_text(encoding="utf-8"))
-        self._index = index
         self.widths = np.asarray(index["widths"], dtype=np.int64)
         self.within_offsets = np.asarray(index["within_offsets"], dtype=np.int64)
         # cross_offsets[b]: the Gram of part b - 1 against part b, or -1 where none (a chromosome's first part).
         self.cross_offsets = np.asarray(index["cross_offsets"], dtype=np.int64)
-        self.extents = index["extents"]
-        self.stored_bytes = int(index["stored_bytes"])
         self._read = read_array
-        self._ld = ld
-        # pieces[k]: one Stage 0 block's writes, each (file, offset, source, rows, columns), the source "within" (the
-        # block's Gram) or "adjacent" (its Gram with the previous block), rows and columns [start, stop) within it.
-        self._pieces = index.get("pieces", [])
-        self._unwritten = set(int(piece) for piece in index.get("unwritten", []))
-        # owner[b]: the piece that writes part b's Gram and its Gram with part b - 1.
-        self._owner = np.repeat(np.arange(len(self._pieces), dtype=np.int64), [int(piece["parts"]) for piece in self._pieces])
-        self._writing = threading.Lock()
 
     @property
     def block_count(self) -> int:
@@ -611,153 +117,72 @@ class BandStore:
         return 0 < block < self.block_count and int(self.cross_offsets[block]) >= 0
 
     def read_gram(self, block: int, out: np.ndarray | None = None) -> np.ndarray:
-        self._written(block)
         width = self.block_width(block)
         return self._read(self.directory / _BAND_FILES["within"], int(self.within_offsets[block]), (width, width), np.dtype(np.float32), out)
 
     def read_adjacent(self, block: int, out: np.ndarray | None = None) -> np.ndarray:
-        self._written(block)
         shape = (self.block_width(block - 1), self.block_width(block))
         return self._read(self.directory / _BAND_FILES["cross"], int(self.cross_offsets[block]), shape, np.dtype(np.float32), out)
 
-    @property
-    def written_bytes(self) -> int:
-        """The bytes of the parts written so far."""
-        return sum(int(piece["bytes"]) for number, piece in enumerate(self._pieces) if number not in self._unwritten) if self._pieces else self.stored_bytes
-
-    def complete(self) -> None:
-        """Write every Stage 0 block's parts not yet written (one read of those blocks' Grams)."""
-        if not self._unwritten:
-            return
-        started = time.perf_counter()
-        pending = sorted(self._unwritten)
-        for piece in pending:
-            self._write_piece(piece)
-        written = sum(int(self._pieces[piece]["bytes"]) for piece in pending)
-        log(f"summary band: wrote the parts of {len(pending)} more Stage 0 blocks, {written / 1e9:.2f} GB, in {time.perf_counter() - started:.0f} s")
-
-    def _written(self, block: int) -> None:
-        if self._unwritten:
-            piece = int(self._owner[block])
-            if piece in self._unwritten:
-                self._write_piece(piece)
-
-    def _write_piece(self, number: int) -> None:
-        with self._writing:
-            if number not in self._unwritten:
-                return
-            if self._ld is None:
-                raise RuntimeError(f"the summary band at {self.directory} has not written Stage 0 block {self._pieces[number]['block']}'s parts, and was opened without Stage 0's Grams to write them from")
-            piece = self._pieces[number]
-            block = int(piece["block"])
-            grams = {"within": read_block(self._ld, "within", block)}
-            if any(source == "adjacent" for _file, _offset, source, _rows, _columns in piece["writes"]):
-                grams["adjacent"] = read_block(self._ld, "cross", block - 1)
-            for file, offset, source, rows, columns in piece["writes"]:
-                values = np.ascontiguousarray(grams[source][rows[0] : rows[1], columns[0] : columns[1]], dtype=np.float32)
-                with open(self.directory / _BAND_FILES[file], "r+b") as handle:
-                    handle.seek(int(offset) * np.dtype(np.float32).itemsize)
-                    handle.write(values)
-            del grams
-            self._unwritten.discard(number)
-            self._index["unwritten"] = sorted(self._unwritten)
-            _write_index(self.directory, self._index)
-
-
-def _write_index(directory: Path, index: dict) -> None:
-    """The band's index, replaced whole (a reader never sees half of one)."""
-    staged = directory / f"{_BAND_INDEX}.partial"
-    staged.write_text(json.dumps(index), encoding="utf-8")
-    os.replace(staged, directory / _BAND_INDEX)
-
 
 def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null_scale: float = 1.0) -> BandStore:
-    """Stage 0's Grams (``ld``, an ``LdGramStore``) as the summary band: each Stage 0 block's LD extent read from its
-    own lag profile (``LdGramStore.lag_excess``, summed by Stage 0 from the block's
-    Gram; ``extent_from_profile``: the whole tail's test within the block, the lag beyond which its pairs'
-    excess r^2 is within its null resolution), the block cut into near-equal consecutive parts no wider than it, and
-    each part's Gram with itself and with the next part (across a block's end from Stage 0's adjacent Gram; none
-    across a chromosome's end). Every pair closer than its block's extent is then within one part or two neighbouring
-    ones, so the band holds the LD the data show and 2 p w float32 entries in place of Stage 0's sum of squared block
-    widths. An extent is never capped: a region whose LD reaches far (admixture's local-ancestry tracts, an inversion)
-    keeps its wide parts, and each block's extent is logged. ``null_scale`` is kappa, the unlinked pairs' measured
-    mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
-    over ancestries kappa exceeds 1, and extents read against 1 / n would reach every block's edge.
+    """Stage 0's Grams (``ld``) cut into the summary band, written to ``directory``.
 
-    The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
-    parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
-    rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
+    Each Stage 0 block's LD extent is the lag beyond which its pairs' excess r^2 is within its null resolution, kappa / n with
+    kappa = ``null_scale`` (``extent_from_profile`` on ``LdGramStore.lag_excess``). The block is cut into near-equal parts no wider
+    than it, each kept with its own Gram and the next part's, so every pair closer than the extent is in the band. An extent is
+    never capped: where LD reaches far (an inversion, admixture) the parts stay wide."""
     from sv_pgs.lag_profiles import extent_from_profile, lag_pairs
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    itemsize = np.dtype(np.float32).itemsize
     widths: list[int] = []
-    within_offsets: list[int] = []
-    cross_offsets: list[int] = []
-    extents: list[dict] = []
-    pieces: list[dict] = []
-    positions = {"within": 0, "cross": 0}
+    offsets: dict[str, list[int]] = {"within": [], "cross": []}
+    extents: list[tuple[int, int, int, int]] = []
     started = time.perf_counter()
+    with open(directory / _BAND_FILES["within"], "wb") as within, open(directory / _BAND_FILES["cross"], "wb") as cross:
+        files = {"within": within, "cross": cross}
 
-    def place(name: str, rows: tuple[int, int], columns: tuple[int, int]) -> int:
-        offset = positions[name]
-        positions[name] += (rows[1] - rows[0]) * (columns[1] - columns[0])
-        return offset
+        def keep(kind: str, gram: np.ndarray) -> None:
+            offsets[kind].append(files[kind].tell() // np.dtype(np.float32).itemsize)
+            files[kind].write(np.ascontiguousarray(gram))
 
-    previous: tuple[int, int] | None = None
-    for block in range(ld.block_count):
-        width = int(ld.block_width(block))
-        if width == 0:
-            previous = None
-            continue
-        extent = int(extent_from_profile(ld.lag_excess(block), lag_pairs(width, width), int(sample_count), width, level, null_scale)) if width > 1 else 1
-        parts = max(1, -(-width // extent))
-        cuts = np.linspace(0, width, parts + 1).round().astype(np.int64)
-        spans = [(int(cuts[part]), int(cuts[part + 1])) for part in range(parts)]
-        extents.append({"block": block, "width": width, "extent": extent, "parts": parts})
-        writes: list[tuple[str, int, str, tuple[int, int], tuple[int, int]]] = []
-        first_cross = -1
-        if previous is not None and ld.has_adjacent(block):
-            first_cross = place("cross", previous, spans[0])
-            writes.append(("cross", first_cross, "adjacent", previous, spans[0]))
-        for position, span in enumerate(spans):
-            widths.append(span[1] - span[0])
-            within_offsets.append(place("within", span, span))
-            writes.append(("within", within_offsets[-1], "within", span, span))
-            if position == 0:
-                cross_offsets.append(first_cross)
-            else:
-                cross_offsets.append(place("cross", spans[position - 1], span))
-                writes.append(("cross", cross_offsets[-1], "within", spans[position - 1], span))
-        written = sum((rows[1] - rows[0]) * (columns[1] - columns[0]) for _file, _offset, _source, rows, columns in writes) * itemsize
-        pieces.append({"block": block, "parts": parts, "bytes": written, "writes": writes})
-        previous = spans[-1]
-    for name, file_name in _BAND_FILES.items():
-        with open(directory / file_name, "wb") as handle:
-            handle.truncate(positions[name] * itemsize)
-    stored = sum(positions.values()) * itemsize
-    index = {
-        "widths": widths, "within_offsets": within_offsets, "cross_offsets": cross_offsets, "extents": extents, "stored_bytes": stored,
-        "pieces": pieces, "unwritten": list(range(len(pieces))),
-    }
-    _write_index(directory, index)
-    band = BandStore(directory, ld)
-    # What pass_costs reads: part 0's Gram and part 1's Gram with it.
-    for part in range(min(2, band.block_count)):
-        band._written(part)
-    values = np.array([entry["extent"] for entry in extents])
+        previous: slice | None = None
+        for block in range(ld.block_count):
+            width = int(ld.block_width(block))
+            if width == 0:
+                previous = None
+                continue
+            extent = int(extent_from_profile(ld.lag_excess(block), lag_pairs(width, width), int(sample_count), width, level, null_scale)) if width > 1 else 1
+            parts = max(1, -(-width // extent))
+            extents.append((block, width, extent, parts))
+            cuts = np.linspace(0, width, parts + 1).round().astype(np.int64).tolist()
+            gram = read_block(ld, "within", block)
+            for part, own in enumerate(slice(*ends) for ends in zip(cuts, cuts[1:])):
+                if part:
+                    keep("cross", gram[previous, own])
+                elif previous is not None and ld.has_adjacent(block):
+                    keep("cross", read_block(ld, "cross", block - 1)[previous, own])
+                else:
+                    offsets["cross"].append(-1)
+                keep("within", gram[own, own])
+                widths.append(own.stop - own.start)
+                previous = own
+            del gram
+        stored = within.tell() + cross.tell()
+    index = {"widths": widths, "within_offsets": offsets["within"], "cross_offsets": offsets["cross"]}
+    (directory / _BAND_INDEX).write_text(json.dumps(index), encoding="utf-8")
+    reach = np.array([extent for _block, _width, extent, _parts in extents])
     log(
         f"summary band: {len(extents)} Stage 0 blocks re-cut into {len(widths)} parts by their LD extents against kappa {float(null_scale):.4g} / n "
-        f"(median {np.median(values):.0f}, "
-        f"90% {np.quantile(values, 0.9):.0f}, max {values.max()} variants; blocks at their full width: "
-        f"{sum(entry['extent'] >= entry['width'] for entry in extents)}), {stored / 1e9:.2f} GB against Stage 0's {ld.stored_bytes / 1e9:.2f} GB, "
-        f"{band.written_bytes / 1e9:.2f} GB of it written for the route's pricing, in {time.perf_counter() - started:.0f} s"
+        f"(median {np.median(reach):.0f}, 90% {np.quantile(reach, 0.9):.0f}, max {reach.max()} variants; blocks at their full width: "
+        f"{sum(extent >= width for _block, width, extent, _parts in extents)}), {stored / 1e9:.2f} GB against Stage 0's {ld.stored_bytes / 1e9:.2f} GB, "
+        f"in {time.perf_counter() - started:.0f} s"
     )
-    for entry in extents:
-        log(f"summary band: block {entry['block']}: {entry['width']} columns, LD extent {entry['extent']}, {entry['parts']} parts")
+    for block, width, extent, parts in extents:
+        log(f"summary band: block {block}: {width} columns, LD extent {extent}, {parts} parts")
     timing("summary_band", time.perf_counter() - started, blocks=len(extents), parts=len(widths), gb=stored / GB)
-    return band
+    return BandStore(directory)
 
 
 def far_field_scale(

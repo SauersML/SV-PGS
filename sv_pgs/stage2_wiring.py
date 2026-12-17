@@ -5,7 +5,7 @@ Models that train on the same rows with the same covariates and likelihood are o
 hyperparameters, noise, lattice check and certificate. A binary model is a group of its own, whose reported noise is its
 sites' known unit noise.
 
-A timed pass chooses between the band and the samples (``pass_costs``); a fit begun on the band ends on the samples."""
+The sweeps run on the genotypes. For quantitative models the summary band prepares the curvature's solves (``band_solve``)."""
 
 from __future__ import annotations
 
@@ -35,11 +35,10 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
+from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, summary_band
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
-from sv_pgs.model_acceptance import acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
@@ -397,16 +396,6 @@ def _target_view(statistics: GenotypeSufficientStatistics, targets: Sequence[int
     )
 
 
-def _quarantine_codes(fit: _ModelFit) -> list[str]:
-    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit: empty where it would be accepted."""
-    certificate = fit.certificate
-    terms = {
-        field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
-        if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
-    }
-    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
-
-
 def stage2_source(
     store: DosageStore, statistics: GenotypeSufficientStatistics, budget: ComputeBudget, workspace_bytes: int, training_columns: I64Array,
     code_cache: CodeCache | None = None, codes: TrainingCodes | None = None,
@@ -474,21 +463,19 @@ def _stage0(
     return unit
 
 
-def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str, make: bool) -> BandStore | None:
-    """The summary band's unit in ``units`` (``gram_space.summary_band``), made where there is none and ``make`` asks, else
-    None. Only the band route writes one; the sample route prices a pass over a band that is only laid out, in seconds."""
+def _summary_band(statistics: GenotypeSufficientStatistics, kappa: float, draw_count: int, units: Path, stage0: str) -> GramBand:
+    """The band that prepares a quantitative group's solves (``gram_space.summary_band``), by its unit in ``units``."""
+    level = certificate_level(draw_count)
     unit = Unit(units / "band", facts({
-        "stage0": stage0, "samples": int(sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],
+        "stage0": stage0, "samples": int(statistics.sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],
     }))
-    if unit.record() is not None:
-        log("stage2 wiring: summary band reused from its restart unit")
-    elif not make:
-        return None
-    else:
+    if unit.record() is None:
         log(f"stage2 wiring: making the summary band: {unit.changed()}")
         with unit.make() as folder:
-            summary_band(ld, sample_count, folder, level, kappa).complete()
-    return BandStore(unit.place)
+            summary_band(statistics.ld, statistics.sample_count, folder, level, kappa)
+    else:
+        log("stage2 wiring: summary band reused from its restart unit")
+    return GramBand(statistics.ld, statistics.sample_count, BandStore(unit.place))
 
 
 def _mixture_start(starts: Sequence[tuple[F64Array, F64Array]]) -> MixtureStart:
@@ -586,42 +573,9 @@ def _far_field(
     return kappa
 
 
-def _cheaper_band(
-    statistics: GenotypeSufficientStatistics, source: StreamedDualSource | ShardedDualSource, kappa: float, draw_count: int, share: int,
-    work_dir: Path, units: Path, stage0: str, started: float,
-) -> GramBand | None:
-    """The summary band where a timed pass over it is the cheaper (``pass_costs``), else None: the clock picks the route, never the
-    likelihood. A band without a restart unit is only laid out for the clock, and made whole where it wins."""
-    level = certificate_level(draw_count)
-
-    def of(band_store: BandStore) -> GramBand:
-        band = GramBand(statistics, share, store=band_store)
-        band.far_scale = kappa
-        return band
-
-    made = _band(statistics.ld, statistics.sample_count, level, kappa, units, stage0, make=False)
-    band = of(made if made is not None else summary_band(statistics.ld, statistics.sample_count, work_dir / "band", level, kappa))
-    sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
-    wins = gram_seconds < sample_seconds
-    log(
-        f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
-        f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
-        f"{'band-accelerated full-data' if wins else 'full-data'} route"
-    )
-    if wins and made is not None:
-        return band
-    band.release()
-    if not wins:
-        return None
-    made = _band(statistics.ld, statistics.sample_count, level, kappa, units, stage0, make=True)
-    discard(work_dir / "band")
-    return of(made)
-
-
 @dataclass
 class _Group:
-    """A group's models with a residual to fit, a column each, and what their fits share. ``fits`` holds each column's fit so far, whether it
-    came from the band, and its notes: why it was fitted apart from the group, or on the samples."""
+    """A group's models with a residual to fit, a column each, and what their fits share; ``fits`` holds each column's fit so far."""
 
     numbers: list[int]
     trait_type: TraitType
@@ -640,76 +594,39 @@ class _Group:
     mode_starts: list[tuple[F64Array, F64Array]] | None
     mode_orders: int | None
     null_model: Callable[[int, str], _ModelFit]
-    fits: dict[int, tuple[_ModelFit, bool, tuple[str, ...]]] = dataclasses.field(default_factory=dict)
-
-    def fit(self, columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
-        """The models ``columns`` fitted together (``_JointFit``); raises ``FloatingPointError`` where they have no certified start."""
-        self.fits.update({column: (fit, on_band, notes) for column, fit in _JointFit(self, columns, on_band, notes).run().items()})
-
-    def alone(self, column: int, routes: Sequence[bool], notes: tuple[str, ...]) -> None:
-        """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
-        certified start. With none it is its covariates alone, quarantined, and the group's other models keep their fits."""
-        for on_band in routes:
-            try:
-                return self.fit([column], on_band, notes)
-            except FloatingPointError as error:
-                log(f"stage2 wiring: model {self.numbers[column]}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
-                notes = (*notes, (
-                    f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band
-                    else f"alone on the sample route it had no certified start: {error}"
-                ))
-        null = self.null_model(column, notes[-1])
-        self.fits[column] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, "; ".join(notes))), False, notes
+    fits: dict[int, _ModelFit] = dataclasses.field(default_factory=dict)
 
     def together(self) -> None:
-        """Every model in one fit, or, where that has no certified start, each on its own."""
-        routes = [False] if self.band is None else [True, False]
+        """Every model in one fit, or, where that has no certified start, each on its own. One without a fit even then is its covariates
+        alone, quarantined, and the others keep theirs."""
         everyone = list(range(len(self.numbers)))
         try:
-            return self.fit(everyone, routes[0], ())
+            self.fits.update(_JointFit(self, everyone).run())
+            return
         except FloatingPointError as error:
-            if len(everyone) == 1:
-                note = f"the {'sample' if self.band is None else 'band'} route's fit had no certified start{'' if self.band is None else ', so it was fitted on the sample route'}: {error}"
-                routes = routes[1:]
-            else:
-                note = f"the joint fit of models {', '.join(map(str, self.numbers))} had no certified start, so each was fitted on its own: {error}"
-        if self.band is not None:
-            # A model's own band-route fit has its own band: the group's cache goes before those are built.
-            self.band.release()
-        log(f"stage2 wiring: {note}")
+            joint = f"the joint fit of models {', '.join(map(str, self.numbers))} had no certified start, so each was fitted on its own: {error}"
+            reasons = [f"the fit had no certified start: {error}"] if len(everyone) == 1 else [joint]
+        log(f"stage2 wiring: {reasons[0]}")
         for column in everyone:
-            self.alone(column, routes, (note,))
-
-    def refit_quarantined(self) -> None:
-        """The band answers for a fit only where the release gate would accept it: any other is fitted again alone on the samples."""
-        for column, (kept, on_band, notes) in sorted(self.fits.items()):
-            codes = ", ".join(_quarantine_codes(kept)) if on_band else ""
-            if not codes:
-                continue
-            log(f"stage2 wiring: model {self.numbers[column]}: its band-route fit would be quarantined ({codes}); fitted again alone on the sample route")
-            try:
-                self.fit([column], False, (*notes, f"the band route's fit would be quarantined ({codes}), so it was fitted again alone on the sample route"))
-            except FloatingPointError as error:
-                # The band's fit stands: its fatal terms still quarantine this model, and the others keep theirs.
-                log(f"stage2 wiring: model {self.numbers[column]}: its sample-route refit has no certified start either ({error}); its band-route fit stands")
-                self.fits[column] = dataclasses.replace(kept, certificate=dataclasses.replace(kept.certificate, refusals=(
-                    *kept.certificate.refusals,
-                    f"the band route's fit would be quarantined ({codes}) and its sample-route refit had no certified start, so it stands: {error}",
-                ))), on_band, notes
+            notes = tuple(reasons)
+            if len(everyone) > 1:
+                try:
+                    self.fits.update(_JointFit(self, [column], notes).run())
+                    continue
+                except FloatingPointError as error:
+                    log(f"stage2 wiring: model {self.numbers[column]}: its fit alone has no certified start ({error})")
+                    notes = (*notes, f"alone it had no certified start: {error}")
+            null = self.null_model(column, notes[-1])
+            self.fits[column] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, "; ".join(notes)))
 
 
 class _JointFit:
     """The models ``columns`` of ``group`` fitted together on one dual Gaussian, each with ``notes`` among its refusals."""
 
-    def __init__(self, group: _Group, columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
-        whole = len(columns) == len(group.numbers)
+    def __init__(self, group: _Group, columns: list[int], notes: tuple[str, ...] = ()) -> None:
         self.group, self.columns, self.notes = group, columns, notes
         self.numbers = [group.numbers[column] for column in columns]
-        self.view = group.statistics if whole else _target_view(group.statistics, columns)
-        self.band = None
-        if on_band:
-            self.band = group.band if whole else GramBand(self.view, group.share, store=group.band.ld)
-            self.band.far_scale = group.band.far_scale
+        self.view = group.statistics if len(columns) == len(group.numbers) else _target_view(group.statistics, columns)
         self.sites = [group.sites[column] for column in columns]
         self.gaussian = DualGaussian(
             source=group.source, training=group.mask[:, columns], targets=group.targets[:, columns], covariates=group.covariates,
@@ -730,24 +647,12 @@ class _JointFit:
             return {}
         return {"mixture_start": _mixture_start(mapped)}
 
-    def solve(self, prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
+    def solve(self, prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
         group = self.group
-        problem = dict(
+        return fit_empirical_bayes(**(dict(
             gaussian=self.gaussian, statistics=self.view, prior=prior, draw_count=group.draw_count, working_bytes=group.share, seed=_seed(group.seed, 1),
-            sites=self.sites, band=None, solver_band=self.band, mode_orders=group.mode_orders,
-        )
-        if on_band:
-            # The band's far-field stopping estimate can miss a slowly converging direction, so its fit is only where the
-            # samples' starts.
-            fit = fit_empirical_bayes(**(problem | {"band": self.band} | start))
-            if not np.any(fit.certified):
-                # Nothing to go on from: the gate has each model fitted again alone, from the prior on the samples.
-                return fit
-            start = start | fit.continuation()
-            del fit
-            self.band.release()
-            gc.collect()
-        return fit_empirical_bayes(**(problem | start))
+            sites=self.sites, band=group.band, mode_orders=group.mode_orders,
+        ) | start))
 
     def finish(self, fit: FullDataFit, prior: ScaleMixturePrior, models: Sequence[int], open_checks: Mapping[int, str]) -> None:
         """The models ``models`` from ``fit`` on ``prior``'s lattice, with the lattice check each one's fit left open."""
@@ -774,54 +679,50 @@ class _JointFit:
         is checked at the fitted state; the models it is too coarse or too short for are fitted again on the lattice moved for them."""
         group, prior = self.group, self.group.prior
         modes = self.mode_start()
-        try:
-            fit = self.solve(prior, self.band is not None, **modes)
-            pending = list(range(len(self.columns)))
-            while pending:
-                # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
-                # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
-                gc.collect()
-                checks = {model: lattice_check(
-                    prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]),
-                    group.share, group.draw_count,
-                ) for model in pending}
-                for model, check in checks.items():
-                    log(f"stage2 wiring: lattice check of model {self.numbers[model]} on {prior.grid_size} nodes: {check.record()}")
-                moving = [model for model in pending if checks[model].refine or checks[model].extend]
-                passed = [model for model in pending if model not in moving]
-                if passed:
-                    self.finish(fit.search(passed), prior, passed, {})
-                if not moving:
-                    break
-                moved, hyperparameters = prior, list(fit.hyperparameters)
-                if any(checks[model].extend for model in moving):
-                    moved, hyperparameters = _move_lattice(moved, hyperparameters, extended_lattice, density_past_top)
-                if any(checks[model].refine for model in moving):
-                    moved, hyperparameters = _move_lattice(moved, hyperparameters, halved_lattice, transfer_hyperparameters)
-                stands = {model: f"lattice check unresolved ({checks[model].record()}): " for model in moving}
-                try:
-                    # A penalty weight is another weight on the moved lattice: nothing has tried it yet.
-                    courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
-                    refit = self.solve(moved, False, **(modes | fit.continuation() | {"starts": hyperparameters, "courses": courses}))
-                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
-                    self.finish(fit.search(moving), prior, moving, {
-                        model: f"{why}the fit on {prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}" for model, why in stands.items()
-                    })
-                    break
-                # An uncertified refit keeps the fit it continued, certified or not: to check both again would halve the
-                # lattice without end.
-                kept = [model for model in moving if not refit.certified[model]]
-                if kept:
-                    self.finish(fit.search(kept), prior, kept, {
-                        model: f"{stands[model]}the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {prior.grid_size} nodes stands"
-                        + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
-                        for model in kept
-                    })
-                pending = [model for model in moving if model not in kept]
-                prior, fit = moved, refit
-        finally:
-            if self.band is not None and self.band is not group.band:
-                self.band.release()
+        fit = self.solve(prior, **modes)
+        pending = list(range(len(self.columns)))
+        while pending:
+            # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
+            # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
+            gc.collect()
+            checks = {model: lattice_check(
+                prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]),
+                group.share, group.draw_count,
+            ) for model in pending}
+            for model, check in checks.items():
+                log(f"stage2 wiring: lattice check of model {self.numbers[model]} on {prior.grid_size} nodes: {check.record()}")
+            moving = [model for model in pending if checks[model].refine or checks[model].extend]
+            passed = [model for model in pending if model not in moving]
+            if passed:
+                self.finish(fit.search(passed), prior, passed, {})
+            if not moving:
+                break
+            moved, hyperparameters = prior, list(fit.hyperparameters)
+            if any(checks[model].extend for model in moving):
+                moved, hyperparameters = _move_lattice(moved, hyperparameters, extended_lattice, density_past_top)
+            if any(checks[model].refine for model in moving):
+                moved, hyperparameters = _move_lattice(moved, hyperparameters, halved_lattice, transfer_hyperparameters)
+            stands = {model: f"lattice check unresolved ({checks[model].record()}): " for model in moving}
+            try:
+                # A penalty weight is another weight on the moved lattice: nothing has tried it yet.
+                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                refit = self.solve(moved, **(modes | fit.continuation() | {"starts": hyperparameters, "courses": courses}))
+            except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                self.finish(fit.search(moving), prior, moving, {
+                    model: f"{why}the fit on {prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}" for model, why in stands.items()
+                })
+                break
+            # An uncertified refit keeps the fit it continued, certified or not: to check both again would halve the
+            # lattice without end.
+            kept = [model for model in moving if not refit.certified[model]]
+            if kept:
+                self.finish(fit.search(kept), prior, kept, {
+                    model: f"{stands[model]}the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {prior.grid_size} nodes stands"
+                    + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
+                    for model in kept
+                })
+            pending = [model for model in moving if model not in kept]
+            prior, fit = moved, refit
         timing("closing", self.closing, models=len(self.columns), products=self.gaussian.count.passes)
         return self.finished
 
@@ -847,10 +748,8 @@ def _fit_group(
     """One group (``model_groups``) of the request's ``models`` on the store columns ``training_columns``, which its covariates
     (intercept first) and targets [n, models] follow.
 
-    Where a pass over the band is the cheaper (``_cheaper_band``), the band's fit is where the samples' starts. A group whose
-    joint fit has no certified start is fitted model by model, and a model whose band fit has none, or would be quarantined
-    (``model_acceptance``), again from the prior on the samples. Without a fit on any route it is quarantined alone. A binary
-    model's Stage 0 runs on the sites at the training prevalence.
+    A group whose joint fit has no certified start is fitted model by model, and a model without one even alone is quarantined. A
+    binary model's Stage 0 runs on the sites at the training prevalence.
 
     ``mode_orders`` and ``mode_seeds`` make every mode search the seeded one (``full_data_fit._mode_mixture``). ``units`` is
     the folder of Stage 0, the far-field scale, the band and the codes, each read again where its facts are the same; without
@@ -926,13 +825,12 @@ def _fit_group(
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
-    # Filled now, so that the fit's first pass, the band's pass costs among them, is a device pass.
+    # Filled now, so that the fit's first pass is a device pass.
     _fill_resident(source)
     band = None
     if not binary:
-        started = time.perf_counter()
         kappa = _far_field(store, training_columns, covariates, statistics, draw_count, seed, units, store_key, stage0.build, training_codes)
-        band = _cheaper_band(statistics, source, kappa, draw_count, share, work_dir, units, stage0.build, started)
+        band = _summary_band(statistics, kappa, draw_count, units, stage0.build)
     mode_starts = None
     if mode_orders is not None and not binary:
         store_records, scales = int(np.asarray(store.variant_table.variant_class).shape[0]), np.asarray(statistics.scales, dtype=np.float64)
@@ -947,7 +845,6 @@ def _fit_group(
     group.together()
     if band is not None:
         band.release()
-        group.refit_quarantined()
     if training_codes is not None:
         # Held to here: a device's resident set that a later peak evicts is filled again from its restart units or
         # from them, not from the store.
@@ -956,7 +853,7 @@ def _fit_group(
         f"stage2 wiring: {np.asarray(statistics.tie_map.kept_indices).shape[0]:,} reduced columns in {statistics.ld.block_count} blocks "
         f"(cap {statistics.boundaries.block_cap}), {training_columns.shape[0]:,} training samples, {len(genetic)} models fitted together"
     )
-    fits.update({genetic[column]: fit for column, (fit, _on_band, _notes) in group.fits.items()})
+    fits.update({genetic[column]: fit for column, fit in group.fits.items()})
     return [fits[column] for column in range(len(numbers))]
 
 
