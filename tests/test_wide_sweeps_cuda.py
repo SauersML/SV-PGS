@@ -39,7 +39,8 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
     apart = np.sqrt(np.sum((device.mean - host.mean) ** 2 / host.variance, axis=0))
     assert np.all(apart < 0.02), apart
     np.testing.assert_allclose(device.elbo, host.elbo, atol=1e-3)
-    np.testing.assert_allclose(device.noise, host.noise, rtol=1e-4)
+    # A noise that is off by the part d of itself costs (n - k) d^2 / 4 nats, and either solve may leave .5 / draw_count of them.
+    np.testing.assert_allclose(device.noise, host.noise, rtol=4.0 * np.sqrt(0.5 / host.draw_count / host.residual_dimension.min()))
     for name in ("variance", "fourth"):
         np.testing.assert_allclose(getattr(device, name), getattr(host, name), rtol=0.05, err_msg=name)
 
