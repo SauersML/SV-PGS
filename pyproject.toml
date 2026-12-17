@@ -18,6 +18,8 @@ dependencies = [
     "numpy>=1.24",
     "scipy>=1.15,<2",
     "cyvcf2>=0.31.4",
+    # The conservation score of each base, for sv-pgs annotate.
+    "pyBigWig>=0.3.24",
     "google-cloud-bigquery>=3.40.1",
     # crc32c checksums guard the dosage store's Zarr v3 shard indexes and zstd chunks.
     "google-crc32c>=1.5",
