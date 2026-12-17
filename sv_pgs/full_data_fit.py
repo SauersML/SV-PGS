@@ -2126,7 +2126,7 @@ def fit_empirical_bayes(
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
         own = [initial_hyperparameters(base, moment.mean_variance) for moment in moments]
-        if binary.any():
+        if True:
             # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
             fixed_points, fits = solve(base, own, noise, None, model_sites)
         else:
