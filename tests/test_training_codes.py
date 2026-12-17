@@ -165,7 +165,7 @@ def test_without_a_device_fill_does_nothing(store: DosageStore) -> None:
     assert not source.fill() and not source.resident_complete
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_resident_codes_are_the_packed_ones(store: DosageStore) -> None:
     """``fill`` leaves every block's codes on the device, the padding cleared, and the products of each later read are the same bits."""
     codes = TrainingCodes(store, np.arange(store.n_variants), np.arange(0, store.n_samples, 2))
@@ -177,7 +177,7 @@ def test_cuda_resident_codes_are_the_packed_ones(store: DosageStore) -> None:
         assert not found[rows.shape[0] :].any() and not found[:, codes.people :].any()
 
 
-@pytest.mark.skipif(cupy is None or cupy.cuda.runtime.getDeviceCount() < 2, reason="needs two CUDA devices")
+@pytest.mark.cuda(2)
 def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path) -> None:
     """On two devices every block's products are those of the one device."""
     from sv_pgs.stage2_wiring import stage2_source

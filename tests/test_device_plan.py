@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget, check_visible_devices, exposed_device_count
+from sv_pgs.compute_budget import ComputeBudget, exposed_device_count
 from sv_pgs.device_plan import devices_for_blocks, plan_blocks
 from tests.budgets import cpu_budget
 from tests.oracles import reassociation_bound
@@ -53,18 +53,10 @@ def test_the_plan_refuses_empty_devices_and_empty_blocks() -> None:
         plan_blocks((0,), [3, 0], 1)
 
 
-@pytest.mark.parametrize(
-    ("visible", "device_ids", "raises"),
-    [("0,1", (0, 1), False), ("0,1", (0,), True), ("0", (), True), ("", (), False), ("-1", (), False)],
-)
-def test_every_exposed_device_must_be_usable(monkeypatch, visible, device_ids, raises) -> None:
+@pytest.mark.parametrize(("visible", "count"), [("0,1", 2), ("0", 1), ("GPU-8932f937, MIG-2", 2), ("", 0), ("-1", 0), ("NoDevFiles", 0)])
+def test_the_exposed_devices_are_the_visible_ones(monkeypatch, visible, count) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
-    assert exposed_device_count() == len([entry for entry in visible.split(",") if entry not in ("", "-1")])
-    if raises:
-        with pytest.raises(RuntimeError, match="exposed"):
-            check_visible_devices(_budget(device_ids))
-    else:
-        check_visible_devices(_budget(device_ids))
+    assert exposed_device_count() == count
 
 
 def test_two_summation_orders_differ_within_the_reassociation_bound() -> None:
