@@ -83,17 +83,6 @@ before a trait was drawn; ten times as many simulated traits have since made the
   would give .085 / .162 / .164 on average. So their gain over own effects only should come out near .04, not .08. It says so before the fits, and it is the traits' luck, not the method's.
 - **Learning two densities from 100 genes** costs about 0.01 of the genes' part at rho 0, which is why the limit was changed.
 
-**What the new traits should show, written on 16 December 2026 at 20:50,** before the best scores were calculated for them and before any fit on them. They
-are described in the next section. In r2 of the genes' part, at strength 1 with 10,000 people of all groups and rho 0.7:
-
-- **Both beat own effects only by .083 under the true prior,** the mean over 400 sets of 100 genes (`predicted_spread.tsv`). In r2 of the whole trait that is about .0016, because these variants hold a
-  fiftieth of its genetic variance.
-- **One set of genes moves that by .013** (standard deviation), and 128 traits add an error of .012. So one set should come out between .05 and .12, the two sets
-  within .05 of each other, and both together between .06 and .11.
-- **A learned prior should get .06 to .07 of it.** In the exact small calculation it got between .7 and .9 of the true prior's gain. This is a judgement.
-- **At rho 0 a learned prior should lose about .01** of the genes' part, .0002 in r2 of the whole trait, far less than the limit below.
-- **The two sets are judged together.** One set on its own is no answer.
-
 **In closed form**, for unlinked variants with normal effects: let a gene have m equally frequent variants, l = people x variance one of them explains,
 L(x) = x / (1 + x) and k = rho + (1 - rho) / m. Own effects only reach the share L(l) of these variants' variance, genes only k L(k m l), and both reach
 k L(k m l) + (1 - 1/m) (1 - rho) L((1 - rho) l). So for weak genes, genes only beat own effects only once rho is above 1 / (1 + sqrt m), .17 for 23 variants.

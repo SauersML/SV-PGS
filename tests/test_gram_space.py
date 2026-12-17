@@ -250,8 +250,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.
-    # That start is the class densities' own: the stage before it, which learns one variance, is replaced by it.
-    from sv_pgs import fit_model, full_data_fit
+    from sv_pgs import fit_model
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.model_acceptance import acceptance
     from tests.stage0_support import mosaic_codes
@@ -270,11 +269,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
         proximal_weights.append(float(arguments.get("proximal", 0.0)))
         return sweep(self, xp, **arguments)
 
-    def densities(prior, mean_variances, *_engine):
-        return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
-
     monkeypatch.setattr(GramBand, "sweep", recorded)
-    monkeypatch.setattr(full_data_fit, "fit_place", densities)
     models = {}
     for route in ("samples", "gram"):
         pin_route(monkeypatch, route)

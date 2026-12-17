@@ -52,7 +52,6 @@ _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
-WEIGHT_STREAM = 2
 
 
 @numba.njit(cache=True, nogil=True)
@@ -224,13 +223,6 @@ class ProductMixtureDraws:
                 values[members] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
             out[:, draws] = values
         return out
-
-    def random_weights(self, start: int, stop: int) -> F64Array:
-        """A weight for each of the rows start..stop-1 in every draw, exponential with mean 1 and independent of the effects: a Bayesian
-        bootstrap over the rows (Rubin 1981)."""
-        rows = np.arange(int(start), int(stop), dtype=np.int64)
-        ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
-        return -np.log1p(-_uniforms(ids, np.arange(int(self.draw_count), dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The law's parameters, by name (``artifact``)."""
