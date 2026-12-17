@@ -32,6 +32,9 @@ from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
+LAYOUTS = 2
+"""The reads take turns between so many ways to cut the records into pieces (``PieceChains``)."""
+
 _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
@@ -47,7 +50,7 @@ def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, se
     every = np.arange(chains)
     return kind(
         main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted], [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
-        sets=every * groups // chains, passes=passes, seed=seed,
+        sets=every * groups // chains, passes=passes, seed=seed, layouts=LAYOUTS,
     )
 
 
@@ -125,7 +128,7 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) ->
         trait, count = starts.trait, len(starts.laws)
         priors, of_law = [size_prior(law_heritability(law, trait.own)) for law in starts.laws], np.repeat(np.arange(count), CHAINS // count)
         return _Beginning(
-            chains=lambda: starts.copied(CHAINS, PASSES), nodes=starts.laws[0].log_weight.size, noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
+            chains=lambda: starts.copied(CHAINS, PASSES, LAYOUTS), nodes=starts.laws[0].log_weight.size, noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
             expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in starts.laws]),
         )
 

@@ -14,6 +14,7 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.posterior_chains import LAYOUTS
 from sv_pgs.shared_rows import sums_bytes
 from tests.stores import trait_store
 
@@ -67,7 +68,7 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
 
 
 def test_tables_of_their_own_take_the_shared_ones_place_where_no_trait_goes_by_these() -> None:
-    table, three = table_bytes(SIZE.records), LEARNING.of(3)
+    table, three = LAYOUTS * table_bytes(SIZE.records), LEARNING.of(3)
     assert learned_bytes(SIZE, LEARNING._replace(own=1, shared=False)) == learned_bytes(SIZE, LEARNING) == learned_bytes(SIZE, LEARNING._replace(own=1)) - table
     for shared, most in ((False, 2 * table), (True, 3 * table)):
         assert [learned_bytes(SIZE, three._replace(own=own, shared=shared)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, most]

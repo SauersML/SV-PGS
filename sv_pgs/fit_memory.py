@@ -26,7 +26,7 @@ from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import explained_bytes
 from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
-from sv_pgs.posterior_chains import sampling_bytes
+from sv_pgs.posterior_chains import LAYOUTS, sampling_bytes
 from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -183,13 +183,14 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
 def learned_bytes(size: FitSize, learning: Learning) -> int:
     """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
     records, people = size.records, size.people
-    shared = size._replace(tables=size.tables and (learning.shared or learning.own < learning.traits), annotations=learning.columns + 1)  # the columns, and each record's own scale
+    shared = size._replace(tables=False, annotations=learning.columns + 1)  # the columns, and each record's own scale
     laws = laws_bytes(learning.starts, learning.chains, records, people)
     sampled = sampling_bytes(learning.sampling, records, people, 1 + SPREAD.size)
-    traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled) + (learning.own * table_bytes(records) if size.tables else 0)
+    tables = learning.own + (learning.shared or learning.own < learning.traits) if size.tables else 0  # of each layout that the sampler goes by
+    traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled) + tables * LAYOUTS * table_bytes(records)
     known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
-    sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
+    sets = min(size.sets, learning.traits) * (set_bytes(shared) + LAYOUTS * explained_bytes(records, size.covariates))
     together = learning.traits * max(learning.starts * learning.chains, learning.sampling)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
     return once_bytes(shared, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
