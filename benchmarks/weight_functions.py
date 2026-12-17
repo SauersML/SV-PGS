@@ -5,6 +5,8 @@
 WORK is a cohort of ``benchmarks.many_traits``. A trait's weight is p (1 - p) at each person's own chance p. Nothing is fitted: the chances
 follow from age, sex, ancestry and the trait's true genetic value, at stated strengths. Each set of functions gets the least squares
 coefficients of the weights, and the sums over people it gives are compared with those at the true weights. One row a trait and set.
+The second table asks less of a stand-in: every record's own norm is the true one, and only the correlations between records are those
+without weights. How far off are then the posterior variances and the log determinant of a window?
 """
 from __future__ import annotations
 
@@ -30,6 +32,12 @@ def standardized(codes: np.ndarray) -> np.ndarray:
     dosage = codes.T.astype(np.float64) / CODES_PER_ALLELE
     dosage -= dosage.mean(axis=0)
     return dosage / dosage.std(axis=0)
+
+
+def inverse(matrix: np.ndarray) -> tuple[np.ndarray, float]:
+    """The diagonal of its inverse, and half its log determinant."""
+    values, vectors = np.linalg.eigh(matrix)
+    return np.square(vectors) @ (1.0 / values), 0.5 * float(np.sum(np.log(values)))
 
 
 def functions(age: np.ndarray, sex: np.ndarray, first: np.ndarray, second: np.ndarray) -> dict[str, np.ndarray]:
@@ -66,6 +74,8 @@ def main() -> None:
     minor = np.minimum(frequency, 1.0 - frequency)
     errors: dict[tuple[str, int], list[np.ndarray]] = {}
     steps: dict[tuple[str, int], list[float]] = {}
+    variances: dict[int, list[np.ndarray]] = {}
+    determinants: dict[int, list[float]] = {}
     starts = np.linspace(0, codes.shape[0] - WINDOW, WINDOWS).astype(int)
     for begin in starts:
         columns = standardized(codes[begin : begin + WINDOW][:, training])
@@ -76,8 +86,14 @@ def main() -> None:
             cross, inner = design.T @ weighted, design.T @ (own[:, None] * design)
             return columns.T @ weighted - cross.T @ np.linalg.solve(inner, cross)
 
+        plain = gram(np.ones(age.size))
+        lengths = np.sqrt(np.diag(plain))
         for number, own in enumerate(true):
             exact, prior = gram(own), np.eye(WINDOW) / LARGE_EFFECT**2
+            scale = np.sqrt(np.diag(exact)) / lengths
+            (known, known_size), (scaled, scaled_size) = (inverse(matrix + prior) for matrix in (exact, scale[:, None] * plain * scale))
+            variances.setdefault(number, []).append(scaled / known - 1.0)
+            determinants.setdefault(number, []).append(scaled_size - known_size)
             for name, stand in stands.items():
                 near = gram(stand[number])
                 errors.setdefault((name, number), []).append(np.diag(near) / np.diag(exact) - 1.0)
@@ -92,6 +108,12 @@ def main() -> None:
             told = 1.0 - np.var(own - stand[number]) / np.var(own)
             kinds = [f"{np.quantile(error[kind], level):.4f}" for kind in (common, ~common) for level in (0.5, 0.99)]
             print(share, of_age, of_score, name, f"{told:.3f}", *kinds, f"{max(steps[name, number]):.3f}", sep="\t")
+
+    print("cases\tage\tscore\tvariance_common_median\tvariance_common_99\tvariance_rare_median\tvariance_rare_99\tworst\tlog_determinant_mean\tlog_determinant_worst")
+    for number, (share, of_age, of_score) in enumerate(traits):
+        error, sizes = np.abs(np.concatenate(variances[number])), determinants[number]
+        kinds = [f"{np.quantile(error[kind], level):.4f}" for kind in (common, ~common) for level in (0.5, 0.99)]
+        print(share, of_age, of_score, *kinds, f"{error.max():.4f}", f"{np.mean(sizes):.3f}", f"{max(sizes, key=abs):.3f}", sep="\t")
 
     # A person's part of the predictor's variance if every record has the same: how much of it do the functions know?
     total = np.zeros(age.size)
