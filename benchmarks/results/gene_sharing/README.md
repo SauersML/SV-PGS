@@ -83,7 +83,7 @@ before a trait was drawn; ten times as many simulated traits have since made the
   would give .085 / .162 / .164 on average. So their gain over own effects only should come out near .04, not .08. It says so before the fits, and it is the traits' luck, not the method's.
 - **Learning two densities from 100 genes** costs about 0.01 of the genes' part at rho 0, which is why the limit was changed.
 
-**What the new traits should show, written on 16 December 2026 at 20:50,** before the best scores were calculated for them and before any fit on them. They
+**What the new traits should show, written on 16 December 2026 at 20:45,** before the best scores were calculated for them and before any fit on them. They
 are described in the next section. In r2 of the genes' part, at strength 1 with 10,000 people of all groups and rho 0.7:
 
 - **Both beat own effects only by .083 under the true prior,** the mean over 400 sets of 100 genes (`predicted_spread.tsv`). In r2 of the whole trait that is about .0016, because these variants hold a
@@ -93,6 +93,21 @@ are described in the next section. In r2 of the genes' part, at strength 1 with 
 - **A learned prior should get .06 to .07 of it.** In the exact small calculation it got between .7 and .9 of the true prior's gain. This is a judgement.
 - **At rho 0 a learned prior should lose about .01** of the genes' part, .0002 in r2 of the whole trait, far less than the limit below.
 - **The two sets are judged together.** One set on its own is no answer.
+
+**What the best scores reach on the new traits as drawn, first set of genes, written at 21:05 and before any fit on them was read.** Standard errors over the 128 traits, paired for differences; rows
+"new traits" of `predicted.tsv`. The second set's rows follow before its fits are read.
+
+| 10,000 of all groups, strength 1 | Own effects only | Genes only | Both | Both less own |
+|---|---|---|---|---|
+| rho 0, everybody | .113 | .060 | .113 | 0 |
+| rho 0, carriers | .124 | .064 | .124 | 0 |
+| rho 0.7, everybody | .085 | .160 | .164 | .079 (.010) |
+| rho 0.7, carriers | .075 | .155 | .164 | .089 (.017) |
+
+So these traits are neither lucky nor unlucky for sharing. With .7 to .9 of this gain a learned prior passes point 2 of the rule in this set.
+
+**The rest of the genome counts for little.** It stays in the noise here, while a fit can take part of it out. With all of it taken out (`predicted_rest_removed.tsv`) the best r2 at strength 1 rises by .003 to .008,
+and at strength 10 by .003 to .010. That is the most a fit can gain from it.
 
 **In closed form**, for unlinked variants with normal effects: let a gene have m equally frequent variants, l = people x variance one of them explains,
 L(x) = x / (1 + x) and k = rho + (1 - rho) / m. Own effects only reach the share L(l) of these variants' variance, genes only k L(k m l), and both reach

@@ -38,6 +38,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | With few cases or weak power, is SV-PGS as accurate as the best other method? | Not known yet. | [`contest_few_cases`](results/contest_few_cases) |
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
 | Is SV-PGS right about how sure it is? | Not known yet. | [`correctness`](results/correctness) |
+| What drives the accuracy of SV-PGS: people, heritability, the share of causal variants, or something else? | Not known yet. | [`drivers`](results/drivers) |
 | Where does the fit lose accuracy: in the prior it learns, or in its approximation? | Not known yet. | [`error_profile`](results/error_profile) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
@@ -64,6 +65,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | What drives the time and memory of a fit, and can small fits predict a large one? | Not known yet. | [`time_law`](results/time_law) |
 | How much does each type of variant matter, and does the fit know how sure it is? | Not known yet. | [`variant_effects`](results/variant_effects) |
 | Does a fit need tables of the correlation between records? | Not known yet. | [`without_tables`](results/without_tables) |
+| Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take? | Not known yet. | [`yeast_crosses`](results/yeast_crosses) |
 <!-- /results -->
 
 ## Where things are
