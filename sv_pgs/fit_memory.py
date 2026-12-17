@@ -17,7 +17,7 @@ import numpy as np
 
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, turn_bytes
+from sv_pgs.full_data_fit import _SOLVING_BLOCKS, fit_bytes, order_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_sweeps import table_bytes
@@ -29,9 +29,15 @@ _FLOAT_BYTES = np.dtype(np.float64).itemsize
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
 
-CURVATURE_NUMBERS = 3032
-"""The numbers a record that a curvature's solve holds at its largest: the most of 2,449 solves, 189 columns over 4 products, each product with two blocks that
-stay, and eight blocks to work in. How many products a solve takes isn't known before it ends, so this is the most that was seen and no bound."""
+CURVATURE_COLUMNS = 189
+"""The most columns that one of 2,449 curvatures was solved for."""
+
+CURVATURE_PRODUCTS = 12
+"""The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
+counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""
+
+_RIGHT_SIDES = ("the members'", "their groups'")
+"""What a curvature holds in blocks of its columns over the records."""
 
 NODES = 300
 """The most nodes that a prior's lattice is taken to have, before Stage 0 says how many it begins with: fits began with up to 138, and a check can halve
@@ -49,8 +55,8 @@ _RECORD_ARRAYS = (
 
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
-    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``nodes`` and ``curvature``
-    (``CURVATURE_NUMBERS``) are known only once a fit has run."""
+    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``nodes``,
+    ``columns`` and ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -61,7 +67,8 @@ class FitSize(NamedTuple):
     threads: int
     traits: int = 1
     nodes: int = NODES
-    curvature: int = CURVATURE_NUMBERS
+    columns: int = CURVATURE_COLUMNS
+    products: int = CURVATURE_PRODUCTS
 
     @property
     def records(self) -> int:
@@ -81,8 +88,8 @@ def unasked_bytes(size: FitSize) -> int:
 
 def once_bytes(size: FitSize, on_card: bool = False) -> int:
     """What all fits of the group share."""
-    tables = 0 if on_card else table_bytes(size.records)
-    return unasked_bytes(size) + size.genotypes + tables + direction_bytes(size.people, size.chromosomes, BLOCK_RECORDS)
+    own = direction_bytes(size.people, size.chromosomes, BLOCK_RECORDS) if on_card else table_bytes(size.records)
+    return unasked_bytes(size) + size.genotypes + own
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -99,7 +106,9 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
     """What the one curvature takes that is under way at a time."""
     if on_card:
         return turn_bytes(size.records, size.nodes, RANK + size.annotations + 1)
-    return _FLOAT_BYTES * size.records * (size.curvature + _NODES_BESIDE * size.nodes)
+    return _FLOAT_BYTES * (
+        size.records * (len(_RIGHT_SIDES) * size.columns + _NODES_BESIDE * size.nodes) + size.people * size.columns * (len(_SOLVING_BLOCKS) + size.products)
+    )
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
