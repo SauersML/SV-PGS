@@ -44,9 +44,8 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.compiled import compiled
+from sv_pgs.compiled import compiled, launch
 from sv_pgs.condensed_records import _scale_height, _scale_order, _signal_order
-from sv_pgs.host_kernels import launch
 
 # These set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
 # their cell together, whose design rows a core's second-level cache holds; the most parts summed apart, as many whatever the threads; the rows
@@ -869,8 +868,12 @@ class LookedUpRecords:
         self, class_rows: tuple[I64Array, ...], log_scale: F64Array, design: F64Array, theta: F64Array, grid: F64Array,
         precision: F64Array, shift: F64Array, tolerance: float,
     ) -> None:
-        if not np.all(precision > 0.0):
-            raise ValueError(f"{int(np.sum(~(precision > 0.0)))} records' cavity precisions are not positive: they have no place in the table")
+        # With P = h = 0 log Z is 0 under every prior: such a record has no place in the table and needs none.
+        informed = precision > 0.0
+        lost = ~informed & ~((precision == 0.0) & (shift == 0.0))
+        if np.any(lost):
+            raise ValueError(f"{int(np.sum(lost))} records' cavities have no place in the table: a precision below 0, or a shift with precision 0")
+        class_rows, precision = tuple(rows[informed[rows]] for rows in class_rows), np.where(informed, precision, 1.0)
         self.exp_grid, self.columns, self.classes = np.exp(grid), design.shape[1], len(class_rows)
         self.sizes, self.bound = np.array([rows.shape[0] for rows in class_rows]), tolerance * log_scale.shape[0]
         self.top = math.log(self.exp_grid.max())
@@ -1047,6 +1050,10 @@ class LookedUpRecords:
         found = np.full(at.slot_key.shape[0], -1)
         found[wanted] = self.begins[np.searchsorted(self.keys, distinct)][which]
         return found
+
+    def points(self, theta: F64Array) -> int:
+        """How many points the cells in use at ``theta`` have, each of which costs an evaluation what a record by itself would."""
+        return int(self._place(theta).begin[-1])
 
     def _place(self, theta: F64Array) -> _Points:
         if self.columns and (self.at is None or not np.array_equal(self.at.thetas[0], theta)):

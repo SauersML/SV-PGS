@@ -134,9 +134,50 @@ def test_the_result_does_not_depend_on_the_threads():
     assert many[:3] == one[:3] and np.array_equal(many[3], one[3]) and np.array_equal(many[4], one[4])
 
 
-def test_a_cavity_without_a_positive_precision_is_refused():
-    with pytest.raises(ValueError, match="1 records' cavity precisions are not positive"):
+def test_a_cavity_with_a_shift_and_no_precision_is_refused():
+    with pytest.raises(ValueError, match="1 records' cavities have no place in the table"):
         LookedUpRecords((np.arange(2),), np.zeros(2), np.zeros((2, 0)), np.zeros(0), np.linspace(-3.0, 0.0, 5), np.array([1.0, 0.0]), np.ones(2), 1e-8)
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_a_plan_gets_the_same_from_the_table_as_from_every_record(monkeypatch, annotated):
+    """The objective, a value, the trace gradient and the values along lines, some records without information among them, with the table taken
+    whatever the number of its points; and no table where it has as many points as there are records."""
+    prior, cavity = _problem(variant_count=2000, seed=4)
+    informed = np.arange(2000) % 7 > 0
+    cavity = engine.Cavity(np.where(informed, cavity.precision, 0.0), np.where(informed, cavity.shift, 0.0))
+    if not annotated:
+        prior = engine.without_annotations(prior)
+    start = _hyperparameters(prior, 6)
+    generator = np.random.default_rng(9)
+    root = generator.standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
+    directions, steps = 0.1 * generator.standard_normal((prior.coefficient_size, 2)), {0: np.array([-1.0, 0.0, 0.5]), 1: np.array([0.3])}
+
+    def sums():
+        objective = engine._data_objective(prior, start.coefficients, cavity, _WORKING_BYTES)
+        value = engine._data_value(prior, start.coefficients, cavity, _WORKING_BYTES)
+        trace = engine._curvature_trace_gradient(prior, start.coefficients, cavity, root @ root.T, _WORKING_BYTES)
+        along = engine._lines(prior, start.log_smoothing, start.coefficients, directions, cavity, _WORKING_BYTES)(steps)
+        return objective, value, trace, along
+
+    every, value, trace, along = sums()
+    token = engine._STEP_CACHE.set({})
+    try:
+        monkeypatch.setattr(LookedUpRecords, "points", lambda table, theta: prior.variant_count)
+        assert engine._looked_up(prior, start.coefficients, cavity) is None
+        engine._STEP_CACHE.get().clear()
+        monkeypatch.setattr(LookedUpRecords, "points", lambda table, theta: 0)
+        assert engine._looked_up(prior, start.coefficients, cavity) is engine._looked_up(prior, start.coefficients, cavity) is not None
+        ours, our_value, our_trace, our_along = sums()
+    finally:
+        engine._STEP_CACHE.reset(token)
+    within = ours.looked_up + ours.rounding + every.rounding
+    assert abs(ours.value - every.value) <= within and abs(our_value - value) <= within
+    np.testing.assert_allclose(ours.gradient, every.gradient, atol=1e-8 * np.abs(every.gradient).max(), rtol=0.0)
+    np.testing.assert_allclose(ours.hessian, every.hessian, atol=1e-6 * np.abs(every.hessian).max(), rtol=0.0)
+    np.testing.assert_allclose(our_trace, trace, atol=1e-5 * np.abs(trace).max(), rtol=0.0)
+    for column in steps:
+        np.testing.assert_allclose(our_along[column], along[column], atol=2.0 * within, rtol=0.0)
 
 
 @pytest.mark.parametrize("held", [looked_up_records._HELD, 1])

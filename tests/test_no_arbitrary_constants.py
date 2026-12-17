@@ -215,6 +215,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('condensed_records.py', '_inside'): ('math', frozenset({4.0}), 'the logarithm of the same theorem\'s 4 M / tolerance, its order at M = 1'),
     ('condensed_records.py', '_signal_order'): ('derived', frozenset({0.25}), 'log Z rises with a = h^2 / P at a rate in (0, 1/2), middle 1/4, and its phase at height beta is in (0, beta / 2), middle beta / 4 (the module docstring)'),
     ('condensed_records.py', '_scale_height'): ('derived', frozenset({0.25}), 'the phases of log Z at height y in s spread over atan T + a T / 4 with T = tan(y / 2) (the module docstring)'),
+    ('scale_mixture_ep.py', '_LOOKED_UP'): ('derived', frozenset({0.75}), 'eps^(3/4) = 1.8e-12 nats a record, 2e-5 at ten million, under a hundredth of the tolerance a search is given'),
     ('looked_up_records.py', '_TOGETHER'): ('definitional', frozenset({64}), 'records of one cell multiplied together, eight vectors of eight; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_NEAR'): ('definitional', frozenset({2048}), 'records sorted by their cell together, whose rows of 20 design columns are 320 KiB, in a second-level cache; it orders the terms of a sum and changes nothing else'),
     ('looked_up_records.py', '_PLACES'): ('definitional', frozenset({64}), 'the most places looked up in one pass over the records; it changes no result'),
