@@ -251,8 +251,9 @@ def test_a_solver_that_stops_early_does_not_shorten_the_steps_for_ever() -> None
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "near its end a step promises no more than the two solves left open, so L's bend can't be read from it and ``pending`` is too small: "
-    "it says .0086 nats are left where .05 are"
+    "a known fault: with a solver that stops early a fit can end about .05 nats below its maximum while it states that .009 are left. Near the end a "
+    "step promises no more than the two solves left open, so L's bend can't be read from it. Meant to cure it: finish a solve until it leaves open "
+    "at most a quarter of what the next step promises, then this mark goes"
 ))
 def test_a_solver_that_stops_early_ends_near_the_maximum() -> None:
     maximum, ended = _ascents_with_early_ends()
