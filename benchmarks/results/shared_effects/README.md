@@ -150,6 +150,10 @@ It is the first in the order. Everything it has is expected in the nine others, 
 
 **Guess:** +.06 for the traits with 20 % cases, the others within .003.
 
+**Attempt 1, stopped before its run on these data.** In the small test (eight traits in two families, .7 shared) private effects made the two most frequent traits worse, r2 .222 against .232, although with
+known relations both versions give the exact result. Likely reason, not shown: a clear effect that sits in the inherited part can't become private, for in between it would have to be missing. Attempt 2 lets it
+change place in one step. Bar and guess stay.
+
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
 
 ## Guesses
