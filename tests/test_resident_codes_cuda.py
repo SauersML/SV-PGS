@@ -26,4 +26,4 @@ def test_cuda_the_codes_come_back_as_they_were(people: int) -> None:
     assert packed.nbytes == resident_bytes(people, np.sum(codes.astype(np.int64) % 127 != 0, axis=1))
     found = cupy.full(codes.shape, 55, dtype=cupy.int8)
     packed.unpack(found)
-    np.testing.assert_array_equal(cupy.asnumpy(found), codes)
+    np.testing.assert_array_equal(found.get(), codes)

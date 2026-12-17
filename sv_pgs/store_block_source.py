@@ -76,7 +76,7 @@ class StoreGenotypeBlockSource:
         self._workspace_bytes = int(workspace_bytes)
         self._samples = codes.people
         self._padded_samples = _aligned(self._samples)
-        widest_block = _aligned(max(rows.shape[0] for rows in self._block_rows))
+        widest_block = _aligned(max((rows.shape[0] for rows in self._block_rows), default=0))
         self._cupy = _try_import_cupy() if budget.device_kind == "cuda" else None
         xp = self._cupy if self._cupy is not None else np
         host_scales = np.asarray(scales, dtype=np.float64)
@@ -122,14 +122,23 @@ class StoreGenotypeBlockSource:
             self._refused = True
         return lease is not None
 
-    def _drop_resident(self) -> None:
-        """The ledger evicts the resident set: its blocks are freed as their last tile releases them, and the next read
-        asks for it again."""
+    def _forget(self) -> None:
         # A paused read and _keep can own this list too; clearing it releases every block except a tile's own.
         if self._resident is not None:
             self._resident.clear()
         self._resident = None
         self._resident_complete = False
+
+    def release(self) -> None:
+        """Give the resident codes back, and their place on the ledger, which would hold this source with them."""
+        for lease in [] if self._broker is None else [lease for lease in self._broker.leases if lease.evict == self._drop_resident]:
+            lease.release()
+        self._forget()
+
+    def _drop_resident(self) -> None:
+        """The ledger evicts the resident set: its blocks are freed as their last tile releases them, and the next read
+        asks for it again."""
+        self._forget()
         self._evictions += 1
         log(f"resident genotype codes: evicted from {self._pool} (eviction {self._evictions}); the next read uploads the codes and asks again")
 
@@ -166,8 +175,7 @@ class StoreGenotypeBlockSource:
         try:
             packed = ResidentCodes(self._cupy, self._signed[slot][: self._block_rows[block_index].shape[0]])
         except self._cupy.cuda.memory.OutOfMemoryError:
-            for lease in [lease for lease in self._broker.leases if lease.evict == self._drop_resident]:
-                lease.release()
+            self.release()
             self._drop_resident()
             return
         if self._resident is resident:
@@ -278,8 +286,9 @@ class StoreGenotypeBlockSource:
                 copied[other].synchronize()
                 unpack(position + 1)
 
-            unpack(first_block)
-            upload(first_block)
+            if first_block < count:
+                unpack(first_block)
+                upload(first_block)
             for block_index in range(first_block, count):
                 slot = block_index % 2
                 if block_index + 1 < count:
