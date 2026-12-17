@@ -22,12 +22,12 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 import numpy as np
-from scipy.special import expit
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_sweeps import _exponentials, _largest
 from sv_pgs.single_precision import WIDEST, _growths, _logarithms
 
@@ -58,33 +58,40 @@ class Reference(NamedTuple):
     pull: F64Array
     factor: F64Array
 
+    def slopes(self, covariates: Any, predictors: Any) -> Any:
+        """W (z - eta - C g) of chains with these ``predictors`` eta [chains, people], g the covariates' best coefficients beside them; on a card too, whose chains keep these."""
+        slopes = self.weights * (self.predictor - predictors) + self.pull
+        return slopes - self.weights * (slopes @ covariates @ self.factor @ self.factor.T @ covariates.T)
+
+    def odds(self, slopes: Any) -> Any:
+        """The way back: the log odds of chains that have these ``slopes``, the covariates' best part in them."""
+        return self.predictor + (self.pull - slopes) / (self.weights + (self.weights == 0.0))
+
     def residuals(self, covariates: F64Array, predictors: F64Array) -> F64Array:
-        """W^1/2 (z - eta - C g) of chains with these ``predictors`` eta [chains, people], g the covariates' best coefficients beside them. Those of an eta of 0 are what is left without any effect."""
-        slopes, root = self.weights * (self.predictor - predictors) + self.pull, np.sqrt(self.weights)
-        slopes -= self.weights * (slopes @ covariates @ self.factor @ self.factor.T @ covariates.T)
+        """W^-1/2 of the ``slopes``, which the processors' chains keep. Those of an eta of 0 are what is left without any effect."""
+        slopes, root = self.slopes(covariates, predictors), np.sqrt(self.weights)
         return np.divide(slopes, root, out=np.zeros_like(slopes), where=root > 0.0)
 
     def predictors(self, residuals: F64Array) -> F64Array:
-        """The way back: the log odds of chains that have these ``residuals``, the covariates' best part in them."""
-        left = self.pull - np.sqrt(self.weights) * residuals
-        return self.predictor + np.divide(left, self.weights, out=np.zeros_like(left), where=self.weights > 0.0)
+        """The log odds of chains that have these ``residuals``."""
+        return self.odds(np.sqrt(self.weights) * residuals)
 
 
-def about(labels: F64Array, covariates: F64Array, score: F64Array, training: BoolArray) -> Reference:
+def about(labels: Any, covariates: Any, score: Any, training: Any, array_module: Any = np) -> Reference:
     """The ``score`` with the best coefficients of the ``covariates`` beside it, the intercept among them, under the likelihood of ``binary_likelihood``: its weak prior keeps them finite where the covariates
-    separate the cases."""
-    own, columns = labels[training], covariates[training]
-    prevalence, weak = training_prevalence(own), 1.0 / (own.size * LOGISTIC_VARIANCE)
+    separate the cases. On a card where the arrays are there, with their ``array_module``."""
+    xp, own, columns = array_module, labels[training], covariates[training]
+    prevalence, weak = training_prevalence(to_host(own)), 1.0 / (own.size * LOGISTIC_VARIANCE)
     level, signs = np.log(prevalence) - np.log1p(-prevalence), 2.0 * own - 1.0
 
-    def height(predictor: F64Array) -> float:
-        return -float(np.logaddexp(0.0, -signs * predictor).sum() + 0.5 * weak * np.square(predictor - level).sum())
+    def height(predictor: Any) -> float:
+        return -float(xp.logaddexp(0.0, -signs * predictor).sum() + 0.5 * weak * xp.square(predictor - level).sum())
 
     predictor = score[training] - score[training].mean() + level
     while True:
-        away = expit(-signs * predictor)  # the chance of the label that a person doesn't have
+        away = xp.exp(-xp.logaddexp(0.0, signs * predictor))  # the chance of the label that a person doesn't have
         weights, pull = away * (1.0 - away) + weak, signs * away - weak * (predictor - level)
-        factor = np.asarray(covariate_whitener(np, np.sqrt(weights)[:, None] * columns), dtype=np.float64)
+        factor = xp.asarray(covariate_whitener(xp, xp.sqrt(weights)[:, None] * columns), dtype=np.float64)
         along = factor.T @ (columns.T @ pull)
         if along @ along <= np.finfo(np.float64).eps * own.size:  # twice what a whole step gains, in nats
             break
@@ -92,8 +99,8 @@ def about(labels: F64Array, covariates: F64Array, score: F64Array, training: Boo
         while height(predictor + step) < here * (1.0 + np.finfo(np.float64).eps * own.size):
             step *= 0.5
         predictor = predictor + step
-    found = np.zeros((len(Reference._fields) - 1, labels.size))
-    found[:, training] = predictor, np.where(own > 0.0, 1.0 - away, away), weights, pull
+    found = xp.zeros((len(Reference._fields) - 1, labels.size))
+    found[:, training] = xp.stack([predictor, xp.where(own > 0.0, 1.0 - away, away), weights, pull])
     return Reference(*found, factor)
 
 

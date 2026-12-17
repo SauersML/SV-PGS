@@ -29,10 +29,10 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
         pieces=GROUPS, members=[cupy.asarray(np.concatenate([members[piece] for piece in group]), dtype=np.int32) for group in GROUPS],
         genotypes=SimpleNamespace(groups=[SimpleNamespace(starts=[0, *np.cumsum(LENGTHS[group]).tolist()]) for group in GROUPS]),
     )
-    laws = CardLaws(cupy, columns, base, cupy.ones((records, LAWS), dtype=np.float32), layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES, PARTS)
+    laws = CardLaws(cupy, columns, base, layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES, PARTS)
     numbers = np.stack([effect_law.start(name, 1e-5, annotations) for name in ("few", "many", "wide")])
     numbers[:, NUMBERS:] = rng.normal(0.0, 0.7, (LAWS, 2 * annotations))
-    prior, expected = laws.at(numbers), [effect_law.nodes_of(own, columns, base) for own in numbers]
+    prior, expected = laws.at(numbers, cupy.ones((records, LAWS), dtype=np.float32)), [effect_law.nodes_of(own, columns, base) for own in numbers]
     for law, nodes in enumerate(expected):
         np.testing.assert_allclose(prior.acting[:, law].get(), nodes.acting, rtol=1e-6)
         np.testing.assert_allclose(prior.log_scale[:, law].get(), nodes.log_scale, rtol=1e-6, atol=1e-6)

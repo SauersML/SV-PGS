@@ -104,8 +104,10 @@ def likelihoods(cupy: Any, layout: Layout, people: People, squares: Any, referen
     """What the ``people``, who have the weights of the traits' ``references``, say about these. ``squares`` [record][trait] are the records' at these weights, and ``effects`` [record][trait] what the
     references are written about, both on the card in float32."""
     def placed(name: str) -> Any:
-        values = np.stack([getattr(own, name) for own in references])
-        return cupy.asarray(np.pad(values, ((0, 0), (0, people.weights.shape[1] - values.shape[1]))), dtype=np.float32)
+        values = cupy.zeros(people.weights.shape, dtype=np.float32)
+        for row, own in zip(values, references, strict=True):
+            row[: own.predictor.size] = cupy.asarray(getattr(own, name))
+        return values
 
     chance, traits = placed("chance"), len(references)
     columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), placed("pull")])
