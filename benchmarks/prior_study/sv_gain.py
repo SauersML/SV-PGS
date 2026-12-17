@@ -7,13 +7,14 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
 
 - ``fits.tsv``: a row per fit and group of held-out people that is scored, all of them or one ancestry group. ``variants`` is
   ``arms``' ``--measurement``: ``all`` for ``truth``, ``without SVs`` for ``without_svs``. ``r2`` and ``slope`` are against the true
-  genetic value. ``error`` is the variance of the score's error over that of the genetic value: r2 forgives a wrong scale, the
-  error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the scored people, ``sv_share_beyond_snps`` the part of
-  it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
+  genetic value, of a yes/no trait in log odds, as its scores are. ``error`` is the variance of the score's error over that of
+  the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the
+  scored people, ``sv_share_beyond_snps`` the part of it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
   the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
 - ``svs.tsv``: a row per causal SV and scored group: its frequency and its share of the genetic variance there, and what
   the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
-  (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV,
+  (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV (of a yes/no
+  trait: h2 of the liability, and as many people with a measured one as tell the same, ``traits.information``),
   ``close_records`` how many other records have r2 above .9 with it in the training group. ``recovered ...`` is how much of what
   only the SV carries each fit holds. The other records predict its dosage d as d'. With b its effect, g = b (d - d') is out of
   their reach. A score whose error is e holds 1 - cov(g, e) / var(g) of it: 0 without the SVs, 1 with a perfect score. That
@@ -50,7 +51,8 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.prior_study.arms import ALL, Cohort
+from benchmarks.prior_study.arms import ALL, Cohort, cases_of, truth_of
+from benchmarks.prior_study.traits import information
 
 ARMS = "full", "one_density", "oracle"
 VARIANTS = {"truth": "all", "without_svs": "without SVs"}
@@ -141,16 +143,17 @@ class Trait:
     def __init__(self, cohort: Cohort, rows: np.ndarray, predicted: np.ndarray | None, predicted_all: np.ndarray | None, group: str, name: str):
         case, seed = name.rsplit("_s", 1)
         self.key = [*case.rsplit("_h", 1), int(seed), group, cohort.training.size]
-        truth, self.covariates = dict(np.load(cohort.root / "study" / name / "truth.npz")), cohort.covariates[cohort.test]
+        truth, self.covariates, cases = truth_of(cohort.root / "study" / name), cohort.covariates[cohort.test], cases_of(self.key[0])
         self.genetic_value = truth["genetic_value"][cohort.test]
         _shared, causal, place = np.intersect1d(truth["causal"], rows, assume_unique=True, return_indices=True)
-        dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size
-        self.svs, self.groups = [], {}
+        dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size * (information(cases) if cases else 1) / truth["unit"] ** 2
+        self.svs, self.groups, self.carried = [], {}, {}
         for scored, held in held_out_groups(cohort).items():
             values = [self.beyond(dosages[held], held) * effects]
             values += [np.full_like(values[0], np.nan) if known is None else self.beyond((dosages - known[place].T)[held], held) * effects for known in (predicted, predicted_all)]
             whole, unseen, unseen_all = (np.square(part).mean(axis=0) for part in values)
             genetic = self.beyond(self.genetic_value[held], held).var()
+            self.carried[scored] = values[0]
             self.groups[scored] = held, values[1], genetic, [place.size, float(whole.sum() / genetic), float(unseen.sum() / genetic)]
             with np.errstate(divide="ignore", invalid="ignore"):  # an SV can be absent from a group
                 columns = dosages[held].mean(axis=0) / 2.0, people * whole, whole / genetic, 1.0 - unseen / whole, 1.0 - unseen_all / whole
@@ -165,23 +168,24 @@ class Trait:
         scores = folder / "scores.npy"
         return self.genetic_value - (np.load(scores) if scores.exists() else 0.0)
 
-    def fit_rows(self, record: dict, folder: Path) -> Iterator[list]:
-        """A fit's rows of ``fits.tsv``."""
+    def fit_rows(self, record: dict, folder: Path, variants: str | None = None) -> Iterator[list]:
+        """A fit's rows of ``fits.tsv``; ``variants`` names them where ``VARIANTS`` doesn't."""
         error, failed, untried = self.error(folder), bool(record.get("failed")), record.get("untried")
         note = "ended without a score" if failed else f"never tried: {', '.join(untried)}" if untried else None
         for scored, (held, _unseen, genetic, sizes) in self.groups.items():
             judged = {} if failed else record if scored == ALL else record["ancestry"][scored]
             yield [
-                *self.key, record["records"], VARIANTS[record["measurement"]], record["arm"], scored, judged.get("r2"), judged.get("slope"), "yes" if record["converged"] else "no",
+                *self.key, record["records"], variants or VARIANTS[record["measurement"]], record["arm"], scored, judged.get("r2"), judged.get("slope"), "yes" if record["converged"] else "no",
                 float(record["fit_seconds"]), float(record["peak_rss_gb"]), record["cores"], record.get("commit"), None, record.get("python"), record.get("processor"),
                 note if failed or scored == ALL else None, None if failed else float(self.beyond(error[held], held).var() / genetic), *sizes, self.strength_per_causal,
             ]
 
-    def recovered(self, folder: Path) -> np.ndarray:
-        """The recovered part of each SV in each scored group, in the order of ``svs``."""
+    def recovered(self, folder: Path, whole: bool = False) -> np.ndarray:
+        """The recovered part of each SV in each scored group, in the order of ``svs``; with ``whole``, how much of all that the
+        SV carries the score holds, through the SV itself or its neighbours."""
         error = self.error(folder)
         with np.errstate(divide="ignore", invalid="ignore"):
-            return np.concatenate([1.0 - unseen.T @ error[held] / np.square(unseen).sum(axis=0) for held, unseen, *_rest in self.groups.values()])
+            return np.concatenate([1.0 - part.T @ error[held] / np.square(part).sum(axis=0) for held, part in ((held, self.carried[scored] if whole else unseen) for scored, (held, unseen, *_rest) in self.groups.items())])
 
 
 def write_fits(root: Path, results: Path, tagging: dict[str, np.ndarray], out: Path) -> None:
