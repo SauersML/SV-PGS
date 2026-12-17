@@ -21,11 +21,13 @@ on macOS or Windows.
 ```bash
 git clone https://github.com/SauersML/SV-PGS
 cd SV-PGS
-uv sync                # on the processor
-uv sync --extra gpu    # or on an NVIDIA GPU with CUDA 12
+uv sync                # on the processors
+uv sync --extra gpu    # or with an NVIDIA graphics card
 ```
 
-A GPU is used when there is one. Whether that makes a whole fit faster or cheaper has not been measured yet.
+A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. The card is used when there
+is one. If it can't be used, the log says why, and the work runs on the processors. Whether a card makes a whole fit faster or
+cheaper has not been measured yet.
 
 ## Try it
 
@@ -104,8 +106,8 @@ disequilibrium and every finished group of traits; the traits that were being fi
 uv run pytest -m "not slow"
 ```
 
-CI runs these on the CPU for every push to `main` and every pull request. Tests that need a GPU are skipped where
-there is none.
+CI runs these on the processors for every push to `main` and every pull request. Tests that need a graphics card are skipped
+where there is none. On a machine with one, `uv run pytest -m cuda` runs all of them, and fails if the card can't be used.
 
 ## License
 
