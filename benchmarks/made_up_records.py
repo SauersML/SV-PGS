@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import re
 import threading
 from collections.abc import Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -254,10 +253,10 @@ def _cell(value: Any) -> dict[str, Any]:
 
 
 def _schema(description: Sequence[Sequence[Any]]) -> list[dict[str, str]]:
+    """BigQuery's names for the columns that DuckDB's DESCRIBE lists."""
     fields = []
     for name, kind, *_rest in description:
-        kind = str(kind).upper()
-        single = re.sub(r"\[\]$|^LIST\((.*)\)$", r"\1", kind)
+        single = kind.removesuffix("[]")
         type_ = next((known for start, known in (("DATE", "DATE"), ("BOOL", "BOOLEAN"), ("VARCHAR", "STRING"), ("DOUBLE", "FLOAT"), ("DECIMAL", "FLOAT")) if single.startswith(start)), "INTEGER")
         fields.append({"name": name, "type": type_, "mode": "REPEATED" if single != kind else "NULLABLE"})
     return fields
@@ -305,8 +304,8 @@ def serve(path: Path, port: int) -> ThreadingHTTPServer:
             try:
                 sql = translated(query["query"], _parameters(query.get("queryParameters", [])))
                 with turn:
-                    found = connection.execute(sql)
-                    jobs[job["jobId"]] = {"schema": _schema(found.description), "rows": found.fetchall(), "resource": {
+                    schema = _schema(connection.execute(f"DESCRIBE {sql}").fetchall())
+                    jobs[job["jobId"]] = {"schema": schema, "rows": connection.execute(sql).fetchall(), "resource": {
                         "kind": "bigquery#job", "id": f"{job['projectId']}:{job['jobId']}", "jobReference": job, "configuration": {"jobType": "QUERY", "query": query},
                         "status": {"state": "DONE"}, "statistics": {"query": {"statementType": "SELECT"}},
                     }}
