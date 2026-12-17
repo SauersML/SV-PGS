@@ -1,6 +1,7 @@
 """The curvature from T'R^-1 T (``band_solve``) against dense algebra, for both kinds of trait, and against differences of the
 evidence's gradient with the fixed point re-solved."""
 
+import weakref
 from dataclasses import replace
 from pathlib import Path
 
@@ -110,6 +111,23 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     if directions == 40 and over == "all" and not wider:  # as many as a block has records, and weights that vary by .7 of their mean
         bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8).products
         assert products < bare, (products, bare)
+
+
+def test_a_solve_holds_no_solved_block_of_an_earlier_step() -> None:
+    """They would be as large as the blocks it keeps, and those are the most that a fit holds."""
+    generator = np.random.default_rng(9)
+    diagonal, design = 10.0 ** generator.uniform(0.0, 3.0, 300), generator.standard_normal((80, 300))
+    total, solved, alive = np.diag(diagonal) + design.T @ design, [], []
+
+    def product(values: np.ndarray) -> np.ndarray:
+        alive.append(sum(held() is not None for held in solved))
+        solved.append(weakref.ref(values))
+        return total @ values
+
+    right = generator.standard_normal((300, 3))
+    found = inverse_form(product, lambda values: values / diagonal[:, None], right, 1e-9)
+    np.testing.assert_allclose(found.form, right.T @ np.linalg.solve(total, right), rtol=1e-7)
+    assert found.products > 5 and alive == [0] * found.products
 
 
 def test_a_singular_precision_has_no_form() -> None:

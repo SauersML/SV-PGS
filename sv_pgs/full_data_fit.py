@@ -1080,7 +1080,7 @@ class _FullDataMeanField:
 
         def product(values: F64Array) -> F64Array:
             if self._broker is not None:
-                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the curvature solve's blocks"))  # (Q, M^-1 Q) of this step
+                leases.append(self._broker.reserve(HOST, values.nbytes, "the curvature solve's blocks"))  # the one that this step keeps
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
@@ -1580,7 +1580,7 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
+                # Its solve keeps a dense block for every product, in all more than anything else in the fit.
                 with self.gaussian.source.turn():
                     noise_response = None if known_noise else (
                         float(self.residual_dimension[model]), *self._higher_moments(hyperparameters.coefficients, omega, state.shift),

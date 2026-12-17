@@ -105,8 +105,8 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
 
     The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
     magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
-    are kept, and each new one is made orthogonal to all."""
-    blocks: list[tuple[F64Array, F64Array]] = []
+    are kept, and each new one is made orthogonal to all. They alone: Q_i'M^-1 P is Q_i' times the solved P, so no M^-1 Q_i is held."""
+    blocks: list[F64Array] = []
 
     def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
         """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to ``blocks``.
@@ -114,10 +114,10 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended. M^-1 Q is solved in both passes:
         carried along from the first it keeps that rounding, and forms over five orders of magnitude missed their bound by up to 27
         times."""
-        scale = np.eye(columns.shape[1])
+        scale, solved = np.eye(columns.shape[1]), solve(columns)
         for _pass in range(2):
-            for held, held_solved in blocks:
-                columns = columns - dense_product(held, cross(held_solved, columns))
+            for held, share in [(held, cross(held, solved)) for held in blocks]:
+                columns = columns - dense_product(held, share)
             solved = solve(columns)
             square = cross(columns, solved)
             lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
@@ -134,7 +134,7 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
     while True:
-        blocks.append((block, direction))
+        blocks.append(block)
         image = product(direction)
         products += 1
         own = cross(direction, image)
