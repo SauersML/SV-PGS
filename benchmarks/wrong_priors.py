@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -44,41 +45,54 @@ BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
 REACH = {"linked": None, "linked_128": 128, "linked_32": 32}
 """Which pairs of records count: all, or only those at most so many records apart."""
-MEASURES = ("bound", "evidence", *REACH, "exact", "learned_variance", "people_genetic", "widest", "people_variance")
+MEASURES = ("bound", "evidence", *REACH, "linked_most", "exact", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
 RARE = 0.01
 
 
-def widest(prior: dict) -> float:
+def widest(law) -> float:
     """The share of the learned prior's total that its widest components carry, those that hold at most ``RARE`` of the records."""
-    variance = np.exp(np.asarray(prior["nodes"], dtype=np.float64))
-    order = np.argsort(-variance)
-    weight = np.exp(np.atleast_2d(prior["log_density"]))[:, order]
-    weight /= weight.sum(axis=1, keepdims=True)
-    worth, scale, kinds = weight * variance[order], np.exp(np.asarray(prior["log_scale"])), np.asarray(prior["class_index"])
-    rare = np.where(np.cumsum(weight, axis=1) <= RARE, worth, 0.0).sum(axis=1)
-    return float((scale * rare[kinds]).sum() / (scale * worth.sum(axis=1)[kinds]).sum())
+    variance, kinds = np.exp(np.asarray(law.log_variance_grid, dtype=np.float64)), np.asarray(law.class_index)
+    order, rare, whole = np.argsort(-variance), 0.0, 0.0
+    for component, share in enumerate(law.weights):
+        log_scale, log_density = law.prior_of(component) if getattr(law, "prior", None) is not None else (law.log_scale, law.log_density)
+        weight = np.exp(np.atleast_2d(log_density))[:, order]
+        weight /= weight.sum(axis=1, keepdims=True)
+        worth, scale = weight * variance[order], share * np.exp(np.asarray(log_scale))
+        rare += (scale * np.where(np.cumsum(weight, axis=1) <= RARE, worth, 0.0).sum(axis=1)[kinds]).sum()
+        whole += (scale * worth.sum(axis=1)[kinds]).sum()
+    return float(rare / whole)
 
 
 def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     """-1/2 log|I + V^1/2 C V^1/2| in nats: V the effects' posterior variances, C the genotypes' products over the noise with 0 on the diagonal, the
-    covariates taken out. None where a cut matrix isn't positive definite, and for a law of several components."""
-    law, mean = scoring.posterior_draws, np.asarray(scoring.coefficients, dtype=np.float64)
-    if len(law.weights) > 1:
-        return dict.fromkeys(REACH)
+    covariates taken out. A law of several solutions is weighed by their bounds, so its part is log sum w exp(part); ``linked_most`` is the largest
+    one. None where a cut matrix isn't positive definite, and for a law with several priors, which has no one bound."""
+    law, found = scoring.posterior_draws, dict.fromkeys((*REACH, "linked_most"))
+    if getattr(law, "prior", None) is not None:
+        return found
     genotypes = correctness.beyond_covariates(draw, draw.dosage[np.asarray(scoring.store_rows), : correctness.TRAINED])
     genotypes /= np.linalg.norm(genotypes, axis=1, keepdims=True)
-    known = np.sqrt(law.marginal_summary(0, mean.size, mean)[0] * np.asarray(law.omega)[0])
-    whole = known[:, None] * (genotypes @ genotypes.T) * known
-    np.fill_diagonal(whole, 1.0)
-    apart = np.abs(np.subtract.outer(np.arange(mean.size), np.arange(mean.size)))
-    found: dict[str, float | None] = {}
-    for name, reach in REACH.items():
-        try:
-            found[name] = -float(np.log(np.diag(np.linalg.cholesky(whole if reach is None else np.where(apart <= reach, whole, 0.0)))).sum())
-        except np.linalg.LinAlgError:
-            found[name] = None
-    return found
+    products, count = genotypes @ genotypes.T, len(genotypes)
+    apart = np.abs(np.subtract.outer(np.arange(count), np.arange(count)))
+    parts: dict[str, list[float]] = {name: [] for name in REACH}
+    held = np.flatnonzero(law.weights)
+    for component in held:
+        alone = replace(law, shift=law.shift[[component]], omega=law.omega[[component]], weights=np.ones(1))
+        square = alone.marginal_summary(0, count, np.zeros(count))[0]
+        mean = (2.0 * square - alone.marginal_summary(0, count, np.sqrt(square))[0]) / (2.0 * np.sqrt(square))
+        known = np.sqrt(np.maximum(square - mean**2, 0.0) * law.omega[component])
+        whole = known[:, None] * products * known
+        np.fill_diagonal(whole, 1.0)
+        for name, reach in REACH.items():
+            try:
+                parts[name].append(-float(np.log(np.diag(np.linalg.cholesky(whole if reach is None else np.where(apart <= reach, whole, 0.0)))).sum()))
+            except np.linalg.LinAlgError:
+                parts[name].append(np.nan)
+    weights = np.asarray(law.weights)[held]
+    for name, values in parts.items():
+        found[name] = float(np.log(weights @ np.exp(values))) if np.all(np.isfinite(values)) else None
+    return found | {"linked_most": max(parts["linked"])}
 
 
 def exact_evidence(draw: correctness.Draw, noise: float) -> float:
@@ -123,8 +137,8 @@ def one(out: Path, method: str, commit: str, arm: str, seed: int) -> None:
     try:
         with patch.object(arms, "fit_arm", keeping), patch.object(correctness, "judged", with_people), patch.object(stage2_wiring, "fit_models", keeping_fit):
             found = correctness.by_the_package(draw, ARMS[arm])
-        meta, prior = kept["result"]["meta"], kept["result"]["prior"]
-        found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "people_genetic": kept.get("people"), "widest": widest(prior) if prior else None}
+        meta = kept["result"]["meta"]
+        found |= {"bound": meta["bounds"][-1], "evidence": meta["evidence"][-1], "people_genetic": kept.get("people"), "widest": widest(kept["fitted"].scoring[0].posterior_draws)}
         found |= linked_part(draw, kept["fitted"].scoring[0])
         if arm == "true_prior":
             found["exact"] = exact_evidence(draw, float(kept["fitted"].noise_variance[0]))

@@ -17,7 +17,8 @@ up to 392 times. The ten *ordinary* draws are the first ten others.
 | Column of `fits.tsv` | |
 |---|---|
 | `bound`, `evidence` | the bound where the search ended, and the same less the penalty on the prior's shape, by which the fit compares two ends |
-| `linked`, `linked_128`, `linked_32` | what the bound leaves out because it treats linked records as independent, -1/2 log\|I + V^1/2 C V^1/2\|: V the effects' posterior variances, C the products of the genotypes over the noise without the diagonal; over all pairs of records, or those at most 128 or 32 apart. Empty where a cut matrix isn't positive definite |
+| `linked`, `linked_128`, `linked_32` | what the bound leaves out because it treats linked records as independent, -1/2 log\|I + V^1/2 C V^1/2\|: V the effects' posterior variances, C the products of the genotypes over the noise without the diagonal; over all pairs of records, or those at most 128 or 32 apart. Several solutions w: log sum w exp(part). Empty where a cut matrix isn't positive definite, and for a fit with several priors |
+| `linked_most` | the largest `linked` among a fit's solutions |
 | `exact` | the exact log evidence of the true prior, computed without the fit. `bound` + `linked` must be the same up to one constant |
 | `learned_variance` | the learned prior variance, summed over the records, over the true one |
 | `people_genetic` | the genetic variance among the scored people under the posterior, over the true one |
