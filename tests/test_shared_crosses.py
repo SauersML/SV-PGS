@@ -17,6 +17,8 @@ def test_the_products_of_records_are_those_of_their_codes(people: int, chosen: i
     assert (form.line >= 0).any() and (form.seat >= 0).any() and ((form.line < 0) & (form.seat < 0)).any()
     whole = codes[rows.place].astype(np.int64)
     np.testing.assert_array_equal(crosses(rows), whole @ whole.T)
+    some = np.random.default_rng(5).random(people) < 0.3
+    np.testing.assert_array_equal(crosses(rows, some), whole[:, some] @ whole[:, some].T)
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)

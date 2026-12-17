@@ -27,8 +27,15 @@ class Adjusted:
 
     @cached_property
     def directions(self) -> F64Array:
-        """An orthonormal basis [people, directions] of how the covariates vary over everybody, each direction with mean 0."""
-        return covariate_basis(np.asarray(to_host(self.everybody), dtype=np.float64)).columns[:, 1:] / np.sqrt(self.everybody.shape[0])
+        """``directions_among`` everybody."""
+        return self.directions_among(np.ones(self.everybody.shape[0], dtype=bool))
+
+    def directions_among(self, people: BoolArray) -> F64Array:
+        """An orthonormal basis [n, directions] of how the covariates vary among ``people`` [n], each direction with mean 0 over them, and 0 for everybody else."""
+        basis = covariate_basis(np.asarray(to_host(self.everybody), dtype=np.float64)[people]).columns[:, 1:] / np.sqrt(np.count_nonzero(people))
+        directions = np.zeros((people.shape[0], basis.shape[1]))
+        directions[people] = basis
+        return directions
 
     @classmethod
     def alone(cls, covariates: Any) -> Adjusted:

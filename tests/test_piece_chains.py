@@ -159,7 +159,7 @@ def test_a_size_without_a_density_ends_the_draw() -> None:
 def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:
     """The first two records follow the same ancestry and are else apart. The last two are alike within each ancestry and follow it in opposite ways, which hides that from the
     table. A trait without ancestry among its covariates keeps the table's pairs, and each has its own whatever stands beside it. The third trait has people of one ancestry
-    only, among whom that is no covariate. The table is of everybody all the same, so what ancestry explains there goes off as for the first trait."""
+    only, among whom that is no covariate: its table is theirs, and ancestry explains nothing there."""
     rng, samples = np.random.default_rng(3), 4_000
     side, alike, draws = np.where(rng.random(samples) < 0.5, -1.0, 1.0), rng.standard_normal(samples), rng.standard_normal((4, samples))
     draws[2:] = np.sqrt(0.6) * alike + np.sqrt(0.4) * draws[2:]
@@ -180,13 +180,51 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._left) == len({trait % 2 for trait in traits})
+        assert len(chains._left) == len(traits) and len(chains._by_people) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
-            np.testing.assert_allclose(chains._left[own], np.ones(4) if trait == 1 else beside_ancestry, rtol=1e-9)
+            np.testing.assert_allclose(chains._left[own], beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
         (linked, ends, bounds, partners), = chains._links.values()
         for trait, own in zip(sorted(traits), chains._covered, strict=True):
             pairs = {(int(j), int(i)) for j in linked[ends[own] : ends[own + 1]] for i in partners[bounds[own, j] : bounds[own, j + 1]]}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
+
+
+def test_a_trait_goes_by_the_links_among_its_own_people() -> None:
+    """Four records are near copies of each other, one with the other sign, among a quarter of the people and independent among the others. The first trait is measured in that quarter
+    alone. By everybody's table hardly anything would link the four: each would take all of their signal, the next pass as much with the other sign, and the chain would grow without
+    end. The second trait is measured in everybody. Both have their posterior, beside each other."""
+    rng, samples, count = np.random.default_rng(6), 1_600, 12
+    quarter, codes = np.arange(samples) % 4 == 0, rng.integers(-60, 61, (8, samples)).astype(np.int8)
+    for copy, way in ((1, 1), (2, 1), (3, -1)):
+        codes[copy] = np.where(quarter & (rng.random(samples) < 0.95), way * codes[0], codes[copy])
+    middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.ones((samples, 1))
+    training = np.column_stack([quarter, np.ones(samples, dtype=bool)])
+    adjusted = [own for own, _coefficients in shared_covariates(covariates, np.ones((2, 1), dtype=bool), training)]
+    records, outcome = (codes.T - middle) / scale, rng.standard_normal(samples)
+    outcome += records @ np.array([0.3, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0])
+    pieces, problems, parts = Pieces([np.arange(8)]), [], []
+    for own, people in zip(adjusted, training.T, strict=True):
+        basis = own.own @ covariate_whitener(np, own.own)
+        design, residual = (values - basis @ (basis.T @ values) for values in (records * people[:, None], outcome * people))
+        problems.append(dict(
+            tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 8)], group=np.arange(8), sign=np.ones(8), classes=np.zeros(8, dtype=np.int64), covariates=covariates,
+            masks=people[None].astype(np.float64), projected=[design], residuals=residual[None], grid=np.log([[[1e-4, 1e-2, 0.2]]]), log_density=np.log([[[0.7, 0.2, 0.1]]]),
+            log_scale=np.zeros((8, 1)), squares=np.sum(design**2, axis=0)[:, None], noise=np.array([1.0]),
+        ))
+        parts.append(adjusting(problems[-1], own, pieces, count))
+    chains = chains_over(problems[0], parts, [0, 1], adjusted, sets=range(2 * count), passes=4, seed=5)
+    for turn in range(450):
+        if turn == 50:
+            chains.restart()
+        read(chains, problems[0], np.ones(2 * count))
+    of = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0)))
+    found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"]}
+    for trait, problem in enumerate(problems):
+        wanted, own = exact(problem)[1], slice(trait * count, (trait + 1) * count)
+        for name, values in found.items():
+            error = values[own].std(axis=0, ddof=1) / np.sqrt(count)
+            assert np.all(np.abs(values[own].mean(axis=0) - wanted[name]) <= 5.0 * error + 2e-3 * np.max(np.abs(wanted[name]))), (trait, name, values[own].mean(axis=0), wanted[name], error)
+            assert np.max(error) < 0.1 * np.max(np.abs(wanted[name])), (trait, name, error)
 
 
 def ancestry_problem(seed: int, samples: int = 400) -> dict:

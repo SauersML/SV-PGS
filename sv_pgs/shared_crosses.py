@@ -165,8 +165,8 @@ def _add_lists(form, part, column, s, b, tile, target):
 
 
 @compiled(parallel=True, nogil=True)
-def _crosses(form, part, place, column, first, shared, parts, cross):
-    """cross = S S'. Each task makes a part of its own from some blocks of people; ``shared`` slices come before those of the records held as their codes."""
+def _crosses(form, part, place, column, first, shared, counted, parts, cross):
+    """cross = S S' over the people who are ``counted``: everything goes by their lines, and the others' are 0. Each task makes a part of its own from some blocks of people; ``shared`` slices come before those of the records held as their codes."""
     samples, count, tasks, slices = form.near.shape[1], place.shape[0], np.int64(parts.shape[0]), parts.shape[1]
     blocks = -(-samples // form.people)
     for task in numba.prange(tasks):
@@ -188,6 +188,10 @@ def _crosses(form, part, place, column, first, shared, parts, cross):
                     lines[s, i] = rule[s]
             _write_runs(form, part, first, b, people, lines)
             _write_lists(form, part, column, b, people, lines)
+            for i in range(people):
+                if not counted[b * form.people + i]:
+                    for s in range(slices):
+                        lines[s, i] = 0
             for s in range(slices):
                 tile = lines[s, :people]
                 every[:] = 0
@@ -226,11 +230,12 @@ def _crosses(form, part, place, column, first, shared, parts, cross):
             cross[j, k] = np.float64(total)
 
 
-def crosses(rows: SharedRows) -> NDArray[np.float64]:
-    """S S' for the signed codes S of the records of ``rows``, over all their people."""
+def crosses(rows: SharedRows, people: NDArray[np.bool_] | None = None) -> NDArray[np.float64]:
+    """S S' for the signed codes S of the records of ``rows``, over their ``people`` [n], or all."""
     column, first, shared, slices = _columns(rows)
     blocks = -(-rows.samples // PEOPLE)
     tasks = max(min(numba.get_num_threads(), blocks), -(-blocks // _MOST))
     parts, cross = np.empty((tasks, slices, slices * WIDE, WIDE), np.int32), np.empty((rows.place.size, rows.place.size))
-    _launch_blas(_crosses, rows.packed.arrays, rows._part, rows.place, column, first, shared, parts, cross)
+    counted = np.ones(rows.samples, dtype=np.bool_) if people is None else people
+    _launch_blas(_crosses, rows.packed.arrays, rows._part, rows.place, column, first, shared, counted, parts, cross)
     return cross
