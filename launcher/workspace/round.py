@@ -1,74 +1,13 @@
-"""One command for a round of the study's fits: every trait and arm, from one staged source to every job submitted, with
-the plan printed first. Never launched by an agent: launching is the user's decision, and only --execute changes
-anything (it stages, writes and submits); without it the command only reads, and with --offline not even that.
+"""Plan, start and follow a round of the study's fits: a job for each trait and arm, all from one staged source.
 
     python3 launcher/workspace/round.py ROUND.json [--offline]
     python3 launcher/workspace/round.py ROUND.json --execute
     python3 launcher/workspace/round.py ROUND.json --follow [--execute] [--watch MINUTES]
 
-From one spec (ROUND.json, below) it prints first what it will do: the runs, the steps each takes from its base run and
-the ones its job makes, the jobs with each one's environment, the most the jobs can cost, what is left of the study's
-money (budget_guard.py), and the checks it made and will make before it submits anything. A check marked FAIL stops
---execute before it changes anything.
+Never launched by an agent: launching is the user's decision. Without --execute it only reads and prints the plan. README.md in
+this folder explains ROUND.json, what a round uses, and which failed jobs --follow submits again.
 
-What a round uses:
-- One staged source, svpgs/_rounds/<round>/ in the ops bucket: the commit's tree (git archive), the digests of its
-  files (source.sha256, which every job checks its own copy against before it runs anything, run_step.sh.template) and
-  env.tar, copied from a run staged at the same uv.lock and pyproject.toml. Every job names it as STAGED_SOURCE, so no
-  run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it.
-- The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
-  (all_of_us/mirror.py's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``all_of_us.run.step_key``).
-  A run's config is its base run's, but for its marker directory and the keys only the fit and later steps read
-  (CONFIG_OVERRIDES), so the inputs hold; a step whose record names another version than the commit's (STEP_VERSIONS), or that
-  reads such a step, is the job's to make.
-- Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 1 under the job templates' RETRY_TASK lifecycle (a retry only when
-  the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours. The ledger holds every
-  attempt a job may take until it ends, so a third is --follow's to submit, reserved only once it is needed.
-- A fit job's shape: one A100 on four local SSDs (ONE_GPU) unless the spec names another. No arm has run on one GPU
-  yet, so "canaries" names the arms that do first, and every other arm takes TWO_GPU, the live rounds' machine; with no
-  canaries named every arm takes the round's shape, and the plan warns while that is one GPU.
-
-One run and one fit job per trait and arm (FIT_ARMS). Each job scores its own arm and the later of a trait's two finishes
-the run on its VM (PARTNER_RUN), minutes after its fit. A merge job on CPUs (submit.sh merge) is submitted by --follow
-only where both fit jobs have ended, neither run holds the round's last step and each holds its arm's handoff, in the
-run that got further.
---follow also resubmits a job that failed where the next can resume from the mirror (Follower, RESUBMITTED): after
-preemptions that used up Batch's retries, an attempt's time cap with new restart units or steps on the mirror, and once
-each a VM that stopped answering, a push that kept failing, an unreachable GPU, a failed restore or last push. It never
-resubmits the driver's own error (an out-of-memory error fails the same way on the round's code), a time cap with
-nothing saved (stuck), a deleted job, more than max_resubmissions times for one planned job, or once the round's jobs
-have cost spend_cap_usd. Each resubmission is the job's command and environment on a free slot of its run like
-its own (train-3, ...), recorded under the round's staging (follow/chains) before it is submitted. With --watch it looks
-again every so many minutes until the round has ended (every job SUCCEEDED or ended failed, nothing waiting); a
-follow/STOP object or TERM stops it, and every action goes to its log (--state's <round>.log, copied to
-follow/follow.log). A planned job's record is written only over the one that was read, so two followers of a round
-never submit for the same failure. launcher/workspace/follow.sh runs it detached on the workspace app, and starts it
-again when the app restarts.
-
-What a stopped fit loses: the mirror holds its Stage 0 and each finished model, nothing of an empirical Bayes under way.
-The next attempt starts that again from the beginning (1 to 5 hours on a whole genome), so a model whose
-empirical Bayes needs longer than one attempt's cap (max_run_hours) cannot finish by resubmission and ends as stuck.
-
-ROUND.json:
-  {"round": "r7", "source_commit": "<sha>", "spend_cap_usd": 100,
-   "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...]}
-"spend_cap_usd" is the round's cost in dollars at which --follow stops submitting jobs. Each of these may be added:
-  canaries            the arms that try the round's shape first, TRAIT:ARM by the trait's code or name, such as "l:with_sv"
-  arms, run_prefix    both arms; aou-<round>
-  machine_type, gpu_type, gpu_count, run_disk_type, run_disk_gb   a fit job's shape (ONE_GPU; a named A2's GPUs from its name)
-  provisioning_model, max_retries   SPOT; 1 on Spot, else 0
-  max_run_hours       8: the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)
-  max_resubmissions   4: the jobs --follow submits for one planned job after it
-  through             report (or export)
-  env_from            the run whose env.tar is copied, or its round's: the first trait's base run
-  config              CONFIG_OVERRIDES' keys, for every run
-A trait may carry its own shape, as one whose codes outgrow one A100-40 does.
-The workspace's own settings come from the environment, as for submit.sh (WORKSPACE_ENVIRONMENT).
-
-Standard library only, Python 3.8 or later (the workspace app's python3). It prints names, sizes and dollars, never a
-value of the data.
-"""
+Standard library only, Python 3.8 or later (the workspace app's). It prints names, sizes and dollars, never a value of the data."""
 from __future__ import annotations
 
 import argparse
@@ -149,11 +88,10 @@ UV_EXTRAS = "--extra gpu"
 GPU_TYPES = {"a2-highgpu": "nvidia-tesla-a100", "a2-ultragpu": "nvidia-a100-80gb"}
 """The GPU of each family of A2 machines."""
 ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gpu_count": 1, "run_disk_type": "local-ssd", "run_disk_gb": 4 * LOCAL_SSD_GB}
-"""A fit job's shape by default: every logged arm's resident codes, 16.6-29.6 GB [real],
-fit one A100-40 beside the fit's own ~4 GB, and the fused sweep is one serial chain that a second device only shards.
-Four local SSDs hold an arm of the whole 547 GB store (~830-880 GB)."""
+"""A fit job's shape by default: an arm's resident codes fit one A100 of 40 GB beside the fit's own memory, and the fused sweep is one
+serial chain that a second device only shards. Four local SSDs hold an arm of the whole 547 GB store (~830-880 GB)."""
 TWO_GPU = dict(ONE_GPU, machine_type="a2-highgpu-2g", gpu_count=2)
-"""Every arm's shape but the canaries' while canaries are named: the live rounds' machine, on the same disks."""
+"""Every arm's shape but the canaries' while canaries are named, on the same disks."""
 CPU_MERGE = {"machine_type": "n2d-standard-16", "run_disk_type": "pd-balanced", "run_disk_gb": 200}
 """A merge job's shape (submit.sh merge, on the store job's CPU template): it restores no store, only
 what finishing reads (the steps' records, the cohort and both arms' parts), so a small disk; 16 vCPUs for the report
@@ -367,13 +305,10 @@ class Gcloud:
         return {path.removeprefix(f"{run}/run/").removesuffix(f"/{COMPLETE}") for path in self.matching(f"{run}/run/{within}*/{COMPLETE}")}
 
     def models(self, run: str) -> dict:
-        """The saved models a run's mirror holds, its completed fit's and its partial's (a FIT_ARMS run's own arm before its
-        merge): each model's directory under svpgs/ by (arm, trait), from one listing of their model.json."""
-        found: dict = {}
-        for path in self.matching(f"{run}/run/fit*/models/*/*/model.json"):
-            folder = path.removesuffix("/model.json")
-            found.setdefault(tuple(folder.split("/")[-2:]), []).append(folder)
-        return found
+        """The directory under svpgs/ of each model that a run's fit holds on the mirror, by (arm, trait), from one listing of their
+        model.json."""
+        folders = [path.removesuffix("/model.json") for path in self.matching(f"{run}/run/fit/models/*/*/model.json")]
+        return {tuple(folder.split("/")[-2:]): folder for folder in folders}
 
     def copy(self, source: str, target: str) -> None:
         """One object, server-side."""
@@ -601,7 +536,7 @@ def effect_scale(cloud: Gcloud, folder: str) -> float:
         raise ValueError(f"{path}: {error}") from None
 
 
-def run_config(base: dict, run_id: str, trait: dict, spec: dict) -> dict:
+def run_config(base: dict, run_id: str, spec: dict) -> dict:
     """A run's config: its base run's, with its own marker directory and the round's fit-only keys."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
     config.pop("mode_seed_models", None)  # a base's own seeds, not this run's
@@ -711,7 +646,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
-        config = None if base not in bases else run_config(bases[base], run_id, trait, spec)
+        config = None if base not in bases else run_config(bases[base], run_id, spec)
         held = {}
         if cloud is None:
             made, taken = {"steps": "offline: the base was not read"}, []
@@ -1076,11 +1011,11 @@ class Follower:
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
     def progressed(self, run: str, record: dict) -> bool:
-        """Whether the run's mirror holds restart units or partial steps written after the job's last attempt began."""
+        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began."""
         events = record.get("status", {}).get("statusEvents", [])
         began = [spend.moment(event["eventTime"]).timestamp() for event in events if "to RUNNING" in event.get("description", "")]
         since = max(began) if began else spend.moment(record["createTime"]).timestamp()
-        written = [stamp for path in ("run/restart", "run/fit.partial", "run/score.partial", "run/effects.partial", f"run/{REGIONS}")
+        written = [stamp for path in ("run/restart", "run/fit", "run/score", "run/effects", f"run/{REGIONS}")
                    for _size, stamp in self.cloud.listing(f"{run}/{path}").values()]
         return any(stamp > since for stamp in written)
 
@@ -1140,18 +1075,12 @@ class Follower:
             if text is not None:
                 self.signals[name] = json.loads(text)
             else:
-                found: dict = {}
-                for run in runs:
-                    for (arm, held), folders in self.cloud.models(run["run_id"]).items():
-                        if held == name:
-                            found.setdefault(arm, []).extend(folders)
+                models = {arm: folder for run in runs for (arm, held), folder in self.cloud.models(run["run_id"]).items() if held == name}
                 arms = sorted(run["arm"] for run in runs)
-                if any(arm not in found for arm in arms):
+                if any(arm not in models for arm in arms):
                     # An arm whose fit left no model (its chain ended failed): nothing to read.
                     self.signals[name] = None
                     continue
-                # A completed fit's model, else its partial's.
-                models = {arm: min(found[arm], key=lambda folder: "/run/fit/" not in folder) for arm in arms}
                 try:
                     scales = {arm: effect_scale(self.cloud, folder) for arm, folder in models.items()}
                 except ValueError as error:
@@ -1233,9 +1162,9 @@ class Follower:
 def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, follower=None) -> list:
     """Each CPU merge job not yet submitted, submitted (with --execute) only where both of its trait's fit jobs have
     ended, neither run holds the round's last step (the later arm's job finished neither) and each holds its arm's handoff
-    (effects.partial's handoff.json, written last). Its RUN_ID is the run that got further: one whose fit is complete or
-    that holds both arms' handoffs pushed its adoption, so the merge finishes in it, its partner's models being gone from a
-    completed fit's partial; otherwise the plan's order. None for a trait whose arms EB fitted no genetic signal in
+    (the effects step's handoff.json, written last). Its RUN_ID is the run that got further: one whose fit is complete or
+    that holds both arms' handoffs pushed its adoption, so the merge finishes in it: a step it has completed no longer has the
+    parts that its partner would adopt; otherwise the plan's order. None for a trait whose arms EB fitted no genetic signal in
     (``Follower.signal``, with --execute). Then the fit jobs --execute did not reach. A job it waits for is its chain
     (``Follower``): ended where it SUCCEEDED, or FAILED with no resubmission left. Returns what still waits, with why; a
     merge that can no longer run is the follower's ``ended``, not waiting."""
@@ -1255,8 +1184,8 @@ def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str,
         if any(value not in ("SUCCEEDED", "FAILED", "DELETED") for value in before.values()):
             waiting.append((planned["name"], before))
             continue
-        handoffs = {run: [name for name in cloud.listing(f"{run}/run/effects.partial/batches") if name.endswith("/handoff.json")] for run in planned["runs"]}
-        missing = [run for run, found in handoffs.items() if not found]
+        handoffs = {run: [name for name in cloud.listing(f"{run}/run/effects/batches") if name.endswith("/handoff.json")] for run in planned["runs"]}
+        missing = [run for run, found in handoffs.items() if not found and "effects" not in complete[run]]
         if missing:
             why = "; ".join(f"{run} no handoff: its arm's parts are not mirrored, and its fit job ended failed" for run in missing)
             follower.ended[planned["name"]] = ("FAILED", why)
@@ -1277,14 +1206,10 @@ def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str,
 
 
 def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, minutes: float, directory: Path) -> int:
-    """--follow: one pass (resubmissions, then the jobs that wait), and with --watch one every ``minutes`` until the round
-    has ended: every chain SUCCEEDED or ended failed, nothing waiting. A STOP object under FOLLOW, or TERM or INT (follow.sh
-    stop), ends it between passes. With --execute it logs every action to ``directory``/<round>.log and
-    FOLLOW/follow.log; a round that ended or was STOPped leaves ``directory``/rounds, so follow.sh ensure does not start
-    it again. A pass that fails (a read that failed, a submission refused, another follower that acted first) is logged
-    and the next one tries again. Returns 0 where every planned job SUCCEEDED or the follower was stopped, 1 where the
-    round ended with a job failed. HUP is not caught: the follower runs in its own session (follow.sh), and a terminal
-    closing is no reason to stop."""
+    """--follow: one pass (resubmissions, then the jobs that wait), and with --watch one every ``minutes`` until every chain has
+    ended and nothing waits, or a STOP object, TERM or INT ends it between passes. A pass that fails is logged and tried again. A
+    round that ended or was stopped leaves ``directory``/rounds, so ``follow.sh ensure`` does not start it again. Returns 1 where the
+    round ended with a job failed, else 0. HUP is not caught: the follower has its own session."""
     stopping: list = []
 
     def stop(number, _frame) -> None:

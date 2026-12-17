@@ -38,11 +38,8 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
         text = path.read_text(encoding="utf-8")
         for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
             named |= {first, second} - {""}
-        for phase in re.findall(r'TimedOracle\([^)]*phase\s*=\s*"(\w+)"', text):
-            named |= {phase, f"{phase}_iteration"}
         # all_of_us.run.each's line for each input identity it times, named after the identity function.
         named |= {identity.lstrip("_") for identity in re.findall(r"\beach\(\s*(\w+)\s*,", text)}
-    named |= {"eb", "eb_iteration"}  # TimedOracle's default phase and its rounds
     named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # all_of_us.pipeline._run_step
     named |= set(re.findall(r"timing: (\w+) ", (LAUNCHER / "run_step.sh.template").read_text(encoding="utf-8")))
     assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "bytes_digest", "genotype_file_fingerprint"} <= named
@@ -215,7 +212,7 @@ def test_a_step_s_line_says_when_it_stopped_after_its_part_or_failed(workspace, 
     push(config.run_directory, mine)
     restore(partner.run_directory, mine)
     for step in ("fit", "score", "effects"):
-        shutil.rmtree(partner.run_directory / f"{step}.partial")
+        shutil.rmtree(partner.run_directory / step)
     run_pipeline(partner, _bindings(_Recorder(), client), BUDGET, fit_arms=("with_sv",))
     push(partner.run_directory, theirs)
     assert adopt(config.run_directory, theirs) is True
