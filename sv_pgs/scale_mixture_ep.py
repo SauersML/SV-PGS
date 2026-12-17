@@ -2614,6 +2614,36 @@ def _moving_node_sum(terms, powers, power_bits):
     return total
 
 
+@compiled(error_model="numpy")
+def _moving_sum(weights, exp_grid, eta, P, h2, lost_below, terms, powers, power_bits):
+    """(sum_k terms[k] 2^n, m) of ``_moving_node_terms`` at one row and step, m the largest h^2 c_k / 2; (-1, 0) where a scale leaves the
+    normal range or the sum falls below ``lost_below``, which ``_moving_exact`` takes."""
+    base = np.exp(eta)
+    top = base * exp_grid[exp_grid.shape[0] - 1]
+    if not (base > 0.0 and np.isfinite(top) and np.isfinite(top * P) and base * exp_grid[0] > 0.0 and 1.0 + top * P > 0.0 and 1.0 + base * exp_grid[0] * P > 0.0):
+        return -1.0, 0.0
+    m = 0.5 * h2 * (top / (1.0 + top * P))
+    _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers)
+    total = _moving_node_sum(terms, powers, power_bits)
+    return (total, m) if total >= lost_below and np.isfinite(total) else (-1.0, 0.0)
+
+
+@compiled(error_model="numpy")
+def _step_weights(log_density):
+    """Each step's density over its largest node, and the log of that node's (0 where it is not finite)."""
+    count, nodes = log_density.shape
+    peaks, weights = np.empty(count), np.empty((count, nodes))
+    for step in range(count):
+        peak = -np.inf
+        for k in range(nodes):
+            if log_density[step, k] > peak:
+                peak = log_density[step, k]
+        peaks[step] = peak if np.isfinite(peak) else 0.0
+        for k in range(nodes):
+            weights[step, k] = np.exp(log_density[step, k] - peaks[step])
+    return peaks, weights
+
+
 @compiled(parallel=True, error_model="numpy")
 def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
@@ -2628,16 +2658,7 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
     Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where such terms could matter),
     the (row, step) is taken by ``_moving_exact``."""
     rows, count, nodes = log_scale_rows.shape[0], steps.shape[0], grid.shape[0]
-    density_peak = np.empty(count)
-    weights = np.empty((count, nodes))
-    for step in range(count):
-        peak = -np.inf
-        for k in range(nodes):
-            if log_density[step, k] > peak:
-                peak = log_density[step, k]
-        density_peak[step] = peak if np.isfinite(peak) else 0.0
-        for k in range(nodes):
-            weights[step, k] = np.exp(log_density[step, k] - density_peak[step])
+    density_peak, weights = _step_weights(log_density)
     exp_grid = np.exp(grid)
     bad = np.zeros(rows, dtype=np.bool_)
     for row in numba.prange(rows):
@@ -2646,16 +2667,10 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
         P, h2 = precision[row], shift[row] * shift[row]
         for step in range(count):
             eta = log_scale_rows[row] + slopes[row] * steps[step]
-            base = np.exp(eta)
-            top = base * exp_grid[nodes - 1]
-            fast = base > 0.0 and np.isfinite(top) and np.isfinite(top * P) and base * exp_grid[0] > 0.0 and 1.0 + top * P > 0.0 and 1.0 + base * exp_grid[0] * P > 0.0
-            if fast:
-                m = 0.5 * h2 * (top / (1.0 + top * P))
-                _moving_node_terms(weights[step], exp_grid, base, P, h2, m, terms, powers)
-                total = _moving_node_sum(terms, powers, power_bits)
-                if total >= lost_below and np.isfinite(total):
-                    out[row, step] = np.log(total) + m + density_peak[step]
-                    continue
+            total, m = _moving_sum(weights[step], exp_grid, eta, P, h2, lost_below, terms, powers, power_bits)
+            if total >= 0.0:
+                out[row, step] = np.log(total) + m + density_peak[step]
+                continue
             value, improper = _moving_exact(log_density, step, eta, grid, P, h2, terms)
             out[row, step] = value
             if improper:
@@ -2665,6 +2680,62 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
         if bad[row]:
             improper = True
     return improper
+
+
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
+def _moving_node_shares(terms, powers, exp_grid, base, P, h2, total, shares):
+    """shares[k] += node k's share of the sum of ``_moving_sum``, which leaves each 2^n in ``powers``. Returns d log Z / d log u there."""
+    slope = 0.0
+    for k in range(terms.shape[0]):
+        variance = base * exp_grid[k]
+        retained = 1.0 / (1.0 + variance * P)
+        share = terms[k] * powers[k] / total
+        shares[k] += share
+        slope += share * variance * retained * (h2 * retained - P)
+    return 0.5 * slope
+
+
+@compiled(error_model="numpy")
+def _exact_shares(terms, value, eta, grid, P, h2, shares):
+    """``_moving_node_shares`` from ``_moving_exact``'s terms and value, each limit as in ``_kernel_terms``."""
+    slope = 0.0
+    for k in range(terms.shape[0]):
+        variance = np.exp(eta + grid[k])
+        ratio = variance * P
+        share = np.exp(terms[k] - value)
+        shares[k] += share
+        slope += share * (h2 / ((1.0 / variance + P) * (1.0 + ratio)) - 1.0 / (1.0 + 1.0 / ratio))
+    return 0.5 * slope
+
+
+@compiled(parallel=True, error_model="numpy")
+def _moving_line_shares(log_density, log_scale_rows, slopes, steps, pulls, grid, precision, shift, lost_below, shares, by_row):
+    """What the sums of ``_moving_line_rows`` answer to: shares[s, k] = sum_j d log Z_j(t_s) / d log pi_k, pi_k's share of Z_j with the density
+    not renormalized, and by_row[j, q] = sum_s pulls[s, q] d log Z_j(t_s) / d log u_j. The parts it sums apart are as many whatever the threads."""
+    rows, count, nodes = log_scale_rows.shape[0], steps.shape[0], grid.shape[0]
+    _peaks, weights = _step_weights(log_density)
+    exp_grid = np.exp(grid)
+    parts = min(_RECORD_PARTS, rows)
+    by_part = np.zeros((parts, count, nodes))
+    for part in numba.prange(parts):
+        terms, powers = np.empty(nodes), np.empty(nodes)
+        power_bits = powers.view(np.int64)
+        for row in range(rows * part // parts, rows * (part + 1) // parts):
+            P, h2 = precision[row], shift[row] * shift[row]
+            by_row[row] = 0.0
+            for step in range(count):
+                eta = log_scale_rows[row] + slopes[row] * steps[step]
+                total, _m = _moving_sum(weights[step], exp_grid, eta, P, h2, lost_below, terms, powers, power_bits)
+                if total >= 0.0:
+                    slope = _moving_node_shares(terms, powers, exp_grid, np.exp(eta), P, h2, total, by_part[part, step])
+                else:
+                    value, _improper = _moving_exact(log_density, step, eta, grid, P, h2, terms)
+                    slope = _exact_shares(terms, value, eta, grid, P, h2, by_part[part, step])
+                for q in range(pulls.shape[1]):
+                    by_row[row, q] += pulls[step, q] * slope
+    shares[:] = 0.0
+    for part in range(parts):
+        shares += by_part[part]
 
 
 def _moving_line_sum(
@@ -2969,9 +3040,71 @@ def _lines(
     return values
 
 
+def _pulled_lines(
+    prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, steps_of: list[F64Array], pulls_of: list[F64Array], cavity: Cavity, working_bytes: int,
+) -> F64Array:
+    """sum_s pulls[s, q] grad F(x + t_s b), F = sum_j log Z_j, per direction b (a column of ``directions``, with its steps t and its pulls) and
+    column q of its pulls (coefficients x directions x q): the transpose of ``_lines``' data part, in one pass over the variants. Each step's
+    shares of the nodes are summed over the variants before they meet the pulls."""
+    nodes, xp = prior.grid_size, _DEVICE.get()
+    density, _scale = _density_and_scale(prior, origin)
+    pulled = np.zeros((prior.coefficient_map.shape[0], directions.shape[1], pulls_of[0].shape[1]))
+    if prior.scale_size:
+        scales = log_scale(prior, origin)
+    else:
+        records, few_cavity, weights = _condensed(prior, origin, cavity)
+        kernels = list(_kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes))
+    for column, (steps, pulls) in enumerate(zip(steps_of, pulls_of)):
+        density_step, scale_step = _density_and_scale(prior, directions[:, column])
+        log_density = _log_normalized(density[None] + steps[:, None, None] * density_step[None], axis=2)
+        shares = np.zeros((prior.class_count, steps.shape[0], nodes))
+        if not prior.scale_size:
+            for class_position, rows, terms in kernels:
+                shares[class_position] += _fixed_shares(terms, log_density[:, class_position], weights[rows])
+        elif xp is np:
+            slopes = prior.scale_design @ scale_step
+            for class_position, rows in enumerate(prior.class_rows):
+                by_row = np.empty((rows.shape[0], pulls.shape[1]))
+                row_kernel(
+                    _moving_line_shares, rows.shape[0] * steps.shape[0] * nodes, np.ascontiguousarray(log_density[:, class_position]), scales[rows], slopes[rows],
+                    steps, pulls, prior.log_variance_grid, cavity.precision[rows], cavity.shift[rows], _LOST_BELOW, shares[class_position], by_row,
+                )
+                pulled[prior.density_size :, column] += prior.scale_design[rows].T @ by_row
+        else:
+            slopes = prior.scale_design @ scale_step
+            for class_position, class_rows in enumerate(prior.class_rows):
+                for rows in _row_chunks(class_rows, nodes, grantable(xp, working_bytes)):
+                    by_row = xp.zeros((rows.shape[0], pulls.shape[1]))
+                    for step in range(steps.shape[0]):
+                        terms = _components(
+                            log_density[step, class_position], xp.asarray(scales[rows] + steps[step] * slopes[rows]), xp.asarray(prior.log_variance_grid),
+                            xp.asarray(cavity.precision[rows]), xp.asarray(cavity.shift[rows]),
+                        )
+                        shares[class_position, step] += to_host(terms.responsibility.sum(axis=0))
+                        by_row += xp.sum(terms.responsibility * terms.first, axis=1)[:, None] * xp.asarray(pulls[step])
+                    pulled[prior.density_size :, column] += to_host(xp.asarray(prior.scale_design[rows]).T @ by_row)
+        for class_position, class_rows in enumerate(prior.class_rows):
+            # The density's log is less its own log sum, on every record alike.
+            moved = shares[class_position] - class_rows.shape[0] * np.exp(log_density[:, class_position])
+            pulled[class_position * nodes : (class_position + 1) * nodes, column] = moved.T @ pulls
+    return np.tensordot(prior.coefficient_map.T, pulled, axes=1)
+
+
+def _fixed_shares(terms: _KernelRows, log_density: F64Array, weight: F64Array) -> F64Array:
+    """sum_g weight_g of each node's share of Z_g, per step (steps x K), for weighted records whose log scale stays."""
+    scaled = np.exp(log_density - np.max(log_density, axis=1)[:, None]).T
+    products = terms.exponentials @ scaled
+    lost = ~(products >= _LOST_BELOW)
+    shares = (scaled * (terms.exponentials.T @ (weight[:, None] / np.where(lost, np.inf, products)))).T
+    for record, step in np.argwhere(lost):
+        exact = terms.kernel[record] + log_density[step]
+        shares[step] += weight[record] * np.exp(exact - _log_sum_exp(exact, axis=0))
+    return shares
+
+
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
+) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array, F64Array]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
@@ -2986,6 +3119,7 @@ def _line_log_integrals(
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
     two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either. A second hill that
     lies wholly between two nodes breaks the assumption unseen: one of width .2 at 5.25, a sixth of the integral, is missed.
+    With the logs come each direction's nodes, their weights by both rules and F - P at each.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3022,7 +3156,7 @@ def _line_log_integrals(
     intervals = [(np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for _column in range(count)]
     done_value, done_error = np.full(count, _GAUSSIAN_INTEGRAL), np.zeros(count)
     logs, reached = np.full(count, np.nan), np.zeros(count)
-    settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
+    settled_rules: list[list[tuple[F64Array, F64Array, F64Array]]] = [[] for _column in range(count)]
     open_, first_round = list(range(count)), True
     while open_:
         points_of, steps_of = {}, {}
@@ -3072,9 +3206,9 @@ def _line_log_integrals(
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
             target = tolerance * total
             node_weights = (halves[:, None] / np.square(points))[None] * np.stack([kronrod, gauss])[:, None, :]
-            node_steps = steps_of[column].reshape(points.shape)
+            node_steps, node_values = steps_of[column].reshape(points.shape), evaluated[column].reshape(points.shape)
             if total_error <= target:
-                settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
+                settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1), node_values.ravel()))
                 logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
@@ -3089,7 +3223,7 @@ def _line_log_integrals(
                 settled[:] = False
             done_value[column] += float(np.sum(estimates[settled]))
             done_error[column] += float(np.sum(error[settled]))
-            settled_rules[column].append((node_steps[settled].ravel(), node_weights[:, settled].reshape(2, -1)))
+            settled_rules[column].append((node_steps[settled].ravel(), node_weights[:, settled].reshape(2, -1), node_values[settled].ravel()))
             if np.any((highs[~settled] - lows[~settled]) <= _EPSILON * np.maximum(highs[~settled], _EPSILON)):
                 raise FloatingPointError("the exact integral along a direction did not converge: an interval cannot be halved further")
             pieces_low, pieces_high, pieces_sign = [], [], []
@@ -3110,7 +3244,8 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the steps that one piece holds")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
+    joined = [[np.concatenate(parts, axis=-1) for parts in zip(*rule)] for rule in settled_rules]
+    return logs, reached, [(steps, rows, values) for steps, rows, values in joined]
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3188,10 +3323,10 @@ def _line_corrections(
     standardized = _standardized(prior, log_smoothing, coefficients, cavity, working_bytes)
     if standardized is None:
         raise FloatingPointError("the Schur complement of -H is not positive definite at x")
-    value, directions = standardized
+    directions = standardized.directions
     started, settled = time.monotonic(), False
     try:
-        found = _line_log_integrals(prior, log_smoothing, coefficients, directions, value, cavity, working_bytes, share)[:2]
+        found = _line_log_integrals(prior, log_smoothing, coefficients, directions, standardized.value, cavity, working_bytes, share)[:2]
         settled = True
     finally:
         timing("line_integrals", time.monotonic() - started, lines=directions.shape[1], variants=prior.variant_count, settled=settled)
@@ -3266,15 +3401,29 @@ def _gain_beyond(
     return gain
 
 
+@dataclass(frozen=True)
+class _Standardized:
+    """The standardized directions b_c at x (``_standardized``, columns of ``directions``) with the penalized objective's value, its gradient and
+    N = -H there, the profiled null directions ``moving`` and the Schur complement's ``eigenvalues`` e_c. With Pi the projector off the null space
+    they solve N b_c = e_c Pi b_c with b_c'N b_c = 1, and are N-orthogonal to ``moving``."""
+
+    value: float
+    gradient: F64Array
+    negative: F64Array
+    moving: F64Array
+    eigenvalues: F64Array
+    directions: F64Array
+
+
 def _standardized(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int
-) -> tuple[float, F64Array] | None:
-    """(penalized value, standardized directions) at x: the eigenvectors of -H's Schur complement on the complement of
+) -> _Standardized | None:
+    """The standardized directions at x: the eigenvectors of -H's Schur complement on the complement of
     the profiled null space, each moved with the null coordinates' first-order response and scaled to unit curvature.
     None where the Schur complement is not positive definite (x is not inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, _gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
+    value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
     negative = -hessian
     null_basis = prior.null_basis
     complement = np.linalg.svd(np.eye(negative.shape[0]) - null_basis @ null_basis.T)[0][:, : negative.shape[0] - null_basis.shape[1]]
@@ -3291,7 +3440,7 @@ def _standardized(
     # An eigenvalue below eps times the largest is rounding, raised to that floor as in ``_ascent_direction``.
     if eigenvalues.size:
         eigenvalues = np.maximum(eigenvalues, _EPSILON * float(np.max(np.abs(eigenvalues))))
-    return value, moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
+    return _Standardized(value, gradient, negative, moving, eigenvalues, moved @ eigenvectors / np.sqrt(eigenvalues)[None, :])
 
 
 def _coarse_targets(evidence: _Evidence, interior: F64Array, tolerance: float) -> F64Array:
@@ -3303,6 +3452,65 @@ def _coarse_targets(evidence: _Evidence, interior: F64Array, tolerance: float) -
     return np.sqrt(0.5 * tolerance * scale / count)
 
 
+def _rule_slopes(
+    view: ScaleMixturePrior, weights: F64Array, evidence: _Evidence, base: _Standardized, lines: list[tuple[F64Array, F64Array, F64Array]], cavity: Cavity,
+    working_bytes: int,
+) -> tuple[F64Array, float]:
+    """d/drho of sum_c log(the c-th line's integral by its rule, over sqrt(2 pi)), x on its first-order path, for every weight and by both rules
+    (weights x 2: Kronrod's, Gauss's), and how far the eigenvalues' rounding moves them.
+
+    With W_c(t) = rule(t) exp(h(x + t b_c)) over its own sum, so that a line ends where its nodes end, and h = F - P, the slope is
+        sum_c sum_t W_c(t) [grad h(x + t b_c)'(dx + t db_c) - dP(x + t b_c)] - sum_c [grad h(x)'dx - dP(x)],
+    dx the weight's response and dP the penalty's own slope. N = -H moves by dN = d(-H_F)[dx] + lambda_i S_i, and from N b_c = e_c Pi b_c
+        db_c = -1/2 (b_c'dN b_c) b_c + sum_{d != c} e_d / (e_c - e_d) (b_d'dN b_c) b_d - m (m'N m)^-1 m'dN b_c,
+    m the null directions. So all of the lines' turning is <M, dN> for one matrix M, and its part along dx is d tr(M (-H)) / dx' dx
+    (``_curvature_trace_gradient``). The records are read once for the lines' gradients and once by each rule's trace, whatever the number of weights."""
+    x, directions, eigenvalues = evidence.coefficients, base.directions, base.eigenvalues
+    steps_of, pulls_of, moments_of = [], [], []
+    for steps, rule, heights in lines:
+        share = rule * np.exp(heights - np.max(heights))
+        share = (share / share.sum(axis=1)[:, None]).T
+        # A node whose share is below the square of double precision is not read: a fifth of the first round's.
+        read = np.max(np.abs(share), axis=1) * (1.0 + np.square(steps)) > _EPSILON**2
+        steps, share = steps[read], share[read]
+        steps_of.append(steps)
+        pulls_of.append(np.hstack([share, steps[:, None] * share]))
+        moments_of.append([share.sum(axis=0), steps @ share, np.square(steps) @ share])
+    moments = np.stack(moments_of, axis=1)
+    pulled = _pulled_lines(view, x, directions, steps_of, pulls_of, cavity, working_bytes)
+    penalty_gradient = _penalty_value(view, weights, x)[1] + _anchor_value(view, x)[1]
+    along = (_penalty_matrix(view, weights) + (0.0 if view.anchor is None else view.anchor.matrix)) @ directions
+    for power in (0, 1):
+        pulled[:, :, 2 * power : 2 * power + 2] -= penalty_gradient[:, None, None] * moments[power] + along[:, :, None] * moments[power + 1]
+    gaps = eigenvalues[:, None] - eigenvalues[None, :]
+    np.fill_diagonal(gaps, eigenvalues)
+    slopes, doubts = np.zeros((weights.shape[0], 2)), np.zeros(2)
+    for by in (0, 1):
+        turning = pulled[:, :, 2 + by]
+        coupled = turning.T @ directions
+        with np.errstate(divide="ignore", invalid="ignore"):
+            turn = coupled * eigenvalues[None, :] / gaps
+            np.fill_diagonal(turn, -0.5 * np.diag(coupled))
+            doubts[by] = _EPSILON * float(np.max(eigenvalues)) * float(np.sum(np.abs((turn + turn.T) / gaps)))
+        if not np.isfinite(doubts[by]):
+            # Two directions of one curvature: which two they are is rounding, and so is how they turn.
+            return slopes, np.inf
+        matrix = directions @ turn.T
+        if base.moving.shape[1]:
+            matrix -= base.moving @ np.linalg.solve(base.moving.T @ base.negative @ base.moving, base.moving.T @ turning)
+        matrix = matrix @ directions.T
+        matrix = 0.5 * (matrix + matrix.T)
+        by_x = pulled[:, :, by].sum(axis=1) - directions.shape[1] * base.gradient + _curvature_trace_gradient(view, x, cavity, matrix, working_bytes)
+        slopes[:, by] = evidence.responses.T @ by_x
+        for position, (block, log_weight) in enumerate(zip(view.smoothing_blocks, weights)):
+            own, lines_own = block.factor @ x[block.coordinates], block.factor @ directions[block.coordinates]
+            slopes[position, by] += np.exp(log_weight) * (
+                np.sum(matrix[np.ix_(block.coordinates, block.coordinates)] * block.matrix)
+                - (own @ lines_own) @ moments[1, :, by] - 0.5 * np.sum(np.square(lines_own), axis=0) @ moments[2, :, by]
+            )
+    return slopes, float(np.max(doubts))
+
+
 def _correction_slopes(
     view: ScaleMixturePrior, weights: F64Array, evidence: _Evidence, interior: F64Array, cavity: Cavity, working_bytes: int, targets: F64Array
 ) -> tuple[F64Array, F64Array]:
@@ -3311,18 +3519,15 @@ def _correction_slopes(
     The corrections are the sum of the directions' line-integral ratios to their Laplace terms, along the
     Schur complement's standardized eigenvectors, which rotate with rho: holding them fixed gave the slope's wrong
     sign where V was then climbing the other way [sim-only, e2e: +0.25 held against +0.04 V's own]. So the slope is
-    V's corrections' own, by central differences in rho_i with x on its first-order path x + h dx/drho_i (the
-    corrections are smooth there, and no inner maximum is re-solved, so no fold can intervene; x's second-order
-    error cancels in the central difference).
+    V's corrections' own, with x on its first-order path and the directions turning: the derivative of the integrals' rule
+    (``_rule_slopes``), all weights in one backward pass. Central differences took two passes over every line a weight, 61 to 74% of
+    a fit with seven of them, had no value within a step of a fold, and read noise where directions nearly as flat as rounding turn from one
+    place to the next. Here that is an error stated with the slope: what the eigenvalues' rounding, over the gap between two, turns the two by.
 
-    The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
-    rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
-    rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
-    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
-    rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
-    certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
-    positive definite there), a fold lies within the step, no s bounds V's derivatives, and the slope is unmeasured: a
-    shorter step has no error to state. So is a slope whose error is above both what was asked and its own scale s.
+    The lines are integrated once, at the evidence's own place, and the slope the rule leaves is estimated by the embedded Gauss
+    rule's at the same nodes; the lines are integrated finer while that misses ``targets`` (the slope error the
+    certificate can carry, ``_stationarity``) and falls. The rest of the error is rounding: the line values', eps times the objective's
+    magnitude, and the eigenvalues'. A slope whose error is above both what was asked and its own scale s is unmeasured.
     The error estimate is a posteriori; it is not a bound.
     """
     count_weights = weights.shape[0]
@@ -3339,48 +3544,20 @@ def _correction_slopes(
     # No integral is resolved past the rounding of the line values it integrates: each exponent is known to eps
     # times the objective's magnitude, and QUADPACK's own floor is 50 eps.
     floor = max(_QUADPACK_RELATIVE_FLOOR, _EPSILON * evidence.magnitude)
-    limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights), initial=0.0)))
     base = _standardized(view, weights, evidence.coefficients, cavity, working_bytes)
     if base is None:
         return slopes, errors
-
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
-        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
-        at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
-        at[position] += length
-        try:
-            moved = _standardized(view, at, coefficients, cavity, working_bytes)
-            if moved is None:
-                return None
-            # An eigenvector comes with either sign, and the two half-lines have their own nodes.
-            directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
-        except FloatingPointError:
-            return None
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            sums = sum(
-                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule) in enumerate(rules)
-            )
-        return sums if np.all(np.isfinite(sums)) else None
-
     missed = np.inf
     while True:
         share = max(share, floor)
         try:
-            rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
+            lines = _line_log_integrals(view, weights, evidence.coefficients, base.directions, base.value, cavity, working_bytes, share)[2]
         except FloatingPointError:
             break
-        left = np.zeros(count_weights)
-        for position in inside:
-            step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
-            ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
-            if ends[0] is None or ends[1] is None:
-                slopes[position], errors[position] = 0.0, np.inf
-                continue
-            slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-            slopes[position], left[position] = slope, abs(slope - by_gauss)
-            errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
+        by_rule, doubt = _rule_slopes(view, weights, evidence, base, lines, cavity, working_bytes)
+        left = np.abs(by_rule[:, 0] - by_rule[:, 1])
+        slopes[inside] = by_rule[inside, 0]
+        errors[inside] = (left + count * floor * (1.0 + scale) + doubt)[inside]
         excess = float(np.max(left[inside] / np.asarray(targets)[inside]))
         if excess <= 1.0 or excess >= missed or share <= floor:
             break

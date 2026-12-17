@@ -661,7 +661,7 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
     corrections, _reached = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
-    _value, directions = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES)
+    directions = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES).directions
     value = _data_value(prior, evidence.coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients)[0]
     steps = np.linspace(-12.0, 12.0, 4801)
     for index in np.argsort(-np.abs(corrections))[:3]:
@@ -730,7 +730,7 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert evidence is not None
     corrections, _reached = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
-    _value, directions = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES)
+    directions = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES).directions
     value = evidence.penalized_value
     share = _EVIDENCE_TOLERANCE / 16.0
     for index in np.argsort(-np.abs(corrections))[:3]:
@@ -2150,6 +2150,18 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
             terms = _kernel_terms(log_density[position], np.array([scale]), grid, precision[row : row + 1], shift[row : row + 1])[3]
             expected = float(engine._log_sum_exp(terms, axis=1)[0])
             assert abs(out[row, position] - expected) <= 1e-13 * max(1.0, abs(expected)), (row, position, out[row, position], expected)
+    # What the sums answer to: each node's share of Z, and each log scale's slope under two pulls on the steps. A share is the exponential
+    # of numbers as large as log Z, known to rounding at that size.
+    pulls, shares, by_row = generator.normal(size=(steps.shape[0], 2)), np.empty((steps.shape[0], grid.shape[0])), np.empty((rows, 2))
+    engine._moving_line_shares(log_density, log_scales, slopes, steps, pulls, grid, precision, shift, engine._LOST_BELOW, shares, by_row)
+    expected_rows, known = np.zeros((rows, 2)), np.zeros((rows, 2))
+    for position, step in enumerate(steps):
+        terms = _components(log_density[position], log_scales + slopes * step, grid, precision, shift)
+        sizes = 1e-13 * np.maximum(1.0, np.abs(terms.log_normalizer))
+        assert np.all(np.abs(shares[position] - terms.responsibility.sum(axis=0)) <= np.sum(sizes))
+        known += (sizes * np.max(np.abs(terms.first), axis=1))[:, None] * np.abs(pulls[position])
+        expected_rows += np.sum(terms.responsibility * terms.first, axis=1)[:, None] * pulls[position]
+    assert np.all(np.abs(by_row - expected_rows) <= known)
     improper = precision.copy()
     improper[5] = -2.0 * np.exp(-(log_scales[5] + grid[0]))
     assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out)
@@ -2869,25 +2881,51 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
 
 
-def test_a_slope_with_a_fold_within_its_step_is_unmeasured_at_once(monkeypatch):
-    """The first weight's basin ends 1e-7 above the state. Its slope was taken over ever shorter steps, each a pass over every line, until one
-    fell short of the fold, and stated from there: on 10,560 records that took 678 s and left an error of 8e7."""
+def _sums_by_rule(prior, weights, coefficients, base, lines, cavity):
+    """The corrections' sum at another place by the rules of ``lines``, each direction the one that ``base``'s has turned into."""
+    moved = engine._standardized(prior, weights, coefficients, cavity, _WORKING_BYTES)
+    directions = np.where(np.sum(moved.directions * (base.negative @ base.directions), axis=0) < 0.0, -moved.directions, moved.directions)
+    heights = _lines(prior, weights, coefficients, directions, cavity, _WORKING_BYTES)({column: steps for column, (steps, *_rest) in enumerate(lines)})
+    return sum(np.log(rule @ np.exp(heights[column] - moved.value)) for column, (_steps, rule, _heights) in enumerate(lines))
+
+
+@pytest.mark.parametrize("case", ["one annotation", "classes and annotations", "no scale design", "local model"])
+def test_the_backward_pass_gives_every_weights_slope_of_the_lines_own_rule(case):
+    """Against central differences of the sum itself at the same nodes, x on its first-order path and the directions found anew at both sides."""
+    prior, cavity = annotated_problem(101) if case == "one annotation" else _problem(variant_count=60, seed=39, node_count=12)
+    if case == "no scale design":
+        prior = engine.without_annotations(prior)
+        assert not prior.scale_size
+    if case == "local model":
+        mapping = prior.coefficient_map
+        prior = engine._anchored(prior, CurvatureCorrection(coefficient_map=mapping, matrix=0.5 * mapping.T @ mapping), np.zeros(mapping.shape[0]))
+    weights = np.full(len(prior.smoothing_blocks), 1.0)
+    evidence = _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    base = engine._standardized(prior, weights, evidence.coefficients, cavity, _WORKING_BYTES)
+    lines = engine._line_log_integrals(prior, weights, evidence.coefficients, base.directions, base.value, cavity, _WORKING_BYTES, 1e-6)[2]
+    slopes, doubt = engine._rule_slopes(prior, weights, evidence, base, lines, cavity, _WORKING_BYTES)
+    assert slopes.shape == (weights.shape[0], 2) and doubt < 1e-8
+    step = 1e-4
+    for position in range(weights.shape[0]):
+        up, down = (
+            _sums_by_rule(prior, weights + side * step * (np.arange(weights.shape[0]) == position), evidence.coefficients + side * step * evidence.responses[:, position], base, lines, cavity)
+            for side in (1.0, -1.0)
+        )
+        np.testing.assert_allclose(slopes[position], (up - down) / (2.0 * step), rtol=0.0, atol=1e-6, err_msg=str(position))
+    assert np.max(np.abs(slopes)) > 1e-3
+
+
+def test_two_directions_of_one_curvature_have_no_slope():
+    """Which two directions they are is rounding, and so is how they turn: no number stands for that."""
+    from dataclasses import replace
+
     prior, cavity = annotated_problem(101)
-    weights, evidence, interior = _ascended(prior, cavity)
-    assert np.count_nonzero(interior) > 1
-    first, standardized, reached = int(np.flatnonzero(interior)[0]), engine._standardized, set()
-
-    def folded(view, at, *arguments):
-        length = float(at[first] - weights[first])
-        reached.add(abs(length))
-        return None if length > 1e-7 else standardized(view, at, *arguments)
-
-    monkeypatch.setattr(engine, "_standardized", folded)
-    slopes, errors = engine._correction_slopes(prior, weights, evidence, interior, cavity, _WORKING_BYTES, engine._coarse_targets(evidence, interior, _EVIDENCE_TOLERANCE))
-    assert slopes[first] == 0.0 and errors[first] == np.inf
-    assert np.all(np.isfinite(errors[np.flatnonzero(interior)[1:]]))
-    # The state itself, and one step to either side.
-    assert len(reached) == 2, sorted(reached)
+    weights, evidence, _interior = _ascended(prior, cavity)
+    base = engine._standardized(prior, weights, evidence.coefficients, cavity, _WORKING_BYTES)
+    lines = engine._line_log_integrals(prior, weights, evidence.coefficients, base.directions, base.value, cavity, _WORKING_BYTES, 1e-6)[2]
+    level = base.eigenvalues.copy()
+    level[1] = level[0]
+    assert engine._rule_slopes(prior, weights, evidence, replace(base, eigenvalues=level), lines, cavity, _WORKING_BYTES)[1] == np.inf
 
 
 def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
