@@ -1,8 +1,10 @@
 # Can a fit learn how effect sizes change with allele frequency before anything else?
 
-*The first fits of this comparison had been handed in, and none had been read, when this page was written.*
+*The strong LD part is done. The other 82 traits are still being fitted. How it is judged was written before any fit was read.*
 
-**Answer.** Not known yet.
+**Answer.** In strong LD it can, and in real traits the gain would probably be small: r2 rises by .008 (95% interval .003 to .014) where effects depend on allele frequency as
+they do on average in 25 real traits (a slope of -.38), and by .027 (.014 to .041) at -.7, which fits stronger selection. Only at -1 is it .074 (.058 to .090), and that takes more
+selection than is estimated for real traits. Where effects don't depend on frequency, nothing changes on average. 16 simulated traits each. For traits outside strong LD it isn't known yet.
 
 ## The question
 
@@ -58,6 +60,27 @@ to seven today; at most three fits of the 98 that converge in one version only.
 
 The learned slope will lie too near to -.38. The variance isn't searched again for each slope, and where common variants have more partners in LD than rare ones, that holds the
 slope back. The test of this step compares it with a full search.
+
+## Strong LD, measured
+
+| True slope | r2 of `base` | r2 of `learned` | Difference (95% interval) | Converged, of 16 | Learned slope: mean (range) |
+|---|---|---|---|---|---|
+| -1 | .510 | .585 | +.074 (+.058 to +.090) | 15 and 16 | -1.08 (-1.23 to -1.00) |
+| -0.7 | .594 | .621 | +.027 (+.014 to +.041) | 14 and 15 | -0.82 (-0.94 to -0.67) |
+| -0.38 | .700 | .708 | +.008 (+.003 to +.014) | 15 and 16 | -0.55 (-0.74 to +0.02) |
+| 0 | .775 | .775 | -.000 (-.003 to +.003) | 16 and 15 | -0.22 (-0.52 to +0.64) |
+
+- **Rules 3 and 4 hold.** So does the strong LD part of rule 2: 60 of the 64 fits converge from the start at 0 and 62 with the learned slope, though one fewer at a true slope of 0.
+- **Single traits can lose:** 5 of the 64 lose more than .002, the worst .015, at a true slope of 0.
+- **The learned slope comes out steeper than the true one** at all four, by .08 at -1 up to .22 at 0, and scatters widely where the true one is 0. Expected was, wrongly, that it
+  would stay too near to -.38.
+- **Which row is realistic:** Schoech et al. 2019 estimate -.38 on average over 25 traits. First simulations of traits under selection, not published yet, give about -.3 to -.5 with
+  selection as strong as they estimate, about -.5 to -.8 with stronger selection, and -1 only with selection harder than any published estimate.
+- **Time:** the prior's search took no longer than before at any of the four slopes. With 3,000 people and 1,800 records this says nothing about large studies.
+
+`fits.tsv` has the 128 fits. One true slope at a time, each into a folder of its own, from a clean checkout:
+
+    uv run --with msprime python benchmarks/prior_study/strong_ld.py slope OUT --slope=-0.38 --seeds 32 33 34 35 --at-once 4
 
 ## Together with a learned width
 
