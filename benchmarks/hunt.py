@@ -303,7 +303,7 @@ AIMS = {
     "seconds": lambda fit, other: math.log(fit.get("seconds", LIMIT)),
 }
 """What is large where the package does badly, from its score of a trait and the best other one."""
-CHANGE, ENDLESS = "change", ("open", "seconds")
+CHANGE, RANDOM, ENDLESS = "change", "random", ("open", "seconds")
 
 
 def aim(row: Mapping, name: str) -> float:
@@ -438,14 +438,14 @@ class Runner:
 
 
 def search(folder: Path, goal: str, number: int, minutes: float, runner: Runner) -> None:
-    """Studies until the time is over. Every search on ``folder`` learns from the rows of all."""
+    """Studies until the time is over. Every search on ``folder`` learns from the rows of all, unless its ``goal`` is ``RANDOM``."""
     end, rng, begun, theta = time.monotonic() + 60 * minutes, np.random.default_rng([drivers.SEED, number]), 0, None
     runner.warm()
     with ThreadPoolExecutor(runner.workers) as pool:
         waiting: list = []
         while time.monotonic() < end:
             rows = [row for path in sorted(folder.glob("search.*.jsonl")) for row in read(path)]
-            if len(rows) < RANDOM_FIRST:
+            if goal == RANDOM or len(rows) < RANDOM_FIRST:
                 points = [at_random(rng) for _ in range(2 * runner.workers)]
             else:
                 known = np.array([row["point"] for row in rows])
@@ -551,7 +551,7 @@ def main() -> None:
         command.add_argument("--workers", type=int, default=1)
         command.add_argument("--threads", type=int, default=2, help="processors for each study")
         command.add_argument("--limit", type=int, default=LIMIT, help="seconds for each fit")
-    commands.choices["search"].add_argument("--for", dest="goal", choices=[*AIMS, CHANGE], default="loss", help=f"{CHANGE}: where the last of two engines loses against the first")
+    commands.choices["search"].add_argument("--for", dest="goal", choices=[*AIMS, CHANGE, RANDOM], default="loss", help=f"{CHANGE}: where the last of two engines loses against the first; {RANDOM}: nowhere, every study is drawn at random")
     commands.choices["confirm"].add_argument("--settings", nargs="+", default=list(SETTINGS), choices=SETTINGS)
     commands.choices["confirm"].add_argument("--seeds", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
     commands.choices["confirm"].add_argument("--ladder", action="store_true", help="also the best possible score, and the exact posterior under what each fit learned")
