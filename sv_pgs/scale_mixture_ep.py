@@ -104,7 +104,6 @@ import functools
 import hashlib
 import weakref
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
 from types import ModuleType
 from typing import Callable, Generator, Iterator, Sequence
 
@@ -122,8 +121,8 @@ from scipy.special import log_ndtr
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
-from sv_pgs.condensed_records import condense
-from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
+from sv_pgs.looked_up_records import LookedUpRecords
+from sv_pgs.host_kernels import product as dense_product
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
 from sv_pgs.progress import log
 
@@ -1248,7 +1247,7 @@ def _kernel_chunks(
     if cache is not None:
         cache.pop("rows", None)
     held = None
-    # Without a scale design the records are few (``_condensed``), and every reader of their rows works on the host.
+    # Without a scale design every reader of the rows works on the host.
     budget, xp = (_device_room(working_bytes), _DEVICE.get()) if prior.scale_size else (working_bytes, np)
     chunks = [list(_row_chunks(class_rows, prior.grid_size, budget)) for class_rows in prior.class_rows]
 
@@ -1282,28 +1281,21 @@ def _kernel_chunks(
             yield from pieces_of(class_position, rows, form)
 
 
-def _condensed(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> tuple[ScaleMixturePrior, Cavity, F64Array]:
-    """The records of a prior without a scale design as fewer, weighted ones (``condensed_records``): their prior, their cavity and
-    their weights, whose weighted sum of log Z is the records' own at every x. Each record's log Z is kept to the rounding
-    of a sum over the nodes, K + 1 eps. Held in the open cache while the records are the ones it was formed for."""
-    scales = log_scale(prior, coefficients)
+def _looked_up(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> LookedUpRecords:
+    """The records of ``prior`` at ``cavity`` in a table (``looked_up_records``), each one's log Z kept to the rounding of a sum over the nodes,
+    K + 1 eps, at every x. Held in the open cache while the records are the ones it was made for: views of one prior share their arrays."""
     cache = _STEP_CACHE.get()
-    held = None if cache is None else cache.get("condensed")
-    if (
-        held is None or held[0] is not prior.class_rows or not np.array_equal(held[1], scales)
-        or not np.array_equal(held[2], cavity.precision) or not np.array_equal(held[3], cavity.shift)
-    ):
-        classes = [condense(scales[rows], cavity.precision[rows], cavity.shift[rows], (prior.grid_size + 1) * _EPSILON) for rows in prior.class_rows]
-        ends = np.cumsum([0] + [records.weight.shape[0] for records in classes])
-        few = dict(
-            class_index=np.repeat(np.arange(prior.class_count), np.diff(ends)), class_rows=tuple(np.arange(*ends[c : c + 2]) for c in range(prior.class_count)),
-            log_variance_offset=np.concatenate([records.log_scale for records in classes]), scale_design=np.zeros((ends[-1], 0)), offset_groups=None,
-        )
-        few_cavity = Cavity(np.concatenate([records.precision for records in classes]), np.concatenate([records.shift for records in classes]))
-        held = prior.class_rows, scales, cavity.precision.copy(), cavity.shift.copy(), few, few_cavity, np.concatenate([records.weight for records in classes])
-        if cache is not None:
-            cache["condensed"] = held
-    return replace(prior, **held[4]), held[5], held[6]
+    held = None if cache is None else cache.get("looked up")
+    given = (prior.class_rows, prior.scale_design, prior.log_variance_offset, prior.log_variance_grid, cavity.precision, cavity.shift)
+    if held is not None and all(ours is theirs for ours, theirs in zip(given, held[0])):
+        return held[1]
+    table = LookedUpRecords(
+        prior.class_rows, log_scale(prior, coefficients), prior.scale_design, _density_and_scale(prior, coefficients)[1], prior.log_variance_grid,
+        cavity.precision, cavity.shift, (prior.grid_size + 1) * _EPSILON,
+    )
+    if cache is not None:
+        cache["looked up"] = given, table
+    return table
 
 
 def _class_terms(
@@ -1401,154 +1393,6 @@ def _node_terms(log_scale_value, node, precision, shift_square, tiny):
     return retained, ratio_retained, conditional, signal, log_root, ratio <= -1.0
 
 
-# The records an annotated pass takes together, whose products are one sum of eight terms an entry, and the most parts it sums apart. Both only set
-# the speed; the parts are as many whatever the threads, and so is the result.
-_ROWS_TOGETHER = 8
-_RECORD_PARTS = 64
-
-
-@compiled(error_model="numpy")
-def _responses(position, log_density, density, grid, exp_grid, log_scale_value, P, h2, terms, powers, firsts, seconds, thirds):
-    """One record of class ``position``: its responsibilities r in ``terms``, the derivatives of its nodes' log terms in log u
-    (``_components``), and (log Z, whether some 1 + v P <= 0). Summed in linear terms as ``_moving_line_rows`` sums a row, or by
-    ``_moving_exact`` where that cannot."""
-    base = np.exp(log_scale_value)
-    low, top = base * exp_grid[0], base * exp_grid[-1]
-    for k in range(exp_grid.shape[0]):
-        # The limits where a variance leaves the normal range, as in ``_kernel_terms``.
-        variance = base * exp_grid[k]
-        ratio = variance * P
-        retained, gone, signal = 1.0 / (1.0 + ratio), 1.0 / (1.0 + 1.0 / ratio), h2 / (1.0 / variance + P)
-        firsts[k] = 0.5 * (retained * signal - gone)
-        seconds[k] = 0.5 * signal * retained * (2.0 * retained - 1.0) - 0.5 * gone * retained
-        thirds[k] = 0.5 * signal * retained * (6.0 * retained * retained - 6.0 * retained + 1.0) - 0.5 * gone * retained * (2.0 * retained - 1.0)
-    if base > 0.0 and low > 0.0 and np.isfinite(top) and np.isfinite(top * P) and 1.0 + top * P > 0.0 and 1.0 + low * P > 0.0:
-        m = 0.5 * h2 * (top / (1.0 + top * P))
-        _moving_node_terms(density[position], exp_grid, base, P, h2, m, terms, powers)
-        total = _moving_node_sum(terms, powers, powers.view(np.int64))
-        if total >= _LOST_BELOW and np.isfinite(total):
-            for k in range(terms.shape[0]):
-                terms[k] *= powers[k] / total
-            return np.log(total) + m, False
-    value, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
-    for k in range(terms.shape[0]):
-        terms[k] = np.exp(terms[k] - value)
-    return value, improper
-
-
-@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
-def _dot(left, right):
-    total = 0.0
-    for k in range(left.shape[0]):
-        total += left[k] * right[k]
-    return total
-
-
-@compiled(error_model="numpy", fastmath={"contract"})
-def _add_products(left, right, out, symmetric):
-    """out += left' right over ``_ROWS_TOGETHER`` rows; its lower triangle alone where it is ``symmetric``."""
-    a, b, c, d, e, f, g, h = right
-    for i in range(left.shape[1]):
-        q, r, s, t, u, v, w, x = left[:, i]
-        into = out[i]
-        for j in range(i + 1 if symmetric else right.shape[1]):
-            into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
-
-
-@compiled(parallel=True, error_model="numpy")
-def _objective_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, hessian_too):
-    """Over the records ``rows`` of class ``position``, with D = r - pi and G = r (d1 - mean d1) a record's rows over the nodes, S its design
-    row and c = Var_r(d1) + E_r[d2]: the sums of log Z, of its size, of D, of D'D (the lower triangle), of G'S, of S mean d1 and of
-    S'c S; and whether some 1 + v P <= 0. No array of records x nodes is formed: at 100,000 records and 135 nodes those were 220 MB a call,
-    and their pages, not the arithmetic, took most of the time."""
-    count, nodes, columns = rows.shape[0], grid.shape[0], design.shape[1]
-    parts = min(_RECORD_PARTS, count // _ROWS_TOGETHER + 1)
-    exp_grid = np.exp(grid)
-    squares = nodes if hessian_too else 0
-    values, summed, slope = np.zeros((parts, 2)), np.zeros((parts, nodes)), np.zeros((parts, columns))
-    outer, cross, curve = np.zeros((parts, squares, nodes)), np.zeros((parts, squares, columns)), np.zeros((parts, columns, columns))
-    bad = np.zeros(parts, dtype=np.bool_)
-    for part in numba.prange(parts):
-        terms, powers, firsts, seconds, thirds = np.empty(nodes), np.empty(nodes), np.empty(nodes), np.empty(nodes), np.empty(nodes)
-        deviations, centred = np.zeros((_ROWS_TOGETHER, nodes)), np.zeros((_ROWS_TOGETHER, nodes))
-        designs, curved = np.zeros((_ROWS_TOGETHER, columns)), np.zeros((_ROWS_TOGETHER, columns))
-        start, stop = count * part // parts, count * (part + 1) // parts
-        for first in range(start, stop, _ROWS_TOGETHER):
-            here = min(_ROWS_TOGETHER, stop - first)
-            for unused in range(here, _ROWS_TOGETHER):
-                deviations[unused], centred[unused], designs[unused], curved[unused] = 0.0, 0.0, 0.0, 0.0
-            for i in range(here):
-                row = rows[first + i]
-                value, improper = _responses(position, log_density, density, grid, exp_grid, log_scales[row], precision[row], shift[row] * shift[row], terms, powers, firsts, seconds, thirds)
-                if improper:
-                    bad[part] = True
-                values[part, 0] += value
-                values[part, 1] += abs(value)
-                mean = _dot(terms, firsts)
-                for k in range(nodes):
-                    firsts[k] -= mean
-                    deviations[i, k] = terms[k] - density[position, k]
-                    centred[i, k] = terms[k] * firsts[k]
-                    summed[part, k] += deviations[i, k]
-                curvature = _dot(centred[i], firsts) + _dot(terms, seconds)
-                for column in range(columns):
-                    designs[i, column] = design[row, column]
-                    curved[i, column] = curvature * designs[i, column]
-                    slope[part, column] += mean * designs[i, column]
-            if hessian_too:
-                _add_products(deviations, deviations, outer[part], True)
-                _add_products(centred, designs, cross[part], False)
-                _add_products(designs, curved, curve[part], False)
-    for part in range(1, parts):
-        values[0] += values[part]
-        summed[0] += summed[part]
-        slope[0] += slope[part]
-        outer[0] += outer[part]
-        cross[0] += cross[part]
-        curve[0] += curve[part]
-        bad[0] = bad[0] or bad[part]
-    return values[0, 0], values[0, 1], summed[0], outer[0], cross[0], slope[0], curve[0], bad[0]
-
-
-def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, hessian_too: bool) -> _Objective:
-    """``_data_objective`` on the host where the log scales move with x (an annotation scale design): one pass over the
-    records of each class (``_objective_sums``). The held kernel rows (``_kernel_chunks``) are keyed by the scales, so
-    every evaluation inside a maximization formed them afresh. So is the rounding bound the device kernel's."""
-    grid_size = prior.grid_size
-    dimension = prior.density_size + prior.scale_size
-    scale_span = slice(prior.density_size, dimension)
-    log_density = class_log_density(prior, coefficients)
-    density = np.exp(log_density)
-    scales = log_scale(prior, coefficients)
-    gradient, hessian = np.zeros(dimension), np.zeros((dimension, dimension))
-    value = magnitude = 0.0
-    for class_position, rows in enumerate(prior.class_rows):
-        total, size, summed, outer, cross, slope, curve, improper = row_kernel(
-            _objective_sums, rows.shape[0] * grid_size, class_position, log_density, density, prior.log_variance_grid, rows, scales,
-            cavity.precision, cavity.shift, prior.scale_design, hessian_too,
-        )
-        if improper:
-            raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
-        value, magnitude = value + float(total), magnitude + float(size)
-        span, mass = slice(class_position * grid_size, (class_position + 1) * grid_size), density[class_position]
-        gradient[span] = summed
-        gradient[scale_span] += slope
-        if hessian_too:
-            hessian[span, span] = np.diag(summed) - np.tril(outer) - np.tril(outer, -1).T - np.outer(summed, mass) - np.outer(mass, summed)
-            hessian[span, scale_span] = cross
-            hessian[scale_span, span] = cross.T
-            hessian[scale_span, scale_span] += curve
-    return _Objective(
-        value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
-        rounding=(grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
-    )
-
-
-class PlanTooLong(Exception):
-    """A model's plans took ``PLAN_PASSES`` passes with no new fixed point. No numerical error, so nothing in a plan that goes on
-    after one of those, with another start or a shorter step, goes on after this."""
-
-
 def _spend_pass() -> None:
     left = _PASSES_LEFT.get()
     if left is not None:
@@ -1564,9 +1408,9 @@ def _data_objective(
     d/deta_c = w_j - pi_c and d/d(scale) = gbar_j d_j (d_j the variant's scale-design row);
     d2/deta_c2 = diag(w_j) - w_j w_j' - (diag pi_c - pi_c pi_c'), d2/deta_ck d(scale) = w_jk (g_jk - gbar_j) d_j,
     and d2/d(scale)2 = (Var_w(g_j) + E_w[dg_j/deta]) d_j d_j'. With ``array_module`` CuPy, by the fused device kernel.
-    With ``hessian_too`` false the Hessian is left zero (a gradient's pass: the p x K^2 responsibility products are the
-    pass's bulk), on the host path. ``array_module`` None takes the fit's device (``device_scope``), and the host for a prior
-    without a scale design, whose records are few there (``_condensed``)."""
+    On the host the sums are read from the records' table (``_looked_up``); with ``hessian_too`` false the Hessian is left zero there.
+    ``array_module`` None takes the fit's device (``device_scope``), and the host for a prior without a scale design, whose table
+    is made once for all densities."""
     _spend_pass()
     if array_module is None:
         array_module = _DEVICE.get() if prior.scale_size else np
@@ -1582,10 +1426,14 @@ def _data_objective(
             value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
             rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
         )
-    elif prior.scale_size:
-        found = _host_objective(prior, coefficients, cavity, hessian_too)
     else:
-        found = _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+        value, error, magnitude, gradient, hessian = _looked_up(prior, coefficients, cavity).objective(
+            class_log_density(prior, coefficients), _density_and_scale(prior, coefficients)[1], hessian_too,
+        )
+        found = _Objective(
+            value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
+            rounding=error + (prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
+        )
     _balance(prior, coefficients, found)
     return found
 
@@ -1607,48 +1455,16 @@ def _balance(prior: ScaleMixturePrior, coefficients: F64Array, objective: _Objec
         objective.hessian[own, scales] = objective.hessian[scales, own] = -np.sum(objective.hessian[span, scales], axis=0)
 
 
-def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, hessian_too: bool) -> _Objective:
-    """``_data_objective`` on the host without a scale design, from the condensed records' kernel rows (``_condensed``,
-    ``_kernel_chunks``), held across a hyper step's passes."""
-    grid_size = prior.grid_size
-    gradient = np.zeros(prior.density_size)
-    hessian = np.zeros((prior.density_size, prior.density_size))
-    value = magnitude = 0.0
-    rounding = prior.variant_count * (grid_size + 1) * _EPSILON
-    density = np.exp(class_log_density(prior, coefficients))
-    for class_position, class_rows in enumerate(prior.class_rows):
-        mass, span = density[class_position], slice(class_position * grid_size, (class_position + 1) * grid_size)
-        gradient[span] = -class_rows.shape[0] * mass
-        hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
-    records, few_cavity, weights = _condensed(prior, coefficients, cavity)
-    for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
-        weight, span = weights[rows], slice(class_position * grid_size, (class_position + 1) * grid_size)
-        value += float(weight @ terms.log_normalizer)
-        magnitude += float(np.abs(weight) @ np.abs(terms.log_normalizer))
-        rounding += float(np.abs(weight) @ terms.rounding)
-        weighted = weight[:, None] * terms.responsibility
-        summed = weighted.sum(axis=0)
-        gradient[span] += summed
-        if hessian_too:
-            hessian[span, span] += np.diag(summed) - weighted.T @ terms.responsibility
-    if not hessian_too:
-        hessian[:] = 0.0
-    return _Objective(
-        value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
-    )
-
-
 def _data_value(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None
 ) -> float:
     """sum_j log Z_j alone: a trial point's evaluation; ``array_module`` as in ``_data_objective``."""
     _spend_pass()
     log_density = class_log_density(prior, coefficients)
-    scales = log_scale(prior, coefficients)
     if array_module is None:
         array_module = _DEVICE.get() if prior.scale_size else np
     if array_module is not np:
-        _rows, device_scales, precision, shift, _design = _device_inputs(prior, scales, cavity)
+        _rows, device_scales, precision, shift, _design = _device_inputs(prior, log_scale(prior, coefficients), cavity)
         log_normalizer, _mean, _variance, improper = engine_kernels.tilted_moments(
             array_module, prior.class_index, log_density, device_scales, prior.log_variance_grid, precision, shift, working_bytes, check=False,
         )
@@ -1656,19 +1472,7 @@ def _data_value(
         total, flag = to_host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
         engine_kernels._raise_if_improper(np.array([flag]))
         return float(total)
-    if prior.scale_size:
-        # The log scales move with x: one fused pass per row (``_moving_line_sum`` at a single step), not held rows.
-        zero = np.zeros(1)
-        return float(sum(
-            _moving_line_sum(log_density[class_position][None, :], scales[rows], np.zeros(rows.shape[0]), zero, prior.log_variance_grid,
-                             cavity.precision[rows], cavity.shift[rows], working_bytes, np)[0]
-            for class_position, rows in enumerate(prior.class_rows) if rows.shape[0]
-        ))
-    records, few_cavity, weights = _condensed(prior, coefficients, cavity)
-    return sum(
-        float(weights[rows] @ kernel_rows.normalizers(log_density[class_position])[0])
-        for class_position, rows, kernel_rows in _kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes)
-    )
+    return _looked_up(prior, coefficients, cavity).value(log_density, _density_and_scale(prior, coefficients)[1])[0]
 
 
 def _penalty_matrix(prior: ScaleMixturePrior, log_smoothing: F64Array) -> F64Array:
@@ -2191,7 +1995,7 @@ def _derivative_rows(log_density, grid, log_scale_rows, precision, shift, with_s
     (the weighted means, the centred moments and the per-node outputs), no row's terms held past them. Returns whether
     some 1 + v P <= 0.
 
-    The weights are ``_objective_rows``' linear terms, pi_k sqrt(r_k) exp(h^2 c_k / 2 - m) from one exponential per row
+    The weights are linear terms, pi_k sqrt(r_k) exp(h^2 c_k / 2 - m) from one exponential per row
     for the node variances, held for the two passes, which then take each node's terms from its variance by arithmetic
     alone (``_variance_terms``): the log form recomputed exp and log1p in each of three passes. Where the row's scales
     leave the normal range or its sum falls below tiny / eps, the weights are the log form's (a running log-sum-exp)."""
@@ -2396,70 +2200,6 @@ def _variant_derivatives(prior: ScaleMixturePrior, coefficients: F64Array, cavit
 # ------------------------------------------------------- the Laplace evidence for the weights
 
 
-@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
-def _apply_to_rows(matrix, weights, out):
-    """out[k, i] = matrix[k] . weights[i] over ``_ROWS_TOGETHER`` rows."""
-    a, b, c, d, e, f, g, h = weights
-    for k in range(matrix.shape[0]):
-        row = matrix[k]
-        q = r = s = t = u = v = w = x = 0.0
-        for j in range(row.shape[0]):
-            q += row[j] * a[j]
-            r += row[j] * b[j]
-            s += row[j] * c[j]
-            t += row[j] * d[j]
-            u += row[j] * e[j]
-            v += row[j] * f[j]
-            w += row[j] * g[j]
-            x += row[j] * h[j]
-        out[k] = q, r, s, t, u, v, w, x
-
-
-@compiled(parallel=True, error_model="numpy")
-def _trace_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, density_density, density_scale, scale_scale):
-    """The sums over class ``position``'s records in ``_curvature_trace_gradient``, for the density and for the scales, from Sigma_z's blocks."""
-    count, nodes, columns = rows.shape[0], grid.shape[0], design.shape[1]
-    parts = min(_RECORD_PARTS, count // _ROWS_TOGETHER + 1)
-    exp_grid, diagonal = np.exp(grid), np.diag(density_density).copy()
-    by_density, by_scale = np.zeros((parts, nodes)), np.zeros((parts, columns))
-    for part in numba.prange(parts):
-        powers, along, inner = np.empty(nodes), np.empty(nodes), np.empty(nodes)
-        weights, applied = np.zeros((_ROWS_TOGETHER, nodes)), np.empty((nodes, _ROWS_TOGETHER))
-        firsts, seconds, thirds = np.empty((_ROWS_TOGETHER, nodes)), np.empty((_ROWS_TOGETHER, nodes)), np.empty((_ROWS_TOGETHER, nodes))
-        start, stop = count * part // parts, count * (part + 1) // parts
-        for first in range(start, stop, _ROWS_TOGETHER):
-            here = min(_ROWS_TOGETHER, stop - first)
-            for i in range(here):
-                row = rows[first + i]
-                _responses(position, log_density, density, grid, exp_grid, log_scales[row], precision[row], shift[row] * shift[row], weights[i], powers, firsts[i], seconds[i], thirds[i])
-            _apply_to_rows(density_density, weights, applied)
-            for i in range(here):
-                own, weight, one, two = design[rows[first + i]], weights[i], firsts[i], seconds[i]
-                size = 0.0
-                for column in range(columns):
-                    size += own[column] * _dot(scale_scale[column], own)
-                for k in range(nodes):
-                    along[k] = _dot(density_scale[k], own)
-                mean_one, mean_two, mean_along = _dot(weight, one), _dot(weight, two), _dot(weight, along)
-                for k in range(nodes):
-                    inner[k] = (
-                        diagonal[k] + 2.0 * along[k] * one[k] + size * one[k] * one[k] + size * two[k]
-                        - 2.0 * (applied[k, i] + along[k] * mean_one + one[k] * mean_along + size * one[k] * mean_one)
-                    )
-                mean_inner = _dot(weight, inner)
-                scale = size * _dot(weight, thirds[i])
-                for k in range(nodes):
-                    moved = weight[k] * (inner[k] - mean_inner)
-                    by_density[part, k] -= moved
-                    scale += one[k] * moved + 2.0 * (along[k] + one[k] * size) * weight[k] * (two[k] - mean_two)
-                for column in range(columns):
-                    by_scale[part, column] -= scale * own[column]
-    for part in range(1, parts):
-        by_density[0] += by_density[part]
-        by_scale[0] += by_scale[part]
-    return by_density[0], by_scale[0]
-
-
 def _curvature_trace_gradient(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, weight: F64Array, working_bytes: int
 ) -> F64Array:
@@ -2476,62 +2216,44 @@ def _curvature_trace_gradient(
     """
     mapping = prior.coefficient_map
     covariance_z = mapping @ weight @ mapping.T
+    log_density = class_log_density(prior, coefficients)
+    xp = _DEVICE.get() if prior.scale_size else np
+    if xp is np:
+        return -mapping.T @ _looked_up(prior, coefficients, cavity).trace_gradient(log_density, _density_and_scale(prior, coefficients)[1], covariance_z)
     grid_size = prior.grid_size
     scale_span = slice(prior.density_size, prior.density_size + prior.scale_size)
     scale_covariance = covariance_z[scale_span, scale_span]
     gradient_z = np.zeros(covariance_z.shape[0])
     density_gradient = np.zeros((prior.class_count, grid_size))
-    xp = _DEVICE.get()
-    log_density = class_log_density(prior, coefficients)
     density = np.exp(log_density)
-    if prior.scale_size and xp is np:
-        scales = log_scale(prior, coefficients)
-        for class_position, rows in enumerate(prior.class_rows):
-            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
-            blocks = (np.ascontiguousarray(block) for block in (covariance_z[span, span], covariance_z[span, scale_span], scale_covariance))
-            density_gradient[class_position], by_scale = row_kernel(
-                _trace_sums, rows.shape[0] * grid_size, class_position, log_density, density, prior.log_variance_grid, rows, scales,
-                cavity.precision, cavity.shift, prior.scale_design, *blocks,
-            )
-            gradient_z[scale_span] += by_scale
-    elif not prior.scale_size:
-        # Without a scale design every scale term is zero: the eta gradient is Q [diag N - 2 N w] alone, with N = Sigma_eta.
-        records, few_cavity, record_weights = _condensed(prior, coefficients, cavity)
-        for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
-            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
-            weights = terms.responsibility
-            inner = np.diag(covariance_z[span, span])[None, :] - 2.0 * (weights @ covariance_z[span, span])
-            inner -= np.sum(weights * inner, axis=1)[:, None]
-            density_gradient[class_position] -= record_weights[rows] @ (weights * inner)
-    else:
-        for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes):
-            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
-            density_density = xp.asarray(covariance_z[span, span])
-            weights = terms.responsibility
-            density_scale = xp.asarray(covariance_z[span, scale_span])
-            first, second, third = terms.first, terms.second, terms.third
-            design = xp.asarray(prior.scale_design[rows])
-            scale_scale = np.sum((design @ xp.asarray(scale_covariance)) * design, axis=1)
-            density_row = design @ density_scale.T
-            first_dot_weights = np.sum(first * weights, axis=1)
-            density_row_dot_weights = np.sum(density_row * weights, axis=1)
-            diagonal = np.diag(density_density)[None, :] + 2.0 * density_row * first + scale_scale[:, None] * np.square(first)
-            applied = (
-                weights @ density_density
-                + density_row * first_dot_weights[:, None]
-                + first * density_row_dot_weights[:, None]
-                + scale_scale[:, None] * first * first_dot_weights[:, None]
-            )
-            inner = diagonal - 2.0 * applied + scale_scale[:, None] * second
-            weighted_inner = weights * (inner - np.sum(weights * inner, axis=1)[:, None])
-            weighted_second = weights * (second - np.sum(weights * second, axis=1)[:, None])
-            scale_gradient = (
-                np.sum(first * weighted_inner, axis=1)
-                + 2.0 * np.sum((density_row + first * scale_scale[:, None]) * weighted_second, axis=1)
-                + scale_scale * np.sum(weights * third, axis=1)
-            )
-            density_gradient[class_position] -= to_host(weighted_inner.sum(axis=0))
-            gradient_z[scale_span] -= to_host(design.T @ scale_gradient)
+    for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes):
+        span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+        density_density = xp.asarray(covariance_z[span, span])
+        weights = terms.responsibility
+        density_scale = xp.asarray(covariance_z[span, scale_span])
+        first, second, third = terms.first, terms.second, terms.third
+        design = xp.asarray(prior.scale_design[rows])
+        scale_scale = np.sum((design @ xp.asarray(scale_covariance)) * design, axis=1)
+        density_row = design @ density_scale.T
+        first_dot_weights = np.sum(first * weights, axis=1)
+        density_row_dot_weights = np.sum(density_row * weights, axis=1)
+        diagonal = np.diag(density_density)[None, :] + 2.0 * density_row * first + scale_scale[:, None] * np.square(first)
+        applied = (
+            weights @ density_density
+            + density_row * first_dot_weights[:, None]
+            + first * density_row_dot_weights[:, None]
+            + scale_scale[:, None] * first * first_dot_weights[:, None]
+        )
+        inner = diagonal - 2.0 * applied + scale_scale[:, None] * second
+        weighted_inner = weights * (inner - np.sum(weights * inner, axis=1)[:, None])
+        weighted_second = weights * (second - np.sum(weights * second, axis=1)[:, None])
+        scale_gradient = (
+            np.sum(first * weighted_inner, axis=1)
+            + 2.0 * np.sum((density_row + first * scale_scale[:, None]) * weighted_second, axis=1)
+            + scale_scale * np.sum(weights * third, axis=1)
+        )
+        density_gradient[class_position] -= to_host(weighted_inner.sum(axis=0))
+        gradient_z[scale_span] -= to_host(design.T @ scale_gradient)
     for class_position, class_rows in enumerate(prior.class_rows):
         span = slice(class_position * grid_size, (class_position + 1) * grid_size)
         density_density = covariance_z[span, span]
@@ -2573,291 +2295,35 @@ class _Evidence:
     # understates the remaining gain by up to 100x).
 
 
-@compiled(error_model="numpy", inline="always")
-def _moving_exact(log_density, step, eta, grid, P, h2, terms):
-    """log Z at one (row, step) with each node term exactly ``_kernel_terms``'s (its overflow limit included); and
-    whether some 1 + v P <= 0."""
-    nodes = grid.shape[0]
-    bad = False
-    peak = -np.inf
-    for k in range(nodes):
-        log_variance = eta + grid[k]
-        variance = np.exp(log_variance)
-        ratio = variance * P
-        if ratio <= -1.0:
-            bad = True
-        conditional = 1.0 / (1.0 / variance + P)
-        if not np.isfinite(variance) and P > 0.0:
-            log_one_plus = log_variance + np.log(P)
-        else:
-            log_one_plus = np.log1p(ratio)
-        terms[k] = log_density[step, k] - 0.5 * log_one_plus + 0.5 * (h2 * conditional)
-        if terms[k] > peak:
-            peak = terms[k]
-    shift_peak = peak if np.isfinite(peak) else 0.0
-    total = 0.0
-    for k in range(nodes):
-        total += np.exp(terms[k] - shift_peak)
-    return np.log(total) + shift_peak, bad
-
-
-# exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below
-# 1e-17. The high part of log 2 has 24 bits, so n times it is exact.
-_LOG_2_HIGH = float(np.float32(math.log(2.0)))
-_LOG_2_LOW = float(Decimal(2).ln() - Decimal(_LOG_2_HIGH))
-_PER_LOG_2 = 1.0 / math.log(2.0)
-_EXP_TAYLOR = np.array([1.0 / math.factorial(order) for order in range(14)])
-# fp64 holds 52 bits below its leading one and, above them, the exponent plus 1023: n plus this has n + 1023 in its lowest bits.
-_FRACTION_BITS = 52
-_EXPONENT_BIAS = 1023.0
-_TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
-
-
-@compiled(error_model="numpy", fastmath={"contract"})
-def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
-    """Each node's pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) (``_moving_line_rows``) as terms[k] 2^n, with n added to
-    ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0; r is larger there, and where its polynomial
-    overflows the node is not finite and ``_moving_exact`` takes the row. No calls, no branches and no sum: it runs in vector
-    instructions."""
-    for k in range(exp_grid.shape[0]):
-        variance = base * exp_grid[k]
-        one_plus = 1.0 + variance * P
-        x = 0.5 * h2 * (variance / one_plus) - m
-        n = np.floor(x * _PER_LOG_2 + 0.5)
-        n = n if n > -_EXPONENT_BIAS else -_EXPONENT_BIAS
-        r = (x - n * _LOG_2_HIGH) - n * _LOG_2_LOW
-        exp_r = _EXP_TAYLOR[-1]
-        for order in range(_EXP_TAYLOR.shape[0] - 2, -1, -1):
-            exp_r = exp_r * r + _EXP_TAYLOR[order]
-        terms[k] = weights[k] * exp_r / np.sqrt(one_plus)
-        powers[k] = n + _TO_LOWEST_BITS
-
-
-@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
-def _moving_node_sum(terms, powers, power_bits):
-    """sum_k terms[k] 2^n of ``_moving_node_terms``; ``power_bits`` is ``powers``' memory as integers, where the shift leaves 2^n."""
-    for k in range(power_bits.shape[0]):
-        power_bits[k] <<= _FRACTION_BITS
-    total = 0.0
-    for k in range(terms.shape[0]):
-        total += terms[k] * powers[k]
-    return total
-
-
-@compiled(parallel=True, error_model="numpy")
-def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
-    """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
-    L(log u_j + slope_j t_s, k)), fused over (row, step, node) so no rows x steps x K array is formed. Returns whether
-    some 1 + v P <= 0.
-
-    Each (row, step) is summed in linear terms, pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) with pi_k the step's
-    density over its largest node (shared by every row), v_k = u e^(g_k) from one exponential per (row, step), and m
-    the largest h^2 c_k / 2 (c = v / (1 + v P) grows with v, so it is the top node's): one exponential and one square
-    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before
-    (``_moving_node_terms``). A term below the normal range counts as 0.
-    Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where such terms could matter),
-    the (row, step) is taken by ``_moving_exact``."""
-    rows, count, nodes = log_scale_rows.shape[0], steps.shape[0], grid.shape[0]
-    density_peak = np.empty(count)
-    weights = np.empty((count, nodes))
-    for step in range(count):
-        peak = -np.inf
-        for k in range(nodes):
-            if log_density[step, k] > peak:
-                peak = log_density[step, k]
-        density_peak[step] = peak if np.isfinite(peak) else 0.0
-        for k in range(nodes):
-            weights[step, k] = np.exp(log_density[step, k] - density_peak[step])
-    exp_grid = np.exp(grid)
-    bad = np.zeros(rows, dtype=np.bool_)
-    for row in numba.prange(rows):
-        terms, powers = np.empty(nodes), np.empty(nodes)
-        power_bits = powers.view(np.int64)
-        P, h2 = precision[row], shift[row] * shift[row]
-        for step in range(count):
-            eta = log_scale_rows[row] + slopes[row] * steps[step]
-            base = np.exp(eta)
-            top = base * exp_grid[nodes - 1]
-            fast = base > 0.0 and np.isfinite(top) and np.isfinite(top * P) and base * exp_grid[0] > 0.0 and 1.0 + top * P > 0.0 and 1.0 + base * exp_grid[0] * P > 0.0
-            if fast:
-                m = 0.5 * h2 * (top / (1.0 + top * P))
-                _moving_node_terms(weights[step], exp_grid, base, P, h2, m, terms, powers)
-                total = _moving_node_sum(terms, powers, power_bits)
-                if total >= lost_below and np.isfinite(total):
-                    out[row, step] = np.log(total) + m + density_peak[step]
-                    continue
-            value, improper = _moving_exact(log_density, step, eta, grid, P, h2, terms)
-            out[row, step] = value
-            if improper:
-                bad[row] = True
-    improper = False
-    for row in range(rows):
-        if bad[row]:
-            improper = True
-    return improper
-
-
 def _moving_line_sum(
     class_density: F64Array, log_scale_rows: F64Array, slopes: F64Array, steps: F64Array, grid: F64Array, precision: F64Array, shift: F64Array,
-    working_bytes: int, array_module: ModuleType | None = None,
+    working_bytes: int,
 ) -> F64Array:
-    """sum_j log Z_j(t_s) over rows whose log scale moves along the line, per step (``_lines``): on the fit's device
+    """sum_j log Z_j(t_s) over rows whose log scale moves along the line, per step (``_lines``), on the fit's device:
     the fused tilted kernel (``engine_kernels.tilted_moments``) over (row, step) pairs, each step its own class
-    density row; on the host ``_moving_line_rows``. Rows go in chunks whose rows x steps outputs fit
-    ``working_bytes``."""
+    density row. Rows go in chunks whose rows x steps outputs fit ``working_bytes``."""
     count = steps.shape[0]
     rows = log_scale_rows.shape[0]
-    xp = _DEVICE.get() if array_module is None else array_module
+    xp = _DEVICE.get()
     budget = grantable(xp, working_bytes)
-    # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs
-    # (the host's one output is less).
+    # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs.
     chunk = max(1, budget // (max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize)))
     total = np.zeros(count)
     for start in range(0, rows, chunk):
         stop = min(start + chunk, rows)
-        if xp is not np:
-            size = stop - start
-            device_steps = xp.asarray(steps)
-            scales = (xp.asarray(log_scale_rows[start:stop])[:, None] + xp.asarray(slopes[start:stop])[:, None] * device_steps[None, :]).ravel()
-            log_normalizer, _mean, _variance, _improper = engine_kernels.tilted_moments(
-                xp, xp.tile(xp.arange(count, dtype=xp.int64), size), class_density, scales, grid,
-                xp.repeat(xp.asarray(precision[start:stop]), count), xp.repeat(xp.asarray(shift[start:stop]), count), budget,
-            )
-            total += to_host(log_normalizer.reshape(size, count).sum(axis=0))
-            continue
-        out = np.empty((stop - start, count))
-        if row_kernel(_moving_line_rows, (stop - start) * count * grid.size, np.ascontiguousarray(class_density), log_scale_rows[start:stop], slopes[start:stop], steps, grid, precision[start:stop],
-                             shift[start:stop], _LOST_BELOW, out):
-            raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
-        total += out.sum(axis=0)
+        size = stop - start
+        device_steps = xp.asarray(steps)
+        scales = (xp.asarray(log_scale_rows[start:stop])[:, None] + xp.asarray(slopes[start:stop])[:, None] * device_steps[None, :]).ravel()
+        log_normalizer, _mean, _variance, _improper = engine_kernels.tilted_moments(
+            xp, xp.tile(xp.arange(count, dtype=xp.int64), size), class_density, scales, grid,
+            xp.repeat(xp.asarray(precision[start:stop]), count), xp.repeat(xp.asarray(shift[start:stop]), count), budget,
+        )
+        total += to_host(log_normalizer.reshape(size, count).sum(axis=0))
     return total
 
 
 # A kernel product below tiny / eps is where its subnormal terms could matter at double precision (``_lines``).
 _LOST_BELOW = float(np.finfo(np.float64).tiny) / _EPSILON
-# The running products of ``_column_log_sums`` stay within the square root of the normal range, and so does every
-# factor they take: a product of two is then normal, never rounded to a subnormal or an overflow.
-_RUNNING_LOWER = float(np.sqrt(np.finfo(np.float64).tiny))
-_RUNNING_UPPER = float(np.sqrt(np.finfo(np.float64).max))
-
-
-@compiled(error_model="numpy")
-def _column_log_sums(products, lost_below, out):
-    """out[s] += sum_j log products[j, s], by one running product per column that is logged and restarted where it
-    leaves [sqrt(tiny), sqrt(max)] (a factor below sqrt(tiny) is logged alone): a log per flush in place of a log per
-    term, each product of normal factors exact to one rounding per factor, as each log was to one. Returns whether
-    some term is below ``lost_below``, where the caller takes the terms exactly instead."""
-    rows, steps = products.shape
-    running = np.ones(steps)
-    lost = False
-    for row in range(rows):
-        for step in range(steps):
-            value = products[row, step]
-            if value < lost_below:
-                lost = True
-            if value < _RUNNING_LOWER:
-                out[step] += np.log(value)
-                continue
-            product = running[step] * value
-            if product < _RUNNING_LOWER or product > _RUNNING_UPPER:
-                out[step] += np.log(product)
-                product = 1.0
-            running[step] = product
-    for step in range(steps):
-        out[step] += np.log(running[step])
-    return lost
-
-
-# log(x) = n log 2 + log(m) with m in [sqrt(1/2), sqrt(2)), and log(m) = 2 artanh(f), f = (m - 1) / (m + 1): |f| <= 0.172, where the series'
-# terms past f^21 / 21 are below 1e-17. Taking n + 1023 out of the lowest bits of a float64 is ``_moving_node_terms``' way back.
-_ROOT_HALF_BITS = int(np.array(math.sqrt(0.5)).view(np.int64)[()])
-_ONE_BITS = int(np.array(1.0).view(np.int64)[()])
-_LOWEST_BITS = int(np.array(2.0**_FRACTION_BITS).view(np.int64)[()])
-_ARTANH_SERIES = np.array([2.0 / (2 * order + 1) for order in range(1, 11)])
-
-
-@compiled(error_model="numpy", fastmath={"contract"})
-def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, exponent_bits, out):
-    """out += weight log(values), for normal positive values; the ``_bits`` are the arrays' memory as integers."""
-    for s in range(values.shape[0]):
-        power = (value_bits[s] - _ROOT_HALF_BITS + _ONE_BITS) >> _FRACTION_BITS
-        exponent_bits[s] = power + _LOWEST_BITS
-        fraction_bits[s] = value_bits[s] - (power << _FRACTION_BITS) + _ONE_BITS
-    for s in range(values.shape[0]):
-        n = exponents[s] - _TO_LOWEST_BITS
-        f = (fractions[s] - 1.0) / (fractions[s] + 1.0)
-        square = f * f
-        series = _ARTANH_SERIES[-1]
-        for order in range(_ARTANH_SERIES.shape[0] - 2, -1, -1):
-            series = series * square + _ARTANH_SERIES[order]
-        out[s] += weight * (n * _LOG_2_HIGH + (n * _LOG_2_LOW + (2.0 * f + f * square * series)))
-
-
-@compiled(parallel=True, error_model="numpy")
-def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions, column, steps, lost_below, side, out):
-    """out[s] = sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
-    log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k), with exponentials = exp(kernel - peak). A sum below
-    ``lost_below`` is taken again from its logarithms. ``side`` steps and rows go at a time, whatever the number of threads."""
-    rows, nodes = kernel.shape
-    peaks = 0.0
-    counts = 0.0
-    for g in range(rows):
-        peaks += weight[g] * peak[g]
-        counts += weight[g]
-    for task in numba.prange(-(-steps.shape[0] // side)):
-        first = np.int64(task) * side
-        width = min(side, steps.shape[0] - first)
-        eta, scaled = np.empty((nodes, width)), np.empty((nodes, width))
-        top, mass = np.full(width, -np.inf), np.zeros(width)
-        for k in range(nodes):
-            for s in range(width):
-                eta[k, s] = log_weights[k] + steps[first + s] * directions[column[first + s], k]
-                top[s] = max(top[s], eta[k, s])
-        for k in range(nodes):
-            for s in range(width):
-                scaled[k, s] = np.exp(eta[k, s] - top[s])
-                mass[s] += scaled[k, s]
-        total, fractions, exponents = np.zeros(width), np.empty(width), np.empty(width)
-        products = np.empty((side, width))
-        for start in range(0, rows, side):
-            stop = min(start + side, rows)
-            part = products[: stop - start]
-            np.dot(exponentials[start:stop], scaled, part)
-            for g in range(stop - start):
-                for s in range(width):
-                    if not part[g, s] >= lost_below:
-                        largest = -np.inf
-                        for k in range(nodes):
-                            largest = max(largest, kernel[start + g, k] + eta[k, s])
-                        again = 0.0
-                        for k in range(nodes):
-                            again += np.exp(kernel[start + g, k] + eta[k, s] - largest)
-                        total[s] += weight[start + g] * (np.log(again) + largest - peak[start + g] - top[s])
-                        part[g, s] = 1.0
-                _add_logs(part[g], part[g].view(np.int64), weight[start + g], fractions, fractions.view(np.int64), exponents, exponents.view(np.int64), total)
-        for s in range(width):
-            out[first + s] = total[s] + peaks - counts * np.log(mass[s])
-
-
-def _fixed_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> Callable[[dict[int, F64Array]], dict[int, F64Array]]:
-    """The data's part of ``_lines`` for a prior without a scale design, over the condensed records."""
-    log_weights, _scale = _density_and_scale(prior, origin)
-    steps_z = (prior.coefficient_map @ directions).T.reshape(directions.shape[1], prior.class_count, prior.grid_size)
-    records, few_cavity, weights = _condensed(prior, origin, cavity)
-
-    def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
-        ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
-        column, steps = np.repeat(np.array(list(requests), dtype=np.int64), np.diff(ends)), np.concatenate(list(requests.values()), dtype=np.float64)
-        out, part = np.zeros(steps.shape[0]), np.empty(steps.shape[0])
-        for class_position, rows, terms in _kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes):
-            row_kernel(
-                _fixed_line_sums, terms.kernel.size * steps.shape[0], terms.kernel, terms.peak, terms.exponentials, weights[rows], log_weights[class_position],
-                np.ascontiguousarray(steps_z[:, class_position]), column, steps, _LOST_BELOW, _block_side() // 2, part, blas=True,
-            )
-            out += part
-        return {position: out[ends[at] : ends[at + 1]] for at, position in enumerate(requests)}
-
-    return values
 
 
 def _lines(
@@ -2867,7 +2333,7 @@ def _lines(
     steps t: every call one pass over the variants for all the directions' steps it is given.
 
     z = M x is affine in t, so every step's class log densities and log scales follow from those of x and b, and P
-    is exactly quadratic in t. A variant whose log scale does not move along b keeps its kernel row L_jk, so its
+    is exactly quadratic in t. On the host a step reads the records' table (``_looked_up``). On a device a variant whose log scale does not move along b keeps its kernel row L_jk, so its
     log Z_j(t) = LSE_k(L_jk + log pi_ck(t)) is one product of exp(L - max) with exp(log pi(t) - max) over the nodes
     for all its steps (a GEMM of positive terms: exact to K eps in relative terms), with the rows whose product
     falls to where subnormal terms could matter taken exactly. Those rows' kernels depend on the origin, not the
@@ -2878,7 +2344,7 @@ def _lines(
     forming their rows x steps x K terms was 0.5 s a point on ENSG00000105612.9 [real, 29,742 variants], a
     correction 340-750 s."""
     count = directions.shape[1]
-    density, _scale = _density_and_scale(prior, origin)
+    density, scale_origin = _density_and_scale(prior, origin)
     scales = log_scale(prior, origin)
     penalty, penalty_gradient = _penalty_value(prior, log_smoothing, origin)
     penalty_matrix = _penalty_matrix(prior, log_smoothing)
@@ -2894,9 +2360,18 @@ def _lines(
     def penalties(column: int, steps: F64Array) -> F64Array:
         return penalty + steps * penalty_slopes[column] + 0.5 * np.square(steps) * penalty_curvatures[column]
 
-    if not prior.scale_size:
-        fixed_lines = _fixed_lines(prior, origin, directions, cavity, working_bytes)
-        return lambda requests: {column: total - penalties(column, requests[column]) for column, total in fixed_lines(requests).items()}
+    if not prior.scale_size or _DEVICE.get() is np:
+        table = _looked_up(prior, origin, cavity)
+
+        def looked_up(requests: dict[int, F64Array]) -> dict[int, F64Array]:
+            found = {}
+            for column, steps in requests.items():
+                density_step, scale_step = _density_and_scale(prior, directions[:, column])
+                log_densities = _log_normalized(density[None] + steps[:, None, None] * density_step[None], axis=2)
+                found[column] = table.along(log_densities, scale_origin, scale_step, steps)[0] - penalties(column, steps)
+            return found
+
+        return looked_up
     density_steps, scale_slopes = [], []
     for column in range(count):
         density_step, scale_step = _density_and_scale(prior, directions[:, column])
@@ -2949,12 +2424,6 @@ def _lines(
             # One piece's addends to its class's sums, in the order the pass adds them: its peaks, then its logs.
             products = exponentials[start:stop] @ scaled
             addends = [float(to_host(peak[start:stop].sum()))]
-            if xp is np:
-                # One log per running product, not per variant and step: the logs were 55% of a pass, 22
-                # ns each on the host [real, ENSG00000204859.13 on an EPYC 7702].
-                logs = np.zeros(products.shape[1])
-                if not _column_log_sums(products, _LOST_BELOW, logs):
-                    return [*addends, logs]
             # Past tiny / eps a product's subnormal terms could matter at double precision: taken exactly there.
             lost = products < _LOST_BELOW
             with np.errstate(divide="ignore"):

@@ -146,20 +146,23 @@ def test_lines_refresh_room_each_pass_and_reuse_the_log_buffer_after_a_refusal(m
     assert logs and max(attempts) > 3 and attempts[-1] == 1
 
 
-def test_lines_retry_without_adding_a_failed_pieces_peak_twice(monkeypatch):
+def test_lines_retry_without_adding_a_failed_pieces_peak_twice():
     arguments, requests = _line_problem()
     expected = engine._lines(*arguments)(requests)
-    original = engine._column_log_sums
     calls = []
 
-    def refused_after_peak(products, lost, out):
-        calls.append(products.shape[0])
-        if products.shape[0] > 2:
-            raise MemoryError("log workspace refused")
-        return original(products, lost, out)
+    class Device:
+        def __getattr__(self, name):
+            return getattr(np, name)
 
-    monkeypatch.setattr(engine, "_column_log_sums", refused_after_peak)
-    actual = engine._lines(*arguments)(requests)
+        def log(self, values, out=None):
+            calls.append(values.shape[0])
+            if values.shape[0] > 2:
+                raise MemoryError("log workspace refused")
+            return np.log(values, out=out)
+
+    with engine.device_scope(Device()):
+        actual = engine._lines(*arguments)(requests)
     assert max(calls) > 2
     for column in requests:
         np.testing.assert_allclose(actual[column], expected[column], rtol=1e-13, atol=1e-13)
