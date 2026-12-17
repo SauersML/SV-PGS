@@ -1,0 +1,614 @@
+scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	predicted	median_seconds	converged	left_out	why	commits
+no_sv_effects	0.007	all	100000	all	all	r2	snvs	40	0.52407	0.0040159		0.82241	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	slope	snvs	40	1.0033	0.0096637		0.82241	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	seconds	snvs	40	0.93907	0.094724		0.82241	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2_trait	snvs	40	0.0037466	0.00014675		0.82241	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	sv_share_learned	snvs	40	0	0		0.82241	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	clear	snvs	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	r2	imputed	40	0.52452	0.0040299		1.7002	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	slope	imputed	40	1.0032	0.0097012		1.7002	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	seconds	imputed	40	1.9622	0.15153		1.7002	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2_trait	imputed	40	0.0037458	0.0001461		1.7002	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	sv_share_learned	imputed	40	0.017911	0.0053486		1.7002	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	clear	imputed	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	r2	naive	40	0.52383	0.0039258		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	slope	naive	40	1.002	0.0097569		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	seconds	naive	40	3.8017	0.26332		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2_trait	naive	40	0.003736	0.00014505		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	sv_share_learned	naive	40	0.023541	0.0058061		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	clear	naive	40	0	0		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	stated_r2_paired	naive	40	1	0		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	stated_r2_alone	naive	40	1	0		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		3.341	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2	package	40	0.52393	0.0039374		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	slope	package	40	1.0021	0.0096989		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	seconds	package	40	3.7312	0.18432		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2_trait	package	40	0.0037366	0.00014528		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	sv_share_learned	package	40	0.02325	0.0057961		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	clear	package	40	0.000125	0.000125		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		3.5503	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2	true	40	0.5234	0.0039829		2.1219	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	slope	true	40	1.0019	0.0096108		2.1219	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	seconds	true	40	2.2635	0.13997		2.1219	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2_trait	true	40	0.003744	0.00014727		2.1219	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	sv_share_learned	true	40	0.0091439	0.0021284		2.1219	1	0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	clear	true	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+no_sv_effects	0.007	all	100000	all	all	r2	imputed - snvs	40	0.0004545	0.000364				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2	package - imputed	40	-0.00059475	0.00020896				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2	naive - imputed	40	-0.0006905	0.00021018				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2	package - naive	40	9.575e-05	0.00010822				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2	true - imputed	40	-0.001126	0.00038136				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	r2_trait	package - imputed	40	-9.195e-06	4.5722e-06				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	sv_share_learned	package - naive	40	-0.00029148	0.00093529				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	clear	package - naive	40	0.000125	0.000125				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+no_sv_effects	0.007	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	snvs	40	0.51605	0.0047859		1.0834	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	slope	snvs	40	1.0042	0.0098108		1.0834	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	seconds	snvs	40	1.2242	0.099705		1.0834	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2_trait	snvs	40	0.0036301	0.00015387		1.0834	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	sv_share_learned	snvs	40	0	0		1.0834	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	clear	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	imputed	40	0.51599	0.0047544		2.113	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	slope	imputed	40	1.0034	0.0098035		2.113	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	seconds	imputed	40	2.2704	0.14591		2.113	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2_trait	imputed	40	0.0036258	0.00015279		2.113	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	sv_share_learned	imputed	40	0.022244	0.0059111		2.113	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	clear	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	naive	40	0.51444	0.0047792		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	slope	naive	40	1.0002	0.0094305		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	seconds	naive	40	4.1185	0.20463		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2_trait	naive	40	0.0036117	0.00014923		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	sv_share_learned	naive	40	0.029929	0.0070401		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	clear	naive	40	0.00025126	0.00017537		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_paired	naive	40	1	0		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_alone	naive	40	1	0		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		3.8465	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	package	40	0.51438	0.0047862		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	slope	package	40	0.99994	0.009558		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	seconds	package	40	3.8708	0.2049		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2_trait	package	40	0.003612	0.00015007		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	sv_share_learned	package	40	0.032179	0.0070423		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	clear	package	40	0.00025063	0.00017493		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		3.4457	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	true	40	0.51545	0.0048194		2.5501	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	slope	true	40	1.0031	0.0097904		2.5501	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	seconds	true	40	2.54	0.17162		2.5501	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2_trait	true	40	0.0036194	0.00015423		2.5501	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	sv_share_learned	true	40	0.006939	0.002068		2.5501	1	0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	clear	true	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	imputed - snvs	40	-6.875e-05	0.00028983				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	package - imputed	40	-0.0016018	0.00054103				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	naive - imputed	40	-0.0015453	0.00059587				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	package - naive	40	-5.65e-05	0.00031743				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2	true - imputed	40	-0.00053225	0.00034179				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	r2_trait	package - imputed	40	-1.3787e-05	1.1161e-05				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	sv_share_learned	package - naive	40	0.0022498	0.0020011				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	clear	package - naive	40	-6.275e-07	0.00017948				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+no_sv_effects_shifted	0.007	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	snvs	40	0.4396	0.0043904		1.0601	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	slope	snvs	40	1.0136	0.01002		1.0601	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	seconds	snvs	40	1.1975	0.11234		1.0601	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2_trait	snvs	40	0.0032812	0.00011576		1.0601	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	sv_share_learned	snvs	40	0	0		1.0601	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	clear	snvs	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	r2	imputed	40	0.44192	0.0043803		1.842	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	slope	imputed	40	1.0115	0.0099526		1.842	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	seconds	imputed	40	2.1285	0.16113		1.842	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2_trait	imputed	40	0.0032765	0.00011709		1.842	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	sv_share_learned	imputed	40	0.082297	0.011367		1.842	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	clear	imputed	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	r2	naive	40	0.44254	0.0043262		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	slope	naive	40	1.0031	0.0092077		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	seconds	naive	40	4.1433	0.25168		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2_trait	naive	40	0.0032749	0.00012364		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	sv_share_learned	naive	40	0.11479	0.012023		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	clear	naive	40	0.002875	0.0010725		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	stated_r2_paired	naive	40	1	0		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	stated_r2_alone	naive	40	1	0		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		3.861	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	package	40	0.44353	0.004382		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	slope	package	40	1.0036	0.0090993		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	seconds	package	40	4.1784	0.20423		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2_trait	package	40	0.0032862	0.00012371		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	sv_share_learned	package	40	0.11661	0.012417		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	clear	package	40	0.003125	0.0011278		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		4.046	0.975	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	true	40	0.49814	0.0045066		1.7497	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	slope	true	40	1.0115	0.0098666		1.7497	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	seconds	true	40	1.9651	0.17642		1.7497	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2_trait	true	40	0.0037042	0.00014297		1.7497	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	sv_share_learned	true	40	0.19861	0.0073635		1.7497	1	0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	clear	true	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+sv_fifth	0.007	all	100000	all	all	r2	imputed - snvs	40	0.0023167	0.0006843				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	package - imputed	40	0.0016122	0.00090264				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	naive - imputed	40	0.0006215	0.00084731				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	package - naive	40	0.00099075	0.00039354				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2	true - imputed	40	0.056219	0.0020719				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	r2_trait	package - imputed	40	9.7825e-06	1.8581e-05				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	sv_share_learned	package - naive	40	0.001819	0.002102				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	clear	package - naive	40	0.00025	0.00030749				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+sv_fifth	0.007	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+sv_fifth	0.007	all	100000	all	converged	r2	package	39	0.44388	0.0044818		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	slope	package	39	1.0045	0.0092876		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	seconds	package	39	4.156	0.20827		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	r2_trait	package	39	0.0032529	0.00012222		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	sv_share_learned	package	39	0.1196	0.012364		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	clear	package	39	0.0032051	0.0011542		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	membership_r2	package	39	0.045766	0.00097102		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	stated_r2_paired	package	39	0.45176	0.0035964		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	true_r2_paired	package	39	0.45607	0.0035215		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	stated_r2_alone	package	39	0.24892	0.00080438		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	true_r2_alone	package	39	0.24375	0.00096827		3.9495	1	1	1 not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	r2	package - imputed	39	0.0016536	0.00092512				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	r2	package - naive	39	0.0010931	0.00038987				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	r2_trait	package - imputed	39	1.0033e-05	1.9062e-05				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	sv_share_learned	package - naive	39	0.0028149	0.0018992				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	clear	package - naive	39	0.00025641	0.00031541				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	membership_r2	package - naive	39	-0.013048	0.00062642				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	stated_r2_paired	package - naive	39	-0.54824	0.0035964				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	true_r2_paired	package - naive	39	0.0022818	0.00026016				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	stated_r2_alone	package - naive	39	-0.75108	0.00080438				1	1 package: not converged	6b27f6da
+sv_fifth	0.007	all	100000	all	converged	true_r2_alone	package - naive	39	0.023899	0.00072825				1	1 package: not converged	6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	snvs	40	0.43488	0.0044927		1.0783	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	slope	snvs	40	1.0187	0.0097266		1.0783	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	seconds	snvs	40	1.131	0.072889		1.0783	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2_trait	snvs	40	0.0030682	0.00012083		1.0783	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	sv_share_learned	snvs	40	0	0		1.0783	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	clear	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	r2	imputed	40	0.4354	0.0045504		1.9569	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	slope	imputed	40	1.0149	0.0091553		1.9569	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	seconds	imputed	40	2.2166	0.20809		1.9569	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2_trait	imputed	40	0.0030716	0.00012079		1.9569	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	sv_share_learned	imputed	40	0.06143	0.011035		1.9569	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	clear	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	r2	naive	40	0.43749	0.0044462		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	slope	naive	40	1.0091	0.0091194		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	seconds	naive	40	4.3016	0.23363		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2_trait	naive	40	0.0031362	0.00012007		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	sv_share_learned	naive	40	0.10111	0.011589		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	clear	naive	40	0.00050125	0.00030059		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_paired	naive	40	1	0		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_alone	naive	40	1	0		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		4.1155	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	package	40	0.4383	0.0044584		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	slope	package	40	1.0092	0.009117		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	seconds	package	40	3.7964	0.17045		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2_trait	package	40	0.0031372	0.00012047		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	sv_share_learned	package	40	0.10415	0.011581		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	clear	package	40	0.0013788	0.00053856		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		3.777	1	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	true	40	0.49365	0.0047407		1.7193	0.975	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	slope	true	40	1.0184	0.0094837		1.7193	0.975	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	seconds	true	40	1.8859	0.1382		1.7193	0.975	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2_trait	true	40	0.0034776	0.00012657		1.7193	0.975	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	sv_share_learned	true	40	0.19782	0.0065788		1.7193	0.975	0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	clear	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	all	r2	imputed - snvs	40	0.00052275	0.00065602				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	package - imputed	40	0.0029028	0.0004427				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	naive - imputed	40	0.0020913	0.00037373				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	package - naive	40	0.0008115	0.00041272				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2	true - imputed	40	0.058252	0.0021022				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	r2_trait	package - imputed	40	6.559e-05	1.8831e-05				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	sv_share_learned	package - naive	40	0.0030336	0.0028338				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	clear	package - naive	40	0.0008775	0.00035419				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	converged	r2	true	39	0.49401	0.0048495		1.7132	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	converged	slope	true	39	1.0182	0.0097279		1.7132	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	converged	seconds	true	39	1.8456	0.13564		1.7132	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	converged	r2_trait	true	39	0.0034863	0.00012956		1.7132	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	converged	sv_share_learned	true	39	0.19896	0.006648		1.7132	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.007	all	100000	all	converged	clear	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	converged	membership_r2	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	converged	stated_r2_paired	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	converged	true_r2_paired	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	converged	stated_r2_alone	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	converged	true_r2_alone	true	0						40	40 not measured	
+sv_fifth_shifted	0.007	all	100000	all	converged	r2	true - imputed	39	0.058544	0.0021359				1	1 true: not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	snvs	40	0.85861	0.0013814		1.0332	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	slope	snvs	40	1.0013	0.0028699		1.0332	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	seconds	snvs	40	1.3383	0.14977		1.0332	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2_trait	snvs	40	0.04366	0.00046163		1.0332	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	sv_share_learned	snvs	40	0	0		1.0332	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	clear	snvs	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	r2	imputed	40	0.85868	0.0013859		2.6656	0.975	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	slope	imputed	40	1.0013	0.002862		2.6656	0.975	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	seconds	imputed	40	2.7852	0.17398		2.6656	0.975	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2_trait	imputed	40	0.043659	0.0004628		2.6656	0.975	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	sv_share_learned	imputed	40	0.015981	0.0053588		2.6656	0.975	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	clear	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	r2	naive	40	0.85859	0.0013997		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	slope	naive	40	1.0012	0.002861		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	seconds	naive	40	4.4901	0.23279		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2_trait	naive	40	0.043655	0.00046437		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	sv_share_learned	naive	40	0.016826	0.0053807		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	clear	naive	40	0	0		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	stated_r2_paired	naive	40	1	0		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	stated_r2_alone	naive	40	1	0		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		4.6262	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	package	40	0.85861	0.001402		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	slope	package	40	1.0012	0.0028605		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	seconds	package	40	4.089	0.21261		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2_trait	package	40	0.043654	0.00046355		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	sv_share_learned	package	40	0.016768	0.0053997		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	clear	package	40	0	0		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		3.8068	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	true	40	0.85854	0.001379		2.653	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	slope	true	40	1.0012	0.0028647		2.653	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	seconds	true	40	2.6578	0.1686		2.653	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2_trait	true	40	0.043661	0.00046189		2.653	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	sv_share_learned	true	40	0.0012271	0.00031138		2.653	1	0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	clear	true	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	all	r2	imputed - snvs	40	7.175e-05	8.8323e-05				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	package - imputed	40	-6.9e-05	3.9277e-05				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	naive - imputed	40	-8.575e-05	4.14e-05				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	package - naive	40	1.675e-05	1.7155e-05				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2	true - imputed	40	-0.00014475	0.00010824				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	r2_trait	package - imputed	40	-5.075e-06	3.844e-06				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	sv_share_learned	package - naive	40	-5.8525e-05	0.00021532				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	clear	package - naive	40	0	0				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	r2	imputed	39	0.85877	0.0014187		2.6124	1	1	1 not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	slope	imputed	39	1.001	0.0029291		2.6124	1	1	1 not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	seconds	imputed	39	2.7405	0.1725		2.6124	1	1	1 not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	r2_trait	imputed	39	0.043785	0.00045671		2.6124	1	1	1 not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	sv_share_learned	imputed	39	0.016391	0.0054819		2.6124	1	1	1 not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	clear	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	converged	membership_r2	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	converged	stated_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	converged	true_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	converged	stated_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	converged	true_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects	0.05	all	100000	all	converged	r2	imputed - snvs	39	7.359e-05	9.0598e-05				1	1 imputed: not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	r2	package - imputed	39	-7.0513e-05	4.0267e-05				1	1 imputed: not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	r2	naive - imputed	39	-8.7949e-05	4.2416e-05				1	1 imputed: not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	r2	true - imputed	39	-0.00014846	0.00011099				1	1 imputed: not converged	6b27f6da
+no_sv_effects	0.05	all	100000	all	converged	r2_trait	package - imputed	39	-4.5128e-06	3.9014e-06				1	1 imputed: not converged	6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	snvs	40	0.85941	0.0013216		0.96169	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	slope	snvs	40	0.9975	0.0019734		0.96169	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	seconds	snvs	40	1.0842	0.089188		0.96169	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2_trait	snvs	40	0.04207	0.00054317		0.96169	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	sv_share_learned	snvs	40	0	0		0.96169	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	clear	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	imputed	40	0.85941	0.0013248		2.3221	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	slope	imputed	40	0.99749	0.0019761		2.3221	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	seconds	imputed	40	2.394	0.16841		2.3221	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2_trait	imputed	40	0.042074	0.00054348		2.3221	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	sv_share_learned	imputed	40	0.010636	0.0028443		2.3221	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	clear	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	naive	40	0.8592	0.0013167		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	slope	naive	40	0.99724	0.0019729		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	seconds	naive	40	4.8685	0.91734		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2_trait	naive	40	0.042076	0.00054354		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	sv_share_learned	naive	40	0.01219	0.0029635		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	clear	naive	40	0	0		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_paired	naive	40	1	0		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_alone	naive	40	1	0		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		3.7184	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	package	40	0.85924	0.0013239		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	slope	package	40	0.99729	0.0019743		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	seconds	package	40	4.0459	0.23296		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2_trait	package	40	0.042076	0.00054384		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	sv_share_learned	package	40	0.012107	0.0029473		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	clear	package	40	0	0		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		4.1182	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	true	40	0.85918	0.0013299		2.5606	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	slope	true	40	0.99727	0.0019808		2.5606	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	seconds	true	40	2.528	0.21085		2.5606	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2_trait	true	40	0.042056	0.00054486		2.5606	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	sv_share_learned	true	40	0.002303	0.00053864		2.5606	1	0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	clear	true	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	imputed - snvs	40	5.5511e-18	2.0207e-05				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	package - imputed	40	-0.000164	5.93e-05				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	naive - imputed	40	-0.00020775	7.2031e-05				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	package - naive	40	4.375e-05	3.5211e-05				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2	true - imputed	40	-0.0002295	7.329e-05				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	r2_trait	package - imputed	40	1.8e-06	4.5478e-06				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	sv_share_learned	package - naive	40	-8.2549e-05	0.0002377				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	clear	package - naive	40	0	0				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+no_sv_effects_shifted	0.05	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	snvs	40	0.7333	0.0022129		0.84807	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	slope	snvs	40	0.9974	0.0028925		0.84807	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	seconds	snvs	40	1.0621	0.10309		0.84807	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2_trait	snvs	40	0.036918	0.00047618		0.84807	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	sv_share_learned	snvs	40	0	0		0.84807	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	clear	snvs	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	r2	imputed	40	0.7338	0.0022202		1.8384	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	slope	imputed	40	0.99736	0.0029018		1.8384	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	seconds	imputed	40	2.0328	0.15794		1.8384	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2_trait	imputed	40	0.036942	0.00047667		1.8384	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	sv_share_learned	imputed	40	0.053164	0.0086888		1.8384	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	clear	imputed	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	r2	naive	40	0.74541	0.0019583		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	slope	naive	40	0.99778	0.0029452		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	seconds	naive	40	4.0941	0.46219		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2_trait	naive	40	0.037556	0.00046835		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	sv_share_learned	naive	40	0.080183	0.0064781		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	clear	naive	40	0.033933	0.0021448		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	stated_r2_paired	naive	40	1	0		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	stated_r2_alone	naive	40	1	0		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		3.483	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	package	40	0.74638	0.0019785		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	slope	package	40	0.99784	0.0029494		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	seconds	package	40	4.1169	0.60445		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2_trait	package	40	0.037621	0.00046983		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	sv_share_learned	package	40	0.084011	0.0061306		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	clear	package	40	0.03531	0.002214		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		3.3962	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	true	40	0.83965	0.0015426		1.7201	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	slope	true	40	0.99769	0.0026924		1.7201	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	seconds	true	40	1.9033	0.15189		1.7201	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2_trait	true	40	0.042386	0.00052918		1.7201	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	sv_share_learned	true	40	0.19503	0.0037795		1.7201	1	0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	clear	true	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+sv_fifth	0.05	all	100000	all	all	r2	imputed - snvs	40	0.000498	0.00015101				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	package - imputed	40	0.012589	0.00045283				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	naive - imputed	40	0.011615	0.00043967				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	package - naive	40	0.00097325	8.6879e-05				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2	true - imputed	40	0.10586	0.001768				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	r2_trait	package - imputed	40	0.0006791	6.8042e-05				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	sv_share_learned	package - naive	40	0.0038278	0.00055438				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	clear	package - naive	40	0.0013769	0.00071675				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+sv_fifth	0.05	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	snvs	40	0.73546	0.0019779		1.0053	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	slope	snvs	40	0.9981	0.0025509		1.0053	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	seconds	snvs	40	1.0184	0.089069		1.0053	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2_trait	snvs	40	0.036531	0.00039723		1.0053	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	sv_share_learned	snvs	40	0	0		1.0053	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	clear	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	membership_r2	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_paired	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_paired	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_alone	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_alone	snvs	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	r2	imputed	40	0.73586	0.0019724		1.5324	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	slope	imputed	40	0.99816	0.0025399		1.5324	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	seconds	imputed	40	1.8484	0.14976		1.5324	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2_trait	imputed	40	0.036529	0.00039517		1.5324	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	sv_share_learned	imputed	40	0.041769	0.0068739		1.5324	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	clear	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	membership_r2	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_paired	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_paired	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_alone	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_alone	imputed	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	r2	naive	40	0.74751	0.001858		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	slope	naive	40	0.9978	0.0024447		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	seconds	naive	40	3.5092	0.22501		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2_trait	naive	40	0.037238	0.00040602		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	sv_share_learned	naive	40	0.076992	0.005126		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	clear	naive	40	0.035802	0.0021742		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	membership_r2	naive	40	0.058788	0.0010795		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_paired	naive	40	1	0		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_paired	naive	40	0.4544	0.0035334		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_alone	naive	40	1	0		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_alone	naive	40	0.21986	0.00046968		3.1692	0.975	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	package	40	0.74825	0.0018657		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	slope	package	40	0.99767	0.0024518		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	seconds	package	40	3.1696	0.22684		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2_trait	package	40	0.037292	0.00040355		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	sv_share_learned	package	40	0.081296	0.0050259		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	clear	package	40	0.038435	0.0022829		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	membership_r2	package	40	0.045864	0.00095149		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_paired	package	40	0.45242	0.0035663		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_paired	package	40	0.45664	0.0034795		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_alone	package	40	0.24899	0.00078772		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_alone	package	40	0.24384	0.00094833		2.8993	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	true	40	0.84125	0.0012748		1.1392	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	slope	true	40	0.9985	0.002192		1.1392	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	seconds	true	40	1.2836	0.10021		1.1392	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2_trait	true	40	0.041897	0.0003935		1.1392	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	sv_share_learned	true	40	0.1998	0.0038872		1.1392	1	0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	clear	true	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	membership_r2	true	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_paired	true	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_paired	true	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_alone	true	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_alone	true	0						40	40 not measured	
+sv_fifth_shifted	0.05	all	100000	all	all	r2	imputed - snvs	40	0.000397	0.00011294				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	package - imputed	40	0.01239	0.00039824				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	naive - imputed	40	0.01165	0.00036441				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	package - naive	40	0.00073975	8.1028e-05				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2	true - imputed	40	0.10539	0.0014582				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	r2_trait	package - imputed	40	0.0007622	6.0032e-05				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	sv_share_learned	package - naive	40	0.004304	0.00052957				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	clear	package - naive	40	0.0026331	0.00094901				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	membership_r2	package - naive	40	-0.012923	0.00062319				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_paired	package - naive	40	-0.54758	0.0035663				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_paired	package - naive	40	0.0022398	0.00025704				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	stated_r2_alone	package - naive	40	-0.75101	0.00078772				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	all	true_r2_alone	package - naive	40	0.023978	0.00071422				0		6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	r2	naive	39	0.74803	0.0018295		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	slope	naive	39	0.99799	0.0025008		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	seconds	naive	39	3.5123	0.23083		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	r2_trait	naive	39	0.037278	0.00041455		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	sv_share_learned	naive	39	0.076715	0.0052515		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	clear	naive	39	0.035822	0.0022306		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	membership_r2	naive	39	0.05864	0.0010971		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	stated_r2_paired	naive	39	1	0		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	true_r2_paired	naive	39	0.45474	0.0036086		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	stated_r2_alone	naive	39	1	0		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	true_r2_alone	naive	39	0.2199	0.00047999		3.1444	1	1	1 not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	r2	naive - imputed	39	0.011595	0.00036954				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	r2	package - naive	39	0.00075128	8.2287e-05				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	sv_share_learned	package - naive	39	0.0043844	0.00053702				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	clear	package - naive	39	0.0028289	0.00095273				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	membership_r2	package - naive	39	-0.012958	0.00063837				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	stated_r2_paired	package - naive	39	-0.54725	0.0036432				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	true_r2_paired	package - naive	39	0.0021908	0.00025888				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	stated_r2_alone	package - naive	39	-0.75082	0.00078488				1	1 naive: not converged	6b27f6da
+sv_fifth_shifted	0.05	all	100000	all	converged	true_r2_alone	package - naive	39	0.024006	0.00073225				1	1 naive: not converged	6b27f6da
