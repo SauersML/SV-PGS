@@ -84,11 +84,14 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
+    from sv_pgs import fit_model
     from sv_pgs.fit_model import FitRequest, fit
 
     people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
     training, covariates, store = people["training"], people["covariates"], DosageStore.open(work / "store")
     counted = np.column_stack([training & (np.random.default_rng([20261217, trait]).random(training.size) >= missing_share(trait, shares)) for trait in range(first, first + count)])
+    # Each trait's own fit, without what related traits say about it once all are done (``sv_pgs.related_traits``): alone it has none.
+    fit_model.with_relatives = lambda fitted, *_cohort: fitted.scoring
     model = fit(FitRequest(
         store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=tuple(map(str, people["covariate_names"])),
         covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=np.where(counted, labels, np.nan), training=counted,
