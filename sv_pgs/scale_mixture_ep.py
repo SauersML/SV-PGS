@@ -254,6 +254,22 @@ class ScaleMixturePrior:
     def coefficient_size(self) -> int:
         return int(self.coefficient_map.shape[1])
 
+    @functools.cached_property
+    def penalized_directions(self) -> F64Array:
+        return _null_complement(self.null_basis)
+
+    @functools.cached_property
+    def stacked_factors(self) -> F64Array:
+        """The blocks' factors R_i one below the other, over the ``penalized_directions``."""
+        directions = self.penalized_directions
+        return np.vstack([np.zeros((0, directions.shape[1])), *(block.factor @ directions[block.coordinates] for block in self.smoothing_blocks)])
+
+    @functools.cached_property
+    def stacked_log_determinant(self) -> float:
+        """log|M'M| of square ``stacked_factors`` M, each row at unit length: the rows' own scales can be far apart."""
+        lengths = np.linalg.norm(self.stacked_factors, axis=1)
+        return 2.0 * float(np.linalg.slogdet(self.stacked_factors / lengths[:, None])[1] + np.sum(np.log(lengths)))
+
 
 @dataclass(frozen=True)
 class MixtureHyperparameters:
@@ -3429,17 +3445,24 @@ def _corrected(
     )
 
 
-def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array, complement: F64Array) -> tuple[float, F64Array]:
-    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the null space's ``complement``.
+def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array) -> tuple[float, F64Array]:
+    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the ``penalized_directions``.
 
-    With the stacked factors sqrt(lambda_i) R_i = Q T, S = T'T there, and block i's rows of Q have the squared norm
-    lambda_i tr(S^+ S_i). S itself loses a weight below eps times another on the same coordinates; the stack, its rows
-    sorted by size and its columns pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
-    blocks = prior.smoothing_blocks
-    if not complement.shape[1]:
+    S = M'LM there, with M the blocks' ``stacked_factors`` and L each row's weight. Where M is square, |S| = |M'M| prod L: a
+    weight's slope is its number of rows, and only the product moves with the weights. That is so wherever no direction is
+    penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation groups share no column, and each of its views.
+
+    Otherwise, with the stack L^1/2 M = Q T, S = T'T, and block i's rows of Q have the squared norm lambda_i tr(S^+ S_i). S itself
+    loses a weight below eps times another on the same coordinates; the stack, its rows sorted by size and its columns
+    pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
+    blocks, stack = prior.smoothing_blocks, prior.stacked_factors
+    counts = np.array([block.factor.shape[0] for block in blocks], dtype=np.int64)
+    if not stack.shape[1]:
         return 0.0, np.zeros(len(blocks))
-    stack = np.vstack([np.exp(0.5 * weight) * (block.factor @ complement[block.coordinates]) for block, weight in zip(blocks, log_smoothing)])
-    owner = np.repeat(np.arange(len(blocks)), [block.factor.shape[0] for block in blocks])
+    if stack.shape[0] == stack.shape[1]:
+        return prior.stacked_log_determinant + float(counts @ log_smoothing), counts.astype(np.float64)
+    stack = np.repeat(np.exp(0.5 * np.asarray(log_smoothing)), counts)[:, None] * stack
+    owner = np.repeat(np.arange(len(blocks)), counts)
     order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
     rows, triangle, _columns = qr(stack[order], mode="economic", pivoting=True)
     shares = np.bincount(owner[order], weights=np.sum(rows * rows, axis=1), minlength=len(blocks))
@@ -3556,7 +3579,7 @@ def _evidence_once(
     """
     penalty = _penalty_matrix(prior, log_smoothing)
     null_basis = prior.null_basis
-    complement = _null_complement(null_basis)
+    complement = prior.penalized_directions
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
     # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
@@ -3600,7 +3623,7 @@ def _evidence_once(
         # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
         # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
-    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing, complement)
+    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: the fixed-cavity A + S there plus the cavities' response held at the fixed point; a relative residual
     # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: its rounding where the posterior is exact, 0 for a correction given whole).

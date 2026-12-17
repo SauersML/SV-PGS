@@ -211,6 +211,60 @@ binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_400	5	29.32	0.42708
 binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_1600	5	0.26409	0.056377		94.7	1	0		3a8b2712
 binary_20	0.05	all	10000	all	all	slope	effects_noise_prior_1600	5	1.342	0.31187		94.7	1	0		3a8b2712
 binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_1600	5	94.96	1.8414		94.7	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	package, repeated	1	0.40565			662.8	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	package, repeated	1	0.8582			662.8	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	package, repeated	1	662.8			662.8	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_10, repeated	1	0.43756			0.4	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_10, repeated	1	0.8354			0.4	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_10, repeated	1	0.4			0.4	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_25, repeated	1	0.45148			0.9	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_25, repeated	1	0.8643			0.9	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_25, repeated	1	0.9			0.9	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_50, repeated	1	0.45369			1.8	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_50, repeated	1	0.8659			1.8	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_50, repeated	1	1.8			1.8	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_100, repeated	1	0.4421			3.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_100, repeated	1	0.8594			3.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_100, repeated	1	3.6			3.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_200, repeated	1	0.44228			7.2	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_200, repeated	1	0.8569			7.2	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_200, repeated	1	7.2			7.2	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_400, repeated	1	0.4471			14.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_400, repeated	1	0.8591			14.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_400, repeated	1	14.5			14.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_800, repeated	1	0.44671			29	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_800, repeated	1	0.8589			29	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_800, repeated	1	29			29	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_1600, repeated	1	0.44683			57.9	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_1600, repeated	1	0.8614			57.9	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_1600, repeated	1	57.9			57.9	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_400_with_intervals, repeated	1	0.4471			13.3	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_400_with_intervals, repeated	1	0.8591			13.3	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_400_with_intervals, repeated	1	13.3			13.3	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	first_solution, repeated	1	0.40237			0	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	first_solution, repeated	1	0.8749			0	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	first_solution, repeated	1	0			0	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_from_first_solution_100, repeated	1	0.44507			3.2	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_from_first_solution_100, repeated	1	0.8546			3.2	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_from_first_solution_100, repeated	1	3.2			3.2	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_from_first_solution_400, repeated	1	0.44548			12.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_from_first_solution_400, repeated	1	0.8715			12.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_from_first_solution_400, repeated	1	12.5			12.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_100, repeated	1	0.44185			5.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_noise_variance_100, repeated	1	0.8474			5.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_variance_100, repeated	1	5.6			5.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_400, repeated	1	0.45102			18.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_noise_variance_400, repeated	1	0.8517			18.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_variance_400, repeated	1	18.6			18.6	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_1600, repeated	1	0.45148			74.4	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_noise_variance_1600, repeated	1	0.851			74.4	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_variance_1600, repeated	1	74.4			74.4	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_400, repeated	1	0.44304			26.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_noise_prior_400, repeated	1	0.8489			26.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_400, repeated	1	26.5			26.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_1600, repeated	1	0.45248			77.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	slope	effects_noise_prior_1600, repeated	1	0.8585			77.5	1	0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_1600, repeated	1	77.5			77.5	1	0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	effects_10 - package	5	0.013189	0.0056548				0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	effects_100 - package	5	0.01367	0.006281				0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	effects_1600 - package	5	0.012554	0.0074479				0		3a8b2712
@@ -228,6 +282,42 @@ binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_100 - package	5	0.010
 binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_1600 - package	5	0.02324	0.0067615				0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_400 - package	5	0.022331	0.0070792				0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	first_solution - package	5	-0.0030366	0.0018904				0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	package, repeated - package	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	package, repeated - package	1	52.7					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_10, repeated - effects_10	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_10, repeated - effects_10	1	-0.1					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_25, repeated - effects_25	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_25, repeated - effects_25	1	-0.2					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_50, repeated - effects_50	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_50, repeated - effects_50	1	-0.5					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_100, repeated - effects_100	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_100, repeated - effects_100	1	-1					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_200, repeated - effects_200	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_200, repeated - effects_200	1	-2					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_400, repeated - effects_400	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_400, repeated - effects_400	1	-3.8					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_800, repeated - effects_800	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_800, repeated - effects_800	1	-7.7					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_1600, repeated - effects_1600	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_1600, repeated - effects_1600	1	-15.5					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_400_with_intervals, repeated - effects_400_with_intervals	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_400_with_intervals, repeated - effects_400_with_intervals	1	-3.9					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	first_solution, repeated - first_solution	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	first_solution, repeated - first_solution	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_from_first_solution_100, repeated - effects_from_first_solution_100	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_from_first_solution_100, repeated - effects_from_first_solution_100	1	-1.1					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_from_first_solution_400, repeated - effects_from_first_solution_400	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_from_first_solution_400, repeated - effects_from_first_solution_400	1	-3.6					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_100, repeated - effects_noise_variance_100	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_variance_100, repeated - effects_noise_variance_100	1	-0.5					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_400, repeated - effects_noise_variance_400	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_variance_400, repeated - effects_noise_variance_400	1	-2.1					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_1600, repeated - effects_noise_variance_1600	1	0					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_variance_1600, repeated - effects_noise_variance_1600	1	-8.1					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_400, repeated - effects_noise_prior_400	1	-0.01111					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_400, repeated - effects_noise_prior_400	1	-3.3					0		3a8b2712
+binary_20	0.05	all	10000	all	all	r2	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	-0.002591					0		3a8b2712
+binary_20	0.05	all	10000	all	all	seconds	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	-18.9					0		3a8b2712
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	package	6	0.52464	0.013631		399.85		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	slope	package	6	1.037	0.022373		399.85		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	package	6	345.48	78.993		399.85		0		930eabbb
@@ -276,6 +366,54 @@ dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_400	6	148
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600	6	0.57554	0.013318		503.75		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_1600	6	1.0174	0.016167		503.75		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_1600	6	488.5	46.407		503.75		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	package, repeated	1	0.57548			197.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	package, repeated	1	1.044			197.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	package, repeated	1	197.2			197.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10, repeated	1	0.58337			0.1		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_10, repeated	1	1.0206			0.1		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_10, repeated	1	0.1			0.1		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_25, repeated	1	0.58538			0.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_25, repeated	1	1.0211			0.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_25, repeated	1	0.2			0.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_50, repeated	1	0.59212			0.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_50, repeated	1	1.0435			0.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_50, repeated	1	0.4			0.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100, repeated	1	0.60803			0.7		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_100, repeated	1	1.0582			0.7		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_100, repeated	1	0.7			0.7		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_200, repeated	1	0.60091			1.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_200, repeated	1	1.0461			1.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_200, repeated	1	1.4			1.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400, repeated	1	0.59686			2.8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_400, repeated	1	1.0486			2.8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400, repeated	1	2.8			2.8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_800, repeated	1	0.60023			5.6		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_800, repeated	1	1.0561			5.6		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_800, repeated	1	5.6			5.6		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600, repeated	1	0.60615			11.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_1600, repeated	1	1.0618			11.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_1600, repeated	1	11.2			11.2		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400_with_intervals, repeated	1	0.59686			1		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_400_with_intervals, repeated	1	1.0486			1		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400_with_intervals, repeated	1	1			1		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero, repeated	1	0.60371			50.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	long_chain_from_zero, repeated	1	1.0605			50.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	long_chain_from_zero, repeated	1	50.4			50.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600, repeated	1	0.61397			4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_true_noise_1600, repeated	1	1.0368			4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_true_noise_1600, repeated	1	4			4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_400, repeated	1	0.6			1.3		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_400, repeated	1	1.0506			1.3		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_400, repeated	1	1.3			1.3		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_1600, repeated	1	0.6032			5.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_1600, repeated	1	1.0567			5.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_1600, repeated	1	5.4			5.4		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400, repeated	1	0.60813			8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_400, repeated	1	1.0416			8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_400, repeated	1	8			8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600, repeated	1	0.63785			6.8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_1600, repeated	1	1.0239			6.8		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_1600, repeated	1	6.8			6.8		0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10 - package	6	0.007791	0.0052582				0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100 - package	6	0.021965	0.003593				0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600 - package	6	0.02211	0.0039474				0		930eabbb
@@ -291,6 +429,38 @@ dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600 - package
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400 - package	6	0.036813	0.0063926				0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600 - package	6	0.032779	0.0050021				0		930eabbb
 dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero - package	6	0.021741	0.0031268				0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	package, repeated - package	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	package, repeated - package	1	95.7					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10, repeated - effects_10	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_10, repeated - effects_10	1	-0.1					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_25, repeated - effects_25	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_25, repeated - effects_25	1	-0.4					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_50, repeated - effects_50	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_50, repeated - effects_50	1	-0.8					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100, repeated - effects_100	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_100, repeated - effects_100	1	-1.8					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_200, repeated - effects_200	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_200, repeated - effects_200	1	-3.5					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400, repeated - effects_400	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400, repeated - effects_400	1	-7.1					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_800, repeated - effects_800	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_800, repeated - effects_800	1	-14.2					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600, repeated - effects_1600	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_1600, repeated - effects_1600	1	-28.4					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400_with_intervals, repeated - effects_400_with_intervals	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400_with_intervals, repeated - effects_400_with_intervals	1	-9.3					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero, repeated - long_chain_from_zero	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	long_chain_from_zero, repeated - long_chain_from_zero	1	-461.7					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600, repeated - effects_true_noise_1600	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_true_noise_1600, repeated - effects_true_noise_1600	1	-40.8					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_400, repeated - effects_noise_400	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_400, repeated - effects_noise_400	1	-22					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_1600, repeated - effects_noise_1600	1	0					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_1600, repeated - effects_noise_1600	1	-86.5					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400, repeated - effects_noise_prior_400	1	-0.007858					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_400, repeated - effects_noise_prior_400	1	-139.1					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	0.000657					0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	-586.5					0		930eabbb
 infinitesimal	0.05	all	5000	all	all	r2	package	5	0.28937	0.023122		120.1	0.8	0		3a8b2712
 infinitesimal	0.05	all	5000	all	all	slope	package	5	1.4219	0.12177		120.1	0.8	0		3a8b2712
 infinitesimal	0.05	all	5000	all	all	seconds	package	5	170.36	48.207		120.1	0.8	0		3a8b2712
@@ -588,6 +758,66 @@ sparse	0.05	all	5000	all	all	seconds	effects_noise_prior_400	5	26.36	0.83403		25
 sparse	0.05	all	5000	all	all	r2	effects_noise_prior_1600	5	0.65199	0.069894		81	0.8	0		3a8b2712
 sparse	0.05	all	5000	all	all	slope	effects_noise_prior_1600	5	0.97848	0.060406		81	0.8	0		3a8b2712
 sparse	0.05	all	5000	all	all	seconds	effects_noise_prior_1600	5	83.74	2.4113		81	0.8	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	package, repeated	1	0.6791			365.4	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	package, repeated	1	1.1135			365.4	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	package, repeated	1	365.4			365.4	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_10, repeated	1	0.64556			0.5	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_10, repeated	1	1.078			0.5	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_10, repeated	1	0.5			0.5	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_25, repeated	1	0.62391			1.2	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_25, repeated	1	1.0586			1.2	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_25, repeated	1	1.2			1.2	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_50, repeated	1	0.63835			2.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_50, repeated	1	1.0675			2.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_50, repeated	1	2.3			2.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_100, repeated	1	0.64716			4.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_100, repeated	1	1.0607			4.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_100, repeated	1	4.6			4.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_200, repeated	1	0.63927			9.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_200, repeated	1	1.0791			9.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_200, repeated	1	9.3			9.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_400, repeated	1	0.63839			18.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_400, repeated	1	1.0734			18.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_400, repeated	1	18.6			18.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_800, repeated	1	0.64484			37.2	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_800, repeated	1	1.0728			37.2	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_800, repeated	1	37.2			37.2	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_1600, repeated	1	0.64804			74.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_1600, repeated	1	1.0635			74.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_1600, repeated	1	74.3			74.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_400_with_intervals, repeated	1	0.63839			16.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_400_with_intervals, repeated	1	1.0734			16.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_400_with_intervals, repeated	1	16.6			16.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	first_solution, repeated	1	0.61865			0	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	first_solution, repeated	1	1.077			0	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	first_solution, repeated	1	0			0	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_from_first_solution_100, repeated	1	0.6426			4.1	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_from_first_solution_100, repeated	1	1.0596			4.1	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_from_first_solution_100, repeated	1	4.1			4.1	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_from_first_solution_400, repeated	1	0.64009			15.9	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_from_first_solution_400, repeated	1	1.047			15.9	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_from_first_solution_400, repeated	1	15.9			15.9	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_variance_100, repeated	1	0.65153			6.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_variance_100, repeated	1	1.0488			6.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_variance_100, repeated	1	6.3			6.3	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_variance_400, repeated	1	0.64226			20.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_variance_400, repeated	1	1.0006			20.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_variance_400, repeated	1	20.6			20.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_variance_1600, repeated	1	0.63698			83.4	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_variance_1600, repeated	1	1.0122			83.4	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_variance_1600, repeated	1	83.4			83.4	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_400, repeated	1	0.64406			18.1	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_400, repeated	1	1.0466			18.1	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_400, repeated	1	18.1			18.1	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_1600, repeated	1	0.64405			72.9	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_1600, repeated	1	1.0616			72.9	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_1600, repeated	1	72.9			72.9	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_prior_400, repeated	1	0.63914			29.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_prior_400, repeated	1	1.053			29.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_prior_400, repeated	1	29.6			29.6	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_prior_1600, repeated	1	0.63194			94.7	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	slope	effects_noise_prior_1600, repeated	1	1.0636			94.7	0	0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_prior_1600, repeated	1	94.7			94.7	0	0		3a8b2712
 sparse	0.05	all	5000	all	all	r2	effects_10 - package	5	-0.017625	0.0056081				0		3a8b2712
 sparse	0.05	all	5000	all	all	r2	effects_100 - package	5	-0.0092238	0.0063138				0		3a8b2712
 sparse	0.05	all	5000	all	all	r2	effects_1600 - package	5	-0.0081042	0.0063425				0		3a8b2712
@@ -607,6 +837,46 @@ sparse	0.05	all	5000	all	all	r2	effects_noise_variance_100 - package	5	-0.009499
 sparse	0.05	all	5000	all	all	r2	effects_noise_variance_1600 - package	5	-0.011279	0.0083217				0		3a8b2712
 sparse	0.05	all	5000	all	all	r2	effects_noise_variance_400 - package	5	-0.01086	0.0074614				0		3a8b2712
 sparse	0.05	all	5000	all	all	r2	first_solution - package	5	-0.026329	0.010155				0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	package, repeated - package	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	package, repeated - package	1	100					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_10, repeated - effects_10	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_10, repeated - effects_10	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_25, repeated - effects_25	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_25, repeated - effects_25	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_50, repeated - effects_50	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_50, repeated - effects_50	1	-0.2					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_100, repeated - effects_100	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_100, repeated - effects_100	1	-0.4					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_200, repeated - effects_200	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_200, repeated - effects_200	1	-0.7					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_400, repeated - effects_400	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_400, repeated - effects_400	1	-1.4					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_800, repeated - effects_800	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_800, repeated - effects_800	1	-2.7					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_1600, repeated - effects_1600	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_1600, repeated - effects_1600	1	-5.6					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_400_with_intervals, repeated - effects_400_with_intervals	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_400_with_intervals, repeated - effects_400_with_intervals	1	0.3					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	first_solution, repeated - first_solution	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	first_solution, repeated - first_solution	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_from_first_solution_100, repeated - effects_from_first_solution_100	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_from_first_solution_100, repeated - effects_from_first_solution_100	1	0.2					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_from_first_solution_400, repeated - effects_from_first_solution_400	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_from_first_solution_400, repeated - effects_from_first_solution_400	1	0.8					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_variance_100, repeated - effects_noise_variance_100	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_variance_100, repeated - effects_noise_variance_100	1	0.8					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_variance_400, repeated - effects_noise_variance_400	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_variance_400, repeated - effects_noise_variance_400	1	1.7					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_variance_1600, repeated - effects_noise_variance_1600	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_variance_1600, repeated - effects_noise_variance_1600	1	7.4					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_400, repeated - effects_noise_400	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_400, repeated - effects_noise_400	1	-0.2					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_1600, repeated - effects_noise_1600	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_1600, repeated - effects_noise_1600	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_prior_400, repeated - effects_noise_prior_400	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_prior_400, repeated - effects_noise_prior_400	1	1.1					0		3a8b2712
+sparse	0.05	all	5000	all	all	r2	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	0					0		3a8b2712
+sparse	0.05	all	5000	all	all	seconds	effects_noise_prior_1600, repeated - effects_noise_prior_1600	1	2.8					0		3a8b2712
 sparse	0.05	all	5000	all	converged	r2	package	4	0.6677	0.086199		128.9	1	1	1 not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	slope	package	4	0.96467	0.062404		128.9	1	1	1 not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	seconds	package	4	138.82	13.989		128.9	1	1	1 not converged	3a8b2712
@@ -667,6 +937,66 @@ sparse	0.05	all	5000	all	converged	seconds	effects_noise_prior_400	4	25.825	0.82
 sparse	0.05	all	5000	all	converged	r2	effects_noise_prior_1600	4	0.657	0.090001		80.7	1	1	1 not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	slope	effects_noise_prior_1600	4	0.9572	0.072985		80.7	1	1	1 not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	seconds	effects_noise_prior_1600	4	81.7	1.6598		80.7	1	1	1 not converged	3a8b2712
+sparse	0.05	all	5000	all	converged	r2	package, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	package, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	package, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_10, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_10, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_10, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_25, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_25, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_25, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_50, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_50, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_50, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_200, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_200, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_200, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_800, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_800, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_800, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_400_with_intervals, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_400_with_intervals, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_400_with_intervals, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	first_solution, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	first_solution, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	first_solution, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_from_first_solution_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_from_first_solution_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_from_first_solution_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_from_first_solution_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_from_first_solution_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_from_first_solution_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_variance_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_variance_100, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_variance_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_variance_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_variance_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_variance_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_prior_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_prior_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_prior_400, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_prior_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	slope	effects_noise_prior_1600, repeated	0						1	1 not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_prior_1600, repeated	0						1	1 not converged	
 sparse	0.05	all	5000	all	converged	r2	effects_10 - package	4	-0.013646	0.0051027				1	1 effects_10: not converged and package: not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	r2	effects_100 - package	4	-0.0035463	0.0035661				1	1 effects_100: not converged and package: not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	r2	effects_1600 - package	4	-0.0023657	0.0034876				1	1 effects_1600: not converged and package: not converged	3a8b2712
@@ -686,6 +1016,46 @@ sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_100 - package	4	-0.
 sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_1600 - package	4	-0.0035685	0.0040407				1	1 effects_noise_variance_1600: not converged and package: not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_400 - package	4	-0.0043663	0.0047445				1	1 effects_noise_variance_400: not converged and package: not converged	3a8b2712
 sparse	0.05	all	5000	all	converged	r2	first_solution - package	4	-0.017798	0.0071115				1	1 first_solution: not converged and package: not converged	3a8b2712
+sparse	0.05	all	5000	all	converged	r2	package, repeated - package	0						1	1 package, repeated: not converged and package: not converged	
+sparse	0.05	all	5000	all	converged	seconds	package, repeated - package	0						1	1 package, repeated: not converged and package: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_10, repeated - effects_10	0						1	1 effects_10, repeated: not converged and effects_10: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_10, repeated - effects_10	0						1	1 effects_10, repeated: not converged and effects_10: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_25, repeated - effects_25	0						1	1 effects_25, repeated: not converged and effects_25: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_25, repeated - effects_25	0						1	1 effects_25, repeated: not converged and effects_25: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_50, repeated - effects_50	0						1	1 effects_50, repeated: not converged and effects_50: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_50, repeated - effects_50	0						1	1 effects_50, repeated: not converged and effects_50: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_100, repeated - effects_100	0						1	1 effects_100, repeated: not converged and effects_100: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_100, repeated - effects_100	0						1	1 effects_100, repeated: not converged and effects_100: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_200, repeated - effects_200	0						1	1 effects_200, repeated: not converged and effects_200: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_200, repeated - effects_200	0						1	1 effects_200, repeated: not converged and effects_200: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_400, repeated - effects_400	0						1	1 effects_400, repeated: not converged and effects_400: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_400, repeated - effects_400	0						1	1 effects_400, repeated: not converged and effects_400: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_800, repeated - effects_800	0						1	1 effects_800, repeated: not converged and effects_800: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_800, repeated - effects_800	0						1	1 effects_800, repeated: not converged and effects_800: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_1600, repeated - effects_1600	0						1	1 effects_1600, repeated: not converged and effects_1600: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_1600, repeated - effects_1600	0						1	1 effects_1600, repeated: not converged and effects_1600: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_400_with_intervals, repeated - effects_400_with_intervals	0						1	1 effects_400_with_intervals, repeated: not converged and effects_400_with_intervals: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_400_with_intervals, repeated - effects_400_with_intervals	0						1	1 effects_400_with_intervals, repeated: not converged and effects_400_with_intervals: not converged	
+sparse	0.05	all	5000	all	converged	r2	first_solution, repeated - first_solution	0						1	1 first_solution, repeated: not converged and first_solution: not converged	
+sparse	0.05	all	5000	all	converged	seconds	first_solution, repeated - first_solution	0						1	1 first_solution, repeated: not converged and first_solution: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_from_first_solution_100, repeated - effects_from_first_solution_100	0						1	1 effects_from_first_solution_100, repeated: not converged and effects_from_first_solution_100: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_from_first_solution_100, repeated - effects_from_first_solution_100	0						1	1 effects_from_first_solution_100, repeated: not converged and effects_from_first_solution_100: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_from_first_solution_400, repeated - effects_from_first_solution_400	0						1	1 effects_from_first_solution_400, repeated: not converged and effects_from_first_solution_400: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_from_first_solution_400, repeated - effects_from_first_solution_400	0						1	1 effects_from_first_solution_400, repeated: not converged and effects_from_first_solution_400: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_100, repeated - effects_noise_variance_100	0						1	1 effects_noise_variance_100, repeated: not converged and effects_noise_variance_100: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_variance_100, repeated - effects_noise_variance_100	0						1	1 effects_noise_variance_100, repeated: not converged and effects_noise_variance_100: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_400, repeated - effects_noise_variance_400	0						1	1 effects_noise_variance_400, repeated: not converged and effects_noise_variance_400: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_variance_400, repeated - effects_noise_variance_400	0						1	1 effects_noise_variance_400, repeated: not converged and effects_noise_variance_400: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_variance_1600, repeated - effects_noise_variance_1600	0						1	1 effects_noise_variance_1600, repeated: not converged and effects_noise_variance_1600: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_variance_1600, repeated - effects_noise_variance_1600	0						1	1 effects_noise_variance_1600, repeated: not converged and effects_noise_variance_1600: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_400, repeated - effects_noise_400	0						1	1 effects_noise_400, repeated: not converged and effects_noise_400: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_400, repeated - effects_noise_400	0						1	1 effects_noise_400, repeated: not converged and effects_noise_400: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_1600, repeated - effects_noise_1600	0						1	1 effects_noise_1600, repeated: not converged and effects_noise_1600: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_1600, repeated - effects_noise_1600	0						1	1 effects_noise_1600, repeated: not converged and effects_noise_1600: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_prior_400, repeated - effects_noise_prior_400	0						1	1 effects_noise_prior_400, repeated: not converged and effects_noise_prior_400: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_prior_400, repeated - effects_noise_prior_400	0						1	1 effects_noise_prior_400, repeated: not converged and effects_noise_prior_400: not converged	
+sparse	0.05	all	5000	all	converged	r2	effects_noise_prior_1600, repeated - effects_noise_prior_1600	0						1	1 effects_noise_prior_1600, repeated: not converged and effects_noise_prior_1600: not converged	
+sparse	0.05	all	5000	all	converged	seconds	effects_noise_prior_1600, repeated - effects_noise_prior_1600	0						1	1 effects_noise_prior_1600, repeated: not converged and effects_noise_prior_1600: not converged	
 wrong	0.05	all	5000	all	all	r2	package	5	0.49117	0.1728		92	0.8	0		3a8b2712
 wrong	0.05	all	5000	all	all	slope	package	5	35842	35841		92	0.8	0		3a8b2712
 wrong	0.05	all	5000	all	all	seconds	package	5	179.34	83.904		92	0.8	0		3a8b2712

@@ -121,7 +121,7 @@ class Commit:
             git("fetch", "-q", "origin", name)
             self.sha = git("rev-parse", "FETCH_HEAD")
         self.name = self.sha[:8]
-        self.tree = root / self.name
+        self.tree = root.resolve() / self.name
         self.tree.mkdir(parents=True)
         archive = root / f"{self.name}.tar"
         git("archive", "--output", str(archive), self.sha, "sv_pgs", "pyproject.toml", "uv.lock")
@@ -151,9 +151,9 @@ class Commit:
             raise RuntimeError(f"{self.name} would run with NumPy {numpy}; its lock file names {locked['numpy']}")
 
     def run(self, step: str, cohort: Path, work: Path, *arguments: str, limit: float | None = None) -> dict:
-        """Run one step in a process of its own: its seconds, its peak GB, its logged phases' seconds, the routes its log
-        names and how many band fits were fitted again on the samples."""
-        result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *arguments], work / f"{step}.log", self.tree, self.environment, limit)
+        """Run one step in a process of its own, which starts in the commit's folder: its seconds, its peak GB, its logged
+        phases' seconds, the routes its log names and how many band fits were fitted again on the samples."""
+        result, text = measured([self.python, str(self.runner), step, str(cohort.resolve()), str(work.resolve()), *arguments], work / f"{step}.log", self.tree, self.environment, limit)
         phases: dict[str, float] = {}
         for phase in profile_log.parse(text.splitlines()).phases:
             phases[phase.name] = phases.get(phase.name, 0.0) + phase.seconds

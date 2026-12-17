@@ -54,8 +54,9 @@ sweeps didn't bring it nearer to 1. The rule was written before the runs, but in
   there the learned prior costs about as much as the average over solutions.
 - How costly the sweeps are. Several traits ran at once, and where the whole prior moves each of them took threads for all processors. Alone on 5 cores the
   1600 sweeps of `effects_noise_prior_1600` took 7 seconds in place of the 593 in the table. The processor was not recorded.
-- The r2 of `effects_noise_prior_*` to better than about .01. Somebody else repeated the trait with seed 11 in strong LD: 14 of its 16 rows agree in all six
-  digits, but `effects_noise_prior_400` gave .608 in place of .616, and `effects_noise_prior_1600` .638 in place of .637.
+- Differences of less than about .011 between rows of `effects_noise_prior_*`. Somebody else made 54 rows of three traits again (`repeated.tsv`): 50 agree in
+  all six digits, and the four others are all of this method. Its r2 depends on the type of processor. On an EPYC 9534 it is the published one, for the
+  sparse trait with seed 1 and for strong LD with seed 11, there with 1, 3 and 5 threads alike. On an EPYC 7763 it differs by up to .011.
 - Anything about 100,000 people, other chromosomes or real traits. The people are mosaics of public haplotypes, and the traits are simulated.
 
 The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is almost zero.

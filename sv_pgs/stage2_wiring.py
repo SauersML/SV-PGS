@@ -54,7 +54,6 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
-from sv_pgs.phase_timer import timing
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
@@ -795,15 +794,12 @@ def _fit_group(
         elif continuation:
             continuation["mixture_start"] = _mixture_start([(entry.components, entry.component_noises) for entry in starting], [entry.settled for entry in starting])
         seed_notes = {} if any(entry is None for entry in starting) else {position: (entry.note,) for position, entry in enumerate(starting)}
-        # The seconds of each ``finish``.
-        closing: list[float] = []
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
         def finish(fit: FullDataFit, fitted_prior: ScaleMixturePrior, finished: Sequence[int], open_checks: dict[int, str]) -> None:
             """The models ``finished`` from ``fit`` on ``fitted_prior``'s lattice: their scoring models, noise,
             hyperparameters, certificates (with the lattice check each one's fit left open) and prior digest."""
-            started = time.perf_counter()
             scoring = scoring_models(fit, fitted_prior, view, [trait_type] * len(columns), draw_count, seed=_seed(seed, 2))
             digest = _prior_schema_digest(
                 nodes=fitted_prior.log_variance_grid, floor=np.array([fitted_prior.kernel_floor]), top=np.array([fitted_prior.kernel_top]),
@@ -830,7 +826,6 @@ def _fit_group(
                     ) if name in member_annotations else ""
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
-            closing.append(time.perf_counter() - started)
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
@@ -921,7 +916,6 @@ def _fit_group(
         finally:
             if fit_band is not None and fit_band is not band:
                 fit_band.release()
-        timing("closing", sum(closing), models=len(columns), products=gaussian.count.passes)
         if on_band:
             banded.update(columns)
         noted.update({column: notes for column in columns})
