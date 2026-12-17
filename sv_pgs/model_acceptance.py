@@ -48,7 +48,7 @@ def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
 
 def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     """What stands with the word "converged" for model ``index``: it speaks for the last stage of the fit, whose criterion
-    looks only at the penalty weights its plans were free to move, from the place it reached
+    knows of a penalty weight at infinity only what it gained at the places where it was tried
     (``full_data_fit.FitCertificate``'s last terms), and it may have found nothing there (``found_nothing``)."""
     open_stages, weights, untried, names, refused, fell, *_ = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
     return [note for said, note in (
