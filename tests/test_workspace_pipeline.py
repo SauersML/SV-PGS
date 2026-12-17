@@ -1077,7 +1077,7 @@ def test_each_arm_can_be_fitted_by_its_own_run(fitting) -> None:
     summaries = run_pipeline(config, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
     assert "fit" not in summaries and len(first.fit_calls) == 1
     assert (models / "with_sv").is_dir() and not (models / "snv_indel").exists()
-    assert any(path.name.endswith("_fit_part-done") for path in config.marker_directory.iterdir())
+    assert any(path.name.endswith("_fit_part-done") for path in (config.marker_directory / "with_sv").iterdir())
     second = _Recorder()
     summaries = run_pipeline(config, _bindings(second, client), BUDGET, through="fit", fit_arms=("snv_indel",))
     assert "fit" in summaries and len(second.fit_calls) == 1
@@ -2092,7 +2092,8 @@ def _fail(*args, **kwargs):
 
 
 def test_records_carry_the_arms_offsets_and_a_disagreement_stops_the_fit(fitting) -> None:
-    """The arms' expected record offsets travel in their models' records, read once from the store by each arm's run."""
+    """The arms' expected record offsets travel in their models' records, read once from the store by each arm's run. The run that
+    finishes the fit compares them, the other arm's with its own store's, before it fits anything."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _artifact_bindings(_Recorder(), client)
@@ -2105,14 +2106,15 @@ def test_records_carry_the_arms_offsets_and_a_disagreement_stops_the_fit(fitting
     def now_with(record: Path, content: dict, digests: dict) -> None:
         record.write_text(json.dumps({**content, "values": {**content["values"], "offset_digests": digests}}))
 
+    bindings = dataclasses.replace(bindings, fit=_fail)
     now_with(records[0], contents[0], dict.fromkeys(ARMS, "another store"))
     with pytest.raises(ValueError, match="disagree on the arms' record offsets"):
-        run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
-    # Alike in every record, the missing arm's is compared with the store's before anything is fitted.
+        run_pipeline(config, bindings, BUDGET, through="fit")
+    # Alike in every record, they are compared with the store's.
     for record, content in zip(records, contents):
         now_with(record, content, {**offsets, ARMS[1]: "another store"})
     with pytest.raises(ValueError, match="fitted on another store"):
-        run_pipeline(config, dataclasses.replace(bindings, fit=_fail), BUDGET, through="fit")
+        run_pipeline(config, bindings, BUDGET, through="fit")
 
 
 def test_a_fit_stopped_between_two_models_keeps_the_first_and_saves_only_the_second(fitting) -> None:
