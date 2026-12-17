@@ -1,7 +1,7 @@
 # How small and how fast do a fit's genotypes get without losing anything?
 
 **Answer.** That depends on how frequent the variants are. Of the 8 bits a byte gives each genotype, imputed genotypes need .1 to .7 for variants rarer than 1% and
-2.1 to 2.7 for more frequent ones, in simulated sets of several sizes; where alleles are unknown at random they need .7 and 3.8. The gain is in memory. In time it
+1.9 to 2.7 for more frequent ones, in simulated sets of several sizes; where alleles are unknown at random they need .7 and 3.8. The gain is in memory. In time it
 depends on the processor: with a quarter of the records from 1% up, products take .3 to .9 of the time a byte for every person takes on an EPYC 7763 and .9 to 1.6 on an EPYC 9534, a
 sweep .7 to 1.1 and 1.0 to 1.2. Every bit of the results stays the same.
 
@@ -13,20 +13,20 @@ a byte a person.
 
 Bits per genotype, by frequency. One bit is 12.5 GB per million records of 100,000 people:
 
-| Rarer allele | Dense | Sparse | Dense | Sparse | No errors | Random errors |
-|---|---|---|---|---|---|---|
-| *people* | 4,000 | 4,000 | 100,000 | 100,000 | 100,000 | 100,000 |
-| *panel* | 1,000 | 1,000 | 12,000 | 12,000 | | |
-| below .1% | 0.16 | 0.46 | 0.04 | 0.10 | 0.02 | 0.01 |
-| .1% to .5% | 0.30 | 0.60 | 0.16 | 0.27 | 0.14 | 1.39 |
-| .5% to 1% | 0.56 | 0.90 | 0.49 | 0.64 | 0.45 | 7.99 |
-| 1% to 5% | 1.52 | 1.92 | 1.38 | 1.53 | 1.35 | 3.53 |
-| 5% and more | 3.70 | 3.44 | 2.79 | 2.81 | 2.00 | 4.09 |
-| **all below 1%** | 0.40 | 0.72 | 0.13 | 0.21 | 0.06 | 0.72 |
-| **all from 1% up** | 2.66 | 2.69 | 2.15 | 2.20 | 1.68 | 3.82 |
+| Rarer allele | Dense | Sparse | Dense | Sparse | Dense | Sparse | No errors | Random errors |
+|---|---|---|---|---|---|---|---|---|
+| *people* | 4,000 | 4,000 | 100,000 | 100,000 | 50,000 | 50,000 | 100,000 | 100,000 |
+| *panel* | 1,000 | 1,000 | 12,000 | 12,000 | 30,000 | 30,000 | | |
+| below .1% | 0.16 | 0.46 | 0.04 | 0.10 | 0.03 | 0.08 | 0.02 | 0.01 |
+| .1% to .5% | 0.30 | 0.60 | 0.16 | 0.27 | 0.16 | 0.27 | 0.14 | 1.39 |
+| .5% to 1% | 0.56 | 0.90 | 0.49 | 0.64 | 0.48 | 0.65 | 0.45 | 7.99 |
+| 1% to 5% | 1.52 | 1.92 | 1.38 | 1.53 | 1.35 | 1.52 | 1.35 | 3.53 |
+| 5% and more | 3.70 | 3.44 | 2.79 | 2.81 | 2.59 | 2.74 | 2.00 | 4.09 |
+| **all below 1%** | 0.40 | 0.72 | 0.13 | 0.21 | 0.08 | 0.16 | 0.06 | 0.72 |
+| **all from 1% up** | 2.66 | 2.69 | 2.15 | 2.20 | 1.93 | 2.07 | 1.68 | 3.82 |
 
 The last two columns are the same records from `benchmarks/simulate.py`, with both rates times 1.88, before and after its random errors: there each allele is unknown for each person alone, so
-from 1% up 8% of the dosages have a fraction. After Beagle it is .5 to 5%. So the share of records from 1% up decides a set's size, and poor imputation adds to it. A fit counts
+from 1% up 8% of the dosages have a fraction. After Beagle it is .4 to 5%. So the share of records from 1% up decides a set's size, and poor imputation adds to it. A fit counts
 what its own records need before it begins, and stops there if the memory isn't enough.
 
 Seconds per million records of 100,000 people, a quarter of them from 1% up, on 63 threads of an EPYC 7763: medians of several runs, in turns a byte, packed, packed, a byte. Both forms' memory
