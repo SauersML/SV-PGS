@@ -2334,7 +2334,7 @@ def fit_empirical_bayes(
         averaged, measured, without = [model for model in models if not sampling[model]], [model for model in models if sampling[model]], []
         for model in measured:
             draws = _filed((prior.variant_count, draw_count), np.float32, folder)
-            posteriors[model] = once("posterior", lambda: sample_posterior(fixed_points, model, hyperparameters[model], draws, seed, places), keeps=True)
+            posteriors[model] = sample_posterior(fixed_points, model, hyperparameters[model], draws, seed, places)
         sampled, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("posterior_chains", sampled - started, models=len(measured), reads=read - before, reads_before=before)
         mixture = _mode_mixture(
