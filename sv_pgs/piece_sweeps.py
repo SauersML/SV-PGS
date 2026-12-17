@@ -65,8 +65,8 @@ _NO_PRECISION = np.sqrt(np.finfo(np.float64).tiny)
 _ROUNDS = 1.5 * 2.0**52
 """Added to a small number it leaves the nearest whole one in the lowest bits."""
 
-_PRODUCTS = 3.0
-"""What the products with a piece's genotypes take, in passes over its members. After p passes a visit has taken ``_PRODUCTS`` + p, and what it has gained in
+_PRODUCTS = 10.0
+"""What the products with a piece's genotypes take, in passes over its members, at 100,000 people. After p passes a visit has taken ``_PRODUCTS`` + p, and what it has gained in
 that time is what the next piece can be expected to gain: a model goes on to it once a pass gains less than its share of that."""
 
 _KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _THIRD, _FOURTH = range(7)
