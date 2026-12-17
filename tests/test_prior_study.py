@@ -394,14 +394,14 @@ def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
-    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
+    # gone, or that the engine no longer calls, fails. The line integrals
     # that ``svs_given`` replaces are taken only where the Laplace form fails, and two searches are compared only where the first one
     # misses its criterion, which this small problem may not need: they have tests of their own.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        needed = not {"_lines", "take_better"} & set(values) and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        needed = not {"_lines", "take_better"} & set(values)
         return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
@@ -413,6 +413,11 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm.startswith("exact") or (names and record["stages"])
+    # Which weights the returned fit never tried is known of every prior that is learned.
+    if arm in ("one_gaussian", "oracle") or arm.startswith("exact"):
+        assert record.get("untried") is None
+    else:
+        assert set(record["untried"]) <= set(record["weights"])
 
 
 def test_a_few_people_of_another_group_replace_as_many_at_home(small_cohort):
@@ -820,7 +825,7 @@ def test_the_one_gaussian_arm_looks_above_the_moments_only_where_the_bound_rises
     assert highest[0] < moments[0] + arms.GAUSSIAN_REACH and highest[1] < best[1] + 2.0 * arms.GAUSSIAN_REACH
 
 
-def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
+def test_a_fits_stages_are_kept_without_the_fit(monkeypatch):
     import weakref
     from types import SimpleNamespace
 
@@ -829,17 +834,12 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     made = []
 
-    def learn(_prior, plans, _oracle, _working_bytes, _tolerance):
-        def plan(model, held):
-            arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
-        for model, held in plans:
-            plan(model, held)
+    def learn(_prior, _starts, _oracle, _working_bytes, _tolerance):
         fits = [Fit(), Fit()]
         made.extend(map(weakref.ref, fits))
         return fits
 
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
-    monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_empirical_bayes", lambda **_arguments: None)
     # The second model goes back to its start.
     def back(oracle, fits, _tolerance):
@@ -848,23 +848,22 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     monkeypatch.setattr(arms.full_data_fit._FullDataMeanField, "restore_best", back)
     oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), restored=np.array([False, True]), ended_at=lambda model, _fit, tolerance: oracle.elbo[model] - tolerance)
-    base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as seen:
         stages = seen.stages
-        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle, 0, 0.5)
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle, 0, 0.5)
-        # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
+        arms.full_data_fit._timed_hyperparameters("prior", ["a start"], oracle, 0, 0.5)
+        arms.full_data_fit._timed_hyperparameters("prior", ["a start"], oracle, 0, 0.5)
+        # A fit continued on another lattice keeps its stages; one begun again from the prior does not.
         arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
-        assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
+        assert len(stages) == 2
         arms.stage2_wiring.fit_empirical_bayes()
-        fits = arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
+        assert not stages
+        fits = arms.full_data_fit._timed_hyperparameters("prior", ["a start"], oracle, 0, 0.5)
         arms.full_data_fit._FullDataMeanField.restore_best(oracle, fits, 0.5)
         del fits
         # Another trait's fit runs in another thread: neither ends the other's record.
         with ThreadPoolExecutor(1) as pool:
             assert pool.submit(lambda: (arms.stage2_wiring.fit_empirical_bayes(), seen.stages)[1]).result() == []
-    assert [stage.untried for stage in stages] == [[["class", "length"], []]]
-    assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
+    assert len(stages) == 1 and stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
     assert stages[0].bounds == [-5.0, -6.0] and stages[0].evidence == [-5.5, -5.75]
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 

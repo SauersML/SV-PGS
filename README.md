@@ -92,7 +92,8 @@ A fit goes through the library in this order:
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
 long-read calls and directly called structural variants, fits every trait with and without structural variants, and
-compares the two on held-out people. A rerun goes on after the last finished step. Within the fit it keeps the linkage
+compares the two on held-out people. A rerun goes on after the last finished step. With `--through direct_sv` it stops before
+the first fit, and the same command without it goes on from there. Within the fit a rerun keeps the linkage
 disequilibrium and every finished group of traits; the traits that were being fitted start again.
 
 - The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
