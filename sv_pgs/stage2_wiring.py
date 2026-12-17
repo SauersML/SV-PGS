@@ -904,7 +904,7 @@ def _fit_group(
         for on_band in routes:
             try:
                 return fitted([column], on_band, notes)
-            except (ArithmeticError, np.linalg.LinAlgError) as error:
+            except _NO_FIT as error:
                 log(f"stage2 wiring: model {int(models[model])}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
                 notes = (*notes, (
                     f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band
@@ -1080,10 +1080,8 @@ def fit_models(
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),
                     )
-            except FloatingPointError as error:
-                # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
-                # its own), so it costs its models, not the request: each is kept as failed like any finished one, and
-                # every other group is fitted.
+            except _NO_FIT as error:
+                # It costs its models, not the request: each is kept as failed like any finished one, and every other group is fitted.
                 group_fits = [_failed_model(trait_types[first], group_covariates.shape[1], draw_count, str(error)) for _model in group]
             elapsed = time.perf_counter() - started
             for unit, fit in zip(kept, group_fits):

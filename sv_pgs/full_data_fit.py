@@ -9,8 +9,8 @@ densities from there, then the annotation groups. The first starts from each tra
 Haseman-Elston moments (``moment_starts``), so the genetic variance never starts above the phenotypic. A stage that ends with
 less evidence than a start without penalty is taken back to that start (``keep_start``): between no effect and a weak signal the evidence has
 a valley, which a richer prior's steps can cross downwards but not back. Its ``search`` then averages over the fixed points that coordinate
-ascent has at the fitted prior (``_mode_mixture``). A yes/no trait's evidence often can't tell the learned prior from one variance for every
-effect, so its average goes over both and over each one's overall variance (``_average_priors``). With K draws at scoring, everything is solved
+ascent has at the fitted prior (``_mode_mixture``), over the learned prior and one variance for every effect, which a weak trait's evidence often
+can't tell apart, and over each one's overall variance (``_average_priors``). With K draws at scoring, everything is solved
 to 1 / (2K) nats, the draws' own resolution.
 
 A binary model (``binary_likelihood``) has a quadratic per sample as its likelihood: at fixed sites the weighted Gaussian
@@ -86,7 +86,10 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
-work; past this the model is refused every new trial and returns its best state, uncertified."""
+work; past this the model is refused every new trial and returns its best state, uncertified. A solve gets what is left of them."""
+
+SOLVE_PASSES = EB_PASSES
+"""The most sweeps of a solve that no allowance ends: a stage's first one, and the one that puts the oracle back at the state a fit returns."""
 
 
 def stage0_lattice(
@@ -713,6 +716,8 @@ class _FullDataMeanField:
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
+        # The count of passes at which a model's running solve is refused (``_solved``).
+        self._last_pass = np.full(model_count, SOLVE_PASSES, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
         self.allowance_spent = np.zeros(model_count, dtype=bool)
         metered = gaussian.array_module is np or self._device_pool() is not None
@@ -1338,6 +1343,8 @@ class _FullDataMeanField:
         while True:
             if pass_budget is not None and int(self.model_passes[model]) - passes_at_entry >= pass_budget:
                 raise _PassBudget()
+            if int(self.model_passes[model]) >= int(self._last_pass[model]):
+                raise FloatingPointError(f"model {model}: no fixed point in {int(self.model_passes[model]) - passes_at_entry} sweeps, all that this solve had")
             if pending_noise is not None:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
@@ -1491,6 +1498,8 @@ class _FullDataMeanField:
         skipped: list[int] = []
         for model in solving:
             self._at[model] = None
+            left = 0 if first or self.pass_allowance is None else int(self.pass_allowance[model]) - int(self.model_passes[model])
+            self._last_pass[model] = int(self.model_passes[model]) + (left if left > 0 else SOLVE_PASSES)
         for cold in ((False,) if first else (False, True)):
             running: list[int] = []
             for model in solving:
@@ -2240,20 +2249,18 @@ def fit_empirical_bayes(
         )
         searched, before, read = time.perf_counter(), read, gaussian.count.passes
         timing("mode_search", searched - started, models=len(models), reads=read - before, reads_before=before)
-        averaged = [model for model in models if binary[model]]
-        if averaged:
-            # The place of one variance has the sweeps of a fit of its own.
-            allowance[:], allowance_spent[:] = EB_PASSES, False
-            peaks = [_Peak("fitted", hyperparameters, mixture.points, fixed_points.sites)]
-            try:
-                place, places = one_variance(prior)
-            except FloatingPointError as error:
-                for model in averaged:
-                    refusals.append(f"model {model}: the average over its priors is without one variance for every effect: {error}")
-            else:
-                peaks.append(_Peak("one variance", places, [[_component(place, model)] for model in range(gaussian.model_count)], place.sites))
-            mixture = _average_priors(fixed_points, statistics, seed, mixture, averaged, peaks)
-            timing("prior_average", time.perf_counter() - searched, models=len(averaged), reads=gaussian.count.passes - read)
+        # The place of one variance has the sweeps of a fit of its own.
+        allowance[:], allowance_spent[:] = EB_PASSES, False
+        peaks = [_Peak("fitted", hyperparameters, mixture.points, fixed_points.sites)]
+        try:
+            place, places = one_variance(prior)
+        except FloatingPointError as error:
+            for model in models:
+                refusals.append(f"model {model}: the average over its priors is without one variance for every effect: {error}")
+        else:
+            peaks.append(_Peak("one variance", places, [[_component(place, model)] for model in range(gaussian.model_count)], place.sites))
+        mixture = _average_priors(fixed_points, statistics, seed, mixture, models, peaks)
+        timing("prior_average", time.perf_counter() - searched, models=len(models), reads=gaussian.count.passes - read)
         return _searched_fit(
             gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
             mixture, draw_count, working_bytes, gram_route,
@@ -2616,8 +2623,8 @@ def _over_variances(
     held = sorted(held, key=lambda point: -float(point.elbo[0]))
     penalty, expected = _penalty(prior, given), expected_heritability(prior, given.coefficients)
 
-    def odds(at: float) -> float:
-        return expected(at - float(np.log(LOGISTIC_VARIANCE)))
+    def odds(at: float, point: _Component) -> float:
+        return expected(at - float(np.log(point.noise if point.binary is None else LOGISTIC_VARIANCE)))
 
     def oracle_at(point: _Component) -> "_FullDataMeanField":
         start = np.zeros((prior.variant_count, main.model_count))
@@ -2636,10 +2643,10 @@ def _over_variances(
 
     first = step
     # Above a fit near no effect, the first variance with any of the prior below it.
-    while heritability_prior(odds(first)) <= tolerance:
+    while heritability_prior(odds(first, held[0])) <= tolerance:
         first += step
     highest = float(np.max(_log_sum_exp(class_log_density(prior, given.coefficients) + lattice, axis=1)))
-    walk = variance_walk((float(held[0].elbo[0]) - penalty, odds(0.0)), min(float(lattice[0]) - highest, -step), first, step, tolerance)
+    walk = variance_walk((float(held[0].elbo[0]) - penalty, odds(0.0, held[0])), min(float(lattice[0]) - highest, -step), first, step, tolerance)
     solved: dict[float, list[_Component]] = {0.0: list(held)}
     oracle, at = oracle_at(held[0]), next(walk)
     while True:
@@ -2647,7 +2654,7 @@ def _over_variances(
         if point is not None:
             solved[at] = [point]
         try:
-            at = walk.send(None if point is None else (float(point.elbo[0]) - penalty, odds(at)))
+            at = walk.send(None if point is None else (float(point.elbo[0]) - penalty, odds(at, point)))
         except StopIteration as ended:
             masses = ended.value
             break
