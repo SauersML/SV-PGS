@@ -2985,12 +2985,6 @@ def _average_priors(
         for index, peak in enumerate(peaks):
             # A peak's average can't be above its highest value: one far below what is there already isn't asked for.
             best = max(main.weigh(point, model, peak.given[model].coefficients, 0.0).evidence for point in peak.held[model].components)
-            first = peak.held[model].components[0]
-            if main.sites[model] is None:
-                log(
-                    f"prior average: model {model}: on {peak.name} the ELBO is {first.elbo:.6f} at the main solution, its linked effects are worth {first.linked:.6f}, "
-                    f"and the best solution has {best:.6f} together"
-                )
             if parts and best - np.logaddexp.reduce([part.share for part in parts]) <= np.log(tolerance):
                 continue
             given, held = peak.given[model], peak.held[model]
