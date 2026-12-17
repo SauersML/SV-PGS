@@ -411,16 +411,17 @@ def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_pa
     np.testing.assert_array_equal(first.residual[1], second.residual[1])
     assert first.elbo[1] == second.elbo[1] and first.noise[1] == second.noise[1]
     # What it took is where it stays, and it answers there as the other one does.
-    chosen, restored = first.restore_best([fit.hyperparameters for fit in kept], tolerance)
-    np.testing.assert_array_equal(chosen[1].coefficients, starts[1].coefficients)
+    ended = first.restore_best(kept, tolerance)
+    np.testing.assert_array_equal(ended[1].hyperparameters.coefficients, starts[1].coefficients)
     np.testing.assert_array_equal(first.mean, means)
-    assert not restored.any()
+    assert not first.restored.any()
 
 
 @pytest.mark.parametrize(("ended", "taken"), [(np.inf, False), (20.0, False), (0.0, True)], ids=["ended without it", "ended stiffer", "ended as free"])
 def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(tmp_path: Path, ended: float, taken: bool) -> None:
     """The search tried a rougher density at weights of 1, where the ELBO is five nats higher. That says it is the better place only
     if the search ended at weights as free: at stiffer ones its roughness costs more than it brings."""
+    from sv_pgs.full_data_fit import _ended_fits
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
     oracle_of, (start, _other), _statistics, _prior = _two_trait_oracle(tmp_path)
@@ -431,8 +432,34 @@ def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(
     tried = oracle.best[0]
     assert None not in oracle([settled])
     oracle.best[0], tried[0].elbo = tried, float(oracle.elbo[0]) + 5.0
-    (chosen,), restored = oracle.restore_best([settled], 0.5 / DRAWS)
-    assert restored.tolist() == [taken] and chosen is (tried[1] if taken else settled)
+    (fit,) = _ended_fits(oracle, 0.5 / DRAWS)
+    (kept,) = oracle.restore_best([replace(fit, hyperparameters=settled, certified=True)], 0.5 / DRAWS)
+    assert oracle.restored.tolist() == [taken] and kept.certified is not taken and kept.hyperparameters is (tried[1] if taken else settled)
+
+
+def test_two_searches_are_compared_by_what_each_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trait's first search finds the maximum but ends far below it, at its start. A second one, from the densities' own start, ends in
+    between. The fit is the first one's best place: that is what the first search returns, and the second has less."""
+    from sv_pgs import full_data_fit
+
+    search, visited, ends = full_data_fit.fit_hyperparameters, [], []
+
+    def back_at_its_start(prior, starts, oracle, working_bytes, tolerance, courses):
+        (found,) = search(prior, starts, oracle, working_bytes, tolerance, courses)
+        engine = oracle._oracle  # the loop holds it inside its timer
+        (point,) = engine(starts)
+        point.restore()
+        visited.append(engine.best[0])
+        ends.append(float(engine.elbo[0]))
+        return [replace(found, hyperparameters=starts[0], evidence=float(engine.elbo[0]), certified=False)]
+
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", back_at_its_start)
+    passed = trait_problem(tmp_path, 7).fit()
+    assert len(ends) == 2 and visited[0][0].elbo > ends[1] + 1.0 > ends[0] + 2.0
+    np.testing.assert_array_equal(passed.hyperparameters[0].coefficients, visited[0][1].coefficients)
+    certificate = passed.certificate
+    assert certificate.restored_best.tolist() == [True] and not certificate.outer_criterion_met[0] and np.isnan(certificate.remaining_gain[0])
+    assert any("nats below a state it had visited, and it is back there" in refusal for refusal in certificate.refusals)
 
 
 def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -449,11 +476,11 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
         return [replace(fit, certified=fit.certified and len(calls) > 1) for fit in search(*arguments)]
 
     ended = {}
-    hyperparameters = full_data_fit._FullDataMeanField.restore_best
+    restore_best = full_data_fit._FullDataMeanField.restore_best
 
-    def recording(self, chosen, tolerance):
-        ended.update(chosen=chosen, elbo=self.elbo.copy())
-        return hyperparameters(self, chosen, tolerance)
+    def recording(self, fits, tolerance):
+        ended.update(elbo=self.elbo.copy())
+        return restore_best(self, fits, tolerance)
 
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", failing)
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "restore_best", recording)
@@ -921,7 +948,7 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
 
 def test_a_state_without_a_curvature_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A trial of a higher ELBO is the best state only while its curvature can be solved: where it has no solution, the best state is
-    the one before it, which ``restore_best`` returns."""
+    the one before it, where ``restore_best`` goes back to."""
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse
 
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)

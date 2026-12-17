@@ -267,7 +267,7 @@ def run_fixture(directory: Path) -> str:
     log = io.StringIO()
     os.environ.update(patched)
     # The occasion model at the identity transform (as tests/test_workspace_pipeline.py's dry run).
-    phenotypes.fit_occasion_model = lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28))
+    phenotypes.fit_occasion_model = lambda occasions: fit_at_exponent(occasions, 1.0)
     try:
         with contextlib.redirect_stderr(log):
             run_pipeline(config, bindings, BUDGET)
