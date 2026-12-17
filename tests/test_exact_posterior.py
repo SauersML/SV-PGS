@@ -119,7 +119,7 @@ def test_linked_variants_bound_the_evidence(tmp_path):
     assert field.elbo[0] < _exact(problem, noise)[0]
 
 
-def test_the_block_gain_is_all_the_bound_misses_under_a_gaussian_prior(tmp_path):
+def test_the_joint_gain_is_all_the_bound_misses_under_a_gaussian_prior(tmp_path):
     problem = _problem(tmp_path, linked=True)
     # The nodes lie six of these widths apart, so one of them has all but 1e-8 of the density.
     narrow = log_normal_hyperparameters(problem.prior, float(_NODES[6]), 0.2)
@@ -127,7 +127,7 @@ def test_the_block_gain_is_all_the_bound_misses_under_a_gaussian_prior(tmp_path)
     field, _mean, noise = _solved(problem)
     evidence = _exact(problem, noise)[0]
     assert field.elbo[0] < evidence - 0.1
-    np.testing.assert_allclose(field.elbo[0] + field.block_gain(0), evidence, atol=1e-3)
+    np.testing.assert_allclose(field.elbo[0] + field.joint_gain(0), evidence, atol=1.0 / field.draw_count)
 
 
 def test_the_gibbs_reference_is_the_exact_posterior(tmp_path):

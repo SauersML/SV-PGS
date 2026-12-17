@@ -131,7 +131,7 @@ class _Stub:
     def binary_component(self, _model):
         return None
 
-    def block_gain(self, _model):
+    def joint_gain(self, _model):
         return 0.0
 
     def _cold_state(self, _model):
@@ -238,28 +238,31 @@ def _yes_no_traits(tmp_path: Path):
     return oracle, statistics, prior
 
 
-def test_the_block_gain_is_the_dense_one_of_every_block(tmp_path: Path) -> None:
-    """Against the scaled posterior precision from the training rows' projected columns, weighted by the sites, which the gain leaves out. A smaller
-    working memory takes the blocks in pieces and gains less."""
+def test_the_joint_gain_is_the_dense_determinant(tmp_path: Path) -> None:
+    """Against the scaled posterior precision from the training rows' projected columns, weighted by the sites: at the fixed points, with little working
+    memory, and where every effect counts as wholly determined by the data."""
     oracle_of, statistics, prior = _yes_no_traits(tmp_path)
     oracle = oracle_of([0, 1])
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
     assert all(point is not None for point in oracle(starts))
-    group = oracle.ties.group
     for model in range(2):
         columns = oracle._image(np.eye(prior.variant_count), model)
         squares = np.sum(np.square(columns), axis=0)
-        share = np.sqrt(np.minimum(oracle.variance[:, model] * squares, 1.0) / squares)
-        joint = share[:, None] * (columns.T @ columns) * share
-        np.fill_diagonal(joint, 1.0)
-        block = np.searchsorted(statistics.ld.block_boundaries, group, side="right")
-        dense = sum(-0.5 * np.linalg.slogdet(joint[np.ix_(block == one, block == one)])[1] for one in np.unique(block))
-        found = oracle.block_gain(model)
-        assert found == pytest.approx(dense, rel=0.1)
-        assert found <= -0.5 * np.linalg.slogdet(joint)[1] * 1.1
-        whole, oracle.working_bytes = oracle.working_bytes, 3 * 8 * 16**2
-        assert 0.0 < oracle.block_gain(model) < found
+
+        def dense() -> float:
+            share = np.sqrt(np.minimum(oracle.variance[:, model] * squares, 1.0) / squares)
+            joint = share[:, None] * (columns.T @ columns) * share
+            np.fill_diagonal(joint, 1.0)
+            return -0.5 * float(np.linalg.slogdet(joint)[1])
+
+        found, reads = oracle.joint_gain(model), oracle.gaussian.count.passes
+        assert found == pytest.approx(dense(), rel=0.1, abs=1.0 / oracle.draw_count)
+        whole, oracle.working_bytes = oracle.working_bytes, 1
+        assert oracle.joint_gain(model) == pytest.approx(found, abs=1.0 / oracle.draw_count)
+        assert oracle.gaussian.count.passes > reads
         oracle.working_bytes = whole
+        oracle.variance[:, model] = 2.0 / squares
+        assert found < oracle.joint_gain(model) == pytest.approx(dense(), rel=0.1)
 
 
 def main_scores(oracle: _FullDataMeanField, mixture) -> np.ndarray:

@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextlib
 import gc
 import hashlib
-import math
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -35,6 +34,7 @@ from typing import Any, Callable, Generator, Iterator, NamedTuple, Sequence
 import time
 
 import numpy as np
+from scipy.linalg import hadamard
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
@@ -45,6 +45,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.host_kernels import row_sums
 from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -104,6 +105,17 @@ def stage0_lattice(
     single_precision = statistics.sample_count * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
+
+
+def _tridiagonal(diagonal: Sequence[F64Array], beside: Sequence[F64Array]) -> F64Array:
+    """The symmetric tridiagonal matrix (r x k x k) of each of r columns, from its k diagonal entries and the k - 1 beside them."""
+    steps = len(diagonal)
+    matrix = np.zeros((diagonal[0].shape[0], steps, steps))
+    for step, values in enumerate(diagonal):
+        matrix[:, step, step] = values
+    for step, values in enumerate(beside):
+        matrix[:, step, step + 1] = matrix[:, step + 1, step] = values
+    return matrix
 
 
 def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
@@ -635,13 +647,12 @@ class _FullDataMeanField:
         self.prior = prior
         self.draw_count = int(draw_count)
         self.working_bytes = int(working_bytes)
+        self.seed = int(seed)
         self.ties = TieGroups.from_tie_map(statistics.tie_map)
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self._ld = statistics.ld
         self.member_blocks = _members_by_block(self.ties, self._sweep_blocks())
-        # Each LD block's members in the genotypes' order, whatever the sweeps' (``block_gain``).
-        self._ld_members: tuple[I64Array, ...] | None = None
         if order_seed is not None:
             # A mixture component's sweep order (``_mode_mixture``): each block's members in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns.
@@ -1240,31 +1251,71 @@ class _FullDataMeanField:
             for model, values in zip(sorted(requests), sweeps.residuals()):
                 self.residual[model] = values
 
-    def block_gain(self, model: int) -> float:
-        """What the model's ELBO gains where the effects of each LD block have a joint law: -1/2 sum_b log|I + a_i a_j (r_ij - [i = j])| over
-        block b's members, with a_j^2 = omega_j v_j and r the columns' correlations (Stage 0's, unweighted for a binary model too).
+    def joint_gain(self, model: int) -> float:
+        """What the model's ELBO gains where its effects have a joint law: -1/2 log|I + M|, M_ij = a_i a_j (r_ij - [i = j]), with a_j^2 = omega_j v_j and
+        r the columns' correlations in the model's metric.
 
         A Gaussian posterior of precision R has the product law v_j = 1 / R_jj, whose ELBO is -1/2 log|R diag(v)| below the evidence: nothing where
         no columns are correlated, and more the larger the prior's variances are, so the ELBO alone prefers variances that are too small. R is the
-        fixed point's linear response, diag(1 / v_j - omega_j) + X'WX, scaled here to a diagonal of ones. Correlations between blocks are left out,
-        which makes the gain smaller (Fischer's inequality). So does counting an effect between two modes, whose variance can be above the 1 / omega_j
-        the data alone leave it, at a_j = 1; no larger a_j could leave the matrix without a determinant. So does a block too wide for three such
-        matrices in ``working_bytes``, taken in pieces."""
-        if self._ld_members is None:
-            self._ld_members = _members_by_block(self.ties, [self._ld.block(index).reduced_columns for index in range(self._ld.block_count)])
-        determined = self.sign * np.sqrt(np.minimum(self.variance[:, model] * self.member_squares[:, model] / self.noise[model], 1.0))
-        width = max(1, math.isqrt(self.working_bytes // (3 * _FLOAT_BYTES)))
-        gain = 0.0
-        for index, members in enumerate(self._ld_members):
-            block = self._ld.block(index)
-            for start in range(0, members.size, width):
-                piece = members[start:start + width]
-                columns = self.ties.group[piece] - int(block.reduced_columns[0])
-                scaled = determined[piece] / np.sqrt(block.projected_gram[columns, columns].astype(np.float64))
-                joint = block.projected_gram[np.ix_(columns, columns)] * scaled[:, None] * scaled
-                # The products are in single precision, whose rounding a matrix of this many columns can turn into a negative eigenvalue.
-                np.fill_diagonal(joint, 1.0 + piece.size * float(np.finfo(np.float32).eps))
-                gain -= float(np.sum(np.log(np.diagonal(np.linalg.cholesky(joint)))))
+        fixed point's linear response, diag(1 / v_j - omega_j) + Xp'Xp / sigma^2, scaled here to a diagonal of ones. An effect between two modes can
+        have a variance above the 1 / omega_j the data alone leave it: it counts at a_j = 1, since beyond that the matrix can lose its determinant.
+
+        No table of pairs is formed. tr M = 0, so the gain is -1/2 tr f(M) with f(x) = log(1 + x) - x, and each probe z adds z'f(M) z by the Gauss
+        rule of its Lanczos steps, one read of the store each. Every even derivative of f is negative, so a step only raises the gain, and the steps
+        end where one raises it by less than half of 1 / K nats. The probes are the K columns of a Hadamard matrix (the next power of two) repeated
+        along the members with a random sign each: two members less than K apart add no error, two at a multiple of K do, with mean zero. All
+        components of a fit have the same signs. Probes go in parts where ``working_bytes`` holds no more vectors."""
+        started, xp, group = time.perf_counter(), self.gaussian.array_module, self.ties.group
+        squares, count = self.member_squares[:, model], self.prior.variant_count
+        determined = np.minimum(self.variance[:, model] * squares / self.noise[model], 1.0)
+        scale = np.sqrt(np.divide(determined, squares, out=np.zeros(count), where=squares > 0.0))
+        signed, members = self.sign * scale, np.argsort(group, kind="stable")
+        firsts = np.searchsorted(group[members], np.arange(self.ties.group_count + 1))
+        probes = 1 << (self.draw_count - 1).bit_length()
+        signs = np.random.default_rng([self.seed, 0]).choice([-1.0, 1.0], size=count) / np.sqrt(count)
+        precise, rows = float(np.finfo(np.float32).eps), np.arange(count) % probes
+        width = min(probes, max(1, self.working_bytes // (4 * _FLOAT_BYTES * (count + self.sample_count))))
+
+        def read(image: F64Array, vectors: F64Array) -> tuple[F64Array, F64Array]:
+            """(M q, its scaled image Xp D M q) for the vectors q and their scaled images Xp D q."""
+            moved, columns = np.empty_like(vectors), xp.full(vectors.shape[1], model, dtype=xp.int64)
+
+            def work(start: int, stop: int, tile: Any, shared: dict, _rows: dict, total: Any) -> None:
+                if "operand" not in shared:
+                    shared["operand"] = tile.sample_operand(shared["samples"], precise)
+                mine = members[firsts[start]:firsts[stop]]
+                place = group[mine] - start
+                moved[mine] = signed[mine, None] * to_host(tile.rmatmat(shared["operand"]))[place] - determined[mine, None] * vectors[mine]
+                tile.accumulate_matmat(xp.asarray(row_sums(place, signed[mine], moved[mine], stop - start)), total, precise)
+
+            samples = self.models.sample_to_design(xp.asarray(image), columns)
+            image = self.gaussian.source.map_reduce(work, {"samples": samples}, {}, image.shape)
+            self.gaussian.count.note(vectors.shape[1], precise, "joint-gain")
+            return moved, np.asarray(to_host(self.models.design_to_sample(image, columns)), dtype=np.float64)
+
+        gain, reads = 0.0, self.gaussian.count.passes
+        for first in range(0, probes, width):
+            vectors = signs[:, None] * hadamard(probes, dtype=np.float64)[rows, first:first + width]
+            image, before = self._image(scale[:, None] * vectors, model), (0.0, 0.0)
+            self.gaussian.count.note(vectors.shape[1], 0.0, "joint-gain")
+            diagonal, beside, off, reached = [], [], np.zeros(vectors.shape[1]), -np.inf
+            while True:
+                moved, moved_image = read(image, vectors)
+                diagonal.append(np.sum(vectors * moved, axis=0))
+                nodes, axes = np.linalg.eigh(_tridiagonal(diagonal, beside))
+                rule = np.square(axes[:, 0]) * (np.log(np.maximum(1.0 + nodes, _EPSILON)) - nodes)
+                value = -0.5 * count / probes * float(np.sum(rule))
+                if not value - reached > 0.5 / self.draw_count * vectors.shape[1] / probes:
+                    break
+                reached = value
+                moved -= diagonal[-1] * vectors + off * before[0]
+                moved_image -= diagonal[-1] * image + off * before[1]
+                off = np.sqrt(np.sum(np.square(moved), axis=0))
+                beside.append(off)
+                before, inverse = (vectors, image), np.divide(1.0, off, out=np.zeros_like(off), where=off > 0.0)
+                vectors, image = moved * inverse, moved_image * inverse
+            gain += max(value, reached)
+        timing("joint_gain", time.perf_counter() - started, reads=self.gaussian.count.passes - reads, columns=probes)
         return gain
 
     def _check_residuals(self, models: Sequence[int], returned: bool = False) -> None:
@@ -2451,7 +2502,7 @@ class _Mixture:
 class _Component(NamedTuple):
     """One model's fixed point as a mixture's component: its means and residual, (shift h, omega), its ELBO as an array of one, its ``BinaryComponent``
     (None for a quantitative model), its mean move, noise gain and noise variance, the number of effects its data determine there, and its
-    ``_FullDataMeanField.block_gain``. Components are weighed by their ``evidence``, the ELBO with that gain."""
+    ``_FullDataMeanField.joint_gain``. Components are weighed by their ``evidence``, the ELBO with that gain."""
 
     mean: F64Array
     residual: F64Array
@@ -2474,7 +2525,7 @@ def _component(oracle: "_FullDataMeanField", model: int) -> _Component:
     return _Component(
         oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
         np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
-        float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]), float(oracle.effective[model]), oracle.block_gain(model),
+        float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]), float(oracle.effective[model]), oracle.joint_gain(model),
     )
 
 
