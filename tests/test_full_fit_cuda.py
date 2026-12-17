@@ -17,15 +17,30 @@ from tests.test_sweep_models_cuda import _cuda_budget
 pytestmark = pytest.mark.cuda
 
 
-def _scores(store, covariates, targets, budget, work_dir: Path):
-    training = np.zeros((SAMPLES, 2), dtype=bool)
+def _scores(store, covariates, targets, budget, work_dir: Path, trait_types=(TraitType.QUANTITATIVE, TraitType.BINARY)):
+    models = len(trait_types)
+    training = np.zeros((SAMPLES, models), dtype=bool)
     training[:TRAINING] = True
     fitted = stage2_wiring.fit_models(
-        store=store, store_columns=np.arange(SAMPLES), covariates=covariates, covariate_columns=np.ones((2, 2), dtype=bool), targets=targets,
-        training=training, trait_types=(TraitType.QUANTITATIVE, TraitType.BINARY), log_variance_offset=None, budget=budget, work_dir=work_dir,
+        store=store, store_columns=np.arange(SAMPLES), covariates=covariates, covariate_columns=np.ones((models, 2), dtype=bool), targets=targets,
+        training=training, trait_types=trait_types, log_variance_offset=None, budget=budget, work_dir=work_dir,
         seed=1, draw_count=16,
     )
     return score_genetic(store, ScoringPlan.from_models(fitted.scoring), cpu_budget())
+
+
+@pytest.mark.slow
+def test_traits_side_by_side_on_a_card_are_each_the_trait_they_are_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store, covariate, _quantitative, genetic = trait_store(tmp_path / "store", 7)
+    odds = 0.3 * covariate + 2.0 * genetic
+    traits = np.column_stack([np.random.default_rng(seed).random(SAMPLES) < expit(odds - rarer) for seed, rarer in ((8, 0.0), (9, 1.0), (10, 2.0))])
+    covariates = np.column_stack([np.ones(SAMPLES), covariate])
+    together = _scores(store, covariates, traits, _cuda_budget(1), tmp_path / "together", (TraitType.BINARY,) * 3)
+    assert "3 models to fit, 3 side by side" in capsys.readouterr().err
+    for trait in range(3):
+        alone = _scores(store, covariates, traits[:, [trait]], _cuda_budget(1), tmp_path / f"alone{trait}", (TraitType.BINARY,))
+        for values, own in ((together.means, alone.means), (together.variances, alone.variances)):
+            np.testing.assert_allclose(values[:, trait], own[:, 0], rtol=1e-6, atol=1e-9)
 
 
 @pytest.mark.slow

@@ -34,6 +34,7 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, cuda_budget
@@ -419,6 +420,24 @@ def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
     codes = SimpleNamespace(nbytes=3 << 30)
     assert stage2_wiring._share(cpu_budget(4 << 30), codes) == 1 << 29
     assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=4 << 30), codes) == 1 << 29
+
+
+def test_the_smaller_memory_says_how_many_traits_a_card_fits_side_by_side() -> None:
+    """100,000 people and a million records, whose arrays a host of 128 GB holds for some twenty traits; and never more seats than leave each
+    fit a piece of a sum on the card."""
+    codes = SimpleNamespace(nbytes=9 * 10**9, people=100_000)
+
+    def seats(budget, models: int = 100, records: int = 10**6) -> int:
+        count, room = stage2_wiring._seats(budget, codes, models, records, 12, 18)
+        assert count == 1 or room >= (DEVICE_PIECE_BYTES if budget.device_kind == "cuda" else HOST_PIECE_BYTES)
+        return count
+
+    host = seats(cpu_budget(120 * 10**9))
+    assert 15 <= host <= 25
+    assert seats(cuda_budget(45 * 10**9, host_bytes=120 * 10**9)) == host
+    assert seats(cuda_budget(8 * 10**9, host_bytes=120 * 10**9)) < host
+    assert seats(cuda_budget(45 * 10**9, host_bytes=120 * 10**9), models=3) == 3
+    assert seats(cuda_budget(2 * DEVICE_PIECE_BYTES, host_bytes=120 * 10**9), records=1000) == 1
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

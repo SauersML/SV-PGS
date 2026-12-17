@@ -37,10 +37,10 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
-from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
-from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
+from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
@@ -455,6 +455,8 @@ _ORACLE_MEMBER_ARRAYS = ("member_squares", "group_squares", "training_squares")
 _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "projected_target", "cold_residual")
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
+_SWEEP_MEMBER_ARRAYS = (*MOMENTS, "log scales", "squares")
+_SWEEP_SAMPLE_ARRAYS = ("mask", "residual")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
@@ -464,6 +466,13 @@ def fit_bytes(members: int, samples: int, covariates: int, components: int) -> i
     per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 1 + covariates) + len(_KEPT_STATES) * state + PANEL + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + components
     return _FLOAT_BYTES * (per_member * members + per_sample * samples)
+
+
+def card_bytes(members: int, samples: int, covariates: int) -> int:
+    """A card's bytes that a model's fit holds there beside its ``working_bytes``: the likelihood's arrays, and its sweeps', which have each
+    member's ELBO pieces and couplings to the covariates as well."""
+    sweeps = (len(_SWEEP_MEMBER_ARRAYS) + PIECE_COLUMNS + covariates) * members + len(_SWEEP_SAMPLE_ARRAYS) * samples
+    return likelihood_bytes(samples, members, 0) + _FLOAT_BYTES * sweeps
 
 
 @dataclass(frozen=True)

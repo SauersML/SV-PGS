@@ -44,8 +44,8 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource, likelihood_bytes
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest, state_bytes
-from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, card_bytes, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest, state_bytes
+from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
@@ -395,6 +395,17 @@ def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
     return (budget.working_bytes - (codes.nbytes if budget.device_kind == "cpu" else 0)) // 2
 
 
+def _seats(budget: ComputeBudget, codes: TrainingCodes, models: int, records: int, covariates: int, components: int) -> tuple[int, int]:
+    """How many of ``models`` are fitted side by side, and the bytes each one's jobs work in. Of its part of a memory a fit holds its arrays in
+    one half, never less than a piece of a sum, and works in the other; on a card it has a part of the host's memory and one of the card's."""
+    share = _share(budget, codes)
+    parts = [((budget.host_bytes - codes.nbytes) // 2, max(HOST_PIECE_BYTES, fit_bytes(records, codes.people, covariates, components)))]
+    if budget.device_kind == "cuda":
+        parts.append((share, max(DEVICE_PIECE_BYTES, card_bytes(records, codes.people, covariates))))
+    seats = max(1, min(models, *(room // (2 * held) for room, held in parts)))
+    return seats, share if seats == 1 else share // (2 * seats)
+
+
 def _stage0(
     store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, units: Path, store_key: str, seed: int,
 ) -> Unit:
@@ -539,21 +550,13 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    share = _share(budget, codes)
-    source = stage2_source(codes, statistics, budget, share)
+    source = stage2_source(codes, statistics, budget, _share(budget, codes))
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
     # One for all fits of these training rows, whatever their models and lattices.
     directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
-    # The models fitted side by side, and the bytes each fit works in: half of its part of the memory, and
-    # never less than a piece of its sums. On a device one at a time: its memory isn't in ``fit_bytes``.
-    seats, room = 1, share
-    if source.array_module is np:
-        components = 2 + (draw_count if mode_orders is None else mode_orders)
-        held = max(HOST_PIECE_BYTES, fit_bytes(member_rows.shape[0], statistics.sample_count, covariates.shape[1], components))
-        seats = max(1, min(len(missing), share // (2 * held)))
-        room = share if seats == 1 else share // (2 * seats)
+    seats, room = _seats(budget, codes, len(missing), member_rows.shape[0], covariates.shape[1], 2 + (draw_count if mode_orders is None else mode_orders))
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
