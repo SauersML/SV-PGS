@@ -2,7 +2,7 @@
 
     python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``
     python -m benchmarks.law_test products COHORT                                  what every test shares; once for a cohort
-    python -m benchmarks.law_test learn COHORT TRAIT LAW.npz LABEL                 the installed package's own fit, and its law
+    python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit, and its law
     python -m benchmarks.law_test test COHORT TABLE.tsv TRAIT=LAW.npz...           a row for each law
     python -m benchmarks.law_test table TABLE.tsv...
 
