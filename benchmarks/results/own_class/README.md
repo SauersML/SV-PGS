@@ -118,6 +118,6 @@ Four chains of 6,000 sweeps, four times as long, now see the same traits: two be
 
 ## How to run it
 
-    uv run python -m benchmarks.prior_study.own_class --cohort COHORT/chr22 --heritability 0.05 --seeds 12 --out rows.jsonl
+    uv run python -m benchmarks.prior_study.own_class --cohort COHORT --heritability 0.05 --seeds 12 --out rows.jsonl
 
 and again with `--heritability 0.005`. Each is planned for four cores, 32 GB and half an hour.

@@ -12,7 +12,7 @@ learn the prior see the same trait, and a fourth. All know how the variance fall
 
 ``best`` is told the prior the effects were drawn with.
 
-    python -m benchmarks.prior_study.own_class --cohort <cohort/chr22> --heritability 0.05 --first-seed 0 --seeds 12 --out rows.jsonl
+    python -m benchmarks.prior_study.own_class --cohort <cohort> --heritability 0.05 --first-seed 0 --seeds 12 --out rows.jsonl
 
 With ``--traits`` it takes traits of the prior study that exist already, whose effects may follow another form than the one learned
 here. All structural variants are then the class.

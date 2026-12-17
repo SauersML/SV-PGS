@@ -26,7 +26,7 @@ misread the SVs or give each a tag. ``--train-group EUR+AFR_admixed:300`` trains
 
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 
-    python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm full --train 5000 --scenarios sparse --out <results>
+    python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm full --train 5000 --scenarios sparse --out <results>
     python -m benchmarks.prior_study.arms table --out <results>
 """
 

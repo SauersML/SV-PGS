@@ -18,10 +18,10 @@
 A yes/no trait takes only the scores under a fit's prior, which is in log odds as the fit is. The effects are sampled with
 the likelihood's quadratic at each person's log odds under the first method's posterior mean (``log_odds_products``).
 
-    python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm one_density --train 10000 --scenarios sv_10_often \
+    python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm one_density --train 10000 --scenarios sv_10_often \
         --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
-    python -m benchmarks.prior_study.medium_svs exact --cohort <cohort/chr22> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
-    python -m benchmarks.prior_study.medium_svs table --cohort <cohort/chr22> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
+    python -m benchmarks.prior_study.medium_svs exact --cohort <cohort> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
+    python -m benchmarks.prior_study.medium_svs table --cohort <cohort> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
         --beside full <folder of the default prior's fits> <commit> --beside full_all_tried <the same, repaired> <commit> \
         --out benchmarks/results/medium_svs
 
