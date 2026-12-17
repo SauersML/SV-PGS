@@ -11,7 +11,7 @@ quantitative fit's sweeps run (a clock must not choose what is compared); both r
 the widest LD block, in variants, where the machine would allow a wider one. ``--blas-threads`` is for the few
 large BLAS calls, the band's factor and its solves: the fit's many small ones are fastest on one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
-the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
+the band's factor. ``--save-plans`` keeps the inputs of every plan that took ``--plans-from`` seconds (``planned``), so that it can be made again without the
 genotypes. PASSES lines count the passes over the genotypes (``count_passes``), FACTOR lines say what slowed the band's factor (``explain_factors``). ``--rounds`` keeps each search's best place, prints V and the memory at every round, and goes on from the places it
 finds in that folder, so that a time limit costs little (``keep_rounds``). ``--saddles`` starts again from both sides of every saddle (``watch_saddles``). ``--thin`` fits every so many
 stretches of records only, and ``--seed-model`` starts from a saved model (``warm_seeds``), such as a thinned fit's: the prior is learned on
@@ -372,7 +372,7 @@ def watch_saddles() -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None, every_order: bool = False) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None, cases: float | None = None, every_order: bool = False, plans_from: float = 0.0) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
@@ -451,10 +451,16 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         plan = scale_mixture_ep.hyper_step
 
         def kept(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named):
-            whole = scale_mixture_ep.CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=correction.on(prior.coefficient_map))
-            with (plans / f"plan{len(list(plans.iterdir()))}.pickle").open("wb") as file:
-                pickle.dump(((prior, hyperparameters, cavity, whole, working_bytes, tolerance), named), file)
-            return plan(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named)
+            begun = time.perf_counter()
+            try:
+                return plan(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named)
+            finally:
+                seconds = time.perf_counter() - begun
+                if seconds >= plans_from:
+                    whole = scale_mixture_ep.CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=correction.on(prior.coefficient_map))
+                    file = plans / f"plan{len(list(plans.iterdir()))}.pickle"
+                    file.write_bytes(pickle.dumps(((prior, hyperparameters, cavity, whole, working_bytes, tolerance), named)))
+                    print("PLAN", json.dumps({"file": file.name, "seconds": round(seconds, 1), "mib": round(file.stat().st_size / 2**20, 1)}), flush=True)
 
         scale_mixture_ep.hyper_step = kept
     count_passes()
@@ -570,6 +576,7 @@ if __name__ == "__main__":
     fitting.add_argument("--blas-threads", type=int)
     fitting.add_argument("--dual", action="store_true")
     fitting.add_argument("--save-plans", type=Path)
+    fitting.add_argument("--plans-from", type=float, default=0.0, help="keep only the plans that took this many seconds or longer")
     fitting.add_argument("--rounds", type=Path)
     fitting.add_argument("--saddles", action="store_true")
     fitting.add_argument("--thin", type=int, default=1)
@@ -584,6 +591,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases, given.keep_orders)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders, given.cases, given.keep_orders, given.plans_from)
     else:
         compare(given.left, given.right)
