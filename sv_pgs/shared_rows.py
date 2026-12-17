@@ -338,7 +338,7 @@ class SharedRows:
         """(c + shift) * factor, for the codes c counted from each variant's base, or their squares: the products with ``left`` [p, K]."""
         out = np.empty((self.means.shape[0], left.shape[1]))
         with workers_for(self.size * left.shape[1]):
-            launch(_back, self._form, self._part, squared, left, self._whole(left, np.ones(left.shape[0])), shift, factor, self._tiles(left.shape[1]), out)
+            launch(_back, self._form, self._part, squared, left, self._whole(left, np.broadcast_to(np.ones(1), left.shape[0])), shift, factor, self._tiles(left.shape[1]), out)
         return out
 
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:

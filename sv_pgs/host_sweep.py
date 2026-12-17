@@ -56,10 +56,9 @@ class Lane(NamedTuple):
 
 
 class Block(NamedTuple):
-    """What all lanes share of a block of records: its codes, its records' ``place`` there, ``means`` and ``scales``, its first variant (``start``), and
-    how many members it has (``width``) and the fit; the ``covariates`` (k x n)."""
+    """What all lanes share of a block of records beside its codes: its records' ``place`` there, ``means`` and ``scales``, its first variant (``start``),
+    how many members it has (``width``) and the fit, and the ``covariates`` (k x n)."""
 
-    codes: Any
     place: Any
     means: Any
     scales: Any
@@ -146,7 +145,7 @@ def _gather(codes, place, rows, low, high, held, line, products):
 
 
 @compiled(nogil=True)
-def _people(block, lane, stage, last, own, steps, back, line, held, products):
+def _people(codes, block, lane, stage, last, own, steps, back, line, held, products):
     """A stage's task for the block ``own`` of people: r -= M X d for the panel before it, whose ``steps`` d are in units of the codes, and then the
     ``products`` of its own panel with M r, whose sum is returned. At the end of the records come the covariates' steps, ``back``."""
     low = own * PEOPLE
@@ -154,7 +153,7 @@ def _people(block, lane, stage, last, own, steps, back, line, held, products):
     mask, residual, line = lane.mask[low:high], lane.residual[low:high], line[: high - low]
     if stage:
         line[:] = back[0]
-        _spread(block.codes, block.place, _records(block, lane, (stage - 1) * PANEL), steps, low, high, held, line)
+        _spread(codes, block.place, _records(block, lane, (stage - 1) * PANEL), steps, low, high, held, line)
         if stage == last:
             for index in range(block.covariates.shape[0]):
                 values, step = block.covariates[index, low:high], back[1 + index]
@@ -165,7 +164,7 @@ def _people(block, lane, stage, last, own, steps, back, line, held, products):
     if stage == last:
         return 0.0
     total = _weigh(mask, residual, line)
-    _gather(block.codes, block.place, _records(block, lane, stage * PANEL), low, high, held, line, products)
+    _gather(codes, block.place, _records(block, lane, stage * PANEL), low, high, held, line, products)
     return total
 
 
@@ -231,7 +230,7 @@ def _claim(begun, opened, lane):
 
 
 @compiled(nogil=True)
-def _work(block, addresses, shapes, noise, begun, opened, ended, left, partials, totals, base, conditional, moved, steps, back, home):
+def _work(codes, block, addresses, shapes, noise, begun, opened, ended, left, partials, totals, base, conditional, moved, steps, back, home):
     """One thread's part of a block of records: free tasks for as long as any lane has not ended, those of the lane ``home`` first."""
     lanes, last = addresses.shape[0], -(-block.width // PANEL)
     tasks, line, held = _TERM_TASKS + totals.shape[1], np.empty(PEOPLE), np.empty((_FOUR, PEOPLE), np.int8)
@@ -253,7 +252,7 @@ def _work(block, addresses, shapes, noise, begun, opened, ended, left, partials,
             _terms(lane, noise[at], first, min(first + PART, block.width), base[at], conditional[at])
         else:
             people = part - _TERM_TASKS
-            totals[at, people] = _people(block, lane, stage, last, people, steps[at], back[at], line, held, partials[at, people])
+            totals[at, people] = _people(codes, block, lane, stage, last, people, steps[at], back[at], line, held, partials[at, people])
         if add(ended, at * _LINE, 1) + 1 == (stage + 1) * tasks:
             if stage == last:
                 add(left, 0, -1)
@@ -263,7 +262,7 @@ def _work(block, addresses, shapes, noise, begun, opened, ended, left, partials,
 
 
 @compiled(parallel=True, nogil=True)
-def _sweep(block, addresses, shapes, noise, nodes, threads):
+def _sweep(codes, block, addresses, shapes, noise, nodes, threads):
     """Every lane's sweep of a block of records."""
     (covariates, people), lanes = block.covariates.shape, addresses.shape[0]
     blocks = -(-people // PEOPLE)
@@ -273,12 +272,12 @@ def _sweep(block, addresses, shapes, noise, nodes, threads):
     moved, steps, back = np.zeros((lanes, covariates)), np.zeros((lanes, PANEL)), np.zeros((lanes, 1 + covariates))
     for thread in numba.prange(threads):
         _work(
-            block, addresses, shapes, noise, begun, opened, ended, left, partials, totals, base, conditional, moved, steps, back, np.int64(thread) % lanes,
+            codes, block, addresses, shapes, noise, begun, opened, ended, left, partials, totals, base, conditional, moved, steps, back, np.int64(thread) % lanes,
         )
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _panel_grams(block, order, group, signs, mask, spans, grams):
+def _panel_grams(codes, block, order, group, signs, mask, spans, grams):
     """Xp'Xp = Z'Z - W W' per panel of the members in ``order``, with Z = M X and their variants' ``spans`` W."""
     for task in numba.prange(grams.shape[0]):
         own = order[np.int64(task) * PANEL : (np.int64(task) + 1) * PANEL]
@@ -292,7 +291,7 @@ def _panel_grams(block, order, group, signs, mask, spans, grams):
             columns = buffer[: width * (high - low)].reshape((width, high - low))
             for k in range(width):
                 row = group[own[k]] - block.start
-                values, out, mean, share = stretch(block.codes, block.place[row], low, high, held), columns[k], block.means[row], signs[own[k]] / block.scales[row]
+                values, out, mean, share = stretch(codes, block.place[row], low, high, held), columns[k], block.means[row], signs[own[k]] / block.scales[row]
                 for i in range(high - low):
                     out[i] = (np.float64(values[i]) - mean) * share * mask[low + i]
             gram += np.dot(columns, columns.T)
@@ -342,16 +341,14 @@ class HostSweeps:
         if first != int(start):
             raise ValueError("a block's tile is not where the sweep places it")
         codes, spans = tile.host_codes, self._held["spans"][0]
-        block = Block(
-            codes.packed.arrays, codes.place, codes.means, codes.scales, int(start), width, self._held["group"][0].shape[0], spans.shape[0], self.covariates,
-        )
+        block = Block(codes.place, codes.means, codes.scales, int(start), width, self._held["group"][0].shape[0], spans.shape[0], self.covariates)
         order = self._held["order"][0][self._offset : self._offset + width]
         self._offset += width
-        grams = self._grams_of(block, order)
+        grams = self._grams_of(codes.packed.arrays, block, order)
         at = self._addresses | {"order": np.full(len(grams), order.ctypes.data), "grams": np.array([own.ctypes.data for own in grams])}
         return block, np.column_stack([at[name] for name in Lane._fields]), grams
 
-    def _grams_of(self, block: Block, order: np.ndarray) -> list[np.ndarray]:
+    def _grams_of(self, codes: Any, block: Block, order: np.ndarray) -> list[np.ndarray]:
         """Each trait's Grams of a block's panels, kept from an earlier sweep (``PanelGrams``) or built from the codes."""
         found, held = [], self._held
         for model, (cache, number) in enumerate(zip(self._grams, self.names, strict=True)):
@@ -359,7 +356,7 @@ class HostSweeps:
             grams = cache.find(HOST, name)
             if grams is None:
                 grams = np.zeros((-(-block.width // PANEL), PANEL, PANEL))
-                _launch_blas(_panel_grams, block, order, held["group"][model], held["signs"][model], held["mask"][model], held["spans"][model], grams)
+                _launch_blas(_panel_grams, codes, block, order, held["group"][model], held["signs"][model], held["mask"][model], held["spans"][model], grams)
                 cache.keep(HOST, name, grams)
             found.append(grams)
         return found
@@ -387,4 +384,4 @@ def sweep_block(sweeps: Sequence[HostSweeps], start: int, tile: Any) -> None:
     """The next block of each of ``sweeps``, whose first variant is ``start``: all their traits and orders side by side."""
     lanes, shapes = [one.block(start, tile) for one in sweeps], np.concatenate([one.shapes for one in sweeps])
     addresses, noise = np.concatenate([at for _block, at, _grams in lanes]), np.concatenate([one.noise for one in sweeps])
-    launch(_sweep, lanes[0][0], addresses, shapes, noise, int(shapes[:, 1].max()), numba.get_num_threads())
+    launch(_sweep, tile.host_codes.packed.arrays, lanes[0][0], addresses, shapes, noise, int(shapes[:, 1].max()), numba.get_num_threads())
