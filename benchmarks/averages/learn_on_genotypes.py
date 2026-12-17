@@ -40,6 +40,7 @@ from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import stage2_wiring
+from sv_pgs import effect_law
 from sv_pgs.annotation_design import RARE_VARIANCE
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.compute_budget import detect_compute_budget
@@ -52,7 +53,7 @@ from sv_pgs.piece_chains import SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.yes_no_terms import Reference, about
 
-NUMBERS = len(learn_law.TRAIT)
+NUMBERS = len(effect_law.TRAIT)
 
 
 def yes_or_no(values: np.ndarray) -> bool:
@@ -134,7 +135,7 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
 
 def nothing_yet(main: Any, reference: Reference | None = None) -> Part:
     """The trait's model without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about, for the same ``main``."""
-    members, nodes = main.pieces.members.size, 1 + learn_law.SPREAD.size
+    members, nodes = main.pieces.members.size, 1 + effect_law.SPREAD.size
     none, masks, residuals, factor = np.zeros((members, 1)), main.root.T, main.residual[0][None], main.regressions[0][1]
     if reference is not None:
         masks, residuals, factor = np.sqrt(reference.weights)[None], reference.residuals(main.gaussian.adjusted.own, reference.predictor[None]), reference.factor
@@ -180,7 +181,7 @@ class Starts:
             self.moving.write_about(start, about(self.engine.values[0], main.gaussian.adjusted.own, score, np.ones(score.size, dtype=bool)))
         self.seconds += time.perf_counter() - began
 
-    def hold(self, laws: list[learn_law.Nodes]) -> None:
+    def hold(self, laws: list[effect_law.Nodes]) -> None:
         """Each start's chains draw from its law from now on."""
         for start, law in enumerate(laws):
             self.moving.laws[start] = Law(
@@ -189,7 +190,7 @@ class Starts:
 
     def hold_at(self, numbers: list[np.ndarray]) -> None:
         """``hold`` at the laws of these numbers."""
-        self.hold([learn_law.nodes_of(own, self._columns, self._base) for own in numbers])
+        self.hold([effect_law.nodes_of(own, self._columns, self._base) for own in numbers])
 
     def rounds(self, share: int) -> list[range]:
         """The pieces in ``share`` sets, or as many as there are pieces, for rounds in which only one of them moves."""
@@ -211,14 +212,14 @@ class Starts:
             self._visits[here] += 1.0
 
     def slopes(self, moved: Sequence[int], parts: int) -> list[list[np.ndarray]]:
-        """Of each start, what ``learn_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
+        """Of each start, what ``effect_law.Update.take`` wants of the pieces that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
         of_starts = []
         for start, found in enumerate(self._found):
             own, chance = [], self.moving.laws[start].acting
             for rows in (self.stretches[at] for at in moved):
                 slopes = found[:, len(SUMS) :, rows]
                 slopes[:, 0] -= chance[rows]
-                own.append(learn_law.slopes_of(slopes, self._columns[rows], parts))
+                own.append(effect_law.slopes_of(slopes, self._columns[rows], parts))
             of_starts.append(own)
         return of_starts
 
@@ -233,7 +234,7 @@ def learned(starts: Starts, names: list[str], levels: Sequence[float], columns: 
     """What ``learn_law.learn`` gives of each law, and the effects' means over the last half of the rounds. Each law begins at a start of ``learn_law``, one of the ``names``, with the expected
     variance of an effect in ``levels``, and has numbers for that many ``columns``. The ``starts`` may be on a card (``card_law.CardStarts``)."""
     began, ways, sets = time.perf_counter(), [[] for _name in names], starts.rounds(share)
-    updates = [learn_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         for turn in range(rounds):
             if turn in (rounds // 20, rounds - rounds // 2):
@@ -250,7 +251,7 @@ def learned(starts: Starts, names: list[str], levels: Sequence[float], columns: 
                 print("ROUND", json.dumps({
                     "round": turn, "seconds": round(time.perf_counter() - began, 1), "reading": round(starts.seconds, 1), "promised at most": round(max(gains), 2), "peak_gb": peak(),
                 }), flush=True)
-        found = list(pool.map(learn_law.Update.found, updates))
+        found = list(pool.map(effect_law.Update.found, updates))
     seconds = round(time.perf_counter() - began, 1)
     return [{**own, "way": way, "seconds": seconds} for own, way in zip(found, ways)], starts.means()
 
@@ -263,7 +264,7 @@ def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
     return starts.means()
 
 
-def true_law(file: Path, engine: Engine, slope: float) -> learn_law.Nodes | None:
+def true_law(file: Path, engine: Engine, slope: float) -> effect_law.Nodes | None:
     """``law_test``'s true law, per standard deviation; None for one of more parts than acting or not. ``slope``: what an effect of 1 on the liability is on the trait's own values."""
     kept, rows = np.load(file), engine.rows
     if kept["share"].shape[1] != 2:
@@ -271,7 +272,7 @@ def true_law(file: Path, engine: Engine, slope: float) -> learn_law.Nodes | None
     unit = (slope if "unit" in kept and str(kept["unit"]) == "liability" else 1.0) / engine.unit
     variance = kept["scale"][rows] * kept["variance"][1] * np.square(unit * engine.scales / CODES_PER_ALLELE) * engine.left
     # A record that doesn't act keeps e^-16 of the variance that it has if it does, as in ``learn_law.true_law``.
-    return learn_law.Nodes(
+    return effect_law.Nodes(
         np.clip(kept["share"][kept["kind"][rows], 1], 1e-12, 1.0 - 1e-12), np.log(np.maximum(variance, 1e-30)), np.array([False, True]), np.zeros(2), np.array([-16.0, 0.0]),
         np.zeros((NUMBERS, 2)), np.zeros((NUMBERS, 2)),
     )
