@@ -1,9 +1,17 @@
 """The study of a prior learned on a sample of regions (``benchmarks/prior_regions.py``)."""
 import numpy as np
 
-from benchmarks.prior_regions import REGIONS, STRUCTURAL, Whole, sampled
+from benchmarks import simulate
+from benchmarks.prior_regions import (
+    REGIONS,
+    STRUCTURAL,
+    Trait,
+    Whole,
+    sampled,
+    true_law,
+)
 from sv_pgs.annotation_design import annotation_design
-from sv_pgs.scale_mixture_ep import log_scale, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import log_scale, prior_second_moment, scale_mixture_prior
 
 
 def test_a_sampled_record_has_the_prior_it_has_among_all():
@@ -15,7 +23,7 @@ def test_a_sampled_record_has_the_prior_it_has_among_all():
         nodes=np.linspace(-12.0, 0.0, 25), floor=-12.0, top=0.0,
     )
     chosen, coefficients = np.sort(rng.choice(400, 90, replace=False)), rng.normal(size=prior.coefficient_size)
-    part = Whole(prior, rows).part(rows[chosen])
+    part = Whole(prior, rows, np.ones(400)).part(rows[chosen])
     assert np.array_equal(log_scale(part, coefficients), log_scale(prior, coefficients)[chosen])
     assert np.array_equal(part.class_index, prior.class_index[chosen])
     assert np.array_equal(np.sort(np.concatenate(part.class_rows)), np.arange(90))
@@ -34,3 +42,21 @@ def test_regions_with_more_structural_variants_are_drawn_more_often():
     kind[: 100 * REGIONS // 2 : 5] = STRUCTURAL
     shares = [np.mean(sampled(kind, 8, draw, True) < kind.size // 2) for draw in range(40)]
     assert np.mean(shares) > 0.9
+
+
+def test_the_true_law_has_the_variance_of_the_effects_that_are_drawn():
+    rng = np.random.default_rng(3)
+    kind, in_exon, frequency = rng.integers(0, 7, 4_000), rng.random(4_000) < 0.1, rng.uniform(0.05, 0.5, 4_000)
+    trait, deviations = Trait(causal=40, structural=2.0), rng.uniform(0.3, 0.7, 4_000)
+    squares = np.zeros(4_000)
+    for _draw in range(6_000):
+        chosen, effect = simulate.causal_effects(kind, in_exon, frequency, trait.causal, rng)
+        squares[chosen] += np.square(np.where(kind[chosen] >= STRUCTURAL, 2.0, 1.0) * effect * 0.1 * deviations[chosen]) / 6_000
+    whole = Whole(None, np.arange(4_000), deviations)
+    for without in ("", "exons", "classes", "flat"):
+        prior, law = true_law(whole, kind, in_exon, frequency, trait, 0.1, without)
+        variance = prior_second_moment(prior.prior, law)
+        assert np.isclose(variance.sum(), squares.sum(), rtol=0.03 if without != "flat" else 0.1)
+        groups = {"": kind * 2 + in_exon, "exons": kind}.get(without, np.zeros(4_000, dtype=np.int64))
+        found, expected = np.bincount(groups, variance), np.bincount(groups, squares)
+        assert np.allclose(found, expected, rtol=0.1)

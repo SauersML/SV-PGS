@@ -6,9 +6,11 @@
 FOLDER holds a cohort of ``simulate.py`` in ``cohort`` and its store in ``store`` (``run_commit.py store``). ``traits`` draws the traits of TRAITS
 on it. ``fit`` fits one trait with the prior of each ARM and prints a row for each; an arm whose row is in WORK already isn't fitted again.
 
-An ARM is SHARE:DRAW, the prior learned on one in SHARE of the REGIONS, those of random draw DRAW; ``1:0`` is every region. SHARE:DRAW:svs draws
-regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random orders: how far
-two scores are apart by chance.
+An ARM is SHARE:DRAW, the prior learned on one in SHARE of the REGIONS: every SHARE-th from the start that random draw DRAW gives; ``1:0`` is every region.
+SHARE:DRAW:svs draws regions with a chance in proportion to their structural variants. ``1:0:again`` solves with the prior of ``1:0`` and other random orders:
+how far two scores are apart by chance. ``law`` learns nothing and solves with the law that the trait's effects were drawn from; ``law:exons`` is that law
+with every exon's higher chance of an effect averaged into its class, ``law:classes`` with all classes averaged too, and ``law:flat`` with one variance per allele
+at every frequency as well. What a part of the law is worth in r2 is the step between two of them.
 
 FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
 place and width and for each annotation's linear part, where the package begins with all of them switched off.
@@ -37,7 +39,12 @@ import numpy as np
 
 from benchmarks import simulate
 from benchmarks.compare_commits import beyond, score_beyond
-from benchmarks.prior_study.arms import given_prior, learning_watched, replaced
+from benchmarks.prior_study.arms import (
+    density_hyperparameters,
+    given_prior,
+    learning_watched,
+    replaced,
+)
 from sv_pgs import full_data_fit, phase_timer, stage2_wiring
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -47,6 +54,7 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     ScaleMixturePrior,
     prior_second_moment,
+    scale_mixture_prior,
 )
 from sv_pgs.store_rows import StoreRowReader
 
@@ -57,6 +65,8 @@ SEED = 20261217
 STRUCTURAL = 4
 """The first structural class of ``simulate.CLASSES``."""
 ZERO_CODE = 127.0
+NO_EFFECT = -16.0
+"""The log variance of a record without an effect, from that of one with an effect, in the arms ``law``."""
 UNMOVED = SimpleNamespace(refine=False, extend=False, record=lambda: "the lattice is that of all records")
 
 
@@ -71,6 +81,7 @@ class Trait:
 
 TRAITS = {
     "measured": Trait(), "many": Trait(causal=10_000), "structural": Trait(structural=2.0), "weak": Trait(heritability=0.01),
+    "strong": Trait(heritability=0.2),
     "cases15": Trait(cases=0.15), "cases5": Trait(cases=0.05), "cases1": Trait(cases=0.01),
 }
 """Beside the cohort's own, ``quantitative``."""
@@ -95,9 +106,10 @@ def draw_traits(folder: Path, work: Path) -> None:
             genetic = np.zeros(covariates.shape[0])
             for part, codes in codes_of(store, chosen[order], np.arange(covariates.shape[0])):
                 genetic += effect[order][part] @ codes.astype(np.float32)
-            genetic = np.sqrt(trait.heritability) / genetic.std() * (genetic - genetic.mean())
+            scale = np.sqrt(trait.heritability) / genetic.std()
+            genetic = scale * (genetic - genetic.mean())
             values = simulate.liability(genetic, covariates[:, 0], covariates[:, 1], trait.heritability, rng)
-            drawn |= {name: values if trait.cases is None else simulate.with_cases(values, trait.cases), f"genetic_{name}": genetic}
+            drawn |= {name: values if trait.cases is None else simulate.with_cases(values, trait.cases), f"genetic_{name}": genetic, f"scale_{name}": scale * simulate.CODES_PER_ALLELE}
             print("TRAIT", name, json.dumps(dataclasses.asdict(trait)), flush=True)
     work.mkdir(parents=True, exist_ok=True)
     np.savez(work / "traits.npz", **drawn)
@@ -113,7 +125,14 @@ class Problem:
     covariates: np.ndarray
     values: np.ndarray
     genetic: np.ndarray
-    kind: np.ndarray
+    records: dict[str, np.ndarray]
+    trait: Trait
+    scale: float | None
+    """What the drawn effects per allele were multiplied by; None for the cohort's own trait, which doesn't say."""
+
+    @property
+    def kind(self) -> np.ndarray:
+        return self.records["kind"]
 
     @classmethod
     @contextlib.contextmanager
@@ -124,8 +143,18 @@ class Problem:
         with DosageStore.open(folder / "store") as store:
             yield cls(
                 store=store, training=np.flatnonzero(people["training"])[:count], test=np.flatnonzero(~people["training"]), covariates=people["covariates"],
-                values=traits[trait], genetic=genetic, kind=np.load(folder / "cohort" / "records.npz")["kind"],
+                values=traits[trait], genetic=genetic, records=dict(np.load(folder / "cohort" / "records.npz")), trait=TRAITS.get(trait, Trait()),
+                scale=float(traits[f"scale_{trait}"]) if f"scale_{trait}" in traits else None,
             )
+
+    def effect_scale(self) -> float:
+        """``scale``, for the cohort's own trait from the people outside the fit: dosages are calibrated, so its genetic value has slope ``scale`` on them."""
+        if self.scale is not None:
+            return self.scale
+        chosen, unscaled = np.flatnonzero(self.records["effect"]), np.zeros(self.test.size)
+        for part, codes in codes_of(self.store, chosen, self.test):
+            unscaled += self.records["effect"][chosen[part]] @ codes.astype(np.float64)
+        return float(np.polyfit(unscaled / simulate.CODES_PER_ALLELE, self.genetic[self.test], 1)[0])
 
     def fitted(self, seed: int, orders: int | None = None) -> stage2_wiring.FittedModels:
         """The package's fit, with whatever stands in for its parts at the time."""
@@ -149,6 +178,8 @@ class Whole:
 
     prior: ScaleMixturePrior
     rows: np.ndarray
+    deviations: np.ndarray
+    """Each record's standard deviation in the training people, in alleles."""
 
     def part(self, rows: np.ndarray) -> ScaleMixturePrior:
         """The same prior over ``rows`` alone: their own lines of its columns, neither centred nor scaled again."""
@@ -170,7 +201,7 @@ def rows_seen() -> Iterator[dict[str, np.ndarray]]:
 
     def loaded(place):
         statistics = load(place)
-        seen["rows"] = np.array(statistics.active_rows, dtype=np.int64)
+        seen["rows"], seen["deviations"] = np.array(statistics.active_rows, dtype=np.int64), np.array(statistics.scales) / simulate.CODES_PER_ALLELE
         return statistics
 
     with replaced(stage2_wiring, load_statistics=loaded):
@@ -186,16 +217,43 @@ def whole_prior(problem: Problem, seed: int) -> Whole:
 
     with rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, fitted_directions=lambda *_arguments: None), contextlib.suppress(Seen):
         problem.fitted(seed)
-    return Whole(kept["prior"], seen["rows"])
+    return Whole(kept["prior"], seen["rows"], seen["deviations"])
+
+
+def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, trait: Trait, scale: float, without: str) -> tuple[Whole, MixtureHyperparameters]:
+    """The prior that ``simulate.causal_effects`` draws from, over the records of ``whole``, less the parts ``without`` names (the module's text)."""
+    weight = simulate.causal_weight(kind, in_exon)
+    chance = np.minimum(1.0, trait.causal * weight / weight.sum())[whole.rows]
+    kind, power = kind[whole.rows], (2.0 * frequency * (1.0 - frequency))[whole.rows] ** simulate.FREQUENCY_POWER
+    size = np.square(np.where(kind >= STRUCTURAL, trait.structural, 1.0) * simulate.EFFECT_SCALE[kind])
+    if without in ("classes", "flat"):
+        chance, size = np.full(kind.size, chance.mean()), np.full(kind.size, chance @ size / chance.sum())
+        if without == "flat":
+            power = np.full(kind.size, power.mean())
+    elif without == "exons":
+        chance = (np.bincount(kind, chance) / np.maximum(np.bincount(kind), 1))[kind]
+    log_variance = np.log(size * power * scale**2) + 2.0 * np.log(whole.deviations)
+    chances, classes = np.unique(np.round(chance, 12), return_inverse=True)
+    nodes = np.linspace(NO_EFFECT, 0.0, 5) + log_variance.max()
+    prior = scale_mixture_prior(
+        class_index=classes, log_variance_offset=log_variance - log_variance.max(), annotation_design=np.zeros((kind.size, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    weights = np.zeros((chances.size, nodes.size))
+    weights[:, 0], weights[:, -1] = 1.0 - chances, chances
+    return dataclasses.replace(whole, prior=prior), density_hyperparameters(prior, weights)
 
 
 def sampled(kind: np.ndarray, share: int, draw: int, svs: bool) -> np.ndarray:
     """The store rows of one in ``share`` of the regions. A draw's smaller samples are parts of its larger ones."""
     regions, rng = np.array_split(np.arange(kind.size), REGIONS), np.random.default_rng([SEED, draw])
-    weight = np.array([np.count_nonzero(kind[region] >= STRUCTURAL) if svs else 1.0 for region in regions])
-    # The largest keys u^(1 / w) are a draw without replacement with chances in proportion to w (Efraimidis and Spirakis 2006).
-    order = np.argsort(np.log(rng.random(REGIONS)) / np.maximum(weight, 0.5))[::-1]
-    return np.sort(np.concatenate([regions[index] for index in order[: REGIONS // share]]))
+    if svs:
+        weight = np.array([np.count_nonzero(kind[region] >= STRUCTURAL) for region in regions])
+        # The largest keys u^(1 / w) are a draw without replacement with chances in proportion to w (Efraimidis and Spirakis 2006).
+        chosen = np.argsort(np.log(rng.random(REGIONS)) / np.maximum(weight, 0.5))[::-1][: REGIONS // share]
+    else:
+        chosen = np.arange(int(rng.integers(REGIONS)) % share, REGIONS, share)
+    return np.sort(np.concatenate([regions[index] for index in chosen]))
 
 
 @contextlib.contextmanager
@@ -307,19 +365,25 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
             row_file, prior_file = place / f"{arm.replace(':', '-')}.json", place / f"{arm.removesuffix(':again').replace(':', '-')}.npz"
             if row_file.exists():
                 continue
-            share, draw, *how = arm.split(":")
-            row = {"trait": trait, "form": form, "arm": arm, "share": 1 / int(share), "draw": int(draw), "people": int(problem.training.size), "orders": orders}
+            share, draw, *how = (*arm.split(":"), "")
+            row = {"trait": trait, "form": form, "arm": arm, "people": int(problem.training.size), "orders": orders}
+            seed = SEED
             try:
                 if whole is None:
                     begun = time.perf_counter()
                     whole = whole_prior(problem, SEED)
                     print("WHOLE", json.dumps({"records": int(whole.rows.size), "nodes": whole.prior.grid_size, "seconds": time.perf_counter() - begun, "groups": [group.name for group in whole.prior.annotation_groups]}), flush=True)
-                if "again" in how:
+                prior = whole
+                if share == "law":
+                    scale = problem.effect_scale()
+                    prior, hyperparameters = true_law(whole, problem.kind, problem.records["in_exon"], problem.records["frequency"], problem.trait, scale, draw)
+                    row |= {"scale": scale}
+                elif "again" in how:
                     kept = np.load(prior_file)
                     hyperparameters, seed = MixtureHyperparameters(kept["coefficients"], kept["log_smoothing"]), SEED + 1
                 else:
                     rows = np.arange(problem.kind.size) if int(share) == 1 else sampled(problem.kind, int(share), int(draw), "svs" in how)
-                    found, seed = learned(problem, whole, rows, form, SEED), SEED
+                    found = learned(problem, whole, rows, form, seed)
                     hyperparameters, row = found["hyperparameters"], row | found["row"]
                     theta = hyperparameters.coefficients[whole.prior.coefficient_size - whole.prior.scale_size :]
                     np.savez(
@@ -328,7 +392,7 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                         **{f"shift_{group.name}": (whole.prior.scale_design[:, group.columns] @ theta[group.columns]).astype(np.float32) for group in whole.prior.annotation_groups},
                     )
                     print("LEARNED", json.dumps(row), flush=True)
-                row |= solved(problem, whole, hyperparameters, orders, seed)
+                row |= solved(problem, prior, hyperparameters, orders, seed)
                 row_file.write_text(json.dumps(row))
             except (ValueError, ArithmeticError, np.linalg.LinAlgError, RuntimeError, MemoryError) as error:  # an arm without a result is a row too, and the others go on
                 traceback.print_exc()
