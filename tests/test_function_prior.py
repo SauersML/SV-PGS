@@ -49,6 +49,9 @@ def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
     np.testing.assert_allclose(known["annotations"][0][small], share[small], rtol=0.02)
     np.testing.assert_allclose(known["classes"][0][small], share[small].mean(), rtol=2e-3)  # the fit's small ridge moves it a little
     np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=2e-3)
+    for name, right in (("one", np.mean(share * size)), ("size, true", share * size), ("size, annotations", known["annotations"][0] * known["annotations"][1])):
+        np.testing.assert_allclose(known[name][0], share.mean())
+        np.testing.assert_allclose(known[name][0] * known[name][1], right)
 
 
 def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:

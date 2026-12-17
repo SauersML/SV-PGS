@@ -8,7 +8,7 @@ are in ``results/function_annotations/README.md``.
     python -m benchmarks.function_prior fit --cohort <cohort/chr22> --function FUNCTION --columns few --people 10000 --traits TRAITS/<trait> ... --out FITS
 
 ``describe`` finds the alleles of the cohort's records again and writes their annotations and the law that the effects follow.
-``limit`` is the best score anybody can make: the exact posterior mean by Gibbs sampling, under three priors. ``draw`` writes the
+``limit`` is the best score anybody can make: the exact posterior mean by Gibbs sampling, under each of ``PRIORS``. ``draw`` writes the
 same traits for the engine, quantitative and yes/no, and ``fit`` fits them with one set of annotations.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ CAUSAL = 0.01
 LAWS = {"share": 1.0, "share, SVs tenfold": 10.0, "size": 1.0}
 """Whether function raises the share of variants with an effect or the size of their effects, and the variance that an SV has for
 each element, over that of a small variant."""
-PRIORS = ("true", "annotations", "classes")
+PRIORS = ("true", "annotations", "classes", "one", "size, true", "size, annotations")
 CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5}
 """The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
 FEW = ("gene_change", "conservation", "promoters")
@@ -148,14 +148,16 @@ def fitted_mean(design: np.ndarray, values: np.ndarray) -> np.ndarray:
 
 def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotations: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Each prior's probability of an effect and its variance: the truth, its best approximation by a function of the annotations,
-    and what the SVs and the small variants have on average."""
+    and what the SVs and the small variants have on average; then ``one`` for all records, and with its probability for all
+    only the variances from the truth or from the annotations. That is all that an annotation can say in the package."""
     classes = structural.astype(np.int64)
     of_class = np.eye(2)[classes]
     design = np.column_stack([of_class, annotation_design(annotations, LEGENDS, class_index=classes).design])
-    result = {"true": (share, size)}
+    expected, whole = share * size, np.full(share.size, share.mean())
+    result = {"true": (share, size), "one": (whole, np.full(share.size, expected.mean()) / whole), "size, true": (whole, expected / whole)}
     for name, columns in (("annotations", design), ("classes", of_class)):
-        known = np.minimum(fitted_mean(columns, share), 0.99)
-        result[name] = known, fitted_mean(columns, share * size) / known
+        known, best = np.minimum(fitted_mean(columns, share), 0.99), fitted_mean(columns, expected)
+        result |= {name: (known, best / known), f"size, {name}": (whole, best / whole)}
     return result
 
 
@@ -241,7 +243,7 @@ def limit(args: argparse.Namespace) -> None:
         return rows
 
     with ThreadPoolExecutor(args.workers) as pool:
-        rows = [row for rows in pool.map(one, [(index, prior) for index in range(len(traits)) for prior in PRIORS]) for row in rows]
+        rows = [row for rows in pool.map(one, [(index, prior) for index in range(len(traits)) for prior in args.priors]) for row in rows]
     table = pd.DataFrame(rows)
     table.insert(1, "people", args.people)
     table.insert(2, "trained_on", "Europeans" if args.european else "everyone")
@@ -314,10 +316,16 @@ def fit(args: argparse.Namespace) -> None:
             continue
         share, size = law(counts, structural, laws[max((name for name in laws if folder.name.startswith(f"{name}_")), key=len)])
         chosen, legends = columns_for(args.columns, annotations, share * size, structural, cohort.table["sv_length"])
-        table = {**cohort.table, "class_names": classes_for(args.columns, cohort.table["class_names"], structural)}
-        result, = fit_arm(replace(cohort, table=table, annotations=chosen, legends=legends), [folder], "full", False)
+        # The fit reads its classes from the names; what is reported by class is the SVs' part of the score and all other records' part.
+        table = {
+            **cohort.table, "class_names": classes_for(args.columns, cohort.table["class_names"], structural),
+            "class_index": structural.astype(np.int64), "class_labels": np.array(["others", "SVs"]),
+        }
+        seen = replace(cohort, table=table, annotations=chosen, legends=legends)
+        # A quantitative trait's route is pinned: chosen by a stopwatch, it could differ between two fits that are compared.
+        result, = fit_arm(seen, [folder], "full", "_quantitative_" in folder.name)
         out.parent.mkdir(parents=True, exist_ok=True)
-        record = {**assess(cohort, result), "columns": args.columns, "trained_on": group, **provenance()}
+        record = {**assess(seen, result), "columns": args.columns, "trained_on": group, **provenance()}
         out.write_text(json.dumps(record, indent=1))
         print(json.dumps({name: record.get(name) for name in ("columns", "scenario", "train_count", "trained_on", "r2", "slope", "converged", "untried", "fit_seconds", "peak_rss_gb")}), flush=True)
 
@@ -341,6 +349,7 @@ def main() -> None:
         step.add_argument("--european", action="store_true", help="train on Europeans only")
     fourth.add_argument("--columns", choices=COLUMNS, required=True)
     fourth.add_argument("--traits", type=Path, nargs="+", required=True, help="folders that draw wrote; a fit that is there already isn't made again")
+    second.add_argument("--priors", nargs="+", choices=PRIORS, default=list(PRIORS))
     second.add_argument("--sweeps", type=int, default=4_000)
     second.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
