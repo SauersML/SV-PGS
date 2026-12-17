@@ -822,10 +822,10 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         # Only the densities' searches try a weight, and only they end below a place they had.
         fell = 2.5 if densities else 0.0
         if densities:
-            courses[0].tried.add(prior.smoothing_blocks[0].name)
+            courses[0].tried[prior.smoothing_blocks[0].name] = 1, 0.0
         tried.append(len(courses[0].tried))
         if tries:
-            courses[0].tried.update(block.name for block in prior.smoothing_blocks)
+            courses[0].tried.update({block.name: (1, 0.0) for block in prior.smoothing_blocks})
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
             dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
