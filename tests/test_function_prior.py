@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, LATTICE, SV_CLASS, classes_for, columns_for, criterion_kept, fitted_mean, law, merged, priors, shifted_density
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, LATTICE, SV_CLASS, classes_for, columns_for, criterion_kept, fitted_mean, followed, law, merged, priors, shifted_density
 from sv_pgs import full_data_fit
 
 
@@ -109,6 +109,12 @@ def test_a_fits_record_has_the_criterion_of_every_search(monkeypatch) -> None:
         for groups in ((), ("sv_length",)):
             full_data_fit._timed_hyperparameters(SimpleNamespace(annotation_groups=groups), "starts")
     assert criterion == [{"annotations": 0, "value": -5.0, "error": 0.1, "certified": True}, {"annotations": 1, "value": None, "error": None, "certified": False}]
+
+
+def test_a_learned_scale_follows_the_true_variance_as_far_as_it_was_told() -> None:
+    rng = np.random.default_rng(8)
+    expected, classes, spread = np.exp(rng.normal(size=400)), rng.integers(0, 3, 400), rng.uniform(0.02, 0.5, 400)
+    np.testing.assert_allclose(followed(0.4 * np.log(expected) + classes - np.log(spread), expected, classes, spread), 0.4)
 
 
 def test_a_fitted_mean_is_the_mean_of_each_group() -> None:

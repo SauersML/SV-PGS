@@ -400,6 +400,13 @@ def criterion_kept() -> Iterator[list[dict]]:
         yield ends
 
 
+def followed(log_scale: np.ndarray, expected: np.ndarray, classes: np.ndarray, spread: np.ndarray) -> float:
+    """How much a record's learned log variance rises with the true one, at the same class and allele frequency: 1 is right."""
+    line = np.log(spread)
+    design = np.column_stack([np.log(expected), np.eye(classes.max() + 1)[classes], line, line**2])
+    return float(np.linalg.lstsq(design, log_scale, rcond=None)[0][0])
+
+
 def fit(args: argparse.Namespace) -> None:
     (annotations, counts), cohort = read_function(args.function), Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all")
     structural = cohort.variants["cls"] == SV
@@ -421,6 +428,12 @@ def fit(args: argparse.Namespace) -> None:
             result, = fit_arm(seen, [folder], "full")
         out.parent.mkdir(parents=True, exist_ok=True)
         record = {**assess(seen, result), "columns": args.columns, "trained_on": group, "criterion": criterion, **provenance()}
+        law_found = result["prior"]
+        inside = structural[law_found["rows"]]
+        record["follows_the_true_variance"] = {
+            name: followed(law_found["log_scale"][chosen], (share * size)[law_found["rows"]][chosen], law_found["class_index"][chosen], law_found["deviation"][chosen])
+            for name, chosen in (("all", slice(None)), ("SVs", inside), ("small variants", ~inside))
+        }
         out.write_text(json.dumps(record, indent=1))
         print(json.dumps({name: record.get(name) for name in ("columns", "scenario", "train_count", "trained_on", "r2", "slope", "converged", "untried", "fit_seconds", "peak_rss_gb")}), flush=True)
 
