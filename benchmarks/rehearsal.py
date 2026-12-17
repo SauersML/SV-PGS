@@ -231,8 +231,8 @@ def write_study(given: argparse.Namespace) -> None:
         if kin == 0.5:
             table["sex"][second], table["age"][second] = table["sex"][first], table["age"][first]
 
-    entries = disease_entries(given.diseases, rng)
-    definitions = {definition.canonical_name: definition for definition in map(phenotypes.disease_of, entries)}
+    asked = disease_entries(given.diseases, rng)
+    definitions = {definition.canonical_name: definition for definition in map(phenotypes.disease_of, asked)}
     traits = disease_table(list(definitions), min(1.0, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME), rng)
     rows, genetic, causal, counts = chosen_records(parts, given.records, given.seed), np.zeros((people, len(traits))), [0] * len(traits), {}
     cut = np.concatenate([[0], np.cumsum([round(share * people) for share in HALVES.values()])])
@@ -304,7 +304,7 @@ def write_study(given: argparse.Namespace) -> None:
     (root / "ancestry.tsv").write_text("research_id\tancestry_pred\tpca_features\n" + "".join(
         f"{ids[row]}\t{labels[row]}\t{json.dumps(components[row].round(5).tolist())}\n" for row in labelled))
     (root / "relatedness.tsv").write_text("i.s\tj.s\tkin\n" + "".join(f"{ids[first]}\t{ids[second]}\t{kin}\n" for (first, second), kin in zip(pairs, kinship)))
-    write_config(given, root, entries)
+    write_config(given, root, asked)
     (root / "study.json").write_text(json.dumps({"people": people, "seed": given.seed, "pairs": len(pairs), "chromosomes": counts}, indent=1))
     say(json.dumps(counts), f"{sum(path.stat().st_size for path in root.rglob('*') if path.is_file()) / 1e9:.1f} GB")
 
@@ -328,7 +328,7 @@ def write_config(given: argparse.Namespace, root: Path, diseases: list[str | dic
         "genetic_map": str(next((public / "maps").rglob("no_chr_in_chrom_field")) / "plink.{chromosome}.GRCh38.map"),
         "tandem_repeats": str(files[REPEATS]), "gene_annotation": str(files[GENES]),
         "crosswalk": str(root / "crosswalk.tsv"), "crosswalk_columns": ["research_id", "sequencing_id"], "ancestry": str(root / "ancestry.tsv"),
-        "relatedness": str(root / "relatedness.tsv"), "diseases": diseases, "traits": list(MEASURED), "panel": None, "seed": given.seed,
+        "relatedness": str(root / "relatedness.tsv"), "diseases": diseases, "traits": given.traits, "panel": None, "seed": given.seed,
         "fit_memory_gb": {"host": given.fit_memory_gb, "card": 1.0}, "direct_sv": {"gatksv_calls": str(root / "direct" / "{chromosome}.vcf.gz")},
     }
     (root / "run_config.json").write_text(json.dumps(config, indent=1))
@@ -403,6 +403,7 @@ def main() -> int:
     study.add_argument("--records", type=int, default=100_000)
     study.add_argument("--chromosomes", nargs="+", choices=MEGABASES, default=["chr21", "chr22"])
     study.add_argument("--diseases", type=int, default=100)
+    study.add_argument("--traits", nargs="*", choices=MEASURED, default=list(MEASURED), help="the measured traits that the config asks for; the records have all")
     study.add_argument("--batches", type=int, default=BATCHES, help="files of each half and chromosome")
     study.add_argument("--unlabelled", type=int, default=0, help="people without a predicted ancestry")
     study.add_argument("--fit-memory-gb", type=float, default=64.0)
