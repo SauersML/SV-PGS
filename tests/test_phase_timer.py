@@ -7,7 +7,7 @@ import time
 import pytest
 
 from benchmarks import profile_log
-from sv_pgs.phase_timer import TimedOracle, timing
+from sv_pgs.phase_timer import TimedOracle, part, timing
 
 
 def _timing_lines(capsys) -> list[profile_log.Phase]:
@@ -43,6 +43,31 @@ def test_the_oracle_s_rounds_and_whole_are_timed_and_its_answers_pass_through(ca
     # a round is one call to the next: its solve the call's own time, the rest what the loop did between calls
     assert float(first.extra["solve"]) >= 0.02 and float(first.extra["other"]) >= 0.03
     assert float(whole.extra["solve"]) >= 0.04
+
+
+def test_a_round_s_time_is_divided_into_its_parts_each_without_those_within_it(capsys) -> None:
+    @part("inner")
+    def inner():
+        time.sleep(0.03)
+
+    @part("outer")
+    def outer(hyperparameters):
+        time.sleep(0.02)
+        inner()
+        return hyperparameters
+
+    inner()  # before the first round, so in none
+    timed = TimedOracle(outer)
+    timed([1.0])
+    inner()
+    time.sleep(0.01)
+    timed([2.0])
+    timed.close()
+    first, second = ({name: float(value) for name, value in phase.extra.items()} for phase in _timing_lines(capsys)[:2])
+    assert first["inner"] >= 0.06 and first["outer"] >= 0.02 and second["inner"] >= 0.03
+    # Time counted twice would be missing here.
+    assert first["unnamed"] >= 0.01 and second["unnamed"] >= 0.0
+    assert first["inner"] + first["outer"] + first["unnamed"] == pytest.approx(first["solve"] + first["other"], abs=1e-3)
 
 
 def test_an_oracle_s_failure_reaches_the_loop_and_the_rounds_before_it_are_still_written(capsys) -> None:

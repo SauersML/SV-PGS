@@ -7,8 +7,8 @@ import pytest
 from sv_pgs import packed_genotypes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.memory_broker import current_broker, memory_scope
-from sv_pgs.packed_codes import PackedCodes
 from sv_pgs.packed_genotypes import PackedGenotypes
+from sv_pgs.shared_codes import SharedCodes
 from tests.budgets import cuda_budget
 
 cupy = _try_import_cupy()
@@ -40,7 +40,7 @@ def test_cuda_the_codes_come_back_from_pieces_that_stay_or_go(monkeypatch: pytes
         broker = current_broker()
         admit, asked = broker.admit, []
         monkeypatch.setattr(broker, "admit", lambda *given: asked.append(given) or (admit(*given) if room == "all" or room == "two" and len(asked) <= 2 else None))
-        packed = PackedGenotypes(cupy, broker, PackedCodes.of(codes), order, borders)
+        packed = PackedGenotypes(cupy, broker, SharedCodes.of(codes), order, borders)
         assert packed.starts.tolist() == [0, 2, 4, 5, 7, 9]
         for read in range(3):
             for start, stop in ((0, 5), (5, 9)):

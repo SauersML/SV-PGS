@@ -500,6 +500,27 @@ def test_a_block_cap_that_changes_nothing_is_an_error(tmp_path):
         run_commit.whole(tmp_path, tmp_path, "10", "512", "all", "quantitative")
 
 
+@pytest.mark.parametrize(("rarest", "told"), [(0.02, False), (0.002, True)])
+def test_megaprs_keeps_the_records_that_it_is_given(monkeypatch: pytest.MonkeyPatch, rarest: float, told: bool) -> None:
+    """LDAK's own frequency filter goes only where a caller hands over records that are rarer than its default."""
+    rng, people, count, commands = np.random.default_rng(3), 2_000, 6, []
+    dosages = rng.binomial(2, np.array([rarest, 0.1, 0.2, 0.3, 0.4, 0.5])[:, None], (count, people)).astype(np.uint8)
+    dosages[0] = 0
+    dosages[0, : round(2 * rarest * people)] = 1
+
+    def run(folder: Path, *command: object) -> None:
+        commands.append(command)
+        (folder / "fit.effects").write_text("Predictor A1 A2 Centre Effect\n" + "".join(f"v{row} A C 0 1\n" for row in range(count)))
+
+    monkeypatch.setattr(rivals, "run", run)
+    monkeypatch.setattr(rivals, "finish", lambda *processes: None)
+    records = {"position": 1_000 * np.arange(1, count + 1), "chromosome": np.ones(count, dtype=int), "centimorgans": 0.01 * np.arange(count)}
+    means, effects = rivals.mega(lambda rows: dosages[rows] * np.uint8(127), records, rng.normal(size=(people, 1)), rng.normal(size=people), 1, annotated=False)
+    assert ("--min-maf" in commands[0]) is told and commands[0][1] == "--calc-cors"
+    np.testing.assert_allclose(means, dosages.mean(axis=1))
+    assert np.all(effects > 0)
+
+
 def test_a_method_multiplies_on_the_cores_that_its_row_names(tmp_path, monkeypatch):
     def measured(command, log, folder, environment, limit):
         np.savez(command[-2], genetic_mean=np.array([float(environment[name]) for name in methods.THREADS]))

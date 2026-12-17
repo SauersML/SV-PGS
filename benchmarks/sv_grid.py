@@ -315,9 +315,24 @@ def verdict(measured: float, error: float, predicted: float) -> str:
     return "right" if abs(measured - predicted) <= max(CLOSE, 2 * error) else "wrong"
 
 
+def compared(both: pd.DataFrame) -> pd.DataFrame:
+    """The gain of SV-PGS beside that of the exact posterior, only from traits that have all four scores: means over studies, each a set of people."""
+    same = both[both.groupby(["study", "trait"])["score"].transform("size") == len(SCORES)]
+    rows = []
+    for by in (["share"], ["carried"], ["times"], ["frequency_bin", "carried"], ["carried", "times"], ["carried", "share"], ["share", "times"], ["carried", "share", "times"]):
+        for key, members in same[(same["share"] > 0) | (by == ["share"])].groupby(by):
+            row = dict.fromkeys(CELL[1:], "all") | dict(zip(by, key)) | {"studies": members["study"].nunique()}
+            for score, own in members.assign(per_share=members["gain"] / members["share"].replace(0, np.nan)).groupby("score"):
+                each = own.groupby("study")[["r2_without", "r2_with", "gain", "per_share"]].mean()
+                row |= {f"{score}_{name}": value for name, value in each.mean().items()} | {f"{score}_{name}_se": each[name].std(ddof=1) / np.sqrt(len(each)) for name in ("gain", "per_share")}
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: each cell's gain per share with its error over the sets of people, and what each rule said. ``rules.tsv``: how often a rule
-    was right, and the second rule's squared error less the first one's over all traits, with an error over the studies, each a set of people."""
+    was right, and the second rule's squared error less the first one's over all traits, with an error over the studies, each a set of people.
+    ``compare.tsv``: SV-PGS beside the exact posterior."""
     if not (folder / "fits.tsv").exists():
         return {}
     fits = pd.read_csv(folder / "fits.tsv", sep="\t").query("acting_svs <= svs")  # one that wants more SVs than its cell has got another prior than its effects
@@ -349,7 +364,7 @@ def tables(folder: Path) -> dict[str, str]:
                 more = (error - errors[CONTEST[0]]).groupby(members["study"]).mean()
                 row |= {f"more_than_{CONTEST[0]}": more.mean(), "se": more.std(ddof=1) / np.sqrt(more.size)}
             judged.append(row)
-    return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("rules.tsv", pd.DataFrame(judged)))}
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("rules.tsv", pd.DataFrame(judged)), ("compare.tsv", compared(both)))}
 
 
 def main() -> None:

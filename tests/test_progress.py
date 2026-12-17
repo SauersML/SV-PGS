@@ -10,7 +10,7 @@ import threading
 import numpy as np
 
 from sv_pgs import progress
-from sv_pgs.packed_codes import PackedCodes
+from sv_pgs.shared_codes import GROUP, SharedCodes
 
 
 LONG_STEP = """
@@ -88,12 +88,12 @@ def test_a_long_step_named_in_the_log_keeps_nothing_once_it_has_ended(tmp_path) 
     assert ran.stdout.strip() == "freed"
 
 
-def test_genotypes_are_packed_while_the_log_looks_at_the_step() -> None:
-    """The packed genotypes grow in place, which fails while anybody else holds one of their arrays. A look that held the step's frames for
+def test_genotypes_grow_while_the_log_looks_at_the_step() -> None:
+    """The genotypes held grow in place, which fails while anybody else holds one of their arrays. A look that held the step's frames for
     the moment it took ended a fit here and there."""
-    tile, columns, looks, ended = np.full((8, 512), 100, dtype=np.uint8), np.arange(512), [], threading.Event()
+    tile, columns, looks, ended = np.full((GROUP, 64), 100, dtype=np.uint8), np.arange(64), [], threading.Event()
     tile[:, ::3] = 0
-    codes = PackedCodes(8 * 2_000, 512)
+    codes = SharedCodes(300 * GROUP, 64)
 
     def look() -> None:
         while not ended.is_set():
@@ -103,13 +103,13 @@ def test_genotypes_are_packed_while_the_log_looks_at_the_step() -> None:
     sys.setswitchinterval(1e-6)  # the two threads take turns as often as they can
     watch.start()
     try:
-        for start in range(0, codes.kind.size, 8):
-            codes.put(start, tile, columns)
+        for start in range(0, codes.records, GROUP):
+            codes.put(start, tile.copy(), columns)
     finally:
         ended.set()
         watch.join()
         sys.setswitchinterval(interval)
-    assert any("packed_codes.py" in place for places in looks for place in places)
+    assert any("shared_codes.py" in place for places in looks for place in places)
 
 
 def test_a_line_shows_a_peak_since_released_and_leaves_mapped_files_out_of_what_is_held(tmp_path) -> None:
