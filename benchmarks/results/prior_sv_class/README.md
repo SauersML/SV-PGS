@@ -62,6 +62,21 @@ If it wins less than two thirds of what the yardstick wins, that is said here, a
 Expected: +.030 in r2 on the 32 traits (.010 to .060), about two thirds of the yardstick's gain, because a function of the logarithm of length can't jump
 at 50 bases; -.0005 on `sv_1` (-.002 to .001).
 
+## If not every fit is done when it is judged
+
+*Written on the evening of 16 December 2026. Of these comparisons one pair had been read by then: on `sv_1`, seed 6, both prior weights of the length function end at
+infinity and r2 is the same.*
+
+A trait counts once both versions have finished it. It takes at least 24 of the 32 SV traits, all 16 of `sv_1`, and three of the five seeds of each of the contest's ten
+scenarios; with fewer nothing is decided. Slow fits finish last and could differ from the others, so among the ten scenarios the seeds that every scenario has finished are
+also counted by themselves, and the second rule has to hold there too. Traits that aren't finished are named.
+
+## Together with the learned slope
+
+`../prior_slope` changes the same prior and is judged at the same time. If both go in, they go in together only if the fits with both show it: on at least 16
+traits, with SV traits, traits of the other kinds and yes/no traits among them, the mean r2 lies no more than .002 below that of the better single change, and no fewer fits
+converge than with neither. Otherwise the one that wins more r2 goes in first, and the other is measured again on top of it.
+
 ## What is expected of the first comparison
 
 `predicted.tsv`: a gain of .010 in r2 (.002 to .020). In V, the SVs' own weight lies above infinity in at least half of the 16 traits and the shared one in

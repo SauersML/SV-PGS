@@ -43,7 +43,7 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _WORKING_BYTES = 1 << 22
@@ -369,8 +369,8 @@ def _check_evidence_derivatives(generator: np.random.Generator, genotypes: np.nd
     apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     mapping = prior.coefficient_map
     fixed_cavity_gradient = mapping.T @ _data_objective(prior, coefficients, cavity, _WORKING_BYTES).gradient
-    posterior = dense_mean_field_posterior(likelihood_precision, moments)
-    total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES, _EPSILON)
+    posterior = dense_mean_field_curvature(likelihood_precision, moments)
+    total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES)
 
     def evidence(point):
         _cavity, solved = dense_mean_field(prior, point, likelihood_precision, linear_term, moments.mean, _WORKING_BYTES)

@@ -6,8 +6,11 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize
+from scipy.stats import norm
 
-from benchmarks.prior_study import arms, gene_prediction, genes, traits
+from benchmarks.prior_study import arms, gene_gain, gene_prediction, genes, traits
+from benchmarks.prior_study.sv_gain import read
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +111,49 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
     for both, alone in zip(records["truth"], records["genes"]):
         assert both["r2"] == pytest.approx(alone["r2"], abs=1e-3)
     assert np.mean([record["r2"] for record in records["truth"]]) > np.mean([record["r2"] for record in records["own"]])
+    # The tables hold the same numbers, a second draw of genes under a name of its own.
+    folder = tmp_path / "tables"
+    folder.mkdir()
+    (folder / "compare.tsv").write_text("first\tsecond\tmeasure\tper\noracle\toracle, own effects only\tpart_r2\t\n")
+    monkeypatch.setattr(sys, "argv", ["gene_gain", "--results", str(tmp_path), f"second genes={tmp_path}", "--out", str(folder)])
+    gene_gain.main()
+    fits = read(folder / "fits.tsv")
+    assert len(fits) == 2 * 3 * 2 and {row["scenario"] for row in fits} == {"gene_100", "gene_100, second genes"}
+    row = next(row for row in read(folder / "carriers.tsv") if (row["scored"], row["who"], row["variants"]) == ("all", "unseen", "all"))
+    squares = {name: [sum(one[part] for one in each) for part in ("true_squares", "error_squares")] for name, each in unseen.items()}
+    true, error = squares["truth"]
+    assert float(row["kept"]) == pytest.approx(1.0 - error / true, rel=1e-3) and int(row["traits"]) == 2
+    assert float(row["more_than_own"]) == pytest.approx((squares["own"][1] - error) / true, rel=1e-3)
+    assert float(row["true_size"]) == pytest.approx(np.sqrt(true / sum(one["people"] for one in unseen["truth"])), rel=1e-3)
+    parts = [row for row in read(folder / "summary.tsv") if (row["fits"], row["measure"], row["what"], row["scenario"]) == ("all", "part_r2", "oracle", "gene_100")]
+    assert [row["scored"] for row in parts] == ["all"]
+    assert float(parts[0]["mean"]) == pytest.approx(np.mean([record["class"]["breaking"]["r2"] for record in records["truth"]]), rel=1e-3)
+
+
+@pytest.mark.parametrize("measurement", ["truth", "own", "genes"])
+def test_the_prior_of_a_yes_no_gene_trait_is_given_in_log_odds(gene_cohort, measurement):
+    base, out = gene_cohort
+    found = {folder: genes.SCENARIOS[folder.name.rsplit("_h", 1)[0]][2] for folder in (out / "study").iterdir()}
+    assert any(found.values())
+    covariates = traits.covariate_part(dict(np.load(out / "samples.npz")))
+    noise = 1.0 - genes.BASE_HERITABILITY
+    for seed in (0, 1):  # what nobody knows of a liability is what is left of the base trait
+        drawn = np.load(base / "study" / f"{genes.BASE_SCENARIO}_h{genes.BASE_HERITABILITY}_s{seed}" / "truth.npz")
+        assert np.var(drawn["phenotype"] - drawn["genetic_value"] - covariates) == pytest.approx(noise, rel=0.15)
+    for folder, cases in found.items():
+        drawn, given = dict(np.load(folder / f"prior_{measurement}.npz")), arms.truth_of(folder, measurement)
+        unit = given["per_allele"][0] / np.load(folder / "truth.npz")["per_allele"][0]
+        np.testing.assert_allclose(given["log_scale"], drawn["log_scale"] + 2.0 * np.log(unit))
+        if not cases:
+            assert unit == 1.0
+            continue
+        # The slope of the log odds model that loses least against the risks at the threshold where so many are cases.
+        known = np.load(folder / "truth.npz")["genetic_value"] + covariates
+        places = np.linspace(-6.0, 6.0, 4_001)
+        shares = np.array([norm.sf((place - known) / np.sqrt(noise)).mean() for place in places])
+        risk = norm.sf((np.interp(-cases, -shares, places) - known) / np.sqrt(noise))
+        best = minimize(lambda line, known=known, risk=risk: np.mean(np.logaddexp(0.0, line[0] + line[1] * known) - risk * (line[0] + line[1] * known)), [-2.0, 2.0], tol=1e-12)
+        assert unit == pytest.approx(best.x[1], rel=2e-3)
 
 
 def test_the_best_scores_of_these_very_genes_are_calculated_without_a_fit(gene_cohort):
