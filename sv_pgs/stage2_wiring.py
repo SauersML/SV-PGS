@@ -585,7 +585,8 @@ def _fit_group(
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
     workspace_bytes = _share(budget, codes, codes.records)
-    # A Stage 0 for each different set of people and covariates, with the targets of all its models.
+    missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
+    # A Stage 0 for each different set of people and covariates that a missing model has, with the targets of all its models.
     kinds: dict[tuple[bytes, bytes], list[int]] = {}
     for column, model in enumerate(genetic):
         kinds.setdefault((training[:, model].tobytes(), covariate_columns[model].tobytes()), []).append(column)
@@ -595,20 +596,20 @@ def _fit_group(
         _seed(seed, _STAGE0_KEY), budget, workspace_bytes,
     )
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
-    own_stage0 = [
-        _stage0(
+    own_stage0 = {
+        kind: _stage0(
             store, codes, adjusted[genetic[columns[0]]].own, store_targets[:, columns], training[:, genetic[columns[0]]],
             units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, _seed(seed, _STAGE0_KEY), budget, workspace_bytes,
         )
-        for columns in kinds.values()
-    ]
+        for kind, columns in enumerate(kinds.values()) if not set(columns).isdisjoint(missing)
+    }
     statistics = load_statistics(group_stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
     # One kind's records are read when its first model is fitted and go with its last.
     records: dict[int, _OwnRecords] = {}
-    reading, awaited = threading.Lock(), [0] * len(own_stage0)
+    reading, awaited = threading.Lock(), dict.fromkeys(own_stage0, 0)
 
     def own_records(kind: int) -> _OwnRecords:
         with reading:
@@ -632,7 +633,6 @@ def _fit_group(
     _fill_resident(source)
     # One for all fits on these genotypes, whatever their models, covariates and lattices: only the intercept's part, which everybody has, is out of it.
     directions = fitted_directions(source, np.ones((training.shape[0], 1)), statistics, _seed(seed, 0))
-    missing = [column for column in range(count) if not kept or kept[genetic[column]].record() is None]
     # On a device one at a time: its memory isn't in ``fit_bytes``.
     seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
@@ -773,7 +773,7 @@ def _fit_group(
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
     log(f"stage2 wiring: {np.asarray(statistics.tie_map.kept_indices).shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, "
-        f"{count} models on {len(own_stage0)} sets of people and covariates")
+        f"{count} models on {len(kinds)} sets of people and covariates")
     return [result for result in results if result is not None]
 
 

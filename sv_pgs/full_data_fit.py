@@ -1660,19 +1660,14 @@ class _FullDataMeanField:
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
         """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
-        ``mean``: the mixture's), with the groups' regressions F'C'WX, F F' = (C'WC)^+; a binary model's, in its metric (W = diag(omega) and y its
-        working response z), takes a read of the store."""
+        ``mean``: the mixture's), in the model's metric: a yes/no trait's W = diag(omega) and y its working response z. X m takes a read of the
+        genotypes."""
         xp = self.gaussian.array_module
         covariates = self.weights[:, model:model + 1] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
-        right = covariates.T @ self.targets[:, model]
-        explained = np.zeros(right.shape[0])
-        if self.sites[model] is None:
-            regressions, factor = self.regressions[model]
-            explained = np.asarray(to_host(factor), dtype=np.float64) @ (regressions.T @ grouped)
-        else:
-            right -= covariates.T @ np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
-        return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0] - explained
+        predicted = np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
+        right = covariates.T @ (self.targets[:, model] - predicted)
+        return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
 
 
 def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
