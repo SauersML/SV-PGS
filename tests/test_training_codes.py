@@ -163,7 +163,7 @@ def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -
 
 def test_without_a_device_fill_does_nothing(store: DosageStore) -> None:
     source = _source(all_codes(store), "cpu")
-    assert not source.fill() and not source.resident_complete
+    assert not source.fill() and source.packed is None
 
 
 @pytest.mark.cuda
@@ -172,9 +172,8 @@ def test_cuda_resident_codes_are_the_packed_ones(store: DosageStore) -> None:
     fractions too, with the padding cleared."""
     codes = TrainingCodes(store, np.arange(store.n_variants), np.arange(0, store.n_samples, 2))
     source = _source(codes, "cuda")
-    assert source.fill() and source.resident_complete
+    assert source.fill() and source.packed.held == source.packed.nbytes == sum(piece.room.nbytes for piece in source.packed._pieces)
     assert codes.fractions[np.concatenate(BLOCK_ROWS)].any()
-    assert sum(held.nbytes for held in source._resident) == source.resident_codes_bytes
     for rows, (_block, tile) in zip(BLOCK_ROWS, source.iter_tiles(), strict=True):
         found = cupy.asnumpy(tile.aligned_codes)
         np.testing.assert_array_equal(found[: rows.shape[0], : codes.people], codes.signed(rows))

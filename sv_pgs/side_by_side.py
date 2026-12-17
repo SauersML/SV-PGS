@@ -114,9 +114,6 @@ class _Seat(DualTileSource):
     def together(self, work: Work, request: Any) -> Any:
         return self._meeting.ask(self._seat, work, request)
 
-    def holds_codes(self) -> bool:
-        return self._meeting.source.holds_codes()
-
 
 def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:
     """``run(job, source)`` for every one of ``jobs``, ``seats`` of them at a time. What a job raises stops them all."""

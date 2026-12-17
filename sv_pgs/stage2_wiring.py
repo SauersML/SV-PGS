@@ -52,8 +52,9 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
+from sv_pgs.packed_genotypes import PIECE
 from sv_pgs.phase_timer import timing
-from sv_pgs.product_statistics import BLOCK_RECORDS, compute_product_statistics
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -357,7 +358,7 @@ def stage2_source(codes: TrainingCodes, statistics: GenotypeSufficientStatistics
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
-    """The read that fills the devices' resident genotype codes, made before the fit's first pass and on every device at
+    """The read that brings the genotypes to the devices, made before the fit's first pass and on every device at
     once where Stage 2 is sharded (``ShardedDualSource.fill``; ``StoreGenotypeBlockSource.fill``). Nothing is read on
     the host, which holds none."""
     started = time.perf_counter()
@@ -373,13 +374,13 @@ model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
-    packed genotypes, the fit's state and, ``on_host``, the likelihood's arrays, else the two blocks being uploaded."""
+    packed genotypes, the fit's state and, ``on_host``, the likelihood's arrays, else the two pieces on their way to a card."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
-    working = likelihood_bytes(people, records, 0 if binary else covariates) if on_host else 2 * people * min(records, BLOCK_RECORDS)
-    beside = state_bytes(people, records, covariates) + working
+    working = likelihood_bytes(people, records, 0 if binary else covariates) if on_host else 2 * 2 * people * min(records, PIECE)
+    beside = state_bytes(people, records, covariates) + working  # a person of a piece takes less than 2 bytes
     # The genotypes are read as bytes before they are packed, also the sample that says how small they become.
     sample = sampled(candidates)
     needed = beside + sample.shape[0] * people

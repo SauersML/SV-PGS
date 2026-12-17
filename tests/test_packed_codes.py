@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.packed_codes import PackedCodes, room, stretch
+from sv_pgs.packed_codes import GROUP, WARP, PackedCodes, Places, room, stretch
 
 PEOPLE = 1_037
 """No multiple of 4 or 8."""
@@ -57,6 +57,23 @@ def test_a_stretch_begins_and_ends_anywhere(packed: tuple[PackedCodes, np.ndarra
         for record in range(codes.shape[0]):
             found = stretch(form.arrays, record, start, stop, np.empty(room(stop - start), dtype=np.int8))
             assert np.array_equal(found, codes[record, start:stop].astype(np.int64) - 127), (record, start, stop)
+
+
+def test_a_card_s_form_holds_every_code(packed: tuple[PackedCodes, np.ndarray]) -> None:
+    """Of records in any order and of all three kinds, the most frequent code a fraction among them. What was in the arrays before is gone."""
+    form, codes = packed
+    order = np.random.default_rng(3).permutation(codes.shape[0])
+    signed, groups = codes[order].astype(np.int64) - 127, -(-codes.shape[1] // GROUP)
+    others = signed % 127 != 0
+    assert groups > 1 and set(form.kind.tolist()) == {0, 2, 8} and np.any((form.kind == 0) & (form.base % 127 != 0))
+    out = Places(
+        np.full(order.size + 1, 7), np.full((order.size, groups, WARP), 7, np.uint32), np.full((order.size, groups), 7, np.uint32), np.full(int(others.sum()), 7, np.int8))
+    form.places(order, out)
+    found = (out.words.view(np.uint8).reshape(order.size, -1, 1) >> np.arange(0, 8, 2) & 3).reshape(order.size, -1)[:, : codes.shape[1]]
+    assert np.array_equal(found == 3, others) and np.array_equal(found[~others] * 127 - 127, signed[~others])
+    assert np.array_equal(out.others, signed[others]) and np.array_equal(np.diff(out.first), others.sum(axis=1)) and out.first[0] == 0
+    for group in range(groups):
+        assert np.array_equal(out.ahead[:, group], others[:, : group * GROUP].sum(axis=1))
 
 
 def test_the_sums_are_those_of_the_signed_codes(packed: tuple[PackedCodes, np.ndarray]) -> None:
