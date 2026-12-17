@@ -10,8 +10,7 @@ of its own that can be killed, so a crash, a hang and a dead process are results
   (``full_data_fit.ridge_fit``); ``failed``, not even that; ``refused``, one sentence before the work starts; ``crash``, an exception that ended the call and with it every trait; ``limit``, over the
   seconds allowed; ``died``, the process ended by itself.
 - ``r2``: of the score with the true genetic value in the 500, and ``ridge_r2`` that of ridge regression with its variance by
-  restricted likelihood, worked out here from the same data; ``moment_r2`` with the moment estimate instead, as the
-  package's ridge has it. ``collapse`` is ``yes`` where the first is lower by more than
+  restricted likelihood, worked out here from the same data. ``collapse`` is ``yes`` where the first is lower by more than
   ``CLEARLY`` and by more than a fifth.
 - ``left_out``: what a fit can know about itself without the truth, for quantitative traits. Half the training people times the log
   of ridge's generalized cross-validation over the fit's, n |y - f|^2 / (n - tr df/dy)^2: positive where the fit predicts a person
@@ -55,7 +54,7 @@ SCORED = 500
 CLEARLY = 0.02
 STOPPED = 10
 COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
-COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2", "moment_r2",
+COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
            "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "fallback", "fallback_r2", "again", "commit", "note")
 
 
@@ -250,11 +249,9 @@ def divergence(scoring, noise: float, codes: np.ndarray, basis: np.ndarray) -> f
     return total + float(law.weights @ np.sum(about**2, axis=1)) / noise
 
 
-def ridge(data: Data, index: int) -> tuple[np.ndarray, float, np.ndarray]:
+def ridge(data: Data, index: int) -> tuple[np.ndarray, float]:
     """(score of the people scored, generalized cross-validation) of ridge regression on standardized dosages, the share of the
-    genetic variance where the restricted likelihood is highest, and the score with the moment estimate's share."""
-    from sv_pgs.scale_mixture_ep import moment_start
-
+    genetic variance where the restricted likelihood is highest."""
     rows = np.flatnonzero(data.training[:, index])
     scored = np.arange(data.people, data.people + SCORED)
     spread = data.dosage[rows].std(axis=0)
@@ -265,7 +262,7 @@ def ridge(data: Data, index: int) -> tuple[np.ndarray, float, np.ndarray]:
     residual = outcome - basis @ (basis.T @ outcome)
     freedom = rows.size - basis.shape[1]
     if freedom <= 1 or residual @ residual <= 1e-20 * (outcome @ outcome) or not varying.any():
-        return np.zeros(SCORED), np.nan, np.zeros(SCORED)
+        return np.zeros(SCORED), np.nan
     train = standard[rows] - basis @ (basis.T @ standard[rows])
     values, vectors = np.linalg.eigh(train @ train.T)
     values, turned = np.maximum(values, 0.0), vectors.T @ residual
@@ -277,20 +274,9 @@ def ridge(data: Data, index: int) -> tuple[np.ndarray, float, np.ndarray]:
     grid = np.linspace(1e-4, 0.999, 60)
     lowest = int(np.argmin([misfit(share) for share in grid]))
     share = float(minimize_scalar(misfit, bounds=(grid[max(lowest - 1, 0)], grid[min(lowest + 1, 59)]), method="bounded").x)
-    size, square = float(values.sum()), float(values @ values)
-    moment = moment_start(
-        target_square=float(turned @ turned), residual_dimension=float(freedom), score_square=float(values @ turned**2), gram_trace=size,
-        weighted_diagonal=size, weighted_square=square, gram_square=square,
-    )
-
-    def effects_at(share: float) -> np.ndarray:
-        return share * train.T @ (vectors @ (turned / (share * values + 1.0 - share)))
-
-    total, effects = share * values + 1.0 - share, effects_at(share)
-    return (
-        standard[scored] @ effects, cross_validation(residual - train @ effects, float(np.sum(share * values / total)) + basis.shape[1]),
-        standard[scored] @ effects_at(moment.mean_variance / (moment.mean_variance + moment.noise)),
-    )
+    total = share * values + 1.0 - share
+    effects = share * train.T @ (vectors @ (turned / total))
+    return standard[scored] @ effects, cross_validation(residual - train @ effects, float(np.sum(share * values / total)) + basis.shape[1])
 
 
 def squared_correlation(score: np.ndarray, truth: np.ndarray) -> float:
@@ -306,9 +292,9 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     scored = np.arange(data.people, data.people + SCORED)
     for index, trait_name in enumerate(model.model_names):
         own = model_subset(model, [trait_name])
-        reference, ridge_error, by_moments = ridge(data, index)
+        reference, ridge_error = ridge(data, index)
         row: dict[str, object] = {"ridge_r2": squared_correlation(reference, data.genetic[scored, index]),
-                                  "moment_r2": squared_correlation(by_moments, data.genetic[scored, index]), "converged": "yes" if own.converged[0] else "no"}
+                                  "converged": "yes" if own.converged[0] else "no"}
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
         # Ridge's prior has no coefficients.
         without_search = own.scoring[0].store_rows.size > 0 and own.hyperparameters[0].coefficients.size == 0
