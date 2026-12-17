@@ -1,0 +1,67 @@
+# How much could it help a score to know what each variant does to the genome?
+
+*Written before any trait was drawn or fitted for this question.*
+
+**Question.** `sv-pgs annotate` says for each SNV, indel and SV which genes, conserved bases and regulatory elements it changes. If the effects on a
+trait follow function as strongly as published studies say, how much better does a score get when the prior knows these annotations? How much of it reaches
+people of other ancestries, and what do useless annotations cost?
+
+**Answer.** Not known yet.
+
+## How the traits are drawn
+
+Real haplotypes of chromosome 22 with their SVs, as in the other studies here. Each stretch of functional sequence is an element, and an element matters for
+the trait with a probability that follows its published enrichment, which is the heritability of common SNVs in such sequence over their number:
+
+| Element | Enrichment | From |
+|---|---|---|
+| coding exon with a conserved element | 19.8 | Sullivan et al. 2023: conserved among mammals and in an exon, 34 traits of UK Biobank |
+| other coding exon | 7.2 | Sullivan et al. 2023: nonsynonymous |
+| conserved element outside exons | 6.15 | Sullivan et al. 2023: conserved among mammals, not in an exon, 63 studies |
+| promoter-like element | 5.1 | Hujoel et al. 2019: promoters |
+| enhancer-like element | 2.5 | Hujoel et al. 2019: enhancers |
+| anything else | what makes the mean of all small variants 1 | |
+
+- **A small variant** has the probability of the strongest element that it lies in. On average 1% of the small variants have an effect.
+- **An SV follows the same law through what it removes or doubles:** each element in it matters with that element's probability, and the effects of those
+  that matter add up. An SV without any element counts as one variant of ordinary sequence.
+- Whether function raises the *number* of variants with an effect, as here, or the *size* of their effects isn't settled. The first is the main case, the
+  second a check.
+- A second set of traits gives an SV ten times the variance for each element, because it removes an element that an SNV only alters.
+
+**The truth isn't made of the annotations that are tested.** It comes from other tables: RefSeq's exons, conserved elements among 100 vertebrates, and ENCODE's
+fourth registry of regulatory elements. The annotations read GENCODE, phyloP over 241 mammals and the third registry. So they can only be as good as such
+tables agree.
+
+## What is compared
+
+1. **The upper limit, without the engine:** the exact posterior mean by Gibbs sampling, given the true prior; given the best prior that a function of the
+   annotations can make; and given a prior that knows only the shares and variances of SVs and of small variants.
+2. **The engine:** fitted with no annotations but length and frequency; with the true expected variance as an annotation; with the ten annotations; with the
+   same ten shuffled among the variants of a class, which makes them useless; and with both.
+
+Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
+squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
+
+Fits in which an annotation's weight was never tried say nothing about it. They are counted apart.
+
+## What was expected
+
+`predicted.tsv`. The gain should be modest here, because one variant in seven of the region is in the set and each signal has few candidates. Published gains of
+annotations are 3 to 4% with one million SNPs and 11% with seven million (SBayesRC). It should be largest where the data say little: few cases, and other
+ancestries, for whom the right variant matters more than a good tag.
+
+## What is known already
+
+- **SBayesRC** (Zheng et al. 2024) learns from about a hundred annotations how many SNPs have effects and how large they are: 14% more accurate in Europeans and 34% in
+  Africans than SBayesR with fewer SNPs and no annotations. **LDpred-funct** (Márquez-Luna et al. 2021) and **PolyFun** (Weissbrod et al. 2020) set each
+  SNP's prior variance from its annotations before the fit. All three are for SNPs.
+- **For SVs** there are scores of how harmful a single SV is, such as CADD-SV and the regulatory disruption score of Han et al. 2020. The latter predicts the
+  change in expression mostly from the share of a gene's exons that is removed.
+- We found no polygenic score with a functional prior for SVs, and no published split of the heritability of SVs by function. That is what we found, and no
+  claim to be the first.
+
+## What this can't show
+
+Whether real effects follow function in this way: the traits are drawn to do so. `function_expression` asks that in real data. The enrichments were
+measured for common SNVs; that SVs follow them through what they remove is an assumption.

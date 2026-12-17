@@ -165,7 +165,7 @@ def touched(starts: I64Array, ends: I64Array, first: I64Array, stop: I64Array) -
     return np.searchsorted(np.sort(starts), stop, side="left") - np.searchsorted(np.sort(ends), first, side="right")
 
 
-def _changed_spans(variants: Sequence[Variant]) -> tuple[I64Array, I64Array, I64Array]:
+def changed_spans(variants: Sequence[Variant]) -> tuple[I64Array, I64Array, I64Array]:
     """(variant, first, stop) of the reference bases that describe each variant: one line each, two for an inversion."""
     lines = []
     for number, variant in enumerate(variants):
@@ -194,7 +194,7 @@ def annotate(variants: Sequence[Variant], reference: Reference) -> tuple[dict[st
         there = "" if variant.kind else reference.sequence[variant.first : variant.stop]
         if any(one != other and {one, other} <= bases for one, other in zip(variant.ref, there)):
             raise InputError(f"{reference.chrom}:{variant.first + 1} has the reference bases {variant.ref}, but hg38 has {there} there")
-    number, first, stop = _changed_spans(variants)
+    number, first, stop = changed_spans(variants)
 
     def summed(values: NDArray) -> F64Array:
         return np.bincount(number, weights=values, minlength=count)
