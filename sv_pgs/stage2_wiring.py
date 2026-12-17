@@ -205,7 +205,7 @@ def card_memory(source: StreamedDualSource, statistics: GenotypeSufficientStatis
     ties, people = statistics.ties, statistics.sample_count
     of_block = np.bincount(np.searchsorted(statistics.block_boundaries, ties.group, side="right") - 1)
     shared, turn = codes_bytes(people, ties.member_count, int(np.sum(-(-of_block // PIECE)))), solve_bytes(people, size.columns + size.strong, size.products, on_card=True)
-    model, free = card_bytes(ties.member_count, people) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
+    model, free = card_bytes(ties.member_count, people, size.covariates) + LIBRARIES_BYTES, grantable(source.array_module, budget.working_bytes)
     if free < shared + turn + model:
         raise TooLittleMemory(
             f"{people:,} people and {ties.member_count:,} records need {(shared + turn + model) / 1e9:.1f} GB of the graphics card's memory, and {free / 1e9:.1f} GB "

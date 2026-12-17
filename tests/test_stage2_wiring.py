@@ -1030,7 +1030,7 @@ def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> 
     for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
         held = max(HOST_PIECE_BYTES, *(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders)))
         further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
-        on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples))
+        on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples, covariates))
         for fits in (1, 3, 100):
             for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
                 host = host_memory(share, members, samples, covariates, orders)

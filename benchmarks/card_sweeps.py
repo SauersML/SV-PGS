@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs import card_genotypes, card_sweep, wide_sweeps
-from sv_pgs.card_genotypes import CardGenotypes, People
+from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.compute_budget import _cupy
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE, Pieces
@@ -145,18 +145,16 @@ def main() -> None:
 
     def laid(source: Source) -> tuple[Pieces, CardCodes]:
         pieces, records = Pieces([np.arange(*bound) for bound in source.bounds]), source.order.size
-        return pieces, CardCodes(cupy, pieces, np.arange(records), np.ones(records), covariates)
+        return pieces, CardCodes(cupy, pieces, np.arange(records), np.ones(records), people)
 
     # The base's own x'Wx, which every copy of a record has.
     source = Source(cupy, codes, BASE, means, scales)
     _pieces, own = laid(source)
-    sweeps = own.seated(source, most)
-    on_card = cupy.zeros((most, sweeps.genotypes.people), dtype=np.float32)
-    on_card[:, :people] = cupy.asarray(weights)
+    genotypes_on_card, state = own.weighted(source, [own.covariates(covariates)] * most, weights)
     squares = np.empty((BASE, most))
-    for here, found, _regressions in sweeps.genotypes.squares(People(cupy, sweeps.covariates, on_card, cupy.zeros_like(on_card), np.arange(most))):
+    for here, found, _regressions in genotypes_on_card.squares(state):
         squares[own.members[here]] = found.get()
-    del source, own, sweeps, on_card, found
+    del source, own, genotypes_on_card, state, found
     cupy.get_default_memory_pool().free_all_blocks()
 
     grid = np.linspace(-18.0, -2.0, NODES)
@@ -180,7 +178,7 @@ def main() -> None:
             zeros, some = np.zeros((given.records, traits)), slice(traits)
             # The models first: while they are built, two copies of their arrays are on the card, and the tables not yet.
             kept = WideSweeps(own, classes, [entering(
-                own, pieces.turns, weights=weights[some], residuals=residuals[some], squares=squares[source.order][:, some], log_scale=zeros, mean=zeros, noise=np.ones(traits),
+                own, pieces.turns, own.covariates(covariates), weights=weights[some], residuals=residuals[some], squares=squares[source.order][:, some], log_scale=zeros, mean=zeros, noise=np.ones(traits),
                 log_density=np.broadcast_to(log_density, (traits, CLASSES, NODES)), grid=np.broadcast_to(grid, (traits, NODES)),
             )])
             cupy.get_default_memory_pool().free_all_blocks()
@@ -213,7 +211,7 @@ def main() -> None:
     _pieces, own = laid(source)
     for traits in given.curvatures:
         products = "tile"
-        asked = [(own, weights[trait % most], 1.0, host.random(given.records), rng.standard_normal((people, given.columns))) for trait in range(traits)]
+        asked = [(own, own.covariates(covariates), weights[trait % most], 1.0, host.random(given.records), rng.standard_normal((people, given.columns))) for trait in range(traits)]
 
         def step() -> float:
             started = time.perf_counter()

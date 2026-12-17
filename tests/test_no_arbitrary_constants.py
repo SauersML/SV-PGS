@@ -203,7 +203,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('card_genotypes.py', 'CardGenotypes.arrange'): ('definitional', frozenset({4, 127.0, 128.0}), 'the signed code of a homozygote, whose dosages 0, 1, 2 are -127, 0, 127; the power of two next to it, by which other codes are divided exactly; and the shift\'s place in a record\'s way (cuda/genotypes.cu)'),
     ('card_genotypes.py', 'CardGenotypes.back_directly'): ('definitional', frozenset({8}), 'bytes of a float64'),
     ('card_genotypes.py', 'CardGenotypes.there_directly'): ('definitional', frozenset({8}), 'bytes of a float64'),
-    ('card_genotypes.py', 'CardGenotypes.back'): ('definitional', frozenset({8}), 'bytes of a float64'),
+    ('card_genotypes.py', 'CardGenotypes._back'): ('definitional', frozenset({8}), 'bytes of a float64'),
     ('card_genotypes.py', 'CardGenotypes._sums_there'): ('definitional', frozenset({8}), 'bytes of a float64'),
     ('phenotype_measurement.py', 'FIT_TOLERANCE'): ('derived', frozenset({4}), 'searches compare spans of four evidence values to EVIDENCE_TOLERANCE; fits short of their maxima by a quarter of it move a span by at most half'),
     ('phenotype_measurement.py', 'TRIAL_NODES'): ('derived', frozenset({8}), "a trial step past this many times a person's nodes is shortened, never approximated: it changes the time alone"),

@@ -12,7 +12,8 @@
 // Bytes for a block of B records with F codes that are no whole genotype, and D columns: decode N B / 4 + F in, 2 N B out; ``move`` 20 N D in, 4 N D out; ``cut_people`` 8 N D in, 8 N D
 // out. The products read 2 N B each. At 128 columns the 1,024 multiply-adds of two pieces both ways stand against 6 bytes a genotype.
 //
-// COVARIATES is a constant of the caller, the only one.
+// COVARIATES is a constant of the caller, the only one: the most covariates that one of the diseases has. ``covariates`` [disease] is where its own are,
+// [COVARIATES][person], 0 past its last one.
 
 #include "packed.h"
 #include "moves.h"
@@ -138,7 +139,7 @@ extern "C" __global__ void cut_records(
 #define CHUNK 8192
 extern "C" __global__ void move(
     const float* const sums, const float* const peaks, const double* const centres, const float* const weights, const int* const owner,
-    const float* const covariates, float* const residuals, double* const kept, const int people, const int chunks, const int again,
+    const float* const* const covariates, float* const residuals, double* const kept, const int people, const int chunks, const int again,
     const int parts)
 {
     __shared__ double part_of[8][PARTS];
@@ -149,7 +150,7 @@ extern "C" __global__ void move(
     double part[PARTS];
     take_off(
         [=](const int person) { return (float)(unit * joined(own + person, people, parts) - centre); }, chunk * CHUNK + threadIdx.x, min((chunk + 1) * CHUNK, people),
-        blockDim.x, weights + (long long)owner[column] * people, covariates, people, residuals + (long long)column * people, part);
+        blockDim.x, weights + (long long)owner[column] * people, covariates[owner[column]], people, residuals + (long long)column * people, part);
     keep(part, part_of, kept + ((long long)column * chunks + chunk) * PARTS);
 }
 
@@ -184,15 +185,15 @@ extern "C" __global__ void covariate_steps(
 
 // r = r - w (C a), and r as the factor of X'r, or r alone with ``parts`` = 0. The peak is from before this step: float16 holds the pieces up to twice of it.
 extern "C" __global__ void cut_people(
-    float* const residuals, const float* const weights, const int* const owner, const float* const covariates, const float* const steps,
+    float* const residuals, const float* const weights, const int* const owner, const float* const* const covariates, const float* const steps,
     const float* const peaks, unsigned short* const pieces, const int people, const int parts)
 {
     const int column = blockIdx.y, person = blockIdx.x * blockDim.x + threadIdx.x;
     if (person >= people) return;
-    const float* const step = steps + column * COVARIATES;
+    const float *const step = steps + column * COVARIATES, *const own = covariates[owner[column]];
     float line = 0.0f;
     #pragma unroll
-    for (int i = 0; i < COVARIATES; ++i) line = fmaf(step[i], covariates[(long long)i * people + person], line);
+    for (int i = 0; i < COVARIATES; ++i) line = fmaf(step[i], own[(long long)i * people + person], line);
     const long long at = (long long)column * people + person;
     const float now = residuals[at] - weights[(long long)owner[column] * people + person] * line;
     residuals[at] = now;
@@ -221,15 +222,17 @@ extern "C" __global__ void join_records(
 // which the nearest number would miss in the same direction for all of them: each person's is rounded up as often as it is close to the upper one instead,
 // by multiples of the golden section, which fill the unit evenly.
 extern "C" __global__ void cut_weights(
-    const float* const weights, const float* const covariates, const float* const peaks, const int first, const int by_covariate, const int people, unsigned short* const pieces)
+    const float* const weights, const float* const* const covariates, const float* const peaks, const int first, const int by_covariate, const int people,
+    unsigned short* const pieces)
 {
     const int column = blockIdx.y, person = blockIdx.x * blockDim.x + threadIdx.x, number = first + column;
     if (person >= people) return;
     const float per_peak = peaks[number] > 0.0f ? WHOLE / peaks[number] : 0.0f;
     if (by_covariate) {
-        const float weight = weights[(long long)(number / COVARIATES) * people + person];
+        const int disease = number / COVARIATES;
+        const float weight = weights[(long long)disease * people + person];
         const unsigned upwards = (unsigned)person * 2654435769u >> 19;
-        cut_briefly(weight * covariates[(long long)(number % COVARIATES) * people + person], per_peak, pieces + (long long)column * people + person, upwards);
+        cut_briefly(weight * covariates[disease][(long long)(number % COVARIATES) * people + person], per_peak, pieces + (long long)column * people + person, upwards);
     } else {
         unsigned short* const high = pieces + (2LL * column) * people + person;
         cut_finely(weights[(long long)number * people + person], per_peak, high, high + people);

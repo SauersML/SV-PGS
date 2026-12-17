@@ -539,10 +539,10 @@ def turn_bytes(members: int, columns: int) -> int:
 _METRICS = ("the main fixed point's oracle", "a mode's", "the accepted fixed point's", "the trial's")
 
 
-def card_bytes(members: int, samples: int) -> int:
+def card_bytes(members: int, samples: int, covariates: int) -> int:
     """A card's bytes that a model's fit holds beside its ``working_bytes``, and at the most a further order of its mode search: its likelihood, the
     ``_METRICS``, each with its weights, their roots and a variance for every record (``DualModels``), and its sweeps."""
-    return likelihood_bytes(samples, members) + _FLOAT_BYTES * len(_METRICS) * (members + 2 * samples) + model_bytes(samples, members)
+    return likelihood_bytes(samples, members) + _FLOAT_BYTES * len(_METRICS) * (members + 2 * samples) + model_bytes(samples, members, covariates)
 
 
 @dataclass(frozen=True)
@@ -787,7 +787,8 @@ class _FullDataMeanField:
             binary_columns = [model for model, model_sites in enumerate(self.sites) if model_sites is not None]
             if len(binary_columns) != sum(1 for key in gaussian.metric_key if key is not None):
                 raise ValueError("the likelihood's binary models must be this oracle's")
-        self._codes: Any = None  # the visiting order's genotypes on a card (``card_codes``)
+        self._codes: Any = None  # the visiting order's genotypes on a card (``card_codes``) and the covariates beside them
+        self._card_covariates: Any = None
         self._install_metric()
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
@@ -897,7 +898,8 @@ class _FullDataMeanField:
             squares = np.asarray(to_host(column_squares(self.gaussian.source, single, self.gaussian.count, across)), dtype=np.float64)[:, 0]
             regressions = None if across is None else across[:, 0]
         else:
-            squares, regressions = self.gaussian.source.together(card_squares, (codes, model_sites.weights, np.asarray(to_host(factor), dtype=np.float64)))
+            wanted = codes, self.card_covariates(codes), model_sites.weights, np.asarray(to_host(factor), dtype=np.float64)
+            squares, regressions = self.gaussian.source.together(card_squares, wanted)
             self.gaussian.count.note(1 + regressions.shape[1], "column-squares")
         columns = squares, regressions, factor
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
@@ -1000,7 +1002,9 @@ class _FullDataMeanField:
             squares, image, moment, fitted = source.together(_variance_sums, (grouped, weighted, factor, of_groups))
             variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
         else:
-            variance = source.together(card_spreads, (codes, sites.weights, np.asarray(to_host(factor), dtype=np.float64), grouped, held))
+            variance = source.together(
+                card_spreads, (codes, self.card_covariates(codes), sites.weights, np.asarray(to_host(factor), dtype=np.float64), grouped, held),
+            )
             fitted = _times(source, of_groups[:, None])[:, 0]
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
@@ -1174,7 +1178,7 @@ class _FullDataMeanField:
         if codes is not None:
             # The solve's blocks stay on the card, beside the genotypes that the sweeps have there. Opening these is most of a product's time, so the solves that
             # have their turn go in step from their first products on.
-            own = codes, np.square(root[:, model]), noise
+            own = codes, self.card_covariates(codes), np.square(root[:, model]), noise
             with source.turn(on_card=True), contextlib.ExitStack() as solving:
                 def onto(*parts: Any) -> Any:
                     columns = asked(card_columns, *own, grouped, *parts)
@@ -1258,15 +1262,21 @@ class _FullDataMeanField:
     def card_codes(self, source: Any) -> Any:
         """The members' genotypes in pieces for the one card that ``source`` is on (``wide_sweeps.card_codes``), or None."""
         if self._codes is None:
-            self._codes = card_codes(source, self.pieces, self.ties.group, self.sign, self.gaussian.covariates)
+            self._codes = card_codes(source, self.pieces, self.ties.group, self.sign)
         return self._codes
+
+    def card_covariates(self, codes: Any) -> Any:
+        """The models' covariates on the card of ``codes``."""
+        if self._card_covariates is None:
+            self._card_covariates = codes.covariates(self.gaussian.covariates)
+        return self._card_covariates
 
     def card_part(self, codes: Any, requests: dict[int, MixtureHyperparameters]) -> Any:
         """The models of ``requests`` as they stand on the host, for their first sweep there."""
         models = sorted(requests)
         return entering_card(
-            codes, self.pieces.turns, weights=self.weights[:, models].T, residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models],
-            log_scale=np.column_stack([log_scale(self.prior, requests[model].coefficients) for model in models]), mean=self.mean[:, models], noise=self.noise[models],
+            codes, self.pieces.turns, self.card_covariates(codes), weights=self.weights[:, models].T,
+            residuals=np.stack([self.residual[model] for model in models]), squares=self.member_squares[:, models], log_scale=np.column_stack([log_scale(self.prior, requests[model].coefficients) for model in models]), mean=self.mean[:, models], noise=self.noise[models],
             log_density=np.stack([class_log_density(self.prior, requests[model].coefficients) for model in models]),
             grid=np.tile(self.prior.log_variance_grid, (len(models), 1)),
         )
