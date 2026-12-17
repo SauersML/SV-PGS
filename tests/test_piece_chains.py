@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tracemalloc
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numba
 import numpy as np
@@ -155,6 +156,27 @@ def test_a_size_without_a_density_ends_the_draw() -> None:
     for nothing in (np.nan, -np.inf):
         with pytest.raises(FloatingPointError, match="log density"):
             _factor(lambda _size: nothing, np.random.default_rng(1))
+
+
+def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
+    """With few people a chain can explain all but nothing of its trait. The likelihood is then 1e24 and its width 1e-12: a level less than that by about 1 is no
+    other number, and a chain looked for its next size for ever."""
+    asked = []
+
+    def high(size: float) -> float:
+        asked.append(size)
+        assert len(asked) < 1_000, "it doesn't end"
+        return 1e24 * np.exp(size) * (1.0 - 0.5 * np.exp(size))
+
+    assert abs(_factor(high, np.random.default_rng(2))) < 1e-6
+
+    chains, target, taken = 4_000, np.array([0.6, 0.8]), []
+    # The effects explain the whole trait, so the best factor is 1.
+    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.zeros(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
+    rescaled(moving, target, np.full(chains, 1e-24), np.ones(chains), lambda _place: 0.0, np.random.default_rng(3))
+    # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
+    moves = (taken[0] - 1.0) / 1e-12
+    assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06
 
 
 def test_a_chain_never_holds_more_than_counted() -> None:
