@@ -2450,8 +2450,8 @@ def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monke
 
 
 @pytest.mark.parametrize("classes", [np.repeat([0, 1], 6), np.tile([0, 1], 6)], ids=["consecutive", "interleaved"])
-@pytest.mark.parametrize("piece", [1, 1 << 25])
-def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(monkeypatch: pytest.MonkeyPatch, classes: np.ndarray, piece: int) -> None:
+@pytest.mark.parametrize("span", [5, 512])
+def test_the_moves_of_the_moments_are_the_same_in_blocks_of_any_size(monkeypatch: pytest.MonkeyPatch, classes: np.ndarray, span: int) -> None:
     """Every variant once, with its own class's density derivatives and its row of the scale design, along each combination of the directions."""
     from types import SimpleNamespace
 
@@ -2463,20 +2463,22 @@ def test_the_moves_of_the_moments_are_the_same_in_tiles_of_any_size(monkeypatch:
         class_rows=tuple(np.flatnonzero(classes == label) for label in (0, 1)), class_count=2, grid_size=5, density_size=10, scale_size=3, scale_design=design,
     )
     directions, combinations = generator.standard_normal((13, 4)), generator.standard_normal((4, 2))
-    along = directions @ combinations
-    of_class = along[:10].reshape(2, 5, 2)[classes]
+    of_class = directions[:10].reshape(2, 5, 4)[classes]
     means, seconds = (
-        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ along[10:])
+        np.einsum("jk,jks->js", values, of_class) + fields[name][:, None] * (design @ directions[10:])
         for values, name in zip(by_density, ("mean_by_log_scale", "second_by_log_scale"))
     )
-    found, seen = np.zeros((2, 12, 2)), np.zeros(12, dtype=int)
-    monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
-    for rows, tile_means, tile_variances in derivatives.moves(prior, directions, _WORKING_BYTES, combinations):
-        found[0][rows], found[1][rows] = tile_means, tile_variances
-        seen[rows] += 1
-    np.testing.assert_array_equal(seen, 1)
-    np.testing.assert_allclose(found[0], means, atol=1e-13)
-    np.testing.assert_allclose(found[1], seconds - 2.0 * fields["mean"][:, None] * means, atol=1e-13)
+    variances = seconds - 2.0 * fields["mean"][:, None] * means
+    weight, by_mean, by_variance = generator.standard_normal((3, 12))
+    monkeypatch.setattr(engine, "_block_side", lambda: span)
+    moves = engine._DensityMoves(lambda: derivatives, prior, directions)
+    square, pull = moves.sums(weight, by_mean, by_variance)
+    np.testing.assert_allclose(square, means.T @ (weight[:, None] * means), atol=1e-12)
+    np.testing.assert_allclose(pull, by_mean @ means + by_variance @ variances, atol=1e-12)
+    columns = np.full((12, 3), 7.0)
+    moves.columns(combinations, weight, columns)
+    np.testing.assert_allclose(columns[:, :2], weight[:, None] * (means @ combinations), atol=1e-13)
+    np.testing.assert_array_equal(columns[:, 2], 7.0)
 
 
 def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic_gc(monkeypatch):
@@ -3269,6 +3271,30 @@ def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weig
     ))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
+
+
+def test_a_plan_whose_end_has_no_value_leaves_its_promise_open(monkeypatch):
+    """V is flat around the place where x stands, and the plan promises 5 nats further on. The whole step's end has no certified value, and
+    half the step gains nothing yet. What lies beyond is not known, so the fit is not certified, and says what it was promised."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.zeros(len(prior.smoothing_blocks)))
+    size, target, tried = start.coefficients.size, start.coefficients - 1.0, []
+
+    def outer_state(_prior, hyperparameters, *arguments):
+        tried.append(float(np.mean(start.coefficients - hyperparameters.coefficients)))
+        return None if np.array_equal(hyperparameters.coefficients, target) else _stub_state(size, offset=0.0)
+
+    _stub_engine(
+        monkeypatch, outer_state=outer_state, gradient=lambda *arguments: np.zeros(size),
+        hyper_step=lambda _prior, hyperparameters, *arguments, **options: _stub_step(replace(hyperparameters, coefficients=target), 5.0),
+        newton=lambda view, weights, coefficients, *arguments: _stub_newton(view, weights, coefficients, np.zeros(size), 0.0),
+    )
+    monkeypatch.setattr(engine, "_path_gain", lambda *arguments: (0.0, 0.0))
+    fixed_point = _stub_point(prior, cavity, precision_norm=lambda direction: 0.0, evidence_offset=0.0)
+    (fit,) = fit_hyperparameters(prior, [start], lambda hyperparameters: [fixed_point], _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert 1.0 in tried and 0.5 in tried
+    assert not fit.certified and fit.remaining_gain >= 5.0
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):

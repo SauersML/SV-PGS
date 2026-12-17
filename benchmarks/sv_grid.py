@@ -332,7 +332,7 @@ def compared(both: pd.DataFrame) -> pd.DataFrame:
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv``: each cell's gain per share with its error over the sets of people, and what each rule said. ``rules.tsv``: how often a rule
     was right, and the second rule's squared error less the first one's over all traits, with an error over the studies, each a set of people.
-    ``compare.tsv``: SV-PGS beside the exact posterior."""
+    ``gains.tsv``: SV-PGS beside the exact posterior."""
     if not (folder / "fits.tsv").exists():
         return {}
     fits = pd.read_csv(folder / "fits.tsv", sep="\t").query("acting_svs <= svs")  # one that wants more SVs than its cell has got another prior than its effects
@@ -364,7 +364,7 @@ def tables(folder: Path) -> dict[str, str]:
                 more = (error - errors[CONTEST[0]]).groupby(members["study"]).mean()
                 row |= {f"more_than_{CONTEST[0]}": more.mean(), "se": more.std(ddof=1) / np.sqrt(more.size)}
             judged.append(row)
-    return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("rules.tsv", pd.DataFrame(judged)), ("compare.tsv", compared(both)))}
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("rules.tsv", pd.DataFrame(judged)), ("gains.tsv", compared(both)))}
 
 
 def main() -> None:
