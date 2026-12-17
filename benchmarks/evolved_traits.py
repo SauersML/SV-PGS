@@ -14,7 +14,8 @@ Every form is scaled to the same heritability in Europeans. The genetic value co
 
 The **scores**: SV-PGS as shipped, without the structural variants, and with the true relation of size, frequency and type given
 (``given``); ridge regression; the exact posterior mean under that relation (``best``), and under the same one without frequency
-(``best_no_frequency``); LDpred2 and MegaPRS. The true relation is that of all other seeds' regions together (``Relation``).
+(``best_no_frequency``); LDpred2 and MegaPRS, each as it is usually run, on variants with a frequency of 1% or more, and once on all
+(``ldpred2_rare``, ``megaprs_rare``). The true relation is that of all other seeds' regions together (``Relation``).
 """
 from __future__ import annotations
 
@@ -491,7 +492,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                         np.savez(root / "records.npz", **people.records)
                         np.savez(root / "people.npz", covariates=people.covariates, training=~held)
                         np.savez(root / "traits.npz", trait=outcome)
-                        score = fit_and_score(method, "trait", root, len(os.sched_getaffinity(0)))["genetic_mean"]
+                        score = fit_and_score(method.removesuffix("_rare"), "trait", root, len(os.sched_getaffinity(0)), rare=method.endswith("_rare"))["genetic_mean"]
                     effects, per_record = None, {}
                 line["seconds"] = line.get("seconds", time.perf_counter() - started)
                 if effects is None:
@@ -507,13 +508,14 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
 
 
 EVERY = [f"{trait}_evolved" for trait in TRAITS]
-FULL = ["svpgs", "without_svs", "given", "ridge", "best", "best_no_frequency", "ldpred2", "megaprs"]
+OTHERS = ["ridge", "ldpred2", "ldpred2_rare", "megaprs", "megaprs_rare"]
+FULL = ["svpgs", "without_svs", "given", "best", "best_no_frequency", *OTHERS]
 OF_100_000, OF_500_000 = 0.0034, 0.0172
 """The region's heritability at which 10,000 people know as much about each variant as 100,000 or 500,000 do in a trait of heritability .5
 over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
 PLANS: dict[str, dict[str, object]] = {
     "main": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": EVERY, "methods": FULL},
-    "forms": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": [*(f"{trait}_shuffled" for trait in TRAITS), "drawn"], "methods": ["svpgs", "without_svs", "ridge", "ldpred2", "megaprs"]},
+    "forms": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": [*(f"{trait}_shuffled" for trait in TRAITS), "drawn"], "methods": ["svpgs", "without_svs", *OTHERS]},
     "weak": {"train": {HOME: 10_000}, "heritability": OF_100_000, "cases": 0, "traits": EVERY, "methods": FULL},
     "small": {"train": {HOME: 5_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     "large": {"train": {HOME: 30_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},

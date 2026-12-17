@@ -40,7 +40,7 @@ The genetic value counts every variant, also those too rare to be given to a met
 - **The traits:** as they evolved; `shuffled`, the same effects dealt out again among the records of the same type, which breaks only the
   relation to frequency; and `drawn`, as our other simulations set them (1% of the variants and 10% of the SVs act, an SV with ten times the
   variance).
-- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2; MegaPRS; and the best possible
+- **The scores:** SV-PGS; the same without SVs; SV-PGS with the true relation given; ridge regression; LDpred2 and MegaPRS, each as usual on variants with a frequency of 1% or more and once more on all; and the best possible
   score, the exact posterior mean under the true relation, once with and once without its dependence on frequency. The true relation comes from
   the other regions, never from the one scored.
 - **Trained on** 10,000 Europeans, and for the middle strength also on 5,000, on 30,000, and on 2,500 of each group. Scored in people held
