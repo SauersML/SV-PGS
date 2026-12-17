@@ -29,10 +29,10 @@ person's score holds the truth.
 |---|---|---|---|---|---|---|
 | `main` | .585 | | 74% | .653 | | 79% |
 | `average` | +.003 (.003) | 2% | 75% | +.004 (.005) | 10% | 79% |
-| `joint` | +.042 (.010) | 30% | 82% | +.016 (.005) | 38% | 93% |
-| `joint_32` | +.028 (.008) | 20% | 79% | +.010 (.004) | 24% | 85% |
-| `main, near_start` | +.006 (.009) | 4% | 76% | +.006 (.007) | 16% | 79% |
-| `main, true_prior` | +.141 (.016) | all | 98% | +.041 (.012) | all | 98% |
+| `joint` | +.042 (.010) | 30% | 82% | +.015 (.005) | 38% | 93% |
+| `joint_32` | +.028 (.008) | 20% | 79% | +.009 (.004) | 23% | 85% |
+| `main, near_start` | +.006 (.009) | 4% | 76% | +.006 (.007) | 15% | 79% |
+| `main, true_prior` | +.141 (.016) | all | 98% | +.040 (.012) | all | 98% |
 
 A better start doesn't help, so the search isn't what fails. In draws 49 and 67 even the exact evidence puts the wrong prior first, by .9 and 1.1 nats: no
 better approximation of the evidence can cure those two. (All such comparisons are less the penalty on the prior's shape, .0 to 1.2 nats, as in the fit itself.
@@ -48,6 +48,9 @@ over the noise, without the diagonal. At the true prior the sum is within .1 nat
   value there. That can only happen where an effect's posterior variance is above the noise over its genotype's square, which no normal prior allows.
 - **Near that edge nothing blows up.** Of the 301 solutions with a value, none has bound + part more than .1 nats above the exact evidence. The largest part is 15
   nats. But the least stable solution comes first in draws 4, 44 and 49.
+- **It is no better as a weight of the solutions.** The people's scores are .16 standard deviations away from the exact posterior's under the same prior in the
+  runaway draws, whether a fit's solutions are weighed by the bound or by bound + part (.159 and .162; r2 .585 and .586), and less than .01 where there is one
+  solution. So the solutions themselves miss something of the posterior. The part can only help to choose the prior.
 
 Two replacements that always have a value (`forms.tsv`) are too low where they are needed, at the fit's own end in the runaway draws. Drawing each effect's component
 of the prior and averaging the part given the components misses 6.4 nats. Capping V at what the widest component alone would leave misses 3.1 nats; it names the
@@ -94,4 +97,5 @@ These versions need the study code of their time, which the tag has. One fit tak
     uv run python benchmarks/wrong_priors.py OUT --methods average=afa72066 joint=438e008b joint_32=4a2078f9 --at-once 4
 
 A version near main runs from main's own checkout, with `--methods NAME=COMMIT`. A second start leaves out the fits that have a row. Fits of ecf34d31 depended on the
-clock (repaired since): one of the twenty, draw 3, differed between two runs, by .4 in its bound and .001 in r2.
+clock (repaired since): one of the twenty, draw 3, differed between two runs, by .4 in its bound and .001 in r2. `seconds` is the fit's alone for
+`main` and `main, true_prior`; for the others it includes making the data and the columns.
