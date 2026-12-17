@@ -413,9 +413,14 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
     assert seed.components.shape == (count, seed.store_rows.shape[0])
     np.testing.assert_array_equal(seed.components[0], seed.means)
     assert seed.component_noises.shape == (count,) and np.all(seed.component_noises > 0.0)
-    # The fit's own noise is the mixture's; the seed starts at the main fixed point's.
+    # The fit's own noise is the mixture's; the seed starts at the main fixed point's. The mixture's other variances share it (``_average_variances``).
     assert seed.component_noises[0] == seed.noise
-    assert law.weights[:count] @ seed.component_noises == pytest.approx(float(saved.noise_variance[0]), rel=1e-12)
+    noise, others = float(saved.noise_variance[0]), float(law.weights[count:].sum())
+    if others == 0.0:
+        assert law.weights[:count] @ seed.component_noises == pytest.approx(noise, rel=1e-12)
+    else:
+        assert np.all(law.log_shift[:count] == 0.0) and np.all(law.log_shift[count:][law.weights[count:] > 0.0] != 0.0)
+        assert 0.5 < (noise - law.weights[:count] @ seed.component_noises) / others / seed.noise < 2.0
     assert seed.settled == (int(saved.certificate["budget_unresolved"][0]) == 0 and bool(saved.certificate["mixture_settled"][0]))
     # A directory that is no whole saved model is no seed (its reason logged), never an error.
     broken = arms.root / "broken"
