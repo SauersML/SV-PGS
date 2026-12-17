@@ -179,7 +179,7 @@ def assert_host_sweeps(problem, outcomes) -> None:
 def host_reference(problem, model, order, state, residual):
     """The dense sweep on the model's projected design, the members in sweep ``order``; ``state`` and
     ``residual`` in place (members in sweep order)."""
-    log_node_variance = problem["log_scale"][order, model][:, None] + problem["grid"][None, :]
+    log_node_variance = problem["log_scale"][order, model][:, None] + problem["grids"][model][None, :]
     return sweep(
         np.asfortranarray(problem["projected"][model][:, order]), np.ascontiguousarray(problem["squares"][order, model]), np.arange(order.shape[0]),
         problem["classes"][order], problem["log_density"][model], np.exp(log_node_variance), log_node_variance, float(problem["noise"][model]),
