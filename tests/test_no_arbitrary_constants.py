@@ -96,7 +96,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('product_statistics.py', 'PROBES'): ('derived', frozenset({32}), 'random columns of the estimate of ||G e_j||^2: relative standard error of their sum at most sqrt(2 / 32), and it moves the start of the empirical Bayes alone'),
     ('product_statistics.py', 'BLOCKS_READ'): ('derived', frozenset({3}), 'byte accounting of the blocks of codes live at once: the one at work, the next one and the one being read'),
     ('device_sweep.py', 'DIRECT_MODELS'): ('derived', frozenset({6}), 'models from which on the matrix products were as fast as the direct way with AVX-512, or faster, for 12,000 and 100,000 people (with AVX2 from 8 on); it changes the time and the last digits alone'),
-    ('host_kernels.py', '_CALL'): ('derived', frozenset({8}), 'columns of a BLAS call: the fewest at which the calls were about as fast as wide ones; it changes the time and the last digits alone'),
+    ('host_kernels.py', '_SMALL_CALL'): ('derived', frozenset({1_000_000}), 'multiplications of a BLAS call up to which its kernels for small matrices were seen to work; it changes the time and the last digits alone'),
     ('thin_factors.py', '_TOGETHER'): ('derived', frozenset({8}), 'columns of a BLAS call, as many as the products of the codes make at once; it changes the time and the last digits alone'),
     ('host_kernels.py', '_FOUR'): ('definitional', frozenset({4}), 'columns that _dot4 names and variants that _add4 names; it orders the terms of a sum and changes nothing else'),
     ('host_kernels.py', '_dot2'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
