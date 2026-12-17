@@ -222,8 +222,10 @@ def tables(folder: Path) -> dict[str, str]:
     predicted = predicted.rename(columns={"expected": "predicted", "low": "predicted_low", "high": "predicted_high"})
     summary = summary.merge(predicted, on="quantity", how="left")
     summary = pd.concat([summary, predicted[~predicted["quantity"].isin(summary["quantity"])].assign(range="not measured")])
-    return {name: table.to_csv(sep="\t", index=False, float_format="%.5g") for name, table in (
-        ("summary.tsv", summary), ("gains.tsv", gains), ("other_tools_summary.tsv", other_tools(pd.read_csv(folder / "other_tools.tsv", sep="\t"))))}
+    made = {"summary.tsv": summary, "gains.tsv": gains}
+    if (folder / "other_tools.tsv").exists():
+        made["other_tools_summary.tsv"] = other_tools(pd.read_csv(folder / "other_tools.tsv", sep="\t"))
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.5g") for name, table in made.items()}
 
 
 def main() -> None:

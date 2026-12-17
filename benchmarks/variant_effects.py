@@ -53,8 +53,8 @@ COVARIATES = 0.2**2 + 0.2**2 / 4
 JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
 SUMMARY = ("moved", "fit", "people", "studies", "strength", "type", "quantity", *JUDGED)
 BY_KNOB = ("knob", "from", "to", "moved", "fit", "people", "type", "quantity", *JUDGED)
-BY_LINK = ("moved", "fit", "converged", "type", "r2_from", "r2_to", "quantity", "traits", "studies", "mean_estimate", "mean_truth", "bias", "bias_low", "bias_high", "says")
-COUNTS = ("moved", "fit", "studies", "stopped", "traits", "without_a_model", "found_nothing", "not_converged")
+BY_LINK = ("moved", "fit", "settled", "type", "r2_from", "r2_to", "quantity", "traits", "studies", "mean_estimate", "mean_truth", "bias", "bias_low", "bias_high", "says")
+COUNTS = ("moved", "fit", "studies", "stopped", "traits", "without_a_model", "found_nothing", "not_settled")
 TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "tagged", "quantity", "estimate", "low", "high", "says", "truth")
 
 
@@ -67,7 +67,7 @@ class Row(NamedTuple):
     fit: str
     people: str
     trait: int
-    settled: bool
+    settled: bool  # the search for the prior ended where it wanted to: what a score's variances also ask for
     alike: bool
     strength: float
     cases: float
@@ -192,7 +192,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         weight = (effects**2 * study.spread[fitted])[structural]
         tagged = float(weight @ nearest[structural] / weight.sum()) if weight.any() else np.nan
         strength = training * knobs["heritability"] / max(int(np.count_nonzero(study.effects[trait])), 1)
-        about = (trait, ending["converged"] == "yes", knobs["sv_variance"] is None, strength, knobs["cases"], tagged)
+        about = (trait, ending["settled"] == "yes", knobs["sv_variance"] is None, strength, knobs["cases"], tagged)
         for people, chosen in (("in training", slice(0, training)), ("new", slice(training, None))):
             values = np.array([effects[layout.index == kind] @ study.genotypes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))])
             here = known(layout, effects**2 * study.spread[fitted], effects**2, values)
@@ -207,7 +207,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         fine = drawn(law, CODES_PER_ALLELE / scales, split, lambda start, stop: genotypes(start, stop)[:, :training], training, WORKING_BYTES, 1)[1]
         true = np.array([effects[split.index == place] @ study.genotypes[fitted[split.index == place], :training] for place in range(len(split.types))])
         by_draw, truths = carried(fine, groups, size), carried(true[:, :, None], groups, 1.0)
-        by_link += [Part(*study_of(line), fit, trait, ending["converged"] == "yes", *key, float(np.median(values)), float(truths[key][0])) for key, values in by_draw.items()]
+        by_link += [Part(*study_of(line), fit, trait, ending["settled"] == "yes", *key, float(np.median(values)), float(truths[key][0])) for key, values in by_draw.items()]
     return rows, by_link
 
 
@@ -298,7 +298,7 @@ def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
             made.append(dict(zip(COUNTS, (
                 moved, fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits),
                 sum(bool(trait["components"]) and trait["found_nothing"] == "yes" for trait in traits),
-                sum(bool(trait["components"]) and trait["found_nothing"] == "no" and trait["converged"] == "no" for trait in traits),
+                sum(bool(trait["components"]) and trait["found_nothing"] == "no" and trait["settled"] == "no" for trait in traits),
             ))))
     return made
 
@@ -345,7 +345,7 @@ def main() -> None:
     (arguments.out / "traits.tsv").write_text(table(TRAITS, [row._asdict() for row in chosen]), encoding="utf-8")
     settled = [row for row in rows if row.settled]
     valued, named = ([row for row in some if row.settled and np.isfinite(row.truth) and np.isfinite(row.estimate)] for some in (rows, chosen))
-    print(f"{len(settled) - len(valued)} of {len(settled)} numbers of converged fits have no value or no truth and are left out of the tables of groups")
+    print(f"{len(settled) - len(valued)} of {len(settled)} numbers of settled fits have no value or no truth and are left out of the tables of groups")
     (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(valued)), encoding="utf-8")
     (arguments.out / "knobs.tsv").write_text(table(BY_KNOB, by_knob(named, {study_of(line): line["knobs"] for line in lines.values()})), encoding="utf-8")
     (arguments.out / "links.tsv").write_text(table(BY_LINK, by_links(parts)), encoding="utf-8")

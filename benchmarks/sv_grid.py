@@ -290,7 +290,7 @@ def read(lines: Path) -> dict[str, pd.DataFrame]:
                     scored.append(about | {
                         "trait": trait, "share": share, "times": times, "acting_svs": acting, "svs": line["svs"], "people": TRAINING, "records": line["records"], "variants": variants,
                         "score": score, **{key: entry.get(key) for key in ("r2", "slope")},
-                        "converged": entry.get("converged", "failed" if failed else ""), "apart": entry.get("apart"), "commit": line["commit"] if score == "package" else "", "note": failed,
+                        "converged": entry.get("converged", "failed" if failed else ""), "open_stages": entry.get("open_stages"), "never_tried": entry.get("never_tried"), "apart": entry.get("apart"), "commit": line["commit"] if score == "package" else "", "note": failed,
                     })
                 if score == "package":
                     timed.append(about | {"variants": variants, "traits": len(line["traits"]), "seconds": entries[0].get("seconds"), "peak_gb": entries[0].get("peak_gb"), "cores": line["cores"],

@@ -118,9 +118,10 @@ class Layout:
         )
 
     def groups(self) -> dict[str, list[int]]:
-        """Each type, the structural ones together, and the SMALL ones together, which the data often can't tell apart; as places in ``types``."""
-        together = {ALL_STRUCTURAL: [place for place, name in enumerate(self.types) if name not in (*SMALL, REPEAT)], ALL_SMALL: [place for place, name in enumerate(self.types) if name in SMALL]}
-        return {name: [place] for place, name in enumerate(self.types)} | {name: places for name, places in together.items() if places}
+        """Each type, the structural ones together, and the SMALL ones together where there are both, because the data often can't tell them
+        apart; as places in ``types``."""
+        structural, small = ([place for place, name in enumerate(self.types) if chosen(name)] for chosen in (lambda name: name not in (*SMALL, REPEAT), SMALL.__contains__))
+        return {name: [place] for place, name in enumerate(self.types)} | ({ALL_STRUCTURAL: structural} if structural else {}) | ({ALL_SMALL: small} if len(small) > 1 else {})
 
 
 class Tally:
