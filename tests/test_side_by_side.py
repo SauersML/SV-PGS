@@ -137,7 +137,7 @@ def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tm
     longer, starts[1] = extended_lattice(prior, starts[1])
     alone[1].prior = together[1].prior = longer
     batched = full_data_fit.PanelSweeps
-    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["keys"])) or batched(*arguments, **options))
+    monkeypatch.setattr(full_data_fit, "PanelSweeps", lambda *arguments, **options: sweeps.append(len(options["names"])) or batched(*arguments, **options))
     source, totals = alone[0].gaussian.source, [[], []]
 
     def run(job: int, seat) -> None:

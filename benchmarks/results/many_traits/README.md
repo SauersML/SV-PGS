@@ -38,6 +38,14 @@ once for all, a sweep at .45 and .3 of its price alone, the products of the curv
 `apart` is expected below .02 and the mean difference in r2 below .0005, because the updates are the same but for rounding. One or two of the eight may
 be further apart, if rounding leads their search to another solution.
 
+## Tried and dropped
+
+**Keeping a panel's correlations while a trait's weights move.** A sweep needs the products of the records within each panel of 32, and they change with the weights. The
+idea was to keep them as long as no person's weight had moved against another's by more than a 32nd, because then the steps are provably still good. In two fits with 15,000
+people and 30,000 records (`d0df6722`) that was hardly ever so: they would have been formed again at 79 of 82 moves for a trait with 10 % cases, and at all 16 for one with
+5 %. The typical move changes some person's weight by 15 % and 70 %. With a bound of .1 it would be 52 of 82 and 15 of 16, with .3 it would be 25 and 12, but then nothing says the
+steps are still good. So the products are formed once for each move, as before.
+
 ## What this can't show
 
 - Traits with 1% cases.
