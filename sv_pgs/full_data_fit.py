@@ -581,14 +581,17 @@ def _begun_together(source: Any, asked: list[tuple["_FullDataMeanField", dict[in
     return held
 
 
-_ORDER_STATES = ("where it began", "where it ended", "the sweep's", "the common read's")
+_ORDER_STATES = ("where it began", "where it ended", "the round's start", "the round's end", "the best place between them", "the place tried")
+_ORDER_ROUND_ARRAYS = ("log scales", "squares", "moves", "products before", "products after", "the common read's copy")
 
 
 def order_bytes(members: int, samples: int, covariates: int) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares and regressions at the sites it moves to, and its model's state as often as ``_ORDER_STATES`` says."""
+    column squares and regressions at the sites it moves to, its model's state as often as ``_ORDER_STATES`` says, and what a round has over the members."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * ((1 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    return state_bytes(samples, members, covariates) + _FLOAT_BYTES * (
+        (1 + covariates + len(_ORDER_STATES) * state + len(_ORDER_ROUND_ARRAYS)) * members + len(_ORDER_STATES) * samples
+    )
 
 
 def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
@@ -2096,6 +2099,7 @@ def _mode_mixture(
 
     def solved(oracle: "_FullDataMeanField", models: Sequence[int]) -> tuple[dict[int, tuple], I64Array]:
         """What stays of the oracle once it has solved ``models``: the pieces of those with a fixed point, and each model's unresolved solves."""
+        oracle.windows = main.windows
         found = {model: pieces(oracle, model) for model in oracle._solved(list(hyperparameters), models)}
         oracle._panel_grams.clear()
         return found, oracle.unresolved
