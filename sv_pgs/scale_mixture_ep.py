@@ -1770,6 +1770,48 @@ def _unpenalized_curvature(prior: ScaleMixturePrior, objective: _Objective) -> F
     return curvature if prior.anchor is None else curvature + prior.anchor.matrix
 
 
+def _curvature_rounding(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, objective: _Objective, weight: F64Array) -> float:
+    """What the rounding of the data's curvature moves log|B + S| - log|N'BN| by, to first order: sum_ij |W_ij| e_ij, W the ``weight``
+    of ``_Profiled`` on the log densities and the scales, e_ij the error of the Hessian's entry. An estimate of its size, not a strict
+    bound: each sum counts as known to eps of its terms' sizes, without the growth with their number.
+
+    Between two nodes of a class of n variants the entry is n g_i g_j - sum_v r_vi r_vj, g the class's masses and r the variants' own: two
+    sums of positive terms, known to eps |log g_i| more for each mass they hold. A diagonal entry is the negative sum of its
+    row's others (``_balance``), and so is the heaviest node's with a scale: they have those entries' errors, summed.
+
+    With a scale, the entry of node k is sum_v r_vk (f_vk - f_v) d_v, f the slope of the variant's log kernel in its log scale, f_v its mean
+    and d the scale's design. |f| is at most A_v = 1/2 (1 + h_v^2 / (4 P_v)), so the terms sum to at most 2 sum_v r_vk A_v |d_v|, which
+    the largest A_v |d_v| and Cauchy and Schwarz each bound from sum_v r_vk alone. Two scales' entry holds f's variance and its slope's
+    mean, at most 2 A_v^2 + A_v."""
+    scales = slice(prior.density_size, prior.density_size + prior.scale_size)
+    errors = np.zeros_like(objective.hessian)
+    if prior.scale_size:
+        design, steepest = np.abs(prior.scale_design), np.empty(prior.variant_count)
+        positive = cavity.precision > 0.0
+        steepest[positive] = 0.5 + 0.5 * np.square(0.5 * cavity.shift[positive]) / cavity.precision[positive]
+        # Where a cavity's precision is not positive, |f| grows with the variance and is largest at the top node, as its slope's factor is.
+        top = np.exp(log_scale(prior, coefficients)[~positive] + prior.log_variance_grid[-1])
+        ratio = top * cavity.precision[~positive]
+        steepest[~positive] = 0.5 * (np.square(cavity.shift[~positive] / (1.0 + ratio)) * top + np.abs(ratio / (1.0 + ratio))) * (2.0 / (1.0 + ratio) - 1.0)
+        errors[scales, scales] = design.T @ ((steepest * (2.0 * steepest + 1.0))[:, None] * design)
+    for class_position, (rows, log_masses) in enumerate(zip(prior.class_rows, class_log_density(prior, coefficients))):
+        span = slice(class_position * prior.grid_size, (class_position + 1) * prior.grid_size)
+        masses, logs = np.exp(log_masses), np.abs(log_masses)
+        between = (2.0 * rows.shape[0] * np.outer(masses, masses) - objective.hessian[span, span]) * (1.0 + np.add.outer(logs, logs))
+        np.fill_diagonal(between, 0.0)
+        np.fill_diagonal(between, np.sum(between, axis=1))
+        errors[span, span] = between
+        if prior.scale_size:
+            held = np.maximum(objective.gradient[span] + rows.shape[0] * masses, 0.0)[:, None]
+            slopes = steepest[rows, None] * design[rows]
+            beside = 2.0 * (1.0 + logs)[:, None] * np.minimum(held * np.max(slopes, axis=0, initial=0.0), np.sqrt(held * np.sum(np.square(slopes), axis=0)))
+            heaviest = int(np.argmax(log_masses))
+            beside[heaviest] = 0.0
+            beside[heaviest] = np.sum(beside, axis=0)
+            errors[span, scales], errors[scales, span] = beside, beside.T
+    return _EPSILON * float(np.sum(np.abs(prior.coefficient_map @ weight @ prior.coefficient_map.T) * errors))
+
+
 def _resolved_spectrum(spectrum: tuple[F64Array, F64Array]) -> tuple[F64Array, F64Array]:
     """The spectrum with every eigenvalue within the eigendecomposition's rounding of zero (eps times the dimension
     times the largest magnitude) raised to that floor: such a direction is flat to double precision, neither an
@@ -3842,9 +3884,11 @@ def _evidence_once(
             profiled_total = _profiled_factor(_unpenalized_curvature(prior, objective) + correction.on(prior.coefficient_map), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             return None
-    # V is certified to ``tolerance`` only where its determinant is resolved (``_Profiled.rounding``); where that
-    # bound exceeds the tolerance (B + S near-singular off the profiled space), the point is not a certified maximum.
-    if tolerance > 0.0 and 0.5 * profiled_total.rounding > tolerance:
+    # V is certified to ``tolerance`` only where its determinant is resolved, as a calculation (``_Profiled.rounding``) and in what
+    # the data's curvature is known to; where that bound exceeds the tolerance (B + S near-singular off the profiled space), the
+    # point is not a certified maximum.
+    determinant_error = 0.5 * (profiled_total.rounding + _curvature_rounding(prior, coefficients, cavity, objective, profiled_total.weight))
+    if tolerance > 0.0 and determinant_error > tolerance:
         return None
     if prior.anchor is not None:
         # The local model's C term is a second-order model of E about x_k, and E itself is bounded above by the data
@@ -3892,7 +3936,7 @@ def _evidence_once(
         value=evidence_value,
         laplace_value=evidence_value,
         # The inner maximizer, the determinant's rounding, and B's response at the residual its solve reached.
-        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
+        error=inner_error + determinant_error + 0.5 * coefficients.shape[0] * correction.resolution,
         gradient=evidence_gradient,
         coefficients=coefficients,
         responses=responses,
