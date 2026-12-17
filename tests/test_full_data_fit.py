@@ -103,8 +103,6 @@ def test_an_empirical_bayes_past_its_allowance_ends_where_it_stands_uncertified(
     from sv_pgs import full_data_fit
     from sv_pgs.full_data_fit import _FullDataMeanField
 
-    monkeypatch.setattr(full_data_fit, "ONE_VARIANCE_FIRST", True)
-
     fit = trait_problem(tmp_path, 7).fit
 
     # The empirical Bayes' oracles (an unbounded sibling is the mode mixture's), the calls each takes once spent, and
@@ -505,7 +503,6 @@ def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeyp
     from sv_pgs import full_data_fit
     from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
 
-    monkeypatch.setattr(full_data_fit, "ONE_VARIANCE_FIRST", True)
     fit = trait_problem(tmp_path, 7).fit
     given = []
 
