@@ -136,10 +136,37 @@ def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_t
     gram = 1000.0 * np.eye(count, dtype=np.float32)
     gram[0, 1] = gram[1, 0] = 950.0
     products[:2], small[1] = 3.0 * np.sqrt(1000.0), -24.0
-    (far, apart), omega, chance = yes_no.points(20.0), np.full(count, 1000.0), np.full(count, 0.1)
+    (far, apart), omega, chance = yes_no.points(20.0, 20.0), np.full(count, 1000.0), np.full(count, 0.1)
     prior = yes_no.on_points(far, apart, omega, chance, np.full(count, np.log(0.009)), 0.5, small)
     bend = np.ones((count, yes_no.KNOTS), dtype=np.float32)
-    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, far, omega, chance, *prior, np.zeros(count), 41_000, 1_000, 5)
+    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, far, omega, chance, 0.5, *prior, np.zeros(count), 41_000, 1_000, 5)
     acting = 0.1 + slopes[:, 0, :2].mean(axis=0)
     assert acting.min() > 0.2
     assert abs(acting[0] - acting[1]) < 0.05
+
+
+def test_means_and_slopes_are_right_for_small_effects_and_for_a_law_much_wider_than_a_flat_likelihood():
+    """Unlinked records, so each one's conditional mean is its posterior mean, against fine sums over every part of the law: thousands of times narrower than a standard error up to many times wider."""
+    share, carriers, cases = 0.01, np.array([20.0, 100.0, 200.0, 5000.0, 40_000.0]), np.array([1.0, 6.0, 0.0, 70.0, 520.0])
+    count, counts, values = len(carriers), np.zeros((len(carriers), 256, 3)), np.array([1.0, share, share * share])
+    counts[:, 0], counts[:, 127] = (100_000.0 - carriers)[:, None] * values, carriers[:, None] * values
+    information = share * (1.0 - share) * 127.0**2 * carriers * (1.0 - carriers / 100_000.0)
+    bend, noise = yes_no.bends(counts, information), share * (1.0 - share)
+    omega, scores = information / noise**2, 127.0 * (cases - share * carriers) / noise
+    gram, root = np.diag(information / noise).astype(np.float32), np.sqrt(omega)
+    width, chance = 1.5, np.full(count, 0.3)
+    for place, little in ((-13.0, 1e-9), (-5.0, 1e-5), (1.0, 1e-3)):
+        middle, small = place - np.log(omega), np.log(little) - np.log(omega)
+        far, apart = yes_no.points(20.0, 5.0 * float(np.exp(0.5 * (place + width * learn_law.SPREAD[-1]))) + 20.0)
+        prior = yes_no.on_points(far, apart, omega, chance, middle, width, small)
+        slopes, _field, means = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, far, omega, chance, width, *prior, np.zeros(count), 20, 0, 5)
+        even = np.arange(-9.0, 9.0001, 0.01)
+        for record in range(count):
+            shares, total, centre, turned = np.concatenate([[0.7], 0.3 * learn_law.SHARES]), 0.0, 0.0, np.zeros(2)
+            for part, variance in enumerate(np.concatenate([[little], np.exp(place + width * learn_law.SPREAD)])):
+                far_out = even * np.sqrt(variance)
+                here = shares[part] * np.exp(-0.5 * even**2) * np.exp([value * scores[record] / root[record] - yes_no.lost(bend[record], value) for value in far_out])
+                total, centre = total + here.sum(), centre + here @ far_out
+                turned[int(part > 0)] += here @ (0.5 * (even**2 - 1.0))
+            assert abs(means[record] * root[record] - centre / total) < 0.01 * max(abs(centre / total), 0.1 * np.exp(0.5 * place), 1e-4)
+            np.testing.assert_allclose(slopes[:, [3, 1], record].mean(axis=0), turned / total, atol=0.01)
