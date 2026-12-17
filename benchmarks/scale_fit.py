@@ -169,7 +169,7 @@ def keep_rounds(folder: Path) -> None:
         if state is None or "oracle" not in current or not np.isfinite(state.value + state.offset - state.error):
             return state
         value = state.value + state.offset
-        current["last"] = {"V": value, "error": state.error, "decrement": state.decrement, "log_smoothing": np.round(hyperparameters.log_smoothing, 3).tolist()}
+        current["last"] = {"V": value, "elbo": value - state.rest, "error": state.error, "decrement": state.decrement, "log_smoothing": np.round(hyperparameters.log_smoothing, 3).tolist()}
         if value - state.error > current["height"]:
             current["height"] = value - state.error
             noise = float(np.median(current["oracle"].member_squares[:, 0] / point.cavity.precision))
