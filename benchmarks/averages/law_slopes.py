@@ -213,6 +213,18 @@ def acting_law(chance: np.ndarray, variance: np.ndarray) -> Law:
     return np.stack([np.full(chance.size, 1e-30), variance], axis=1), np.stack([1.0 - chance, chance], axis=1)
 
 
+def columns_of(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Columns of the records, centred: four that say nothing about any trait, exons, structural variants and frequency."""
+    count, rng = records["kind"].size, np.random.default_rng([SEED, 8])
+    spread = 2.0 * records["frequency"] * (1.0 - records["frequency"])
+    columns = {
+        "noise, a fifth": rng.random(count) < 0.2, "noise, 1 %": rng.random(count) < 0.01, "noise, normal": rng.standard_normal(count),
+        "noise, smooth": np.convolve(rng.standard_normal(count + 199), np.ones(200) / np.sqrt(200), mode="valid"), "exon": records["in_exon"],
+        "structural": records["kind"] >= STRUCTURAL, "log frequency": np.log(np.maximum(spread, 1e-12)),
+    }
+    return {name: values.astype(np.float64) - values.mean() for name, values in columns.items()}
+
+
 def laws(cohort: Path, out: Path, priors: Path) -> tuple[dict[str, Law], dict[str, np.ndarray]]:
     """The laws over all records, and the columns whose slopes are asked for."""
     records, scale = dict(np.load(cohort / "records.npz")), float(np.load(out / "people.npz")["scale"])
@@ -226,13 +238,7 @@ def laws(cohort: Path, out: Path, priors: Path) -> tuple[dict[str, Law], dict[st
         found[name] = acting_law(np.full(count, share), np.full(count, whole / count / share))
     for name in ("main", "true"):
         found[f"{name}*noise"] = found[name][0] * np.where(noise, 5.0, 1.0)[:, None] / np.where(noise, 5.0, 1.0).mean(), found[name][1]
-    spread = 2.0 * records["frequency"] * (1.0 - records["frequency"])
-    walk = np.convolve(rng.standard_normal(count + 199), np.ones(200) / np.sqrt(200), mode="valid")
-    columns = {
-        "noise, a fifth": noise, "noise, 1 %": rng.random(count) < 0.01, "noise, normal": rng.standard_normal(count), "noise, smooth": walk, "exon": records["in_exon"],
-        "structural": records["kind"] >= STRUCTURAL, "log frequency": np.log(np.maximum(spread, 1e-12)),
-    }
-    return found, {"level": np.ones(count), **{name: values.astype(np.float64) - values.mean() for name, values in columns.items()}}
+    return found, {"level": np.ones(count), **columns_of(records)}
 
 
 def pooled(law: Law, rows: np.ndarray, omega: np.ndarray) -> Law:

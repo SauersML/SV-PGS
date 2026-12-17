@@ -1,10 +1,12 @@
 """The ways to average a posterior with many solutions (``benchmarks.averages``), where the answer is known."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
-from benchmarks.averages import law_slopes, solvers
+from benchmarks.averages import law_slopes, learn_law, solvers
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -86,3 +88,26 @@ def test_slopes_integrate_to_the_evidence_of_normal_laws():
         for seed, at in enumerate(steps)
     ]
     assert abs(weights @ slopes - (evidence(2e-3) - evidence(2e-4))) < 0.15
+
+
+def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
+    rng = np.random.default_rng(8)
+    regions, count = [], 400
+    useful, noise = (rng.random(16 * count) < 0.2 for _column in range(2))
+    odds = np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2)
+    link = 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count))
+    root = np.linalg.cholesky(link)
+    for number in range(16):
+        rows = np.arange(number * count, (number + 1) * count)
+        effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-odds[rows]))) * rng.normal(0.0, 0.02, count)
+        gram = 1e5 * link
+        products = gram @ effect + np.sqrt(1e5) * root @ rng.standard_normal(count)
+        pairs = np.argwhere(np.triu(link > 0.3, 1))
+        regions.append(law_slopes.Region(rows, np.ascontiguousarray(gram, np.float32), products, np.diag(gram).copy(), pairs, np.zeros((count, 1), np.float32)))
+    columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
+    with ThreadPoolExecutor(4) as pool:
+        for name in ("few", "main"):
+            told = learn_law.told(learn_law.learn(regions, columns, name, 40, 40, pool, 3), ["useful", "noise"])
+            assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
+            assert told["useful"]["factor"][1] > 1.5, told
+            assert 1 / 1.5 < told["noise"]["factor"][0] < 1.5, told
