@@ -632,10 +632,9 @@ def _fit_group(
             hyperparameters, = searched.hyperparameters
             people, binary_fit = None, searched.binary_components[0]
             if binary_fit is not None:
-                # Its covariates' basis is 0 for who doesn't count for it, and so is their part of the predictor.
-                genetic_scores, variance = binary_fit.everyone - adjusted[genetic[column]].own @ scoring.alpha, np.zeros(mask.shape[0])
-                variance[mask[:, column] > 0.0] = binary_fit.predictor_variance
-                people = FittedPeople(genetic_scores, binary_fit.everyone, variance, binary_fit.weights)
+                counted, (predictor, variance) = mask[:, column] > 0.0, np.zeros((2, mask.shape[0]))
+                predictor[counted], variance[counted] = binary_fit.predictor_mean, binary_fit.predictor_variance
+                people = FittedPeople(binary_fit.genetic, predictor, variance, binary_fit.weights)
             # The learned length curve, the prior's answer to how a structural variant's effect variance grows with its length.
             for name in LOG_SCALE_ANNOTATIONS:
                 record = smooth_shift_record(

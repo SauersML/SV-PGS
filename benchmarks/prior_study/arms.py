@@ -74,7 +74,7 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, prior_over, prior_second_moment, scale_mixture_prior
 from sv_pgs.store_converter import overlap_group_first
 from sv_pgs.warm_seeds import component_shares
 
@@ -255,16 +255,16 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
     The held density stands on two nodes: the lowest, where the kernel is flat and so no effect is seen, and the one nearest
     to the SVs' variances, which their offsets then meet exactly. The coefficients don't reach it: its rows of the
     coefficient map are zero, so no gradient, curvature or penalty of the SVs' class moves anything."""
-    built, parts, lines = scale_mixture_prior, scale_mixture._density_and_scale, line_integrals._lines
+    built, parts, lines = prior_over, scale_mixture._density_and_scale, line_integrals._lines
     line_start: list[np.ndarray | None] = [None]
 
     def effect_node(nodes: np.ndarray, offset: np.ndarray, svs: np.ndarray) -> int:
         return int(np.argmin(np.abs(nodes - np.median(log_effect()[svs] - offset[svs]))))
 
-    def prior_with_svs(*, class_index, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
-        svs, nodes = class_index == 1, np.asarray(nodes)
+    def prior_with_svs(records: PriorRecords, *, log_variance_offset, nodes, **design) -> ScaleMixturePrior:
+        svs, nodes = records.class_index == 1, np.asarray(nodes)
         node = nodes[effect_node(nodes, log_variance_offset, svs)]
-        prior = built(class_index=class_index, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
+        prior = built(records, log_variance_offset=np.where(svs, log_effect() - node, log_variance_offset), nodes=nodes, **design)
         reach = prior.coefficient_map.copy()
         reach[prior.grid_size : 2 * prior.grid_size] = 0.0
         return replace(prior, coefficient_map=reach)
@@ -286,8 +286,10 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
             line_start[0] = None
 
     with (
-        replaced(stage2_wiring, scale_mixture_prior=prior_with_svs), replaced(ENGINE, _density_and_scale=density_and_scale),
-        replaced(ENGINE, required=False, scale_mixture_prior=prior_with_svs, _lines=lines_from),
+        replaced(stage2_wiring, prior_over=prior_with_svs), replaced(ENGINE, _density_and_scale=density_and_scale),
+        replaced(ENGINE, required=False, prior_over=prior_with_svs, _lines=lines_from),
+        # Beside other fits this would run in another process (``own_process``), which has none of these. What is replaced stays in this one.
+        replaced(full_data_fit, required=False, fit_place=full_data_fit.fit_place),
     ):
         yield
 

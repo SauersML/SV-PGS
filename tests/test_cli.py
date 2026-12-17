@@ -69,7 +69,6 @@ def test_a_run_reads_the_bases_it_is_given_and_those_its_mirror_names_and_says_w
     from types import SimpleNamespace
 
     from all_of_us import cli as study_cli, mirror
-    from all_of_us.config import WorkspaceConfig
     from all_of_us.run import COMPLETE_FILE, KEY_FILE
     from tests.directory_remote import DirectoryRemote
 
@@ -85,7 +84,7 @@ def test_a_run_reads_the_bases_it_is_given_and_those_its_mirror_names_and_says_w
 
     monkeypatch.setattr(mirror, "GcsRemote", remote)
     monkeypatch.setattr(study_cli, "run_pipeline", run_pipeline)
-    monkeypatch.setattr(WorkspaceConfig, "read", staticmethod(lambda _path: SimpleNamespace(run_directory=tmp_path / "run")))
+    monkeypatch.setattr(study_cli, "read_config", lambda _path, _mirror=None: SimpleNamespace(run_directory=tmp_path / "run"))
     own, base = "gs://ops/svpgs/run/run", "gs://ops/svpgs/base/run"
     arguments = ["--config", "config.json", "--mirror", own]
     # A job whose run is not finished has made its part.
