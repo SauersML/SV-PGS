@@ -57,6 +57,9 @@ COMPONENT_ERROR = 0.01
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
            "processor", "note", "raw_r2")
 """``r2`` and ``slope`` are of the true genetic value on the score, within the people scored and beyond the covariates; ``raw_r2`` leaves the covariates in."""
+WITHIN = tuple(f"r2_{name}" for name in SHARES)
+"""``fits.tsv`` has one row a fit, of everybody held out, and in these columns its ``r2`` within each population."""
+STUDY = ("trained", "people", "variants", "scenario", "heritability")
 
 
 def save(path: Path, **arrays: np.ndarray) -> None:
@@ -227,6 +230,45 @@ def rows(cohorts: list[Path], out: Path) -> list[dict]:
     return found
 
 
+def wide(found: list[dict]) -> list[dict]:
+    """``rows`` with one row a fit: the one of everybody, and beside it the ``r2`` of each population."""
+    fits: list[dict] = []
+    for row in found:
+        if row["scored"] == "all":
+            fits.append(dict(row))
+        else:
+            fits[-1][f"r2_{row['scored']}"] = row.get("r2")
+    return fits
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: for each study and method the mean ``r2`` over the seeds with its standard error, over everybody and within each population, and the
+    differences between two methods on the same seeds. A fit without a score counts as 0."""
+    from benchmarks.summarize import mean_error, read_table, table_text
+
+    measures, studies = ("r2", *WITHIN), {}
+    for row in read_table(folder / "fits.tsv", (*COLUMNS, *WITHIN)):
+        methods_of = studies.setdefault(tuple(row[name] for name in STUDY), {})
+        methods_of.setdefault(row["method"], {})[row["seed"]] = [float(row[name] or 0) for name in measures], bool(row["note"])
+    named = {(row["scenario"], row["heritability"]): row["method"] for row in read_table(folder.parent / "contest_sizes" / "named.tsv", ("scenario", "heritability", "method"))}
+    lines = []
+    for study, found in studies.items():
+        scenario, heritability = study[-2:]
+        kind = next(kind for kind in ALIKE if f"_{kind}" in scenario)
+        pairs = [("svpgs", named.get((scenario.replace(f"_{kind}", ""), heritability))), (f"exact_{kind}", "exact_same"), ("own_effects", "shared_effects"),
+                 ("own_averaged", "shared_effects")]
+        for first, second in [*((name, None) for name in found), *(pair for pair in pairs if set(pair) <= set(found) and pair[0] != pair[1])]:
+            seeds = [seed for seed in found[first] if not second or seed in found[second]]
+            numbers = [[value - other for value, other in zip(found[first][seed][0], found[second][seed][0] if second else [0.0] * len(measures))] for seed in seeds]
+            line = dict(zip(STUDY, study)) | {"what": f"{first} - {second}" if second else first, "seeds": len(seeds),
+                                              "failed": sum(found[name][seed][1] for name in (first, second) if name for seed in seeds)}
+            for name, values in zip(measures, zip(*numbers)):
+                line[name], line[f"{name}_se"] = mean_error(values)
+            lines.append(line)
+    columns = (*STUDY, "what", "seeds", "failed", *(column for name in measures for column in (name, f"{name}_se")))
+    return {"summary.tsv": table_text(columns, lines)} if lines else {}
+
+
 def main() -> None:
     from benchmarks.summarize import table_text
 
@@ -235,8 +277,8 @@ def main() -> None:
     for name in ("people", "causes", "traits"):
         steps.add_parser(name).add_argument("folder", type=Path)
     steps.choices["people"].add_argument("--workers", type=int, default=8)
-    for name in ("exact", "rows"):
-        steps.add_parser(name).add_argument("--out", type=Path, required=True)
+    steps.add_parser("exact").add_argument("--out", type=Path, required=True)
+    steps.add_parser("rows").add_argument("--out", type=Path, nargs="+", required=True, help="every folder that has results")
     steps.choices["exact"].add_argument("--cohort", type=Path, required=True)
     steps.choices["rows"].add_argument("--cohort", type=Path, nargs="+", required=True)
     for name in ("traits", "exact"):
@@ -251,7 +293,7 @@ def main() -> None:
     elif arguments.step == "exact":
         exact(arguments.cohort, arguments.seeds, arguments.out)
     else:
-        print(table_text(COLUMNS, rows(arguments.cohort, arguments.out)), end="")
+        print(table_text((*COLUMNS, *WITHIN), wide([row for out in arguments.out for row in rows(arguments.cohort, out)])), end="")
 
 
 if __name__ == "__main__":
