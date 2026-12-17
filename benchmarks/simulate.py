@@ -184,7 +184,9 @@ def with_cases(values: np.ndarray, share: float) -> np.ndarray:
 def other_traits(cohort: Path, out: Path, count: int, cases: float | None, seed: int) -> list[str]:
     """The cohort with ``count`` other traits in the new directory ``out``, which links to its genotypes: their names. Each has causal
     records of its own by the cohort's rule, number and heritability; ``cases`` is the share of people with a disease, None for
-    quantitative traits. The genetic values are the dosages', since the cohort keeps no alleles."""
+    quantitative traits. The heritability counts the variance over all people, with the differences between ancestries. It is lower
+    beyond the ancestry components, by an amount that depends on the trait's own effects: .016 of .05 for the trait of ``100k``.
+    The genetic values are the dosages', since the cohort keeps no alleles."""
     out.mkdir(parents=True)
     for name in ("codes.npy", "records.npz", "people.npz", "summary.json"):
         (out / name).symlink_to((cohort / name).resolve())

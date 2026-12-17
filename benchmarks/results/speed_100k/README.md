@@ -1,6 +1,7 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
-**Answer.** With 30,000 people and 100,000 records a whole fit converges in 15 minutes on 16 cores (f614e62c). With 100,000 people none has converged yet: the
+**Answer.** With 30,000 people and 100,000 records a whole fit converges in 15 minutes on 16 cores (f614e62c), and in 28 on an older
+processor (8d4c36ac, with the same r2). With 100,000 people none has converged yet: the
 one that came furthest had finished the first of three searches when it was stopped after 79 minutes, and it lacked the changes named below.
 
 Of those 15 minutes, 8 are the rounds of the three searches (44% of them the curvature of the evidence, 21% the effects' means, 35% the prior's own work and the
@@ -8,7 +9,7 @@ rest), 2 are reading the data, and 5 are what follows, nearly all of it the sear
 fit takes 13 minutes, but it is a worse fit: its scores differ from the full one's by .16 of their standard deviation, and r2 with the genetic part is .242, not .259.
 
 **The seconds of the other rows of `100k` don't hold for main.** They are older than one or more of three changes: the sweep over the genotypes that reads the
-int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Only f614e62c has all.
+int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Only 8d4c36ac and f614e62c have all.
 
 **Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3.
 
@@ -27,7 +28,7 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 - Small differences. Nearly every row is one fit, the processors differ, and other programs ran on the same machines: the factor of one LD matrix took
   between 7 and 39 seconds within single fits.
 - Diseases, several traits in one fit, other draws, or longer LD.
-- How good the scores are: only the two fits that converged at 30,000 people were scored, on 10,000 others, and one trait decides nothing.
+- How good the scores are: only the three fits that converged at 30,000 people were scored, on 10,000 others, and one trait decides nothing.
 
 ## Make a row again
 
