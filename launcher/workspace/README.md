@@ -34,6 +34,18 @@ Some settings have to be right before these steps start. None of them makes a fi
 | `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
 | `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |
 
+## Called genotypes in place of imputed ones
+
+    "imputed_halves": [], "truth_calls": null, "strata_directory": null, "bubble_split": null,
+    "called_genotypes": {"batches": ["b01", "b02"], "batch_path": "/mnt/disks/.../{chromosome}/{batch}.bcf"},
+    "genetic_map": "/mnt/disks/.../plink.{chromosome}.GRCh38.map"
+
+Each batch is a group of people, named by research ID, and has one VCF or BCF for each chromosome with `FORMAT/GT`. Every batch lists the
+same records in the same order, each with one ALT allele and an ID of its own or `.`; an ALT `*` is refused. Leave out rare records when
+the files are made, for example those with fewer than 20 copies in everybody together: the store holds every record it is given.
+`genetic_map` is needed unless every record has `INFO/CM`. A missing call takes the mean of the person's ancestry group, and a record's
+r^2 is the share of the people called at it. More batches make the store sooner on a machine with more processors.
+
 ## A fit without GPUs
 
     MACHINE_TYPE=c3d-highmem-60 GPU_TYPE= RUN_DISK_TYPE=pd-balanced RUN_DISK_GB=2000 python3 launcher/workspace/submit.py fit
