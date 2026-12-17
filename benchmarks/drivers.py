@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import gzip
 import io
 import json
 import os
@@ -25,7 +26,6 @@ import sys
 import tempfile
 import time
 import traceback
-from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -80,8 +80,6 @@ TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_pe
 standard deviation of the true genotype and of the observed one; what the fit says of the second (the posterior mean, the 5th
 and 95th percentile of the draws, and the learned prior); and the sum per allele, true and by the posterior. A yes/no trait's
 true effects are the liability's and its fit's are log odds, so only shares can be compared."""
-PHASES = {"stage0": "reading", "summary_band": "reading", "far_field": "reading", "mean_field_solve": "means", "residual_check": "means"}
-"""The package's timed phases, by the part of a fit they belong to."""
 
 
 def setting(point: int) -> dict[str, float | None]:
@@ -287,14 +285,14 @@ def peak_gb(start: bool = False) -> float:
 
 
 def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[str, object]]:
-    """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. The posterior goes to
-    the file ``keep``."""
+    """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. Its seconds are those of
+    all traits together. The posterior goes to the file ``keep``, the log beside it."""
     from sv_pgs.artifact import predict
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import FitRequest, fit
-    from sv_pgs.model_acceptance import ending_notes
+    from sv_pgs.model_acceptance import acceptance, ending_notes, subset_refusals
 
     people, count = study.traits.shape
     training, binary = np.arange(people) < study.training, np.unique(study.traits).size == 2
@@ -318,21 +316,17 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
             ))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
-    parts, profile = Counter(), profile_log.parse(log.getvalue().splitlines())
-    for phase in profile.phases:
-        if phase.name in PHASES:
-            parts[PHASES[phase.name]] += phase.seconds
-    parts["curvature"] = sum(step.derivatives + step.response for loop in profile.loops for step in loop.rounds)
-    parts["other"] = seconds - sum(parts.values())
-    terms, means = model.certificate, predicted.genetic.means
+    terms, means = {name: np.asarray(values) for name, values in model.certificate.items()}, predicted.genetic.means
+    refusals = [subset_refusals(model.refusals, [trait]) for trait in range(count)]
     if keep is not None:
         keep_posterior(keep, study, model.scoring)
+        keep.with_suffix(".log.gz").write_bytes(gzip.compress(log.getvalue().encode()))
     return [{
         **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
-        "converged": bool(model.converged[trait]), "open_gain": float(terms["remaining_gain"][trait]), "seconds": seconds / count, "peak_gb": peak,
-        "parts": {name: round(value / count, 1) for name, value in parts.items()}, "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
+        "converged": acceptance({name: values[[trait]] for name, values in terms.items()}, refusals[trait])["accepted"], "open_gain": float(terms["remaining_gain"][trait]), "seconds": seconds, "peak_gb": peak,
+        "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
-        "refusals": [reason for reason in model.refusals if reason.startswith(f"model {trait}: ")], "effects": by_side(study, trait, model.scoring[trait]),
+        "refusals": refusals[trait], "effects": by_side(study, trait, model.scoring[trait]),
     } for trait in range(count)]
 
 
@@ -393,7 +387,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1, help="points at a time, each in a process and on processors of its own")
     parser.add_argument("--threads", type=int, default=2, help="processors for each")
     parser.add_argument("--limit", type=int, default=2_400, help="seconds after which a fit is stopped")
-    parser.add_argument("--keep", type=Path, help="an existing folder that gets each fit's posterior and truth, a file for each")
+    parser.add_argument("--keep", type=Path, help="an existing folder that gets each fit's posterior, the truth and the log, two files for each")
     parser.add_argument("--out", type=Path, help="the file that gets the lines; without it the points are fitted in this process and printed")
     arguments = parser.parse_args()
     numbers = range(*arguments.points)

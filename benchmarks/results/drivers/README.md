@@ -27,7 +27,8 @@ In each study every trait gets four scores, judged in 3,000 other people against
 - **ridge regression** with its variance by restricted maximum likelihood, on zeros and ones for a yes/no trait;
 - **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from.
 
-A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and how its seconds divide into reading, means, curvature and the rest.
+A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and where its time went ([the columns](../README.md)).
+Traits fitted together share one time.
 
 **How much the SVs matter**, by the fit and in truth: for the SVs and for the others, `fits.tsv` gives the sum of squared effects (the
 posterior's mean, the range that holds 90% of its draws, and what the learned prior says) beside the true sum, over the true genotypes and

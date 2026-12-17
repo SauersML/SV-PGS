@@ -20,18 +20,18 @@ from itertools import combinations
 from pathlib import Path
 from statistics import NormalDist, fmean, stdev
 
+from benchmarks.profile_log import ROW as LOG
 from benchmarks.summarize import read_table, table_text
 
 ENOUGH = 0.02
 """The best possible r2 from which shares of it are read."""
 KNOBS = ("people", "records", "heritability", "causal", "sv_variance", "frequency_power", "density", "cases", "annotation", "sv_error", "minority", "traits")
 LOGARITHMIC = {"people", "records", "heritability", "causal", "density", "cases", "traits"}
-PARTS = ("reading", "means", "curvature", "other")
 SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
 FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "ridge", "r2", "slope", "without_svs", "converged", "converged_without_svs", "open_gain", "excess_log_loss",
-        "seconds", *PARTS, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
+        "seconds", *LOG, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
 """The share of the variation from which a knob or a pair is said to matter, if it is also above two standard errors."""
@@ -50,7 +50,7 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         yield {
             **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why, "moved": " ".join(study["moved"]),
             "best": best.get("r2"), "best_apart": best.get("apart"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
-            **{name: fit.get(name) for name in ("r2", "slope", "open_gain", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("parts", {}),
+            **{name: fit.get(name) for name in ("r2", "slope", "open_gain", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("log", {}),
             **{name: None if not kept else "yes" if kept["converged"] else "no" for name, kept in (("converged", fit), ("converged_without_svs", hidden))},
         }
 
