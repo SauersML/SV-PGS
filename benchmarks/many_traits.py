@@ -10,7 +10,7 @@ job's size its method, and its seconds and memory are the whole job's. ``--missi
 traits take the shares given in turn. ``apart`` is how far the trait's scores in new people are from those of its fit alone
 (FIRST, 1), if that was run before, as a share of their spread. ``sweeps`` times one mean-field sweep of
 so many models over made-up codes on the host, all cores: a row for each number of models, with the median seconds of five
-sweeps after the one that forms the panels' Grams.
+sweeps after the first, which makes the correlations within pieces of records if none has made them.
 
 r2, slope and ``apart`` are about the scores beyond the covariates. What the scores say about the difference between two populations the data
 hardly tell, because the covariates explain it as well.
@@ -27,6 +27,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -159,10 +160,9 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: f
 
 def sweeps(people: int, records: int, traits: list[int]) -> None:
     from sv_pgs.code_products import CodeBlockTile
-    from sv_pgs.device_sweep import PanelGrams, PanelSweeps, SweepLayout
     from sv_pgs.dual_solve import covariate_whitener
     from sv_pgs.host_kernels import one_processor_free
-    from sv_pgs.host_sweep import CpuPanelKernels
+    from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering
 
     rng = np.random.default_rng(1)
     bounds = [(first, min(first + BLOCK, records)) for first in range(0, records, BLOCK)]
@@ -171,11 +171,10 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
         codes = rng.integers(-127, 128, size=(last - first, people), dtype=np.int8)
         tiles.append(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 26))
     covariates = np.column_stack([np.ones(people), rng.normal(size=(people, COVARIATES - 1))])
-    layout = SweepLayout(
-        np, [0] * len(bounds), [np.arange(*bound) for bound in bounds], bounds, np.arange(records), np.ones(records), rng.integers(0, CLASSES, records),
-        lambda count: iter([(0, count)]), covariates,
-    )
-    print("people\trecords\ttraits\tcores\tseconds\tseconds_a_trait\tseconds_grams")
+    kept: dict = {}
+    source, pieces = SimpleNamespace(kept=lambda: kept), Pieces([np.arange(*bound) for bound in bounds])
+    members = np.arange(records), np.ones(records), rng.integers(0, CLASSES, records), covariates
+    print("people\trecords\ttraits\tcores\tseconds\tseconds_a_trait\tseconds_first")
     with one_processor_free():
         for models in traits:
             roots = np.sqrt(rng.uniform(0.05, 0.25, (models, people)))
@@ -185,20 +184,19 @@ def sweeps(people: int, records: int, traits: list[int]) -> None:
                 basis = (covariates * root[:, None]) @ factor
                 residual -= basis @ (basis.T @ residual)
             density = rng.normal(size=(models, CLASSES, NODES))
-            kept = PanelSweeps(
-                np, CpuPanelKernels(), layout, grams=[PanelGrams()] * models, names=range(models), masks=roots, residuals=residuals,
-                log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)), grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=np.zeros((records, models)),
-                squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=np.zeros((records, models)), covariate_factors=factors,
-                regressions=[np.concatenate([tile.rmatmat(np.square(root)[:, None] * covariates @ factor) for tile in tiles]) for root, factor in zip(roots, factors)],
-                gram_columns=lambda: BLOCK,
-            )
+            nothing = np.zeros((records, models))
+            swept = PieceSweeps(source, *members, [entering(
+                pieces, masks=roots, residuals=residuals, factors=factors, log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)),
+                grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=nothing,
+                squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=nothing, shift=nothing,
+            )])
             seconds = []
             for _sweep in range(6):
                 started = time.perf_counter()
-                kept.begin(np.ones(models))
+                swept.begin(np.ones(models))
                 for (first, _last), tile in zip(bounds, tiles):
-                    kept.step(first, tile)
-                kept.end()
+                    swept.step(first, tile)
+                swept.end()
                 seconds.append(time.perf_counter() - started)
             median = float(np.median(seconds[1:]))
             print(f"{people}\t{records}\t{models}\t{len(os.sched_getaffinity(0))}\t{median:.3f}\t{median / models:.4f}\t{seconds[0] - median:.2f}", flush=True)
