@@ -104,7 +104,10 @@ def test_a_records_own_term_is_the_sum_over_its_people():
     weight = chance * (1.0 - chance)
     apart = codes - (codes @ weight / weight.sum())[:, None]
     information = np.square(apart) @ weight
-    bend = yes_no.bends(yes_no.counted(codes, chance), information)
+    told = np.column_stack([np.ones(people), chance, chance * chance])
+    sums = yes_no.counted(codes, told)
+    np.testing.assert_allclose(sums, [[told[own == code].sum(axis=0) for code in range(256)] for own in codes], atol=1e-9)
+    bend = yes_no.bends(sums, information)
     for record in range(3):
         for far in (-6.03, -1.0, 0.31, 2.52, 7.77):
             reach = far / np.sqrt(information[record]) * apart[record]
@@ -137,10 +140,10 @@ def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_t
     gram = 1000.0 * np.eye(count, dtype=np.float32)
     gram[0, 1] = gram[1, 0] = 950.0
     products[:2], small[1] = 3.0 * np.sqrt(1000.0), -24.0
-    slopes, _field, _means = yes_no.sampled(
-        gram, products, products, np.full(count, 1000.0), 1.0, np.full(count, 0.1), np.full(count, np.log(0.009)), 0.5, small, np.array([[0, 1]]),
-        np.ones((count, yes_no.KNOTS), dtype=np.float32), np.zeros(count), 41_000, 1_000, 5,
-    )
+    (far, apart), omega, chance = yes_no.points(20.0), np.full(count, 1000.0), np.full(count, 0.1)
+    prior = yes_no.on_points(far, apart, omega, chance, np.full(count, np.log(0.009)), 0.5, small)
+    bend = np.ones((count, yes_no.KNOTS), dtype=np.float32)
+    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, far, omega, chance, *prior, np.zeros(count), 41_000, 1_000, 5)
     acting = 0.1 + slopes[:, 0, :2].mean(axis=0)
     assert acting.min() > 0.2
     assert abs(acting[0] - acting[1]) < 0.05
