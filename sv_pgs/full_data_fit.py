@@ -849,8 +849,6 @@ class _FullDataMeanField:
         self._swept: _Swept | None = None
         # How far rounding beyond float64's can have moved the models' objectives in their last sweep (``wide_sweeps``).
         self.single_rounding = np.zeros(model_count)
-        # Their sweeps there since their residuals were last exact (``_renew``).
-        self._single_sweeps = np.zeros(model_count, dtype=np.int64)
         # The visiting order's genotypes on a card (``card_codes``), and each model's last sweep there with its laws in double and its exact residual.
         self._codes: Any = None
         self._exact: dict[int, tuple[float, float, float, float]] = {}
@@ -1352,9 +1350,7 @@ class _FullDataMeanField:
             self._exact.pop(model, None)
         squares, totals, self.single_rounding[models] = self.gaussian.source.together(_sweep_each, (self, requests))
         # A model whose sweep is not finite is refused, and its check says nothing.
-        if isinstance(self._swept.sweeps, WideSweeps):
-            self._single_sweeps[models] += 1
-        elif self._kernels.checking:
+        if self._kernels.checking and not isinstance(self._swept.sweeps, WideSweeps):
             self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(squares)
         self.gaussian.count.note(len(models), 0.0, "sweep")
         self.passes += 1
@@ -1386,12 +1382,12 @@ class _FullDataMeanField:
             for model, values in zip(models, swept.sweeps.residuals(swept.rows)):
                 self.residual[model] = values
             if wide:
-                self._renew({model: total for model, total in zip(models, totals) if np.isfinite(self.mean[:, model]).all()}, swept.sweeps.codes.block_count)
+                self._renew({model: total for model, total in zip(models, totals) if all(np.isfinite(values).all() for values in (self.mean[:, model], self.residual[model]))})
 
-    def _renew(self, totals: dict[int, F64Array], blocks: int) -> None:
+    def _renew(self, totals: dict[int, F64Array]) -> None:
         """The exact residuals at the means that sweeps in single precision left, in place of those they carried, and each model's ``_exact`` sweep with
-        its ELBO pieces' ``totals``. The two may differ by half single precision's digits, or by the rounding of one move for each of the ``blocks``
-        in every sweep where that is more: a residual off by more is a kernel's or the card's fault (``_check_residuals``)."""
+        its ELBO pieces' ``totals``. The two may differ by half single precision's digits, five times what the roundings of 300,000 moves add up to: a
+        residual off by more is a kernel's or the card's fault (``_check_residuals``). One that isn't finite refuses its own model's sweep."""
         models = list(totals)
         if not models:
             return
@@ -1402,15 +1398,18 @@ class _FullDataMeanField:
         for column, model in enumerate(models):
             if self.sites[model] is not None:
                 self._fitted[model] = self.mean[:, model].copy(), fitted[:, column : column + 1]
-        off = [float(np.linalg.norm(self.residual[model] - own) / np.linalg.norm(self.projected_targets[model])) for model, own in zip(models, exact, strict=True)]
+        off = [
+            float(np.linalg.norm(self.residual[model] - own) / max(np.linalg.norm(self.projected_targets[model]), np.linalg.norm(own)))
+            for model, own in zip(models, exact, strict=True)
+        ]
         timing("residual_check", time.perf_counter() - started, models=len(models), off=max(off))
         for model, own, apart in zip(models, exact, off, strict=True):
-            if not apart <= max(np.sqrt(SINGLE), SINGLE * blocks * int(self._single_sweeps[model])):
+            if not apart <= np.sqrt(SINGLE):
                 raise RuntimeError(
-                    f"model {model}: the card's sweeps left a residual that is not that of their means (off by {apart:.3g} of the targets). "
+                    f"model {model}: the card's sweeps left a residual that is not that of their means (off by {apart:.3g} of the targets or of it). "
                     "Its kernels or the card are at fault: run tests/test_wide_sweeps_cuda.py there"
                 )
-            self._single_sweeps[model], self.single_rounding[model] = 0, 0.0
+            self.single_rounding[model] = 0.0
             divergence, weighted_variance, sizes = totals[model]
             self.residual[model], self._exact[model] = own, (float(divergence), float(weighted_variance), float(own @ own), float(sizes))
 
