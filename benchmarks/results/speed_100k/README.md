@@ -3,8 +3,9 @@
 **Answer.** It depends on the trait. With 30,000 people, 100,000 records and 16 cores, one simulated trait with 1,000 causal records took 15 minutes to converge
 (f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third processor. With 10,000 causal records the fit
 wasn't done after 55 minutes, and with 100 not after 52. A disease that 10% of the people have took 21 minutes; one that 1% have got no score at all (84a23460, and again at 5b690bb7).
-With 100,000 people no fit has converged yet. One ran to its end in 3.8 hours on 16 cores (8d4c36ac), but uncertified: its second search lost the release of the only two annotations it tried,
-and the search for other modes hadn't settled after its 64 orders. Another was in its second search when it was stopped after 3.5 hours on 64 cores (61903549), and it lacked two of the changes
+With 100,000 people no fit has converged yet. One ran to its end in 3.8 hours on 16 cores (8d4c36ac), and it was two fits: the first lost the release of the only two annotations it tried,
+ended uncertified and was refused; about 45 minutes of the time are a second fit from the start, solved from the genotypes. That one isn't certified either: it never tried the annotations, and its
+search for other modes hadn't settled after 64 orders. Another was in its second search when it was stopped after 3.5 hours on 64 cores (61903549), and it lacked two of the changes
 named below.
 
 From e76de5bb on, a fit began with one variance for all effects, and only from 3881309b on does a quantitative trait get a second start. The two commits measured in between (67d3b701, 71a71c53)
