@@ -37,7 +37,7 @@ from sv_pgs.genotype_statistics import (
 from sv_pgs.ld_partition import cut_allowed_from_groups
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.phase_timer import timing
-from sv_pgs.store_rows import StoreRowReader, finish
+from sv_pgs.store_rows import StoreRowReader, begin, finish
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192
@@ -143,10 +143,10 @@ class _Rows:
     def blocks(self, spans: list[tuple[int, int]]) -> Iterator[NDArray[np.int8]]:
         """Each span's codes, the next ones read meanwhile."""
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="stage0-read") as ahead:
-            reads = [ahead.submit(contextvars.copy_context().run, self.read, *span) for span in spans[:1]]
+            reads = [begin(ahead, contextvars.copy_context().run, self.read, *span) for span in spans[:1]]
             for following in [*spans[1:], None]:
                 if following is not None:
-                    reads.append(ahead.submit(contextvars.copy_context().run, self.read, *following))
+                    reads.append(begin(ahead, contextvars.copy_context().run, self.read, *following))
                 yield reads.pop(0).result()
 
 

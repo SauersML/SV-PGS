@@ -35,6 +35,7 @@ import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
+from functools import cached_property
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Protocol, Sequence
@@ -131,12 +132,15 @@ class DosageStoreTileSource:
             raise ValueError("candidate_rows must be sorted, distinct store rows")
         chromosome_of_row = np.searchsorted(store.chromosome_starts, rows, side="right") - 1
         self._store = store
-        self._reader = StoreRowReader(store)
         self._rows = {
             name: rows[chromosome_of_row == index]
             for index, name in enumerate(store.chromosomes)
             if np.any(chromosome_of_row == index)
         }
+
+    @cached_property
+    def _reader(self) -> StoreRowReader:
+        return StoreRowReader(self._store)
 
     @property
     def sample_count(self) -> int:

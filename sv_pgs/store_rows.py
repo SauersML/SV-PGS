@@ -10,6 +10,7 @@ that adds, charged to the current ledger for the reader's lifetime.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
@@ -34,6 +35,17 @@ def finish(reads: list[Future[None]]) -> None:
         read.result()
 
 
+def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -> Future[Any]:
+    """``pool.submit``, a MemoryError where the machine has no room for the stack of the thread it needs: that costs a trait its fit, as
+    an array without room does, and not the call."""
+    try:
+        return pool.submit(work, *arguments)
+    except RuntimeError as error:
+        if "start new thread" not in str(error):  # Python gives this failure no class of its own
+            raise
+        raise MemoryError(f"no room for another thread: {error}") from error
+
+
 class StoreRowReader:
     """Reads ascending rows of ``store`` over every sample, or over its ascending ``columns``."""
 
@@ -54,7 +66,7 @@ class StoreRowReader:
         before using ``out``."""
         cuts = np.flatnonzero(np.diff(row_chunks(self._store.chromosome_starts, rows))) + 1
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
-        return [self._pool.submit(self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
+        return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
 
     def read(self, rows: I64Array) -> U8Array:
         """The codes of ``rows`` in a new array."""
