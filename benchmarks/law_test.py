@@ -50,6 +50,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import resource
 import subprocess
 import tempfile
@@ -375,7 +376,8 @@ class Trait:
         return r2, float(np.mean(np.square(self.truth - score)) - np.mean(np.square(self.truth))) / self.variance
 
 
-def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, workers: int) -> None:
+def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, workers: int, kept: Path | None = None) -> None:
+    """``kept``: an existing folder for each chain's posterior means per allele, [chains, records], one file for each trait and law."""
     pairs, done = [tuple(pair.split("=", 1)) for pair in asked], set()
     if out.exists():
         with open(out) as handle:
@@ -405,6 +407,8 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
             trait, notes = traits[name], law.notes
             alone = [trait.judged(mean.astype(np.float32) @ held)[0] for mean in means]
             r2, lost = trait.judged(np.mean(means, axis=0).astype(np.float32) @ held)
+            if kept is not None:
+                np.savez_compressed(kept / f"{name}.{re.sub(r'[^A-Za-z0-9]+', '_', str(notes.get('label', 'unnamed')))}.npz", means=np.array(means, dtype=np.float32), r2=r2, commit=str(notes.get("commit", "")))
             numbers = described(law, records, given["spread"], given["left"], trait.slope)
             shown = {key: f"{value:.4g}" for key, value in numbers.items()}
             for factor, low, high in zip(notes.get("names", ()), notes.get("low", ()), notes.get("high", ()), strict=True):
@@ -549,6 +553,7 @@ def main() -> None:
     judge.add_argument("--sweeps", type=int, default=SWEEPS)
     judge.add_argument("--chains", type=int, default=CHAINS)
     judge.add_argument("--workers", type=int, default=len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1)
+    judge.add_argument("--means", type=Path, help="an existing folder for the posterior means themselves")
     steps.add_parser("table").add_argument("tables", type=Path, nargs="+")
     replace = steps.add_parser("compare")
     replace.add_argument("new", help="the label of the law that may replace the other")
@@ -562,7 +567,7 @@ def main() -> None:
     elif asked.step == "learn":
         learn(asked.cohort, asked.store, asked.trait, asked.law, asked.label)
     elif asked.step == "test":
-        test(asked.cohort, asked.table, asked.laws, asked.sweeps, asked.chains, asked.workers)
+        test(asked.cohort, asked.table, asked.laws, asked.sweeps, asked.chains, asked.workers, asked.means)
     elif asked.step == "compare":
         compare(asked.tables, asked.new, asked.old)
     else:
