@@ -579,7 +579,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     clean = lambda values: values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
     correlation = lambda left, right: float(np.corrcoef(clean(left), clean(right))[0, 1])
     report |= {"r2_trait": correlation(score, targets[test]) ** 2, "r2_genetic": correlation(score, traits["genetic"][test]) ** 2}
-    np.savez(out / "result.npz", score=score, coefficients=model.hyperparameters[0].coefficients, log_smoothing=model.hyperparameters[0].log_smoothing)
+    np.savez(out / "result.npz", score=score, genetic_variance=scores["genetic_variance"][:, 0], coefficients=model.hyperparameters[0].coefficients, log_smoothing=model.hyperparameters[0].log_smoothing)
     (out / "report.json").write_text(json.dumps(report))
     print("REPORT", json.dumps(report), flush=True)
     if reached is not None:
