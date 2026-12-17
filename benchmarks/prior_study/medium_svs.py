@@ -62,7 +62,7 @@ BEST_START = "one_density_best_start"
 """Not a fit of its own: the one of ``STARTS``, the same model begun at different places, that ended with the highest criterion."""
 START_STRENGTH = 10.0
 """``LEARNING`` starts from effects that explain so many times what the noise leaves of one, and holds this for as likely as two effects do."""
-PILOT = 1_000
+PILOT = 300
 """Sweeps of the chain that finds where the likelihood of a yes/no trait is made a quadratic."""
 SEEN = 1e-14
 """A node with less than this mass in every class is left out of the sampling."""
