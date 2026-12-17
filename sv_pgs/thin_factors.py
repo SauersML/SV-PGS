@@ -25,6 +25,7 @@ from scipy.linalg import solve_triangular
 
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
+from sv_pgs.code_products import random_rows
 from sv_pgs.dual_solve import BlockWork, covariate_whitener
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.phase_timer import timing
@@ -96,7 +97,7 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
             if broker is not None:
                 lease = broker.reserve(HOST, samples * int(counts[members].sum()) * np.dtype(np.float64).itemsize, "the people's part of a chromosome's directions")
             people = np.empty((samples, int(counts[members].sum())))  # Z_b of the group's blocks
-        records = xp.asarray(generator.standard_normal((int(widths[index]), int(counts[index]))))
+        records = xp.asarray(random_rows(generator, tile, int(counts[index])))
         for _round in range(2):
             image = timed("products_s", tile.matmat, records)
             image -= _product(xp, basis, _cross(xp, basis, image))

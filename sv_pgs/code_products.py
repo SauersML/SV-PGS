@@ -28,7 +28,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
 from sv_pgs.packed_codes import PackedCodes
-from sv_pgs.memory_broker import grantable
+from sv_pgs.memory_broker import grantable, to_host
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -278,6 +278,13 @@ class SampleOperand:
         self.chunks = chunks
         self.padded_samples = padded_samples
         self.nbytes = int(column_sums.nbytes) + sum(int(digits.nbytes) + int(scale.nbytes) for _, _, digits, scale in chunks)
+
+
+def random_rows(generator: np.random.Generator, tile: Any, columns: int) -> np.ndarray:
+    """Standard normal numbers for each of a tile's records [records, columns]. They change their sign with the allele a record
+    counts, as its codes do about their mean, so that a fit is the same whichever allele that is."""
+    means = to_host(tile.means)
+    return np.where(means > 0.0, -1.0, 1.0)[:, None] * generator.standard_normal((means.shape[0], columns))
 
 
 class CodeBlockTile:
