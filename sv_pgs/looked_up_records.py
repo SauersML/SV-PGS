@@ -2,7 +2,8 @@
 
 A record enters its log normalizer only through s = log(u P) and a = h^2 / P (``condensed_records``): u its prior scale, P its cavity
 precision, h its shift. During a plan a stays and s moves with the annotations' effects theta, s_j = o_j + log P_j + d_j' theta. So log Z of
-a class at one density pi is a function of two numbers, held here in cells of the (s, a) plane by its values F at Chebyshev points:
+a class at one density pi is a function of two numbers, held here in cells of the (s, a) plane by its values F at Chebyshev points, L and A
+the points' Lagrange polynomials:
 
     log Z_j = sum_il L_i(s_j) A_l(a_j) F_il(pi),    F(pi) = log sum_k pi_k (1 + q_k)^-1/2 exp(a q_k / (2 (1 + q_k))),  q_k = e^(s + g_k).
 
@@ -27,7 +28,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.condensed_records import _lagrange, _scale_height, _scale_order, _signal_order
+from sv_pgs.condensed_records import _scale_height, _scale_order, _signal_order
 from sv_pgs.host_kernels import launch
 
 # These set the speed alone. The records of one cell multiplied together, whose products are sums over so many terms; those sorted by
@@ -139,7 +140,7 @@ def _placed(offset, design, theta, parts, starts, width, place, cell):
 
 
 @numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _at_points(slot_stretch, slot_cell, begin, width, in_scale, in_signal, levels, class_of, log_density, exp_grid, values, shares):
+def _at_points(slot_stretch, slot_cell, begin, width, middle, half_range, in_scale, in_signal, class_of, log_density, exp_grid, values, shares):
     """F and the responsibilities r at each point of the cells in use, the one place where the nodes are visited."""
     for slot in numba.prange(slot_stretch.shape[0]):
         t = slot_stretch[slot]
@@ -149,7 +150,9 @@ def _at_points(slot_stretch, slot_cell, begin, width, in_scale, in_signal, level
             base = np.exp(width[t] * (slot_cell[slot] + 0.5 + 0.5 * np.cos(np.pi * (i + 0.5) / n)))
             for l in range(m):
                 point = begin[slot] + i * m + l
-                half, share, most, total = 0.5 * levels[t, l], shares[point], -np.inf, 0.0
+                # a Chebyshev point next to a = 0 may round to below it
+                half = 0.5 * max(middle[t] + half_range[t] * np.cos(np.pi * (l + 0.5) / m), 0.0)
+                share, most, total = shares[point], -np.inf, 0.0
                 for k in range(exp_grid.shape[0]):
                     ratio = base * exp_grid[k]
                     retained = 1.0 / (1.0 + ratio)
@@ -166,41 +169,49 @@ def _at_points(slot_stretch, slot_cell, begin, width, in_scale, in_signal, level
 
 @numba.njit(cache=True, parallel=True, error_model="numpy", fastmath={"reassoc", "contract"})
 def _through(transforms, transposed, slot_stretch, begin, in_scale, in_signal, given, out):
-    """Per cell and point in a, the Chebyshev coefficients in s of a function given at the points; ``transposed``, the points' weights from
-    the records' sums against the Chebyshev polynomials."""
+    """Per cell the Chebyshev coefficients, in s and in a, of functions given at its points; ``transposed``, the points' weights from the
+    records' sums against the Chebyshev polynomials."""
     for slot in numba.prange(slot_stretch.shape[0]):
-        t = slot_stretch[slot]
-        n, m = in_scale[t], in_signal[t]
+        n, m = in_scale[slot_stretch[slot]], in_signal[slot_stretch[slot]]
+        half_way = np.zeros((n * m, given.shape[1]))
+        for i in range(n):
+            for j in range(n):
+                factor = transforms[n, j, i] if transposed else transforms[n, i, j]
+                for l in range(m):
+                    for e in range(given.shape[1]):
+                        half_way[i * m + l, e] += factor * given[begin[slot] + j * m + l, e]
         for i in range(n):
             for l in range(m):
                 into = out[begin[slot] + i * m + l]
                 into[:] = 0.0
-                for j in range(n):
-                    factor, row = transforms[n, j, i] if transposed else transforms[n, i, j], given[begin[slot] + j * m + l]
-                    for e in range(row.shape[0]):
-                        into[e] += factor * row[e]
+                for j in range(m):
+                    factor = transforms[m, j, l] if transposed else transforms[m, l, j]
+                    for e in range(given.shape[1]):
+                        into[e] += factor * half_way[i * m + j, e]
 
 
 @numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _gather(rows, number, width, n, m, wanted, place, held, at_signal, design, basis, near, columns):
+def _gather(rows, number, width, n, m, wanted, place, level, design, basis, near, columns):
     """The records ``rows`` of one cell side by side: the Chebyshev polynomials at their s and as many derivatives in s as are ``wanted``
-    (``basis[derivative, degree]``), their Lagrange values in a and, for any derivative, their design. Returns how many, filled with
-    zeros to whole vectors."""
+    (``basis[derivative, degree]``), those at their a (``near``) and, for any derivative, their design. Returns how many, filled with zeros to
+    whole vectors."""
     count = rows.shape[0]
     full = (count + 7) // 8 * 8
-    x, step = basis[0, 1], 2.0 / width
+    x, y, step = basis[0, 1], near[-1], 2.0 / width
     for i in range(count):
         j = rows[i]
         x[i] = step * place[j] - 2.0 * number - 1.0
-        for l in range(m):
-            near[l, i] = at_signal[held + j * m + l]
+        near[0, i], near[1, i], y[i] = 1.0, level[j], 2.0 * level[j]
         if wanted != _VALUE:
             for e in range(design.shape[1]):
                 columns[e, i] = design[j, e]
     for i in range(count, full):
-        x[i] = 0.0
-        near[:m, i] = 0.0
+        x[i], near[0, i], near[1, i], y[i] = 0.0, 0.0, 0.0, 0.0
         columns[:, i] = 0.0
+    for degree in range(2, m):
+        into, last, before = near[degree], near[degree - 1], near[degree - 2]
+        for i in range(full):
+            into[i] = y[i] * last[i] - before[i]
     basis[0, 0, :full], basis[1:, 0, :full] = 1.0, 0.0
     basis[1, 1, :full], basis[2:, 1, :full] = step, 0.0
     for degree in range(2, n):
@@ -299,11 +310,10 @@ def _add_trace_sums(full, n, m, basis, near, columns, covariance, coefficients, 
 
 @numba.njit(cache=True, parallel=True, error_model="numpy")
 def _record_sums(
-    parts, starts, width, in_scale, in_signal, held, begins, lowest, slot_of, reach, begin, place, cell, at_signal, design, wanted, covariance,
-    coefficients,
+    parts, starts, width, in_scale, in_signal, begins, lowest, slot_of, reach, begin, place, cell, level, design, wanted, covariance, coefficients,
 ):
-    """The one pass over the records. ``wanted`` below ``_CURVATURE``: their sums against each cell's Chebyshev polynomials in s and Lagrange
-    polynomials in a, which are the weights W, and the slope in theta of the sum with these ``coefficients``. ``_CURVATURE``: beside W those of
+    """The one pass over the records. ``wanted`` below ``_CURVATURE``: their sums against each cell's Chebyshev polynomials in s and in a,
+    which are the weights W seen from the coefficients, and the slope in theta of the sum with these ``coefficients``. ``_CURVATURE``: beside W those of
     the derivative times each design column, V, and the curvature in theta. Above it: the sums of the second derivative times d' C d, C the
     ``covariance`` of theta, and the slope in theta of the form of all blocks (``LookedUpRecords.trace_gradient``)."""
     count, size = parts.shape[0] - 1, design.shape[1]
@@ -314,7 +324,7 @@ def _record_sums(
     apart, slopes, curvatures = np.zeros((room[-1], each)), np.zeros((count, size)), np.zeros((count, size, size))
     first_stretch, most = np.searchsorted(starts, parts[:-1], side="right") - 1, max(2, in_scale.max())
     for part in numba.prange(count):
-        basis, near = np.empty((4, most, _TOGETHER)), np.empty((in_signal.max(), _TOGETHER))
+        basis, near = np.empty((4, most, _TOGETHER)), np.empty((max(2, in_signal.max()) + 1, _TOGETHER))
         columns, work, order = np.empty((size, _TOGETHER)), np.empty((3, _TOGETHER)), np.empty(_NEAR, dtype=np.int64)
         t, start = first_stretch[part], parts[part]
         while start < parts[part + 1]:
@@ -339,7 +349,7 @@ def _record_sums(
                 into = apart[room[part] + begin[slot] - begin[reach[part, 0]] :][: n * m]
                 for these in range(first, ends[c], _TOGETHER):
                     rows = order[these : min(these + _TOGETHER, ends[c])]
-                    full = _gather(rows, low + c, width[t], n, m, wanted, place, held[t], at_signal, design, basis, near, columns)
+                    full = _gather(rows, low + c, width[t], n, m, wanted, place, level, design, basis, near, columns)
                     if wanted <= _CURVATURE:
                         _add_record_sums(full, n, m, basis, near, columns, wanted, table, into, work, slopes[part], curvatures[part])
                     else:
@@ -488,23 +498,19 @@ class LookedUpRecords:
         counts = np.array([piece.records.shape[0] for piece in stretches])
         self.starts = np.concatenate([[0], np.cumsum(counts)])
         order = np.concatenate([piece.records[np.argsort(place[piece.records])] for piece in stretches])
-        # record j of stretch t has its Lagrange values in a at held[t] + j m
-        self.held = np.concatenate([[0], np.cumsum(counts * self.in_signal)[:-1]]) - self.starts[:-1] * self.in_signal
-        self.levels, self.at_signal = np.zeros((len(stretches), int(self.in_signal.max()))), np.empty(int(counts @ self.in_signal))
-        for t, piece in enumerate(stretches):
-            rows, m = order[self.starts[t] : self.starts[t + 1]], piece.orders[1]
-            points, values = _lagrange(signal[rows], *piece.signal_range, m)
-            # a Chebyshev point next to a = 0 may round to below it
-            self.levels[t, :m] = np.maximum(points, 0.0)
-            self.at_signal[self.held[t] + self.starts[t] * m :][: values.size] = values.ravel()
+        low, high = np.array([piece.signal_range for piece in stretches]).T
+        self.middle, self.half_range = 0.5 * (low + high), 0.5 * (high - low)
+        # each record's a on its stretch's [-1, 1]
+        stretch = np.repeat(np.arange(len(stretches)), counts)
+        self.level = np.clip((signal[order] - self.middle[stretch]) / np.where(high > low, self.half_range, 1.0)[stretch], -1.0, 1.0)
         self.design = np.ascontiguousarray(design[order])
         self.offset = place[order] - self.design @ theta
         parts = min(_PARTS, order.shape[0] // _TOGETHER + 1)
         self.parts = np.arange(parts + 1) * order.shape[0] // parts
         self.place, self.cell = np.empty(order.shape[0]), np.empty(order.shape[0], dtype=np.int64)
-        most = int(self.in_scale.max())
+        most = int(max(self.in_scale.max(), self.in_signal.max()))
         self.transforms = np.zeros((most + 1, most, most))
-        for n in np.unique(self.in_scale):
+        for n in np.unique([self.in_scale, self.in_signal]):
             degrees = np.arange(n)
             self.transforms[n, :n, :n] = np.cos(np.pi * degrees[:, None] * (degrees[None, :] + 0.5) / n) * (2.0 / n)
             self.transforms[n, 0] *= 0.5
@@ -525,7 +531,7 @@ class LookedUpRecords:
         if self.shares.shape[0] < count:
             self.shares = np.empty((count, self.exp_grid.shape[0]))
         values, shares = np.empty(count), self.shares[:count]
-        launch(_at_points, *at.slots[:2], at.begin, self.width, self.in_scale, self.in_signal, self.levels, self.class_of, log_density, self.exp_grid, values, shares)
+        launch(_at_points, *at.slots[:2], at.begin, self.width, self.middle, self.half_range, self.in_scale, self.in_signal, self.class_of, log_density, self.exp_grid, values, shares)
         ends = at.begin[np.searchsorted(self.class_of[at.slots[0]], np.arange(self.classes + 1))]
         step = -(-count // (_PARTS * _ROWS)) * _ROWS
         return values, shares, np.array([
@@ -540,8 +546,8 @@ class LookedUpRecords:
     def _sums(self, at: _Place, wanted: int, coefficients: F64Array, covariance: F64Array) -> tuple[F64Array, F64Array, F64Array]:
         _stretch_of, _number, begins, lowest, slot_of, reach = at.slots
         sums, slope, curvature = launch(
-            _record_sums, self.parts, self.starts, self.width, self.in_scale, self.in_signal, self.held, begins, lowest, slot_of, reach,
-            at.begin, self.place, self.cell, self.at_signal, self.design, wanted, covariance, coefficients,
+            _record_sums, self.parts, self.starts, self.width, self.in_scale, self.in_signal, begins, lowest, slot_of, reach,
+            at.begin, self.place, self.cell, self.level, self.design, wanted, covariance, coefficients,
         )
         return self._through(at, sums, True), slope, curvature
 
