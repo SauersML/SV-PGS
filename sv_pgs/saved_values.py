@@ -14,6 +14,8 @@ import numpy as np
 
 FORM, ARRAYS = "form.json", "arrays.bin"
 _PACKAGE = "sv_pgs."
+Memory = Callable[[tuple[int, ...], Any], np.ndarray]
+"""Room for an array of a shape and a kind."""
 _COLLECTIONS = {kind.__name__: kind for kind in (tuple, list, set, frozenset)}
 
 
@@ -94,7 +96,7 @@ def write(folder: Path, value: Any) -> None:
         (folder / FORM).write_text(json.dumps(encode(value, keep)), encoding="utf-8")
 
 
-def read(folder: Path, memory: Callable[[tuple[int, ...], Any], np.ndarray] | None = None) -> Any:
+def read(folder: Path, memory: Memory | None = None) -> Any:
     """The value that ``write`` put in ``folder``. ``memory`` makes room for each of its arrays, of a shape and a kind: ``np.empty``, or ``shared_arrays.shared`` where another process shall
     map them. Without it they stay in their file and are read where they are looked at, so they take no memory that another fit couldn't have. That is one map, since every
     map keeps a file open."""

@@ -14,6 +14,7 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.shared_rows import sums_bytes
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -31,8 +32,6 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
     ]
     assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
     assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records)
-    # Only chains go by a table of a trait's own people, and a trait whose prior is searched for has none (``learned_bytes``).
-    assert peak_bytes(SIZE._replace(partly=True), 16, on_card=on_card) == least
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
@@ -67,13 +66,22 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
 
 
-def test_tables_of_their_own_take_the_shared_ones_place_once_all_traits_have_them() -> None:
+def test_tables_of_their_own_take_the_shared_ones_place_where_no_trait_goes_by_these() -> None:
     table, three = table_bytes(SIZE.records), LEARNING.of(3)
-    assert learned_bytes(SIZE, LEARNING._replace(own=1)) == learned_bytes(SIZE, LEARNING)
-    assert [learned_bytes(SIZE, three._replace(own=own)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, 2 * table]
+    assert learned_bytes(SIZE, LEARNING._replace(own=1, shared=False)) == learned_bytes(SIZE, LEARNING) == learned_bytes(SIZE, LEARNING._replace(own=1)) - table
+    for shared, most in ((False, 2 * table), (True, 3 * table)):
+        assert [learned_bytes(SIZE, three._replace(own=own, shared=shared)) - learned_bytes(SIZE, three) for own in range(4)] == [0, table, 2 * table, most]
     # One card has all tables.
     beside_card = SIZE._replace(tables=False)
     assert learned_bytes(beside_card, three._replace(own=3)) == learned_bytes(beside_card, three) == learned_bytes(SIZE, three) - table
+
+
+def test_the_sums_of_a_product_are_counted_for_all_chains_in_the_same_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    size, cases = SIZE._replace(people=100_000), {LEARNING: 32, LEARNING.of(100): 3_200, LEARNING.of(100)._replace(sampling=4): 800}
+    counted = [learned_bytes(size, learning) for learning in cases]
+    monkeypatch.setattr(fit_memory, "sums_bytes", lambda _people, _columns: 0)
+    assert [whole - learned_bytes(size, learning) for whole, learning in zip(counted, cases, strict=True)] == [sums_bytes(size.people, chains) for chains in cases.values()]
+    assert sums_bytes(size.people, 3_200) > 2 * GB
 
 
 def test_as_many_traits_learn_side_by_side_as_fit() -> None:

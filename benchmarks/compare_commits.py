@@ -25,6 +25,8 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -158,6 +160,16 @@ class Commit:
         for phase in profile_log.parse(text.splitlines()).phases:
             phases[phase.name] = phases.get(phase.name, 0.0) + phase.seconds
         return {**result, "phases": phases, "routes": ["band" if "band" in route and route != "take no band" else "samples" for route in ROUTE.findall(text)], "refits": len(REFIT.findall(text))}
+
+
+@contextmanager
+def said(where: str) -> Iterator[None]:
+    """An error from inside says ``where`` it was."""
+    try:
+        yield
+    except ValueError as error:
+        error.add_note(where)
+        raise
 
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:

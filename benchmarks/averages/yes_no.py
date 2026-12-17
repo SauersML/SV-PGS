@@ -280,7 +280,8 @@ def on_points(far, apart, variance, weight, along):
 @compiled(nogil=True, error_model="numpy")
 def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale, chance, along, mass, parts, rest, variance, log_weight, effect, sweeps, burn, seed):
     """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about. An
-    effect further out than ``most`` units counts as being there, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere."""
+    effect further out than ``most`` units counts as being there, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
+    A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law."""
     np.random.seed(seed)
     count, size, grid = omega.shape[0], variance.shape[1], far.shape[0]
     field, height, ends, mean, slopes, kept = np.empty(count, np.float32), np.empty((2, grid)), np.empty(2, np.int64), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn

@@ -13,12 +13,13 @@ import os
 import re
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
+from sv_pgs import fit_model, full_data_fit, law_learning, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -466,14 +467,14 @@ def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(
 def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_each_as_it_is_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, trait_type: TraitType,
 ) -> None:
-    """Three traits that leave out different people, two of them with a covariate that nobody else has and each with its own copy of the common one, 0 where the
-    trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order. Nobody who counts for the second
-    carries one of the records, which so has no part in it."""
+    """Three traits that leave out different people (measured ones: only the second leaves out any), two of them with a covariate that nobody else has and each with its own copy of the
+    common one, 0 where the trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order: a measured one from its law on. Nobody
+    who counts for the second carries one of the records, which so has no part in it."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(4)
     shifted = trait + generator.standard_normal((3, store.n_samples)) * np.std(trait) / 4
     labels = shifted.T if trait_type == TraitType.QUANTITATIVE else np.column_stack([own > np.quantile(own, part) for own, part in zip(shifted, (0.5, 0.7, 0.6))]).astype(np.float64)
-    training = generator.random(labels.shape) < [0.9, 0.7, 0.8]
+    training = generator.random(labels.shape) < ([1.0, 0.7, 1.0] if trait_type == TraitType.QUANTITATIVE else [0.9, 0.7, 0.8])
     codes = store.read_codes(0, store.n_variants)
     carried = codes != np.array([[np.bincount(record).argmax()] for record in codes])
     carriers = carried.sum(axis=1)
@@ -489,20 +490,38 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *arguments, **keywords: groups.append(arguments[10].tolist()) or group_fit(*arguments, **keywords))
 
     def fit(name: str, models: list[int]):
-        return _fit(
+        fitted = _fit(
             store, None, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(trait_type,) * len(models), covariates=covariates,
-            covariate_columns=chosen[models],
-        ).scoring
+            covariate_columns=chosen[models], budget=cpu_budget(1 << 32) if trait_type == TraitType.QUANTITATIVE else cpu_budget(),
+        )
+        laws.append(dict(zip(models, zip(fitted.hyperparameters, fitted.noise_variance, strict=True), strict=True)))
+        return fitted.scoring
 
+    laws: list[dict] = []
+    beside: list[int] = []  # how many traits each of the learner's reads was for
+    learners_read = law_learning.one_read
+    monkeypatch.setattr(law_learning, "one_read", lambda source, wanted: beside.append(len(wanted)) or learners_read(source, wanted))
     together, turned = fit("together", [0, 1, 2]), fit("turned", [2, 1, 0])[::-1]
     assert groups == [[0, 1, 2]] * 2
+    assert trait_type == TraitType.BINARY or max(beside) == 3, "the measured traits didn't learn in the same reads"
     alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
     assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
+    if trait_type == TraitType.QUANTITATIVE:  # before the scores: where a law differs, the chains can't be the same
+        for shared in laws[:2]:
+            for model, own in enumerate(laws[2:]):
+                (law, noise), (expected_law, expected_noise) = shared[model], own[model]
+                for field in dataclasses.fields(expected_law):
+                    np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
+                assert noise == expected_noise, model
     for found in (together, turned):
         for model, expected in enumerate(alone):
             for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
                 np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
+            drawn, own = found[model].posterior_draws.arrays(), expected.posterior_draws.arrays()
+            assert drawn.keys() == own.keys()
+            for name, values in own.items():
+                np.testing.assert_array_equal(drawn[name], values, err_msg=f"{model}: its draws' {name}")
             np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
 
 
@@ -620,6 +639,30 @@ def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_t
     stage2_wiring.require_memory(size, 1, one)
     with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of the graphics card's memory, and 1\.0 GB are free"):
         stage2_wiring.require_memory(size, 1, dataclasses.replace(one, device_bytes=(10**9,)))
+
+
+@pytest.mark.parametrize(("having", "asked", "own", "shared"), [
+    (("all",), (True,), 0, True),
+    (("some",), (True,), 1, False),
+    (("all", "some"), (True, True), 1, True),
+    (("all", "some"), (False, True), 1, False),
+    (("some", "all but one held out"), (True, True), 1, False),
+])
+def test_a_request_counts_the_shared_tables_beside_a_trait_s_own_where_one_group_has_both(
+    having: tuple[str, ...], asked: tuple[bool, ...], own: int, shared: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    people, count = np.arange(6), len(having)
+    targets = np.column_stack([np.where((kind == "some") & (people < 2), np.nan, 1.0) for kind in having])
+    training = np.isfinite(targets) & ~np.column_stack([(kind == "all but one held out") & (people == 5) for kind in having])
+    size = FitSize(people=6, covariates=1, genotypes=1 << 20, table=1 << 20, annotations=9, chromosomes=(1_000,), threads=2)
+    patch_engine(monkeypatch, "request_size", lambda *_request: size)
+    patch_engine(monkeypatch, "most_law_columns", lambda *_annotations: 12)
+    store, kinds = SimpleNamespace(variant_table=SimpleNamespace(annotations={}, annotation_legends={})), (TraitType.QUANTITATIVE,) * count
+    needed, = stage2_wiring.request_needs(
+        store, people, np.ones((count, 1), dtype=bool), training, stage2_wiring.held_out(targets, training), stage2_wiring.model_groups(targets, training, kinds), np.array(asked), kinds,
+        np.zeros(1_000), 1, cpu_budget(),
+    )
+    assert (needed.learning.traits, needed.learning.own, needed.learning.shared, needed.models) == (1, own, shared, sum(asked))
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

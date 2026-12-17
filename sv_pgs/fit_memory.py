@@ -78,8 +78,8 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them, and
-    ``partly`` whether a model has only some of the people, so that its chains go by a table of its own. A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them.
+    A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
     covariates: int
@@ -91,7 +91,6 @@ class FitSize(NamedTuple):
     sets: int = 1
     traits: int = 1
     tables: bool = True
-    partly: bool = False
     columns: int = CURVATURE_COLUMNS
     strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
@@ -104,7 +103,7 @@ class FitSize(NamedTuple):
 class Learning(NamedTuple):
     """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
     (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, how many ``traits`` are in the same reads, and how many of them have tables of products
-    of their ``own``, made with their own people. Where all have, nobody asks for the shared ones."""
+    of their ``own``, made with their own people. The ``shared`` ones, once any trait of the group has gone by them, stay for as long as the genotypes."""
 
     starts: int
     chains: int
@@ -112,6 +111,7 @@ class Learning(NamedTuple):
     sampling: int
     traits: int = 1
     own: int = 0
+    shared: bool = True
 
     def of(self, traits: int) -> Learning:
         """With so many ``traits`` in the same reads, those with tables of their own among them."""
@@ -139,9 +139,9 @@ def design_bytes(size: FitSize) -> int:
     return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
 
 
-def once_bytes(size: FitSize) -> int:
-    """What all fits of the group share: the sums of a product and the look at the end of a solve are one fit's at a time."""
-    shared = sums_bytes(size.people, 1) + look_bytes(min(PIECE, size.records))
+def once_bytes(size: FitSize, columns: int = 1) -> int:
+    """What all fits of the group share: the sums of a product, which has at most so many ``columns``, and the look at the end of a solve are one fit's at a time."""
+    shared = sums_bytes(size.people, columns) + look_bytes(min(PIECE, size.records))
     return unasked_bytes(size) + size.genotypes + shared + (table_bytes(size.records) if size.tables else 0)
 
 
@@ -183,15 +183,16 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
 def learned_bytes(size: FitSize, learning: Learning) -> int:
     """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
     records, people = size.records, size.people
-    shared = size._replace(tables=size.tables and learning.own < learning.traits, annotations=learning.columns + 1)  # the columns, and each record's own scale
+    shared = size._replace(tables=size.tables and (learning.shared or learning.own < learning.traits), annotations=learning.columns + 1)  # the columns, and each record's own scale
     laws = laws_bytes(learning.starts, learning.chains, records, people)
     sampled = sampling_bytes(learning.sampling, records, people, 1 + SPREAD.size)
     traits = learning.traits * (fit_bytes(records, people, 0, 1) + laws + sampled) + (learning.own * table_bytes(records) if size.tables else 0)
     known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
+    together = learning.traits * max(learning.starts * learning.chains, learning.sampling)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(shared) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(shared, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:

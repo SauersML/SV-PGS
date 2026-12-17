@@ -65,7 +65,9 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 - Imputed genotypes must be posterior mean dosages, with a `quality` column that says how well each record is imputed.
 - Relatives of the test people must be left out of training. The fit does not look for them.
-- Where `converged` is false, the fit did not settle: its scores can be far from the best ones, and the warning says what was left open.
+- Where `converged` is false, the fit did not settle, and the warning says why. A measured trait is learned from two starts far from
+  each other: they gave different scores, or what they learned still moved. For a yes/no trait the search for its prior stopped early.
+  The scores can then be far from the best ones. Before you use them, compare them with the trait in people who weren't in the fit.
 
 ## Where things are
 
@@ -87,8 +89,9 @@ A fit goes through the library in this order:
 |---|---|
 | Check the request, open the genotypes | `fit_model`, `dosage_store` |
 | Read every genotype twice for each variant's mean, spread, copies and product with the traits | `product_statistics`, `genotype_statistics` |
-| Build the prior and learn it from the data | `annotation_design`, `scale_mixture`, `prior_search` |
-| Fit the effects under it | `stage2_wiring`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
+| Lay out each trait's fit, and what its prior can depend on | `stage2_wiring`, `annotation_design` |
+| A measured trait: sample its effects and learn the law they follow | `learned_fit`, `law_learning`, `posterior_chains` |
+| A yes/no trait: learn its prior and solve for the effects under it | `scale_mixture`, `prior_search`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
 | Save the model, score people | `artifact`, `fast_scoring` |
 
 `compute_budget` and `memory_broker` decide what of the machine a fit may use.

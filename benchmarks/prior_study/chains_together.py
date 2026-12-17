@@ -34,6 +34,8 @@ from benchmarks.prior_study.shared_places import ACTIVE, Region
 SWEEPS, BURN = 400, 200
 PRIVATE = 0.5
 """Of the chance of an effect that no relative explains: that it is only this trait's. Even, for nothing is known beforehand about which of the two it is."""
+NEAR = 64
+"""Records that are read at a time."""
 LEAST_OWN = 1e-3
 """Of a trait's expected variance: relations that would explain more are not possible."""
 
@@ -42,38 +44,68 @@ LEAST_OWN = 1e-3
 def _swept(gram, score, turn, across, whole, effect, field, often, active, variance, total, seed):
     """One sweep over every copy. ``score`` [copies, traits, records] is the data; ``turn`` x score is what they say about every trait's own and private effects, ``across`` how much two of these overlap, and ``whole``
     [traits, effects] makes the traits' effects from them.
-    ``effect`` holds the own effects and ``field`` = effect x gram. Adds the conditional means of the effects to ``total``, and gives effect'G effect and effect'score over all copies."""
-    copies, traits, records = effect.shape
-    overlap, met = np.zeros((copies, traits, traits), np.float32), np.zeros((copies, traits, score.shape[1]), np.float32)
+    ``effect`` holds the own effects and ``field`` = effect x gram. Adds the conditional means of the effects to ``total``, and gives effect'G effect and effect'score over all copies.
+
+    An effect goes from own to private and back in one step as well: to be given up in one place and found again in the other, a clear one would have to be missing in between, which hardly ever happens.
+    ``NEAR`` records at a time are turned, so that all that one record needs lies together."""
+    copies, effects, records = effect.shape
+    traits = score.shape[1]
+    overlap, met = np.zeros((copies, effects, effects), np.float32), np.zeros((copies, effects, traits), np.float32)
     for copy in numba.prange(copies):
         np.random.seed(seed + copy)
-        said, here, expected = np.dot(turn, score[copy]), np.empty(traits, np.float32), np.zeros((traits, records), np.float32)
-        for j in range(records):
-            own = gram[j, j]
-            for e in range(traits):
-                here[e] = field[copy, e, j]
-            for e in range(traits):
-                explained = np.float32(0.0)
-                for other in range(traits):
-                    explained += across[e, other] * here[other]
-                precision = across[e, e] * own
-                slope = said[e, j] - explained + precision * effect[copy, e, j]
-                shrunk = variance[j] / (1.0 + variance[j] * precision)
-                value, chance = slope * shrunk, often[e] * active[j]
-                odds = chance / (1.0 - chance) * np.sqrt(shrunk / variance[j]) * np.exp(min(0.5 * slope * value, 80.0))
-                chance = odds / (1.0 + odds)
-                expected[e, j] = chance * value
-                drawn = np.float32(value + np.sqrt(shrunk) * np.random.standard_normal()) if np.random.random() < chance else np.float32(0.0)
-                step = drawn - effect[copy, e, j]
-                if step != 0.0:
-                    row, moved = gram[j], field[copy, e]
-                    for i in range(records):
-                        moved[i] += step * row[i]
-                    here[e] += step * own
-                    effect[copy, e, j] = drawn
+        said, expected = np.dot(turn, score[copy]), np.empty((effects, records), np.float32)
+        fields, heard = np.empty((NEAR, effects), np.float32), np.empty((NEAR, effects), np.float32)
+        held, means = np.empty((NEAR, effects), np.float32), np.empty((NEAR, effects), np.float32)
+        for first in range(0, records, NEAR):
+            count = min(NEAR, records - first)
+            for e in range(effects):
+                for k in range(count):
+                    fields[k, e], heard[k, e], held[k, e] = field[copy, e, first + k], said[e, first + k], effect[copy, e, first + k]
+            for k in range(count):
+                j, here = first + k, fields[k]
+                row, own = gram[j], gram[j, j]
+                for e in range(effects):
+                    explained = np.float32(0.0)
+                    for other in range(effects):
+                        explained += across[e, other] * here[other]
+                    precision = across[e, e] * own
+                    slope = heard[k, e] - explained + precision * held[k, e]
+                    shrunk = variance[j] / (1.0 + variance[j] * precision)
+                    value, chance = slope * shrunk, often[e] * active[j]
+                    odds = chance / (1.0 - chance) * np.sqrt(shrunk / variance[j]) * np.exp(min(0.5 * slope * value, 80.0))
+                    chance = odds / (1.0 + odds)
+                    means[k, e] = chance * value
+                    drawn = np.float32(value + np.sqrt(shrunk) * np.random.standard_normal()) if np.random.random() < chance else np.float32(0.0)
+                    _moved(field[copy, e], fields, e, k, count, first, row, drawn - held[k, e])
+                    held[k, e] = drawn
+                for t in range(effects - traits):
+                    if (held[k, t] != 0.0) != (held[k, traits + t] != 0.0):
+                        at, there = (t, traits + t) if held[k, t] != 0.0 else (traits + t, t)
+                        size, ahead = held[k, at], heard[k, there] - heard[k, at]
+                        for other in range(effects):
+                            ahead -= (across[there, other] - across[at, other]) * here[other]
+                        gain = size * ahead - 0.5 * size * size * own * (across[there, there] + across[at, at] - 2.0 * across[there, at])
+                        before, after = often[at] * active[j], often[there] * active[j]
+                        if np.random.random() * before * (1.0 - after) < np.exp(min(gain, 80.0)) * after * (1.0 - before):
+                            _moved(field[copy, at], fields, at, k, count, first, row, -size)
+                            _moved(field[copy, there], fields, there, k, count, first, row, size)
+                            held[k, at], held[k, there] = np.float32(0.0), size
+            for e in range(effects):
+                for k in range(count):
+                    effect[copy, e, first + k], expected[e, first + k] = held[k, e], means[k, e]
         total[copy] += np.dot(whole, expected)
         overlap[copy], met[copy] = np.dot(effect[copy], field[copy].T), np.dot(effect[copy], score[copy].T)
     return overlap, met
+
+
+@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+def _moved(field, fields, e, k, count, first, row, step):
+    """The ``field`` of effect e after record first + k has moved by ``step``, and its part in ``fields``."""
+    if step != 0.0:
+        for i in range(len(field)):
+            field[i] += step * row[i]
+        for i in range(k, count):
+            fields[i, e] += step * row[first + i]
 
 
 @numba.njit(cache=True)

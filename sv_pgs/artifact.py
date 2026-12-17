@@ -575,6 +575,12 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         values = values[:, [names.index(name) for name in model.covariate_names]]
     with DosageStore.open(store_path) as store:
         prediction = predict(model, store, people["sample_indices"], values, budget)
+    unsampled = ~np.asarray(model.certificate["sampled"], dtype=bool) & np.isfinite(prediction.genetic.variances).all(axis=0)
+    if unsampled.any():
+        LOGGER.warning(
+            "genetic_variance is usually too small for %s. In simulations the score plus or minus 1.64 standard deviations held the true genetic value of 66 to 85%% "
+            "of the people, not of 90%% (docs/formats.md)", ", ".join(name for name, own in zip(model.model_names, unsampled) if own),
+        )
     with _staging(output) as staging:
         with open(staging / output.name, "wb") as handle:
             np.savez(

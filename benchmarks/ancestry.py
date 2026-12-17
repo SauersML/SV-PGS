@@ -223,7 +223,8 @@ def rows(cohorts: list[Path], out: Path) -> list[dict]:
                 "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
             score = None if reason else np.load(path.with_suffix(".npz"))["genetic_mean"]
             for scored, members in (("all", np.ones(group.size, dtype=bool)), *((str(name), group == index) for index, name in enumerate(groups["names"]))):
-                own = {} if score is None else accuracy(traits[f"genetic_{trait}"][test][members], score[members], covariates[members])
+                with compare_commits.said(f"trait {trait} of {cohort.name}, {path.stem}"):
+                    own = {} if score is None else accuracy(traits[f"genetic_{trait}"][test][members], score[members], covariates[members])
                 if "_binary_" in scenario or path.stem in methods.WITHOUT_SCALE:
                     own.pop("slope", None)
                 found.append(row | {"scored": scored} | own)

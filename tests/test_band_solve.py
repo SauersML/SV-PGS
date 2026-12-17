@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.linalg import lu_factor, lu_solve
 
 from sv_pgs.band_solve import InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.dosage_store import DosageStore
@@ -43,6 +44,17 @@ def _form(design: np.ndarray, right: np.ndarray, precision: np.ndarray, toleranc
     return inverse_form(*_products(design, right, digits), right, precision, np.sum(np.square(design), axis=0), tolerance, rounded=digits)
 
 
+def _solved(design: np.ndarray, precision: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """R^-1 right by dense algebra, held twice against the equation in extended precision. Where the precisions lie twelve orders of magnitude apart, one solve in float64 is further
+    from the answer than what it is compared with."""
+    factor, wide = lu_factor(np.diag(precision) + design.T @ design), design.astype(np.longdouble)
+    found = lu_solve(factor, right).astype(np.longdouble)
+    for _again in range(2):
+        missed = right - precision[:, None] * found - wide.T @ (wide @ found)
+        found += lu_solve(factor, missed.astype(np.float64))
+    return found
+
+
 def _dense_form(design: np.ndarray, right: np.ndarray, precision: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
     """T'R^-1 T, its size, with |C| in C's place, and R's negative eigenvalues: the strong records eliminated last."""
     total = np.diag(precision) + design.T @ design
@@ -54,7 +66,7 @@ def _dense_form(design: np.ndarray, right: np.ndarray, precision: np.ndarray) ->
     middle = sizes[:, None] * (total[np.ix_(strong, strong)] - total[np.ix_(strong, weak)] @ answered[:, right.shape[1] :]) * sizes
     values, axes = np.linalg.eigh(0.5 * (middle + middle.T))
     plain, turned = right[weak].T @ answered[:, : right.shape[1]], axes.T @ left
-    return right.T @ np.linalg.solve(total, right), plain + (turned.T / np.abs(values)) @ turned, int(np.count_nonzero(np.linalg.eigvalsh(total) < 0.0))
+    return (right.T @ _solved(design, precision, right)).astype(np.float64), plain + (turned.T / np.abs(values)) @ turned, int(np.count_nonzero(np.linalg.eigvalsh(total) < 0.0))
 
 
 @pytest.mark.parametrize(("samples", "count"), [(120, 300), (300, 100), (40, 400)])

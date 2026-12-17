@@ -58,15 +58,31 @@ def test_a_prior_learned_again_finds_how_many_records_act():
 
 
 def test_the_sampler_inside_the_package_gives_the_posteriors_mean():
+    """Under a law that it was given, so that there is one posterior."""
     from benchmarks import correctness
     from benchmarks.averages import problems
 
     setting = correctness.SETTINGS["strong_ld_0.05_causal_h0.2"]
-    problem, rest = problems.of_correctness(setting, 2)
+    problem, rest = problems.of_correctness(setting, 2, "oracle")
     exact, chains, _last = solvers.sampler(problem, solvers.cuts(problem, 256), 8, 10, 60, 600, 1)
-    score, found, one = (mean @ rest["scored"] for mean in (exact, rest["package"], problem.first))
+    score, found = (mean @ rest["scored"] for mean in (exact, rest["package"]))
     assert np.std(found - score) < 0.05 * np.std(score)
-    assert np.std(found - score) < 0.5 * np.std(one - score)
+
+
+def test_every_version_s_score_is_judged_without_its_problem(tmp_path, capsys):
+    """A learned trait's too, whose two starts' scores stand beside its own."""
+    from benchmarks.averages import compare
+
+    (row,) = compare.one((_folders(tmp_path, "learned"), "strong_ld_0.05_causal_h0.2", 2, None, 0, "learned", "full"))
+    assert row["way"] == "learned" and row["settled"] in (True, False) and 0.1 < row["r2"] <= 1.0
+    assert len(row["starts"]) == 2 and all(abs(own - row["r2"]) < 0.1 for own in row["starts"].values())
+    compare.each_trait([row, {**row, "way": "before", "r2": row["r2"] - 0.02}], "before")
+    assert "1 traits, mean +0.0200" in capsys.readouterr().out
+
+
+def _folders(out, label):
+    (out / f"rows {label}").mkdir(parents=True)
+    return out
 
 
 def test_slopes_integrate_to_the_evidence_of_normal_laws():

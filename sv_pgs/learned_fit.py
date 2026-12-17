@@ -17,6 +17,7 @@ from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.effect_law import TRAIT, Nodes, SavedLaw, factors
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, _FullDataMeanField, moment_starts, state_digest
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
+from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.phase_timer import timing
 from sv_pgs.posterior_chains import sample_further
 from sv_pgs.progress import log
@@ -39,7 +40,7 @@ def fit_from_samples(
         learned = law_learning.learn(main, moment, columns, scale, places=places, seed=seed)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
         chains.hold_at(saved.numbers)
-        settled, notes = verdict.settled, (*verdict.reasons, *([verdict.remark] if verdict.remark else []))
+        settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
         timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     else:
         left = main.member_squares[:, 0] / float(main.training_counts[0])

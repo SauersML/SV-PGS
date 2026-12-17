@@ -423,6 +423,8 @@ class _Recorder:
             effects = standardized @ (target - design @ coefficients) / rows.sum() / len(active)
             draws = normal_law(effects, np.full(len(active), 1e-3), 4)
             alpha = np.zeros(1 + covariates.shape[1])
+            # A disease that is fitted as a yes/no trait has no covariates' part here: its linear predictor is the genetic score alone, and the sums over it that
+            # ``data/step_outputs.json`` holds are about a twentieth of those with "gaussian_working".
             if trait_type != TraitType.BINARY:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0, 0.0,

@@ -16,8 +16,7 @@ process over all rows in FOLDER say where to look next, and one in four stays ra
 ``--number`` of its own. A search over noisy results finds lucky noise, so its rows prove nothing: ``confirm`` fits settings again on
 seeds that no search uses, and only those count.
 
-``confirm --ladder`` says where the loss comes from: beside the scores it gives the best possible one, and for measured traits the one of the
-exact posterior under the prior that the fit learned. ``--engines NAME=CHECKOUT ...`` fits the same studies with other versions of the package as well. One JSON line per study.
+``confirm --ladder`` gives the best possible score beside the others. ``--engines NAME=CHECKOUT ...`` fits the same studies with other versions of the package as well. One JSON line per study.
 """
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from benchmarks import drivers, failures, gibbs, profile_log
+from benchmarks import drivers, failures, profile_log
 from benchmarks.summarize import read_table, table_text
 
 KNOBS = drivers.KNOBS | {
@@ -109,7 +108,6 @@ SEARCH_SEEDS, CONFIRM_SEEDS = 10_000_000, 1_000_000
 """The first seeds of the two. No study is in both."""
 OUTSIDE = ("ldpred2", "elastic")
 RIVALS = ("ridge", "ridge_per_sd", *OUTSIDE)
-SWEEPS = 1_000
 SILENT, FOUND = 0.01, 0.01
 """A score is silent if it varies less than this share of the true genetic value; a rival has found something from this r2 on."""
 LIMIT, MOST = 1_200, int(drivers.KNOBS["people"][1]) + drivers.TEST
@@ -209,38 +207,23 @@ def best(study: drivers.Study) -> list[dict[str, float]]:
     return drivers.references(dataclasses.replace(study, causal=np.minimum(study.causal, 1 - 1e-9)))["best"]
 
 
-def exact_under_learned(study: drivers.Study, kept: Mapping[str, np.ndarray], trait: int) -> dict[str, float]:
-    """The score of the exact posterior mean under the prior and noise that a fit learned for a measured trait: what is lost between this one
-    and the fit's own is its approximation's part, what is lost before it the learned prior's."""
-    law, training = {name: kept[f"trait{trait}_{name}"] for name in ("store_rows", "signed_scales", "class_index", "log_scale", "log_density", "nodes", "noise")}, study.training
-    columns = study.codes[law["store_rows"]].astype(np.float64) / law["signed_scales"][:, None]
-    columns -= columns[:, :training].mean(axis=1, keepdims=True)
-    basis = np.linalg.qr(np.column_stack([np.ones(training), study.covariates[:training]]))[0]
-    design = columns[:, :training] - (columns[:, :training] @ basis) @ basis.T
-    gram = design @ design.T
-    noise = float(law["noise"])
-    found = gibbs.sample(gram, design @ study.traits[:training, trait], noise, law["log_density"].astype(np.float64), law["class_index"], np.exp(law["log_scale"][:, None].astype(np.float64) + law["nodes"]), SWEEPS, 1, chains=2, draws=1)
-    return drivers.judged(study, trait, found.mean.mean(axis=0) @ columns[:, -drivers.TEST :]) | {"noise": noise}
-
-
 def alone(study: drivers.Study, trait: int) -> drivers.Study:
     """The study with one of its traits."""
     return dataclasses.replace(study, traits=study.traits[:, [trait]], genetic=study.genetic[:, [trait]], risk=None if study.risk is None else study.risk[:, [trait]], effects=study.effects[[trait]])
 
 
-def engine(path: Path, limit: int, ladder: bool) -> None:
-    """The package's fits of the study in the file ``path``, one for each trait, by the package in the working directory, printed as one JSON
-    line. ``ladder``: with the score of the exact posterior under what each learned."""
+def engine(path: Path, limit: int) -> None:
+    """The package's fits of the study in the file ``path``, one for each trait, by the package in the working directory, printed as one JSON line."""
     import sv_pgs
 
     if Path(sv_pgs.__file__).resolve().parents[1] != Path.cwd().resolve():
         raise SystemExit("this isn't the package of the working directory")
     with open(path, "rb") as handle:
         study = pickle.load(handle)
-    print(json.dumps([fitted(alone(study, trait), path.with_name(f"kept{trait}.npz"), limit, ladder) for trait in range(study.traits.shape[1])]))
+    print(json.dumps([fitted(alone(study, trait), path.with_name(f"kept{trait}.npz"), limit) for trait in range(study.traits.shape[1])]))
 
 
-def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[str, object]:
+def fitted(study: drivers.Study, keep: Path, limit: int) -> dict[str, object]:
     """One trait's fit. One that the package calls failed has no genetic effects: its r2 is 0, and ``refusals`` says why. One that is stopped
     at the limit or crashes has no score: ``why`` says so, and ``log`` how many rounds and sweeps it had made. Both keep the ``last`` lines of their log."""
     from sv_pgs.data import InputError
@@ -258,9 +241,6 @@ def fitted(study: drivers.Study, keep: Path, limit: int, ladder: bool) -> dict[s
         print(log, file=sys.stderr)
         traceback.print_exc()
         return found | {"why": reason if isinstance(error, drivers.Stopped) else failures.told(error)}
-    if ladder and study.risk is None:
-        with np.load(keep) as kept:
-            found["exact_under_learned"] = exact_under_learned(study, kept, 0)
     return found
 
 
@@ -279,7 +259,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
             pickle.dump(study, handle)
         del study
         for name, checkout in engines.items():
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit), *(["--ladder"] if ladder else [])], cwd=checkout, capture_output=True, text=True)
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit)], cwd=checkout, capture_output=True, text=True)
             lines = ended.stdout.splitlines()
             row["engines"][name] = json.loads(lines[-1]) if ended.returncode == 0 and lines else [{"r2": 0.0, "slope": math.nan, "why": f"status {ended.returncode}: {' '.join(ended.stderr.splitlines()[-1:])[:300]}"}] * int(knobs["traits"])
     return row
@@ -568,7 +548,7 @@ def main() -> None:
     commands.choices["search"].add_argument("--for", dest="goal", choices=[*AIMS, CHANGE, RANDOM], default="loss", help=f"{CHANGE}: where the last of two engines loses against the first; {RANDOM}: nowhere, every study is drawn at random")
     commands.choices["confirm"].add_argument("--settings", nargs="+", default=list(SETTINGS), choices=SETTINGS)
     commands.choices["confirm"].add_argument("--seeds", type=int, nargs=2, default=(0, 8), metavar=("FIRST", "END"))
-    commands.choices["confirm"].add_argument("--ladder", action="store_true", help="also the best possible score, and the exact posterior under what each fit learned")
+    commands.choices["confirm"].add_argument("--ladder", action="store_true", help="also the best possible score")
     commands.choices["confirm"].add_argument("--move", type=lambda text: (text.split("=")[0], float(text.split("=")[1])), action="append", default=[], metavar="KNOB=VALUE")
     made = commands.add_parser("fits")
     made.add_argument("folder", type=Path)
@@ -576,12 +556,11 @@ def main() -> None:
     commands.add_parser("one").add_argument("task", type=json.loads)
     commands.add_parser("engine").add_argument("study", type=Path)
     commands.choices["engine"].add_argument("--limit", type=int, default=LIMIT)
-    commands.choices["engine"].add_argument("--ladder", action="store_true")
     arguments = parser.parse_args()
     if arguments.command == "one":
         print(json.dumps(one(**arguments.task)))
     elif arguments.command == "engine":
-        engine(arguments.study, arguments.limit, arguments.ladder)
+        engine(arguments.study, arguments.limit)
     elif arguments.command == "fits":
         studies = sorted((study for path in arguments.lines for study in read(path)), key=lambda study: (study["setting"], study["seed"]))
         (arguments.folder / "fits.tsv").write_text(table_text(FITS, (row for study in studies for row in rows_of(study))), encoding="utf-8")

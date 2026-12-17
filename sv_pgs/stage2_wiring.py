@@ -52,7 +52,7 @@ from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
-    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, learned_bytes, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
+    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
     search_bytes, set_bytes, table_size, unasked_bytes,
 )
 from sv_pgs.host_kernels import one_processor_free
@@ -287,7 +287,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
         people=people, covariates=covariates, genotypes=genotypes, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
-        traits=max(sets.values()), tables=len(budget.device_ids) != 1, partly=any(np.count_nonzero(np.frombuffer(own, dtype=bool)) < people for own, _columns in sets),
+        traits=max(sets.values()), tables=len(budget.device_ids) != 1,
     )
 
 
@@ -336,7 +336,11 @@ def request_needs(
         left = [group for group in groups if trait_types[int(group[0])] == kind and np.any(asked[group])]
         size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind)) if left else None
         if size is not None:
-            learning = _learning(store, own=int(size.partly)) if kind == TraitType.QUANTITATIVE else None
+            learning = None
+            if kind == TraitType.QUANTITATIVE:
+                # Which of a group's traits all its people have. The most is held where some have them and others don't.
+                everybody = [training[np.ix_(~held[:, group].any(axis=1), group[asked[group]])].all(axis=0).tolist() for group in left]
+                learning = _learning(store, max(everybody, key=lambda own: len(set(own))))
             found.append(Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, budget, learning))
     return found
 
@@ -350,7 +354,7 @@ def _device(budget: ComputeBudget, trait_type: TraitType) -> ComputeBudget:
 
 def least_bytes(size: FitSize, orders: int, budget: ComputeBudget, learning: Learning | None) -> int:
     """The host's bytes for one fit at a time."""
-    return peak_bytes(size, orders, on_card=budget.device_kind == "cuda") if learning is None else learned_bytes(size, learning)
+    return peak_bytes(size, orders, on_card=budget.device_kind == "cuda") if learning is None else learned_bytes(size, learning.of(1))
 
 
 def require_memory(size: FitSize, orders: int, budget: ComputeBudget, learning: Learning | None = None) -> None:
@@ -392,10 +396,12 @@ def kept_orders(orders: int) -> int:
     return 3 * (2 + orders) - 2
 
 
-def _learning(store: DosageStore, traits: int = 1, own: int = 0) -> Learning:
-    """What so many ``traits`` in the same reads hold while their laws are learned, those among them that have tables of their ``own`` people."""
+def _learning(store: DosageStore, everybody: Sequence[bool] = (True,)) -> Learning:
+    """What a group's traits hold, all in the same reads, while their laws are learned. ``everybody``: of each whether all people of the group have it."""
     columns = most_law_columns(_annotations(store.variant_table), store.variant_table.annotation_legends)
-    return Learning(len(law_learning.STARTS), law_learning.CHAINS, columns, posterior_chains.CHAINS, traits, own)
+    return Learning(
+        len(law_learning.STARTS), law_learning.CHAINS, columns, posterior_chains.CHAINS, traits=len(everybody), own=sum(not whole for whole in everybody), shared=any(everybody),
+    )
 
 
 def _annotations(table: VariantTable) -> dict[str, NDArray]:
@@ -693,8 +699,10 @@ def _fit_group(
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders)
     free = budget.host_bytes if broker is None else broker.countable()
-    learning = None if binary else _learning(store, own=int(any(not training[:, genetic[column]].all() for column in missing)))
+    learning = None if binary else _learning(store, [bool(training[:, genetic[column]].all()) for column in missing])
     if learning is not None:
+        learning = learned_within(size, free, learning)
+        seats = learning.traits
         log(f"stage2 wiring: these fits take up to {learned_bytes(size, learning) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
     elif budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]

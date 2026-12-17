@@ -1461,7 +1461,7 @@ class _FullDataMeanField:
         those of other fits among them (``_sweep_each``). The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
         models = sorted(requests)
-        if (standing := arrived()) is not None:
+        if (standing := arrived(shared)) is not None:
             self._swept = self.gaussian.source.together(_standing, (self, requests, standing))
         # Models that are neither in the sweeps nor at a state are nowhere but here, and so are a device's moments before a solve's end.
         elif self._kernels is None and self._swept is not None and self._swept.goes_on(requests) and all(
@@ -3011,7 +3011,7 @@ def _average_priors(
 
 def _rows_of(values: np.ndarray, rows: I64Array, working_bytes: int, folder: Path | None) -> np.ndarray:
     """``values[rows]`` in a file of its own (``_filed``)."""
-    own, step = _filed((rows.size, values.shape[1]), values.dtype, folder), max(1, working_bytes // (values.itemsize * values.shape[1]))
+    own, step = _filed((rows.size, values.shape[1]), values.dtype, folder), piece_rows(np, values.itemsize * values.shape[1], rows.size, working_bytes)
     for start in range(0, rows.size, step):
         own[start : start + step] = values[rows[start : start + step]]
     return own

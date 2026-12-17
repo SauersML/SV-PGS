@@ -3,7 +3,7 @@
     python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``; again: the new ones;
                                                                                    --kinds KIND... --draws FIRST STOP: only these
     python -m benchmarks.law_test products COHORT                                  what every test shares; once more after new traits
-    python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit, and its law
+    python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit of a yes/no trait, and its law
     python -m benchmarks.law_test test COHORT TABLE.tsv TRAIT=LAW.npz...           a row for each law
     python -m benchmarks.law_test table TABLE.tsv...
     python -m benchmarks.law_test compare NEW OLD TABLE.tsv...                     may the law labelled NEW replace OLD? Kind by kind, on the same draws
@@ -440,7 +440,7 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
 
 
 def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) -> None:
-    """The installed package's fit of one trait, as it is, and the law it ends with."""
+    """The installed package's fit of one yes/no trait, as it is, and the law it ends with. A measured trait's fit learns a law from each of two starts: ``averages.learn_on_genotypes`` writes those."""
     from benchmarks.prior_study.arms import replaced
     from sv_pgs import stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
@@ -450,6 +450,8 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
     from sv_pgs.scale_mixture import class_log_density, log_scale
 
     trait, covariates, kept = Trait(folder, name), np.load(folder / "people.npz")["covariates"], {}
+    if trait.cases is None:
+        raise SystemExit(f"{name} is a measured trait: benchmarks.averages.learn_on_genotypes writes the laws the package learns of it")
     load, score = stage2_wiring.load_statistics, stage2_wiring.scoring_models
 
     def loaded(place):
@@ -470,7 +472,7 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
     ):
         fit = stage2_wiring.fit_models(
             store=store, store_columns=training, covariates=design, covariate_columns=np.ones((1, design.shape[1]), dtype=bool), targets=values, training=np.ones(values.shape, dtype=bool),
-            trait_types=[TraitType.QUANTITATIVE if trait.cases is None else TraitType.BINARY], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=0,
+            trait_types=[TraitType.BINARY], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=0,
             draw_count=DRAW_COUNT, mode_orders=None,
         )
     seconds, prior, hyperparameters = time.perf_counter() - began, kept["prior"], fit.hyperparameters[0]
@@ -484,10 +486,10 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
     rows = np.asarray(scoring.store_rows)
     for piece in pieces(rows.size):
         predicted += (scoring.coefficients[piece] / scoring.signed_scales[piece]) @ (np.take(codes[rows[piece]], held, axis=1).astype(np.float64) - CODES_PER_ALLELE)
-    r2, lost = trait.judged(predicted * (1.0 if trait.cases is None else trait.cases * (1.0 - trait.cases)))
+    r2, lost = trait.judged(predicted * trait.cases * (1.0 - trait.cases))
     share = np.exp(class_log_density(prior, hyperparameters.coefficients))
     certificate = fit.certificate
-    write_law(out, share / share.sum(axis=1, keepdims=True), kind, np.exp(prior.log_variance_grid), scale, "trait" if trait.cases is None else "log odds", label=label, commit=commit(),
+    write_law(out, share / share.sum(axis=1, keepdims=True), kind, np.exp(prior.log_variance_grid), scale, "log odds", label=label, commit=commit(),
               seconds=round(seconds), converged=bool(certificate.outer_criterion_met[0]), r2_fit=round(r2, 5), lost_fit=lost, untried=str(certificate.untried_weights[0]),
               open_weights=np.array([block.name for block, weight in zip(prior.smoothing_blocks, hyperparameters.log_smoothing, strict=True) if np.isfinite(weight)], dtype=str))
     print("LEARNED", json.dumps({"trait": name, "label": label, "seconds": round(seconds), "r2_fit": r2, "lost_fit": lost, "converged": bool(certificate.outer_criterion_met[0]),

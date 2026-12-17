@@ -185,7 +185,10 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
 def finished(cohort: Path, result: Path) -> dict:
     """What a fit's file says and how accurate its scores are. Older files hold numbers for accuracy too; they are dropped."""
     run = json.loads(result.read_text())
-    return run if "failed" in run else {key: value for key, value in run.items() if key not in MEASURES[:4]} | measures(cohort, result)
+    if "failed" in run:
+        return run
+    with compare_commits.said(f"trait {result.parent.name} of {cohort.name}, {result.stem}"):
+        return {key: value for key, value in run.items() if key not in MEASURES[:4]} | measures(cohort, result)
 
 
 def processor() -> str:
