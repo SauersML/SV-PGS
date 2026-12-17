@@ -241,8 +241,10 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
-    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates) for own in ([0, 3], [1])]
-    weighted, factor = generator.normal(size=(2, *covariates.shape)), generator.normal(size=(2, covariates.shape[1], covariates.shape[1]))
+    # The second fit has one covariate less than the first.
+    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
+    widths = [own.covariates.shape[1] for own in models]
+    weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
     wanted = {
         full_data_fit._products: rights,
         full_data_fit._transposed_products: lefts,
@@ -256,7 +258,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
             alone = source.together(work, request)
             for own, expected in zip(_parts(answer), _parts(alone), strict=True):
                 np.testing.assert_array_equal(own, expected, err_msg=work.__name__)
-    together, alone = ([np.empty((source.variant_count, own.model_count, covariates.shape[1])) for own in models] for _way in range(2))
+    together, alone = ([np.empty((source.variant_count, own.model_count, width)) for own, width in zip(models, widths)] for _way in range(2))
     dual_solve.one_read(source, [(dual_solve._column_squares, list(zip(models, together, strict=True)))])
     for own, regressions, expected in zip(models, together, alone, strict=True):
         source.together(dual_solve._column_squares, (own, expected))

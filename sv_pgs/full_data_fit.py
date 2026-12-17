@@ -410,24 +410,26 @@ def _variance_sums(source: Any, wanted: list[tuple[F64Array, Any, Any, F64Array]
     sum_g x_g V_g b_g' (n x k), I + sum_g V_g b_g b_g' (k x k) and X m (n). The b_g are formed a block at a time: over all records they would be
     a fit's largest array."""
     xp, weighted = source.array_module, [own for _variances, own, _factor, _means in wanted]
-    factor, width = xp.stack([own for _variances, _weighted, own, _means in wanted]), sum(own.shape[1] for own in weighted)
-    number_at = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
-    products = np.empty((len(number_at), *factor.shape))
+    width, number_at = sum(own.shape[1] for own in weighted), {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
+    products = [np.empty((len(number_at), own.shape[1], own.shape[1])) for own in weighted]
 
     def block(start: int, _stop: int, tile: Any, shared: dict, rows: dict, image: Any, squares: Any) -> None:
-        regressions, scaled = whitened_regressions(xp, tile, shared["weighted"], shared["factor"]), []
-        for number in range(len(wanted)):
-            variances, own = rows["variances", number], regressions[:, number]
+        regressions, scaled = whitened_regressions(xp, tile, shared["weighted"], [shared["factor", number] for number in range(len(wanted))]), []
+        for number, own in enumerate(regressions):
+            variances = rows["variances", number]
             squares[:, number] += tile.weighted_row_squares(variances)
-            products[number_at[start], number] = to_host((own.T * variances) @ own)
+            products[number][number_at[start]] = to_host((own.T * variances) @ own)
             scaled.append(variances[:, None] * own)
         means = [rows["means", number][:, None] for number in range(len(wanted))]
         tile.accumulate_matmat(joined(xp, [*scaled, *means]), image, 0.5 * _EPSILON)
 
     return BlockWork(
-        block=block, images=(width + len(wanted), len(wanted)), shared={"weighted": joined(xp, weighted), "factor": factor},
+        block=block, images=(width + len(wanted), len(wanted)),
+        shared={"weighted": joined(xp, weighted), **{("factor", number): factor for number, (_variances, _weighted, factor, _means) in enumerate(wanted)}},
         rows={(name, number): own for number, (variances, _weighted, _factor, means) in enumerate(wanted) for name, own in (("variances", variances), ("means", means))},
-        answers=lambda image, squares: list(zip(squares.T, shares(image, weighted), sum(products, np.eye(factor.shape[1])[None]), image[:, width:].T, strict=True)),
+        answers=lambda image, squares: list(zip(
+            squares.T, shares(image, weighted), [sum(own, np.eye(own.shape[1])) for own in products], image[:, width:].T, strict=True,
+        )),
     )
 
 
