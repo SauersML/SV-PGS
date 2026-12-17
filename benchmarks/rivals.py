@@ -231,7 +231,8 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
                 means[part], effects, errors, _ = marginal(part)
                 scale[part] = np.sqrt(marginal.degrees * errors**2 + effects**2)  # the outcome's deviation over the dosage's, beyond the covariates
                 gwas.writelines(f"v{row} A C {outcome.size} {effect:.10g} {error:.10g} {mean / 2:.8f}\n" for row, effect, error, mean in zip(part, effects, errors, means[part]))
-        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, "--max-threads", cores))
+        # With 30,000 people LDAK stops here, because 5,000 would be quicker, unless it is told to take them all.
+        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, "--allow-many-samples", "YES", "--max-threads", cores))
         prior: list[object] = []
         if annotated:
             table = annotation_table(records)
