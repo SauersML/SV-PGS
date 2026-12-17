@@ -17,8 +17,9 @@
 - **Seeds:** 0 to 9. Seeds from 100 on are kept for the test of a repair.
 - **Measure:** `r2` of the score with the true genetic value within each population, beyond the covariates. `raw_r2` over everybody with the covariates left in is given once,
   to show how much of it is only the difference between populations.
-- **Tools:** the one that `results/contest_sizes/named.tsv` gives for each kind of trait is *the other tool*, fixed there from other seeds. Ridge
-  regression, LDpred2-auto and MegaPRS are fitted to every trait.
+- **Tools:** the one that `results/contest_sizes/named.tsv` gives for each kind of trait is *the other tool*, fixed there from other seeds of an
+  unmixed cohort with 10,000 people in training. Both ridge regressions (one variance per allele, `ridge`, or per standardized variant, `gblup`), LDpred2-auto and
+  MegaPRS are fitted to every trait, and `logistic_ridge` to the yes/no traits. None of them is told who belongs to which population.
 - **The best possible score** is known where every record acts (`exact`): the posterior mean under the prior that drew the effects, once for the same effects in
   everybody and once for effects that change with ancestry.
 

@@ -138,7 +138,8 @@ def exact(cohort: Path, seeds: list[int], out: Path) -> None:
 
     known, groups, stored = np.load(cohort / "people.npz"), np.load(cohort / "populations.npz"), np.load(cohort / "codes.npy", mmap_mode="r")
     training, variance = known["training"], np.load(cohort.parent / "records.npz")["variance"]
-    trained, proportions, fixed = int(training.sum()), groups["proportions"].astype(np.float32), np.column_stack([np.ones(trained), known["covariates"][:trained]])
+    trained, proportions = int(training.sum()), groups["proportions"].astype(np.float32)
+    fixed = np.column_stack([np.ones(trained), known["covariates"][:trained]])
     products = np.zeros((training.size, trained), dtype=np.float32)
     for start in range(0, stored.shape[0], 1024):
         dosages = stored[start : start + 1024].astype(np.float32) / np.float32(CODES_PER_DOSAGE)
