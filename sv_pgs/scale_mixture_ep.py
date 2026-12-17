@@ -1746,6 +1746,30 @@ def _ascent_direction(negative_hessian: F64Array, gradient: F64Array, spectrum: 
     return eigenvectors @ ((eigenvectors.T @ gradient) / magnitudes)
 
 
+def _first_radius(gradient: F64Array, spectrum: tuple[F64Array, F64Array], resolution: float, rounding: float) -> float:
+    """The first trust radius on a model with gradient g and curvature ``spectrum``: the Cauchy step's length on its magnitude,
+    ||g||^3 / g'|H|g, the model's steepest-ascent maximizer. Newton's step divides each direction's gradient by its own curvature,
+    which the rounding floor on a direction the data barely curve makes astronomically long (|x| 1.3e4 on the first trial of a real
+    gene, which put a class's density below the lattice; 710 units along the unidentified deviation of gene 1's classes without a
+    variant, at an unchanged V); the Cauchy step weighs the gradient by all the curvature it sees.
+
+    Near a maximum that weighing can make it shorter than x's ``resolution`` while the soft directions still have a gain: what is
+    left of the gradient on a stiff direction sets the length for all of them. No step of that length moves x, and the search would
+    end where it began. It then begins at Newton's length on the directions whose own gain, g_i^2 / (2 |h_i|), is above the
+    objective's ``rounding``, which leaves out those the data barely curve."""
+    components = spectrum[1].T @ gradient
+    magnitudes = np.abs(spectrum[0])
+    curvature = float(np.sum(magnitudes * np.square(components)))
+    if not curvature > 0.0:
+        return 0.0
+    cauchy = float(np.linalg.norm(gradient)) ** 3 / curvature
+    if not cauchy <= resolution:
+        return cauchy
+    gains = magnitudes > 0.0
+    gains[gains] = 0.5 * np.square(components[gains]) / magnitudes[gains] > rounding
+    return float(np.linalg.norm(components[gains] / magnitudes[gains]))
+
+
 def _trust_region_step(
     negative_hessian: F64Array, gradient: F64Array, radius: float, spectrum: tuple[F64Array, F64Array] | None = None
 ) -> F64Array:
@@ -1857,12 +1881,9 @@ def _maximize_coefficients(
     # every trust-region trial at that point; a direction flat to rounding counts as flat (``_resolved_spectrum``).
     spectrum = _resolved_spectrum(_spectrum(-hessian))
     ascent = _ascent_direction(-hessian, gradient, spectrum)
-    # The first radius is the Cauchy step's length on |-H|, ||g||^3 / g'|-H|g (as the outer loop's, ``_cauchy_radius``),
-    # never Newton's: on a direction the data barely curve Newton's step divides a gradient at rounding by a curvature
-    # at rounding (gene 1's classes without a variant: 710 units along their unidentified deviation, at an unchanged V).
-    components = spectrum[1].T @ gradient
-    curvature = float(np.sum(np.abs(spectrum[0]) * np.square(components)))
-    radius = float(np.linalg.norm(gradient)) ** 3 / curvature if curvature > 0.0 else 0.0
+    radius = _first_radius(
+        gradient, spectrum, _HALF_PRECISION * (1.0 + float(np.linalg.norm(coefficients))), objective.rounding + _EPSILON * abs(value)
+    )
     last_contraction: float | None = None
     while True:
         # The objective's own rounding (its terms' and their summation's) plus the penalized value's arithmetic.
@@ -4611,6 +4632,8 @@ class _NewtonB:
     eigenvalues: F64Array
     definite: bool
     decrement: float
+    # The penalized objective's rounding at x.
+    rounding: float = 0.0
 
 
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
@@ -4631,7 +4654,7 @@ def _newton_b(
     weights = log_smoothing[np.isfinite(log_smoothing)]
     origin = allowed.T @ coefficients
     objective = _data_objective(view, origin, point.cavity, working_bytes)
-    _value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
+    value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
     # At the fixed point the correction makes A + S exactly B + S.
     total = -hessian + correction.on(view.coefficient_map)
     total = 0.5 * (total + total.T)
@@ -4641,6 +4664,7 @@ def _newton_b(
     return _NewtonB(
         view=view, allowed=allowed, log_smoothing=log_smoothing, origin=origin, gradient=gradient, total=total, eigenvectors=eigenvectors,
         eigenvalues=eigenvalues, definite=definite, decrement=0.5 * float(np.sum(components * components / eigenvalues)) if definite else np.inf,
+        rounding=objective.rounding + _EPSILON * abs(value),
     )
 
 
@@ -4767,15 +4791,9 @@ def _inner_step_agreement(start_gradient: F64Array, end_gradient: F64Array, prop
 
 
 def _cauchy_radius(newton: _NewtonB) -> float:
-    """The first trust radius: the Cauchy step's length on |B + S|, ||g||^3 / g'|B + S| g, the model's steepest-ascent
-    maximizer. Newton's step on |B + S| divides each direction's gradient by its own curvature, which the rounding
-    floor on a direction the data barely curve makes astronomically long (|x| 1.3e4 on the first
-    trial of a real gene, which put a class's density below the lattice); the Cauchy step weighs the gradient by
-    all the curvature it sees."""
-    components = newton.eigenvectors.T @ newton.gradient
-    curvature = float(np.sum(np.abs(newton.eigenvalues) * np.square(components)))
-    norm = float(np.linalg.norm(newton.gradient))
-    return norm**3 / curvature if curvature > 0.0 else 0.0
+    """The outer loop's first trust radius on B + S (``_first_radius``), a step counting as one from half of double precision of x."""
+    resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
+    return _first_radius(newton.gradient, (newton.eigenvalues, newton.eigenvectors), resolution, newton.rounding)
 
 
 @dataclass(frozen=True)

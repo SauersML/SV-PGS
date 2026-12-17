@@ -1045,6 +1045,34 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
 
 
+def test_a_search_near_the_maximum_begins_with_a_step_that_moves_x():
+    """What is left of the gradient lies on a stiff direction, and the soft one still has a gain: Cauchy's length is below x's
+    resolution, and the search for x ended where it began, 2e-5 nats short. A direction without a resolved gain sets no length."""
+    curvatures, gradient = np.array([1e8, 0.5, 1e-14]), np.array([1e-2, 5e-3, 1e-15])
+    resolution, rounding = 1e-6, 1e-13
+    radius = engine._first_radius(gradient, (curvatures, np.eye(3)), resolution, rounding)
+    assert np.linalg.norm(gradient) ** 3 / np.sum(curvatures * gradient**2) < resolution
+    np.testing.assert_allclose(radius, 0.01, rtol=1e-6)
+    # Far from the maximum it is Cauchy's length, and with nothing to gain there is no step.
+    np.testing.assert_allclose(engine._first_radius(np.array([0.0, 5.0, 0.0]), (curvatures, np.eye(3)), resolution, rounding), 10.0)
+    assert engine._first_radius(np.array([1e-9, 1e-12, 0.0]), (curvatures, np.eye(3)), resolution, rounding) == 0.0
+
+
+def test_x_asked_for_full_accuracy_reaches_its_maximum_from_nearby():
+    """V is one function of the weights only where x reaches its maximum from wherever it starts. From a place found to the search's
+    tolerance, the search asked for tolerance 0 returned that same place, and V differed by up to .017 nats with the start."""
+    prior, cavity = annotated_problem(101)
+    weights, evidence, _interior = _ascended(prior, cavity)
+    exact = _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    values, axes = np.linalg.eigh(exact.precision)
+    for size in (1e-2, 1e-3, 1e-4, 1e-5):
+        # Short of the maximum by ``size`` in each direction's own units, as an earlier search leaves it.
+        start = exact.coefficients + axes @ (size / np.sqrt(values))
+        found = _evidence(prior, weights, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+        assert found.inner_decrement <= 1e-12, (size, found.inner_decrement)
+        np.testing.assert_allclose(found.laplace_value, exact.laplace_value, atol=1e-6)
+
+
 def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
     # The basin ends just past the stop on the side the gradient climbs: the weight's gain is at most what V can climb
     # before the fold, and the curvature comes from the other side.
