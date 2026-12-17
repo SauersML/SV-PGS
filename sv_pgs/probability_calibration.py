@@ -34,16 +34,10 @@ class FrozenCalibration:
 
     @classmethod
     def fit(cls, scores: NDArray, labels: NDArray) -> FrozenCalibration:
-        """The maximum-likelihood map whose probability never falls as the score rises (slope >= 0).
-
-        The log-likelihood is concave in (intercept, slope), so its profile in the slope is too, and the profile's
-        derivative at slope 0 is n p (1 - p) times the cases' mean score less the controls' (p the prevalence). Where
-        that difference is not positive the maximum over slope >= 0 is at slope 0, the prevalence for everyone: a score
-        that ranks the calibration rows' cases below their controls gets no credit, where a free slope would reverse it
-        and credit it in full. Elsewhere it is the unconstrained maximum (``logistic_recalibration_coefficients``),
-        whose slope is then positive. There is no maximum where the score separates the labels or they hold one class
-        (``RecalibrationSeparationError``).
-        """
+        """The maximum-likelihood map with a slope of at least 0. A score that ranks the calibration people's cases below their controls
+        gets slope 0, the prevalence for everyone: a free slope would reverse it and credit it in full. (The likelihood's profile in the
+        slope is concave, and at 0 it rises only where the cases' mean score is above the controls'.) There is no maximum where the score
+        separates the labels or they hold one class (``RecalibrationSeparationError``)."""
         labels, scores = _binary_inputs(labels, scores)
         positive = labels == 1.0
         if positive.any() and not positive.all() and np.mean(scores[positive]) <= np.mean(scores[~positive]):
