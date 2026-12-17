@@ -36,7 +36,7 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
     return tuple(selected)
 
 
-ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "refused_releases", "fell", "effective_effects", "draw_tolerance")
+ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance")
 
 
 def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
@@ -50,10 +50,10 @@ def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     """What stands with the word "converged" for model ``index``: it speaks for the last stage of the fit, whose criterion
     looks only at the penalty weights its plans were free to move, from the place it reached
     (``full_data_fit.FitCertificate``'s last terms), and it may have found nothing there (``found_nothing``)."""
-    open_stages, weights, untried, refused, fell, *_ = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
+    open_stages, weights, untried, names, refused, fell, *_ = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
     return [note for said, note in (
         (open_stages, f"stages of its fit that ended without meeting their criterion: {open_stages}"),
-        (untried, f"{untried} of {weights} penalty weights were never tried"),
+        (untried, f"{untried} of {weights} penalty weights were never tried: {names}"),
         (refused, f"{refused} of {weights} penalty weights were released and put back"),
         (fell, f"a stage of its fit ended at least {fell:.3g} nats below an earlier place of its own"),
         (found_nothing(terms)[index], "it found no genetic variance it can measure, so its genetic scores have no variance"),
