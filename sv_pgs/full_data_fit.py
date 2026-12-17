@@ -2,7 +2,7 @@
 
 ``fit_empirical_bayes`` learns each model's prior (``scale_mixture_ep.fit_hyperparameters``) from the mean-field fixed points
 of ``_FullDataMeanField``: coordinate ascent on the ELBO, one pass over the genotypes per sweep. The priors are nested: one variance for every effect
-(``fit_place``) from a Haseman-Elston start (``moment_starts``), then the class densities, then the annotation groups. A
+(``fit_place``; not for yes/no traits) from a Haseman-Elston start (``moment_starts``), then the class densities, then the annotation groups. A
 stage that ends with less evidence than an unpenalized start goes back to it (``keep_start``): between no effect and a weak
 signal the evidence has a valley. ``search`` then averages over coordinate ascent's modes (``_mode_mixture``). With K draws
 at scoring all is solved to their resolution, 1 / (2 K) nats.
@@ -61,6 +61,7 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    initial_hyperparameters,
     embed_hyperparameters,
     without_annotations,
     log_scale,
@@ -1707,8 +1708,12 @@ def fit_empirical_bayes(
         # Nested empirical Bayes: one variance first, then the class densities from there. The solves from the start stay from
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
-        fixed_points, starts = one_variance(base)
-        fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+        if binary.any():
+            # From one variance a yes/no trait's fit can take many times as long and end uncertified: it starts at the densities.
+            fixed_points, fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        else:
+            fixed_points, starts = one_variance(base)
+            fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
