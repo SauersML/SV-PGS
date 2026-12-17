@@ -119,7 +119,7 @@ from scipy.linalg import qr, solve_triangular
 from scipy.optimize import brentq
 from scipy.special import log_ndtr
 
-from sv_pgs import engine_kernels
+from sv_pgs import engine_kernels, memory_broker
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
@@ -2892,11 +2892,16 @@ def _lines(
     held: dict[bytes, list] = {}
 
     def fixed_chunks(key: bytes, fixed: list[I64Array], class_position: int):
-        # Held where two row sets (the held one and a pass's own) fit the device's room when the lines were made; otherwise each pass
-        # forms them chunk by chunk.
+        # Held where two row sets (the held one and a pass's own) fit the device's room when the lines were made and the ledger, which also counts
+        # kernels loaded since and freed blocks in part use, still has a piece's room at the end; otherwise each pass forms the same chunks one by one.
         if key not in held:
             held_bytes = 2 * prior.grid_size * np.dtype(np.float64).itemsize * sum(int(rows.shape[0]) for rows in fixed)
-            held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, grantable(xp, working_bytes))] for still in fixed] if 2 * held_bytes <= budget else None
+            try:
+                held[key] = [[form(rows) for rows in _row_chunks(still, prior.grid_size, grantable(xp, working_bytes))] for still in fixed] if 2 * held_bytes <= budget else None
+            except MemoryError:
+                held[key] = None
+            if held[key] is not None and xp is not np and grantable(xp, working_bytes) < min(memory_broker.DEVICE_PIECE_BYTES, working_bytes):
+                held[key] = None
         if held[key] is not None:
             yield from held[key][class_position]
             return
