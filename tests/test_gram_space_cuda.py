@@ -15,7 +15,7 @@ from tests.budgets import cuda_budget
 from tests.test_gram_space import _band, _banded_design, _prior_arrays
 
 cupy = _try_import_cupy()
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 _EPSILON = float(np.finfo(np.float64).eps)
 

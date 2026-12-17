@@ -13,7 +13,7 @@ from scipy.special import expit
 from threadpoolctl import threadpool_limits
 
 from sv_pgs.binary_likelihood import posterior_predictive_probability
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy, detect_compute_budget
+from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import (
     ScoringModel,
@@ -277,7 +277,7 @@ def test_a_one_draw_binary_model_carries_its_variance_into_the_damped_predictive
         posterior_predictive_probability(no_draws.means[:, 0], no_draws.variances[:, 0], 0.0)
 
 
-@pytest.mark.skipif(_try_import_cupy() is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_scores_equal_cpu_scores():
     random_generator = np.random.default_rng(7)
     codes = random_codes(random_generator, variant_count=500, sample_count=300)
