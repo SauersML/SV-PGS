@@ -51,7 +51,7 @@ def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
 def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them():
     table = _table(5_000, np.random.default_rng(8))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
-    for name, (behind, _share) in traits.FEW_CASES.items():
+    for name, (behind, _share) in traits.BEHIND.items():
         np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
 
 
@@ -214,6 +214,9 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
         np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * unseen[:, 0])
         recovered = trait.recovered(tmp_path)
         assert recovered.shape == (3,) and recovered[0] == pytest.approx(share, abs=1e-5)
+        # Of the SV's whole part it lacks (1 - share) times the regression of the unseen part on the whole.
+        lacks = (1.0 - share) * trait.carried["all"][:, 0] @ unseen[:, 0] / np.square(trait.carried["all"][:, 0]).sum()
+        assert trait.recovered(tmp_path, whole=True)[0] == pytest.approx(1.0 - lacks, abs=1e-5)
         rows = [dict(zip(sv_gain.FIT_COLUMNS, values, strict=True)) for values in trait.fit_rows(record, tmp_path)]
         # The score lacks (1 - share) of the unseen part and nothing else.
         assert rows[0]["error"] == pytest.approx((1.0 - share) ** 2 * beyond, abs=1e-9)
@@ -311,6 +314,21 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     assert arm == "exact_gaussian" or (names and record["stages"])
 
 
+def test_a_few_people_of_another_group_replace_as_many_at_home(small_cohort):
+    group = np.load(small_cohort / "samples.npz")["group"]
+    alone, few, more = (arms.Cohort.open(small_cohort, "truth", 200, name).training for name in ("first", "first+second:30", "first+second:60"))
+    assert np.all(group[alone] == 0) and [few.size, more.size] == [200, 200]
+    assert [int(np.sum(group[people] == 1)) for people in (few, more)] == [30, 60]
+    assert set(more[group[more] == 0]) < set(few[group[few] == 0]) < set(alone) and set(few[group[few] == 1]) < set(more[group[more] == 1])
+
+
+def test_changed_svs_are_changed_in_memory_only(small_cohort):
+    before = (small_cohort / "observed_truth.npy").read_bytes()
+    true, misread = (np.array(arms.Cohort.open(small_cohort, name, 200, "first").codes) for name in ("truth", "misread_0.5"))
+    np.testing.assert_array_equal(np.flatnonzero((true != misread).any(axis=1)), np.flatnonzero(np.load(small_cohort / "study_table.npz")["is_sv"]))
+    assert (small_cohort / "observed_truth.npy").read_bytes() == before
+
+
 def test_a_line_past_a_held_density_is_the_objective_itself():
     # ``svs_given`` holds the SVs' density at the line's origin and lets no direction move it. The engine's lines must then be what
     # each record's own log normalizer and the penalty add up to at every step, as they are without a held density.
@@ -331,9 +349,11 @@ def test_a_line_past_a_held_density_is_the_objective_itself():
             moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
             direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
         held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+        moved = engine.on_lattice(prior, np.linspace(-13.0, 3.0, 33), -8.0, 2.0)
     np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
     assert np.abs(np.diff(line)).min() > 0.01
     np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
+    assert not prior.coefficient_map[29:58].any() and not moved.coefficient_map[33:66].any() and moved.coefficient_map[:33].any()
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
@@ -440,9 +460,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     made = []
 
-    def learn(_prior, plans, _oracle):
+    def learn(priors, plans, _oracle):
         def plan(model, held):
-            arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
+            arms.scale_mixture_ep.hyper_step(priors[model], held_edges=frozenset(held))
         for model, held in plans:
             plan(model, held)
         fits = [Fit(), Fit()]
@@ -455,13 +475,13 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]))
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
-        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle)
+        arms.full_data_fit._timed_hyperparameters([base] * 2, [(0, [1]), (0, []), (1, [1])], oracle)
+        arms.full_data_fit._timed_hyperparameters([annotated] * 2, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle)
         # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
         arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_empirical_bayes()
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
+        arms.full_data_fit._timed_hyperparameters([annotated] * 2, [(0, [1, 2]), (1, [])], oracle)
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
     assert stages[0].bounds == [-5.0, -6.0]
@@ -483,7 +503,7 @@ def test_the_sparse_start_has_the_mean_variance_asked_for_and_replaces_the_first
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
     first_stage = full_data_fit.fit_place
     with arm_prior("full_sparse_start", None, np.zeros(0), 1):
-        begun = full_data_fit.fit_place(prior, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
+        begun = full_data_fit.fit_place([prior] * 2, [1e-6, 1e-4], None, 1 << 20, 1.0 / 128.0)
     assert full_data_fit.fit_place is first_stage
     for start, mean_variance in zip(begun, (1e-6, 1e-4), strict=True):
         np.testing.assert_array_equal(start.coefficients, sparse_start(prior, mean_variance).coefficients)

@@ -185,7 +185,7 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     samples = oracle_of([0, 1])
-    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
+    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, [prior] * 2, DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
     store = DosageStore.open(tmp_path / "store")
     signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :TRAINING].astype(np.float64) - 127.0
     codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
@@ -250,7 +250,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.
-    from sv_pgs import fit_model
+    # That start is the class densities' own: the stage before it, which learns one variance, is replaced by it.
+    from sv_pgs import fit_model, full_data_fit
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.model_acceptance import acceptance
     from tests.stage0_support import mosaic_codes
@@ -269,14 +270,18 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
         proximal_weights.append(float(arguments.get("proximal", 0.0)))
         return sweep(self, xp, **arguments)
 
+    def densities(prior, mean_variances, *_engine):
+        return [full_data_fit.initial_hyperparameters(prior, value) for value in mean_variances]
+
     monkeypatch.setattr(GramBand, "sweep", recorded)
+    monkeypatch.setattr(full_data_fit, "fit_place", densities)
     models = {}
     for route in ("samples", "gram"):
         pin_route(monkeypatch, route)
         models[route] = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / route))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
-    assert not any("band route" in reason for reason in models["gram"].refusals) and max(proximal_weights) > 0.0
+    assert not any("band route" in reason for reason in models["gram"].refusals)
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "gram")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
     rows = np.asarray(models["samples"].scoring[0].store_rows)
@@ -284,6 +289,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     predictions = [standardized[held_out][:, rows] @ values for values in coefficients]
     assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.95
     assert np.corrcoef(predictions[1], genetic[held_out])[0, 1] > 0.5
+    # Last, so that the fits are compared wherever the search starts: a round was redone under the proximal minorizer.
+    assert max(proximal_weights) > 0.0
 
 
 def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path: Path) -> None:
@@ -346,7 +353,7 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
 
     def terms(omega: float) -> tuple[np.ndarray, np.ndarray]:
         base, conditional = np.empty((2, 1, nodes))
-        node_terms(np.array([0.4]), grid, np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
+        node_terms(np.array([0.4]), grid[None], np.array([nodes]), np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
         return base[0], conditional[0]
 
     def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:

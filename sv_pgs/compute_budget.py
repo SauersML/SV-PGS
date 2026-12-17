@@ -9,6 +9,8 @@ device's is what is free once the CUDA context and the cuBLAS and cuSOLVER works
 from __future__ import annotations
 
 from contextlib import AbstractContextManager, nullcontext
+import ctypes
+import importlib.util
 import os
 import re
 import resource
@@ -36,10 +38,25 @@ def _detect_available_host_ram_bytes() -> int:
     raise RuntimeError("/proc/meminfo has no MemAvailable line (Linux 3.14+ is required)")
 
 
+_CUDA_LIBRARIES = ("cudart", "nvJitLink", "nvrtc-builtins", "nvrtc", "cublasLt", "cublas", "cusparse", "cusolver", "curand")
+"""What CuPy opens by name, each after those it needs."""
+
+
+def _load_cuda_wheels() -> None:
+    """Load the CUDA libraries of the ``gpu`` extra's nvidia-* wheels, where they are installed: CuPy 13 looks for them on the
+    system's library path only, where a machine with just the driver has none, and finds one that is loaded already."""
+    wheels = importlib.util.find_spec("nvidia")
+    for folder in wheels.submodule_search_locations or () if wheels is not None else ():
+        for name in _CUDA_LIBRARIES:
+            for library in Path(folder).glob(f"*/lib/lib{name}.so.*"):
+                ctypes.CDLL(str(library), mode=ctypes.RTLD_GLOBAL)
+
+
 @cache
 def _cupy() -> tuple[Any | None, str]:
     """CuPy where it sees a CUDA device, else None and what is in the way."""
     try:
+        _load_cuda_wheels()
         import cupy
 
         devices = int(cupy.cuda.runtime.getDeviceCount())
