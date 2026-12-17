@@ -71,7 +71,7 @@ def of_correctness(setting: correctness.Setting, seed: int, sample: bool = False
     from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
     draw, held = correctness.drawn(setting, seed), {}
-    search, scoring = _watched(held, sample and np.unique(draw.trait).size > 2)
+    search, scoring = _watched(held, sample)
     with search, scoring:
         row = correctness.by_the_package(draw, "full")
     if "scoring" not in held:

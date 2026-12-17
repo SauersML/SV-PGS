@@ -3,7 +3,8 @@
 The chains stand beside each other as the models of ``piece_sweeps.PieceSweeps`` do. One product with a piece's genotypes gives every chain its
 records' x_j'r; the sweeps inside the piece take the steps off by the piece's table of correlations; one product moves the residuals. So a read of the
 genotypes costs what one sweep of as many models costs, and the residual is exact whatever the table rounds away.
-Quantitative traits only: a yes/no trait weighs its people, and the table knows no weights."""
+A yes/no trait's people have weights, and stay at those of the fit. The records' own squares and x_j'r have them exactly. The table of correlations is that of all people alike: it differs from the
+weighted one by about cv / sqrt(people) in each entry, cv the weights' coefficient of variation, and only for the steps inside a piece until its next product."""
 from __future__ import annotations
 
 import time
@@ -160,8 +161,6 @@ def _one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Bloc
 
 def sampled(main: Any, hyperparameters: Any, chains: int, inner: int, burn: int, kept: int, seed: int) -> dict:
     """The corrected average of ``chains`` chains from ``main``'s fixed point, its only model's: ``mean`` [members] and what it took."""
-    if main.sites[0] is not None:
-        raise ValueError("quantitative traits only")
     began, source, noise = time.perf_counter(), main.gaussian.source, np.asarray(main.noise[:1], dtype=np.float64)
     part = main._part({0: hyperparameters})
     moving = Chains(source, main, part, chains, inner, seed)
