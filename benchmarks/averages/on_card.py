@@ -210,7 +210,7 @@ def main() -> None:
         print("END", json.dumps({"seconds": clock(), "a trait": round((time.perf_counter() - began) / given.traits, 2), "peak_gb": peak()}), flush=True)
 
     with opened(given.cohort, given.store, "quantitative") as problem:
-        on_genotypes(problem, SEED, work)
+        on_genotypes(problem, SEED, work, on_card=True)
 
 
 if __name__ == "__main__":

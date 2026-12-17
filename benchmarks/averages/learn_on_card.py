@@ -77,7 +77,7 @@ def main() -> None:
         print("END", json.dumps({"seconds": round(time.perf_counter() - began, 1), "learning": found[0]["seconds"], "means": round(averaging, 1), "peak_gb": peak()}), flush=True)
 
     with opened(given.cohort, given.store, names[0]) as problem:
-        on_genotypes(problem, SEED, work, values)
+        on_genotypes(problem, SEED, work, values, on_card=True)
 
 
 if __name__ == "__main__":

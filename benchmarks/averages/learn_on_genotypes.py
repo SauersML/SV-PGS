@@ -83,9 +83,10 @@ class Engine(NamedTuple):
         return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
 
 
-def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], values: np.ndarray | None = None) -> None:
+def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], values: np.ndarray | None = None, on_card: bool = False) -> None:
     """``work`` on the package's engine for ``problem`` as Stage 0 leaves it: for its own trait, or for several with these ``values`` [trait][person], all of the same people and covariates.
-    Stage 0 takes them together; the ``main`` of the engine is the first one's."""
+    Stage 0 takes them together; the ``main`` of the engine is the first one's. ``on_card``: the genotypes go to the machine's card, where the package itself would sample a measured trait on the
+    processors."""
     values = (problem.values[None] if values is None else values)[:, problem.training].T
     of_one, of_all, ended = stage2_wiring._target_view, [], []
 
@@ -93,12 +94,12 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
         of_all.append(statistics)
         return of_one(statistics, target)
 
-    def begun(*, gaussian: Any, statistics: Any, prior: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
+    def begun(gaussian: Any, statistics: Any, *_records: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
         try:
             moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
             if len(moments) != values.shape[1]:
                 raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
-            main = _FullDataMeanField(gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([moments[0].noise]))
+            main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([moments[0].noise]))
             # Stage 0 has a yes/no trait's zeros and ones, whose moments say how large the effects on the log odds are.
             moments = [moments_on_log_odds(moment, BernoulliSites.start(own)) if yes_or_no(own) else moment for moment, own in zip(moments, values.T, strict=True)]
             people = int(main.training_counts[0])
@@ -112,8 +113,9 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
         raise Seen
 
     covariates = np.column_stack([np.ones(problem.training.size), problem.covariates[problem.training]])
+    where = {"_device": lambda budget, _trait_type: budget} if on_card else {}
     with (
-        replaced(stage2_wiring, fit_empirical_bayes=begun, learned_shift=lambda **_arguments: 0.0, _target_view=seen),
+        replaced(stage2_wiring, fit_from_samples=begun, _target_view=seen, **where),
         tempfile.TemporaryDirectory(prefix="learn_on_genotypes_", ignore_cleanup_errors=True) as place, contextlib.suppress(Seen),
     ):
         stage2_wiring.fit_models(
